@@ -1,0 +1,153 @@
+//! Tests for union, intersect, trim, split and mirror (`ops_solids.rs`).
+use super::*;
+use serde_json::{Value, json};
+
+fn run(model: &mut Model, env: &mut ToolEnv, name: &str, args: Value) -> ToolOutcome {
+    execute(model, &Call::new("t", name, args), env)
+}
+fn ok(model: &mut Model, env: &mut ToolEnv, name: &str, args: Value) -> Value {
+    let outcome = run(model, env, name, args);
+    assert!(outcome.ok, "{name} failed: {}", outcome.result);
+    outcome.result
+}
+fn err(model: &mut Model, env: &mut ToolEnv, name: &str, args: Value) -> Value {
+    let before = model.clone();
+    let outcome = run(model, env, name, args);
+    assert!(!outcome.ok, "{name} unexpectedly succeeded: {}", outcome.result);
+    assert_eq!(*model, before, "{name} must leave the model untouched on error");
+    outcome.result
+}
+fn board(model: &mut Model, env: &mut ToolEnv, name: &str, origin: [f64; 3], size: [f64; 3]) -> u64 {
+    ok(model, env, "create_board", json!({"name": name, "origin_mm": origin, "size_mm": size}))["created"][0].as_u64().unwrap()
+}
+fn bounds_mm(model: &Model, id: u64) -> ([f64; 3], [f64; 3]) {
+    let (lo, hi) = model.selection_bounds(&BTreeSet::from([id])).unwrap();
+    let r = |v: DVec3| [scene::mm(v.x), scene::mm(v.y), scene::mm(v.z)];
+    (r(lo), r(hi))
+}
+/// Volume in cubic millimetres.
+fn volume_mm3(model: &Model, id: u64) -> f64 {
+    model.solid_volume(id).unwrap() * 1.0e9
+}
+fn ids_of(result: &Value, key: &str) -> Vec<u64> {
+    result[key].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect()
+}
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1.0e-3 * b.abs().max(1.)
+}
+
+/// A 100 x 100 x 100 block and a 100 x 40 x 100 bar crossing its middle, sticking out 30 mm each side.
+fn block_and_bar(model: &mut Model, env: &mut ToolEnv) -> (u64, u64) {
+    let block = board(model, env, "Block", [0., 0., 0.], [100., 100., 100.]);
+    let bar = board(model, env, "Bar", [-30., 30., 20.], [160., 40., 60.]);
+    (block, bar)
+}
+
+#[test]
+fn union_fuses_two_overlapping_solids_into_one() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let (block, bar) = block_and_bar(&mut model, &mut env);
+    let result = ok(&mut model, &mut env, "union", json!({"a": block, "b": bar}));
+    let created = ids_of(&result, "created");
+    assert_eq!(created.len(), 1);
+    assert_eq!(BTreeSet::from_iter(ids_of(&result, "erased")), BTreeSet::from([block, bar]));
+    // 100^3 + 160*40*60 - the shared 100*40*60
+    assert!(close(volume_mm3(&model, created[0]), 1.0e6 + 384_000. - 240_000.), "{}", volume_mm3(&model, created[0]));
+    let (lo, hi) = bounds_mm(&model, created[0]);
+    assert_eq!((lo, hi), ([-30., 0., 0.], [130., 100., 100.]));
+}
+
+#[test]
+fn trim_cuts_the_cutter_out_of_a_and_keeps_the_cutter() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let (block, bar) = block_and_bar(&mut model, &mut env);
+    let result = ok(&mut model, &mut env, "trim", json!({"a": block, "b": bar}));
+    let created = ids_of(&result, "created");
+    assert_eq!(created.len(), 1, "{result}");
+    assert_eq!(ids_of(&result, "erased"), vec![block], "only a is replaced: {result}");
+    assert!(model.objects.contains_key(&bar), "the cutter is kept");
+    assert!(close(volume_mm3(&model, bar), 384_000.), "the cutter is unchanged");
+    // The block loses the 100 x 40 x 60 it shared with the bar.
+    assert!(close(volume_mm3(&model, created[0]), 1.0e6 - 240_000.), "{}", volume_mm3(&model, created[0]));
+}
+
+#[test]
+fn intersect_keeps_only_the_shared_volume() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let (block, bar) = block_and_bar(&mut model, &mut env);
+    let result = ok(&mut model, &mut env, "intersect", json!({"a": block, "b": bar}));
+    let created = ids_of(&result, "created");
+    assert_eq!(created.len(), 1);
+    assert_eq!(BTreeSet::from_iter(ids_of(&result, "erased")), BTreeSet::from([block, bar]));
+    assert!(close(volume_mm3(&model, created[0]), 240_000.));
+    let (lo, hi) = bounds_mm(&model, created[0]);
+    assert_eq!((lo, hi), ([0., 30., 20.], [100., 70., 80.]));
+}
+
+#[test]
+fn split_returns_a_only_the_overlap_and_b_only() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let (block, bar) = block_and_bar(&mut model, &mut env);
+    let result = ok(&mut model, &mut env, "split", json!({"a": block, "b": bar}));
+    let created = ids_of(&result, "created");
+    assert_eq!(created.len(), 3, "{result}");
+    let mut volumes: Vec<f64> = created.iter().map(|id| volume_mm3(&model, *id)).collect();
+    volumes.sort_by(f64::total_cmp);
+    // a only 760 000, overlap 240 000, b only 144 000 (two 30 mm stubs, which are one object)
+    assert!(close(volumes[0], 144_000.) && close(volumes[1], 240_000.) && close(volumes[2], 760_000.), "{volumes:?}");
+    assert!(!model.objects.contains_key(&block) && !model.objects.contains_key(&bar));
+}
+
+#[test]
+fn solids_that_do_not_overlap_fail_and_leave_the_model_alone() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let a = board(&mut model, &mut env, "A", [0., 0., 0.], [10., 10., 10.]);
+    let b = board(&mut model, &mut env, "B", [50., 0., 0.], [10., 10., 10.]);
+    for tool in ["intersect", "trim", "split"] {
+        err(&mut model, &mut env, tool, json!({"a": a, "b": b}));
+    }
+    err(&mut model, &mut env, "union", json!({"a": a, "b": a}));
+    err(&mut model, &mut env, "union", json!({"a": a, "b": 9999}));
+}
+
+#[test]
+fn a_notch_is_the_upper_log_cut_out_of_the_lower_one() {
+    // The use case: a lower log trimmed by an upper log laid through it leaves no gap.
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let lower = board(&mut model, &mut env, "Lower", [0., 0., 0.], [150., 3000., 200.]);
+    let upper = board(&mut model, &mut env, "Upper", [-200., 0., 100.], [550., 150., 200.]);
+    let result = ok(&mut model, &mut env, "trim", json!({"a": lower, "b": upper}));
+    let notched = ids_of(&result, "created")[0];
+    // Nothing of the lower log is left inside the upper one: the two only touch.
+    err(&mut model, &mut env, "intersect", json!({"a": notched, "b": upper}));
+    assert!(close(volume_mm3(&model, notched), 150. * 3000. * 200. - 150. * 150. * 100.));
+}
+
+#[test]
+fn mirror_about_a_plane_moves_the_objects_across_it() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let a = board(&mut model, &mut env, "A", [10., 0., 0.], [20., 5., 7.]);
+    let result = ok(&mut model, &mut env, "mirror", json!({"ids": [a], "axis": "x", "at_mm": 0}));
+    assert_eq!(ids_of(&result, "modified"), vec![a]);
+    assert_eq!(bounds_mm(&model, a), ([-30., 0., 0.], [-10., 5., 7.]));
+}
+
+#[test]
+fn mirror_without_a_plane_stays_where_the_objects_are() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let a = board(&mut model, &mut env, "A", [10., 0., 0.], [20., 5., 7.]);
+    ok(&mut model, &mut env, "mirror", json!({"ids": [a], "axis": "y"}));
+    assert_eq!(bounds_mm(&model, a), ([10., 0., 0.], [30., 5., 7.]));
+}
+
+#[test]
+fn mirror_copy_keeps_the_original_and_creates_the_mirror_image() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let a = board(&mut model, &mut env, "A", [10., 0., 0.], [20., 5., 7.]);
+    let result = ok(&mut model, &mut env, "mirror", json!({"ids": [a], "axis": "x", "at_mm": 0, "copy": true}));
+    let created = ids_of(&result, "created");
+    assert_eq!(created.len(), 1);
+    assert_eq!(bounds_mm(&model, a), ([10., 0., 0.], [30., 5., 7.]));
+    assert_eq!(bounds_mm(&model, created[0]), ([-30., 0., 0.], [-10., 5., 7.]));
+    assert!(close(volume_mm3(&model, created[0]), volume_mm3(&model, a)));
+}

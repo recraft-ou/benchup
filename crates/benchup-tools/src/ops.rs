@@ -112,6 +112,11 @@ const TOOLS: &[(&str, bool)] = &[
     ("draw_polyline", true),
     ("split_face", true),
     ("merge_faces", true),
+    ("union", true),
+    ("intersect", true),
+    ("trim", true),
+    ("split", true),
+    ("mirror", true),
     ("move", true),
     ("move_to", true),
     ("rotate", true),
@@ -323,6 +328,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         def("exit_to_root", "Leave any open group and edit the top level again.", json!({}), &[]),
     ];
     list.extend(more::definitions());
+    list.extend(solids::definitions());
     list
 }
 
@@ -1474,6 +1480,11 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "create_profile_board" => more::create_profile_board(model, env, parse(arguments)?),
         "split_face" => more::split_face(model, parse(arguments)?),
         "merge_faces" => more::merge_faces(model, parse(arguments)?),
+        "union" => solids::union(model, parse(arguments)?),
+        "intersect" => solids::intersect(model, parse(arguments)?),
+        "trim" => solids::trim(model, parse(arguments)?),
+        "split" => solids::split(model, parse(arguments)?),
+        "mirror" => solids::mirror(model, parse(arguments)?),
         "change_thickness" => more::change_thickness(model, env, parse(arguments)?),
         "distribute" => more::distribute(model, parse(arguments)?),
         "set_joint" => more::set_joint(model, env, parse(arguments)?),
@@ -1540,7 +1551,7 @@ const CREATING: &[&str] = &["create_board", "create_copy", "create_profile_board
 const AUTO_SCOPE: &[&str] = &[
     "move", "move_to", "rotate", "scale", "resize_board", "rename", "set_material", "set_grain",
     "group", "ungroup", "tag", "paint", "erase", "add_joint", "create_copy", "change_thickness", "distribute",
-    "add_profile", "remove_profile", "set_finish", "merge_faces",
+    "add_profile", "remove_profile", "set_finish", "merge_faces", "union", "intersect", "trim", "split", "mirror",
 ];
 
 /// The group to open so that all `ids` are editable, if they share one that is
@@ -1801,6 +1812,8 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
 
 #[path = "ops_more.rs"]
 mod more;
+#[path = "ops_solids.rs"]
+mod solids;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]
@@ -1809,3 +1822,7 @@ mod tests;
 #[cfg(test)]
 #[path = "ops_more_tests.rs"]
 mod more_tests;
+
+#[cfg(test)]
+#[path = "ops_solids_tests.rs"]
+mod solids_tests;
