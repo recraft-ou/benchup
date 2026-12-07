@@ -971,6 +971,8 @@ impl Model {
         }
         next.validate()
             .map_err(|_| tr!("core.solids.the_result_cannot_be_represented_as_valid_planar"))?;
+        // KNOWN ISSUE: valid inputs with leaning (non axis-aligned) walls plus a pocket can fail here; see
+        // docs/known-issues/boolean-leaning-pocket.md (repro included).
         for &id in &result {
             next.solid_volume(id)
                 .map_err(|_| tr!("core.solids.the_result_cannot_form_a_valid_closed_solid"))?;
