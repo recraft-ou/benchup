@@ -117,6 +117,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("trim", true),
     ("split", true),
     ("mirror", true),
+    ("split_by_plane", true),
     ("move", true),
     ("move_to", true),
     ("rotate", true),
@@ -1485,6 +1486,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "trim" => solids::trim(model, parse(arguments)?),
         "split" => solids::split(model, parse(arguments)?),
         "mirror" => solids::mirror(model, parse(arguments)?),
+        "split_by_plane" => solids::split_by_plane(model, parse(arguments)?),
         "change_thickness" => more::change_thickness(model, env, parse(arguments)?),
         "distribute" => more::distribute(model, parse(arguments)?),
         "set_joint" => more::set_joint(model, env, parse(arguments)?),
@@ -1551,7 +1553,7 @@ const CREATING: &[&str] = &["create_board", "create_copy", "create_profile_board
 const AUTO_SCOPE: &[&str] = &[
     "move", "move_to", "rotate", "scale", "resize_board", "rename", "set_material", "set_grain",
     "group", "ungroup", "tag", "paint", "erase", "add_joint", "create_copy", "change_thickness", "distribute",
-    "add_profile", "remove_profile", "set_finish", "merge_faces", "union", "intersect", "trim", "split", "mirror",
+    "add_profile", "remove_profile", "set_finish", "merge_faces", "union", "intersect", "trim", "split", "mirror", "split_by_plane",
 ];
 
 /// The group to open so that all `ids` are editable, if they share one that is

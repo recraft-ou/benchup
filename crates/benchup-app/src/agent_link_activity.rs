@@ -50,7 +50,8 @@ impl Activity {
             "create_board" | "create_profile_board" | "create_copy" | "draw_polyline" | "add_dimension" | "add_text" => Self::Creating,
             "move" | "move_to" | "rotate" | "scale" | "resize_board" | "push_pull" | "rename" | "group" | "ungroup"
             | "tag" | "split_face" | "merge_faces" | "change_thickness" | "distribute" | "union" | "intersect" | "trim" | "split"
-            | "mirror" => Self::Updating,
+            | "mirror"
+            | "split_by_plane" => Self::Updating,
             "create_stock_material" | "set_material" | "set_grain" | "paint" | "set_finish" => Self::Materials,
             "add_joint" | "remove_joint" | "flip_joint" | "set_joint" | "add_profile" | "remove_profile" => Self::Joints,
             "erase" => Self::Deleting,

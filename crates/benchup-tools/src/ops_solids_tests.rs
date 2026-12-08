@@ -198,3 +198,27 @@ fn booleans_work_on_leaning_walls_with_a_pocket() {
     let total: f64 = parts.iter().map(|id| volume_mm3(&model, *id)).sum();
     assert!(close(total, v_lower + v_upper - overlap), "split pieces add up to the union");
 }
+
+#[test]
+fn split_by_plane_cuts_crossing_solids_and_skips_the_rest() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let beam = board(&mut model, &mut env, "Beam", [0., 0., 0.], [1000., 100., 50.]);
+    let post = board(&mut model, &mut env, "Post", [0., 200., 0.], [100., 100., 800.]);
+    let result = ok(&mut model, &mut env, "split_by_plane", json!({"ids": [beam, post], "axis": "x", "at_mm": 400}));
+    let pieces = result["pieces"].as_array().unwrap();
+    assert_eq!(pieces.len(), 1, "only the beam crosses x = 400");
+    assert_eq!(result["skipped"].as_array().unwrap().len(), 1);
+    let (below, above) = (pieces[0]["below"].as_u64().unwrap(), pieces[0]["above"].as_u64().unwrap());
+    assert_eq!(bounds_mm(&model, below), ([0., 0., 0.], [400., 100., 50.]));
+    assert_eq!(bounds_mm(&model, above), ([400., 0., 0.], [1000., 100., 50.]));
+    assert!(close(volume_mm3(&model, below) + volume_mm3(&model, above), 1000. * 100. * 50.));
+    assert!(!model.objects.contains_key(&beam) && model.objects.contains_key(&post));
+    assert_eq!(model.objects.len(), 3, "no cutter boxes left behind");
+}
+
+#[test]
+fn split_by_plane_fails_when_nothing_is_crossed_and_leaves_the_model_alone() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let beam = board(&mut model, &mut env, "Beam", [0., 0., 0.], [1000., 100., 50.]);
+    err(&mut model, &mut env, "split_by_plane", json!({"ids": [beam], "axis": "x", "at_mm": 1500}));
+}
