@@ -213,6 +213,8 @@ fn split_by_plane_cuts_crossing_solids_and_skips_the_rest() {
     assert_eq!(bounds_mm(&model, above), ([400., 0., 0.], [1000., 100., 50.]));
     assert!(close(volume_mm3(&model, below) + volume_mm3(&model, above), 1000. * 100. * 50.));
     assert!(!model.objects.contains_key(&beam) && model.objects.contains_key(&post));
+    assert_eq!(model.objects[&below].name, "Beam");
+    assert_eq!(model.objects[&above].name, "Beam");
     assert_eq!(model.objects.len(), 3, "no cutter boxes left behind");
 }
 

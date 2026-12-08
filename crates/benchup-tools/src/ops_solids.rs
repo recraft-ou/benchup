@@ -17,7 +17,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
             pair.clone(), &["a", "b"]),
         def("split", "Split two overlapping closed solids into their pieces: a without b, the shared volume, and b without a. Both a and b are erased and the pieces are created (created lists them, empty pieces skipped). a and b are object ids at the same group level. Fails when they do not overlap.",
             pair, &["a", "b"]),
-        def("split_by_plane", "Cut closed solids (e.g. logs, beams, posts) in two at an axis-aligned plane: the plane is perpendicular to axis and passes through at_mm. Each solid in ids that the plane crosses is replaced by two solids, one on each side, that meet at the cut face. The result lists pieces [{source, below, above}] (below is on the lower side of the plane); solids the plane does not cross are left alone and listed in skipped. To lengthen a frame: split its members at the plane, move everything above the plane along the axis, then push_pull the cut face of each stretched member by the same distance. Fails when no solid is crossed.",
+        def("split_by_plane", "Cut closed solids (e.g. logs, beams, posts) in two at an axis-aligned plane: the plane is perpendicular to axis and passes through at_mm. Each solid in ids that the plane crosses is replaced by two solids, one on each side, that meet at the cut face; both keep its name. The result lists pieces [{source, below, above}] (below is on the lower side of the plane); solids the plane does not cross are left alone and listed in skipped. To lengthen a frame: split its members at the plane, move everything above the plane along the axis, then push_pull the cut face of each stretched member by the same distance. Fails when no solid is crossed.",
             json!({"ids": ids(), "axis": axis_enum(), "at_mm": number()}), &["ids", "axis", "at_mm"]),
         def("mirror", "Mirror objects across an axis-aligned plane: the plane is perpendicular to axis and passes through at_mm (a coordinate along that axis); without at_mm it passes through the centre of the objects' bounds, as Flip does in BenchUp. By default the objects themselves are mirrored in place (modified); with copy true they stay and the mirrored copies are created. Component links are kept, and a mirrored board's grain and joints follow it.",
             json!({"ids": ids(), "axis": axis_enum(), "at_mm": number(), "copy": {"type": "boolean"}}),
@@ -136,6 +136,7 @@ pub(super) fn split_by_plane(model: &mut Model, a: SplitPlaneArgs) -> Res {
     let (mut created, mut erased) = (vec![], vec![]);
     for source in sources {
         let set = BTreeSet::from([source]);
+        let name = model.objects.get(&source).map(|o| o.name.clone()).unwrap_or_default();
         let (lo, hi) = model.selection_bounds(&set).ok_or_else(|| fail("object has no geometry", "Pass closed solids."))?;
         let (lo_a, hi_a) = (lo.dot(axis), hi.dot(axis));
         if at <= lo_a + from_mm(0.01) || at >= hi_a - from_mm(0.01) {
@@ -152,6 +153,12 @@ pub(super) fn split_by_plane(model: &mut Model, a: SplitPlaneArgs) -> Res {
         let lower = one_created(model.boolean_solids(above, source, SolidOperation::Trim).map_err(solid_fail)?, model)?;
         let upper = one_created(model.boolean_solids(below, copy, SolidOperation::Trim).map_err(solid_fail)?, model)?;
         model.erase(&BTreeSet::from([above, below]));
+        // Both pieces keep the source's name.
+        for piece in [lower, upper] {
+            if let Some(object) = model.objects.get_mut(&piece) {
+                object.name = name.clone();
+            }
+        }
         pieces.push(json!({"source": source, "below": lower, "above": upper}));
         created.extend([lower, upper]);
         erased.push(source);
