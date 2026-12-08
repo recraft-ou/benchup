@@ -151,3 +151,50 @@ fn mirror_copy_keeps_the_original_and_creates_the_mirror_image() {
     assert_eq!(bounds_mm(&model, created[0]), ([-30., 0., 0.], [-10., 5., 7.]));
     assert!(close(volume_mm3(&model, created[0]), volume_mm3(&model, a)));
 }
+
+/// Two valid logs, one with a leaning-wall pocket (docs/known-issues/boolean-leaning-pocket.md). Welding used to
+/// leave zero-area spike polygons along the cut line, so every boolean on them failed with "cannot form a valid closed solid".
+fn leaning_pocket_logs(model: &mut Model, env: &mut ToolEnv) -> (u64, u64) {
+    let mut ids = vec![];
+    for (name, source) in [
+        ("lower_log", include_str!("../../../docs/known-issues/boolean-leaning-pocket/lower_log.jsonl")),
+        ("upper_log", include_str!("../../../docs/known-issues/boolean-leaning-pocket/upper_log.jsonl")),
+    ] {
+        let calls: Vec<Value> = source.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect();
+        ok(model, env, "draw_polyline", calls[0]["arguments"].clone());
+        let loose = ok(model, env, "get_scene", json!({"sections": ["loose_geometry"]}));
+        let loose = &loose["loose_geometry"];
+        let members: Vec<u64> = ["edge_ids", "face_ids"].iter().flat_map(|k| ids_of(loose, k)).collect();
+        let group = ok(model, env, "group", json!({"ids": members, "name": name, "component": false}))["created"][0].as_u64().unwrap();
+        ok(model, env, "enter_object", json!({"id": group}));
+        for call in &calls[1..] {
+            ok(model, env, "draw_polyline", call["arguments"].clone());
+        }
+        ok(model, env, "exit_to_root", json!({}));
+        ids.push(group);
+    }
+    (ids[0], ids[1])
+}
+
+#[test]
+fn booleans_work_on_leaning_walls_with_a_pocket() {
+    let (mut base, mut env) = (Model::default(), ToolEnv::default());
+    let (lower, upper) = leaning_pocket_logs(&mut base, &mut env);
+    let (v_lower, v_upper) = (volume_mm3(&base, lower), volume_mm3(&base, upper));
+    let overlap = {
+        let mut model = base.clone();
+        let created = ids_of(&ok(&mut model, &mut env, "intersect", json!({"a": lower, "b": upper})), "created");
+        volume_mm3(&model, created[0])
+    };
+    assert!(overlap > 0.);
+    let mut model = base.clone();
+    let trimmed = ids_of(&ok(&mut model, &mut env, "trim", json!({"a": lower, "b": upper})), "created");
+    assert!(close(volume_mm3(&model, trimmed[0]), v_lower - overlap), "trim volume");
+    let mut model = base.clone();
+    let united = ids_of(&ok(&mut model, &mut env, "union", json!({"a": lower, "b": upper})), "created");
+    assert!(close(volume_mm3(&model, united[0]), v_lower + v_upper - overlap), "union volume");
+    let mut model = base.clone();
+    let parts = ids_of(&ok(&mut model, &mut env, "split", json!({"a": lower, "b": upper})), "created");
+    let total: f64 = parts.iter().map(|id| volume_mm3(&model, *id)).sum();
+    assert!(close(total, v_lower + v_upper - overlap), "split pieces add up to the union");
+}

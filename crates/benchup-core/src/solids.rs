@@ -93,6 +93,17 @@ impl Pool {
         id
     }
 }
+fn all_collinear(points: impl Iterator<Item = DVec3>, epsilon: f64) -> bool {
+    let points: Vec<_> = points.collect();
+    let Some(&first) = points.first() else { return true };
+    let far = points.iter().copied().max_by(|a, b| a.distance(first).total_cmp(&b.distance(first))).unwrap();
+    let axis = far - first;
+    if axis.length() <= epsilon {
+        return true;
+    }
+    let axis = axis.normalize();
+    points.iter().all(|p| (*p - first).cross(axis).length() <= epsilon)
+}
 fn indexed(
     polygons: &[Polygon],
     extras: impl IntoIterator<Item = DVec3>,
@@ -150,7 +161,9 @@ fn indexed(
             ring.pop();
         }
     }
-    rings.retain(|(r, _)| r.len() >= 3);
+    // Welding can collapse a sliver fragment onto one line (e.g. [a, b, c, b]); it has no area and
+    // would otherwise add extra faces to the edges it runs along.
+    rings.retain(|(r, _)| r.len() >= 3 && !all_collinear(r.iter().map(|&i| pool.points[i]), epsilon));
     Ok(Indexed {
         points: pool.points,
         polygons: rings,
@@ -769,6 +782,49 @@ impl Model {
         );
         Ok(ids)
     }
+    /// Debug aid (BENCHUP_DEBUG_CSG): prints why re-importing a boolean result failed and
+    /// which edges of its welded mesh do not have exactly two faces.
+    fn debug_unmatched_edges(&self, entity: u64, error: &str) {
+        eprintln!("[csg] re-import of result {entity} failed: {error}");
+        let Ok(ids) = self.solid_entities(entity) else { return };
+        let copy = self.copy_entities(&ids);
+        let Ok(frame) = Frame::new(&[&copy]) else { return };
+        let Ok(surfaces) = import_surfaces(&copy, frame) else { return };
+        let Ok(mesh) = indexed(&surfaces, copy.vertices.values().map(|v| frame.local(v.position)), frame.epsilon) else { return };
+        let edge_map = edges(&mesh);
+        let world = |i: usize| frame.world(mesh.points[i]) * 1000.0; // model units are metres; print mm
+        let bad: Vec<_> = edge_map.iter().filter(|(_, f)| f.len() != 2).collect();
+        eprintln!(
+            "[csg] {} faces, {} welded vertices, {} edges, {} without exactly two faces (epsilon {:e}, scale {:.1} m)",
+            mesh.polygons.len(), mesh.points.len(), edge_map.len(), bad.len(), frame.epsilon, frame.scale
+        );
+        let describe = |face: usize| {
+            let ring = &mesh.polygons[face].0;
+            let pts: Vec<_> = ring.iter().map(|&i| mesh.points[i]).collect();
+            let mut n = DVec3::ZERO;
+            for i in 0..pts.len() {
+                n += pts[i].cross(pts[(i + 1) % pts.len()]);
+            }
+            let area = n.length() * 0.5 * frame.scale * frame.scale * 1e6; // mm2
+            let n = n.normalize_or_zero();
+            let coords: Vec<_> = ring.iter().map(|&i| format!("v{i}")).collect();
+            format!(
+                "face {face}: {} verts [{}], area {area:.3} mm2, normal ({:.3},{:.3},{:.3}), d {:.6}",
+                ring.len(), coords.join(","), n.x, n.y, n.z, n.dot(pts[0]) * frame.scale * 1000.0
+            )
+        };
+        for ((a, b), faces) in bad.iter().take(40) {
+            for (face, forward) in faces.iter() {
+                eprintln!("[csg]    {} dir {}", describe(*face), if *forward { "a->b" } else { "b->a" });
+            }
+            let (pa, pb) = (world(*a), world(*b));
+            let len = (pa - pb).length();
+            eprintln!(
+                "[csg]  edge v{a}-v{b} used by {} face(s), length {len:.4} mm: ({:.3},{:.3},{:.3}) -> ({:.3},{:.3},{:.3})",
+                faces.len(), pa.x, pa.y, pa.z, pb.x, pb.y, pb.z
+            );
+        }
+    }
     pub fn solid_volume(&self, entity: u64) -> Result<f64, &'static str> {
         let ids = self.solid_entities(entity)?;
         let copy = self.copy_entities(&ids);
@@ -971,11 +1027,13 @@ impl Model {
         }
         next.validate()
             .map_err(|_| tr!("core.solids.the_result_cannot_be_represented_as_valid_planar"))?;
-        // KNOWN ISSUE: valid inputs with leaning (non axis-aligned) walls plus a pocket can fail here; see
-        // docs/known-issues/boolean-leaning-pocket.md (repro included).
         for &id in &result {
-            next.solid_volume(id)
-                .map_err(|_| tr!("core.solids.the_result_cannot_form_a_valid_closed_solid"))?;
+            next.solid_volume(id).map_err(|e| {
+                if std::env::var_os("BENCHUP_DEBUG_CSG").is_some() {
+                    next.debug_unmatched_edges(id, e);
+                }
+                tr!("core.solids.the_result_cannot_form_a_valid_closed_solid")
+            })?;
         }
         *self = next;
         Ok((result, replacements))
