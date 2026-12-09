@@ -47,7 +47,7 @@ impl Activity {
         match name {
             "get_scene" | "get_object" | "get_selection" | "list_stock_materials" | "get_guide" | "measure_space" => Self::Reading,
             "find_objects" | "find_surfaces" => Self::Finding,
-            "create_board" | "create_profile_board" | "create_copy" | "draw_polyline" | "add_dimension" | "add_text" => Self::Creating,
+            "create_board" | "create_profile_board" | "create_copy" | "draw_polyline" | "add_dimension" | "add_text" | "add_image" => Self::Creating,
             "move" | "move_to" | "rotate" | "scale" | "resize_board" | "push_pull" | "rename" | "group" | "ungroup"
             | "tag" | "split_face" | "merge_faces" | "change_thickness" | "distribute" | "union" | "intersect" | "trim" | "split"
             | "mirror"

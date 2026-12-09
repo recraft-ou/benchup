@@ -118,6 +118,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("split", true),
     ("mirror", true),
     ("split_by_plane", true),
+    ("add_image", true),
     ("move", true),
     ("move_to", true),
     ("rotate", true),
@@ -330,6 +331,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     ];
     list.extend(more::definitions());
     list.extend(solids::definitions());
+    list.extend(images::definitions());
     list
 }
 
@@ -1487,6 +1489,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "split" => solids::split(model, parse(arguments)?),
         "mirror" => solids::mirror(model, parse(arguments)?),
         "split_by_plane" => solids::split_by_plane(model, parse(arguments)?),
+        "add_image" => images::add_image(model, parse(arguments)?),
         "change_thickness" => more::change_thickness(model, env, parse(arguments)?),
         "distribute" => more::distribute(model, parse(arguments)?),
         "set_joint" => more::set_joint(model, env, parse(arguments)?),
@@ -1548,7 +1551,7 @@ fn error_outcome(error: String, hint: Option<String>) -> ToolOutcome {
 
 /// Tools that only add new entities: nothing existing is touched, so there is
 /// nothing to lease. (`create_copy` reads its source without changing it.)
-const CREATING: &[&str] = &["create_board", "create_copy", "create_profile_board", "draw_polyline", "add_dimension", "add_text"];
+const CREATING: &[&str] = &["add_image", "create_board", "create_copy", "create_profile_board", "draw_polyline", "add_dimension", "add_text"];
 /// Editing tools that open the group around their targets by themselves.
 const AUTO_SCOPE: &[&str] = &[
     "move", "move_to", "rotate", "scale", "resize_board", "rename", "set_material", "set_grain",
@@ -1816,6 +1819,8 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
 mod more;
 #[path = "ops_solids.rs"]
 mod solids;
+#[path = "ops_images.rs"]
+mod images;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]
@@ -1828,3 +1833,7 @@ mod more_tests;
 #[cfg(test)]
 #[path = "ops_solids_tests.rs"]
 mod solids_tests;
+
+#[cfg(test)]
+#[path = "ops_images_tests.rs"]
+mod images_tests;
