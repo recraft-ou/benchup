@@ -1226,6 +1226,22 @@ impl BenchUpApp {
         );
         self.changed(ctx);
     }
+    /// Keyboard Z: frame the selection, or the whole model when nothing is selected.
+    fn fit_selection_or_model(&mut self, ctx: &egui::Context) {
+        if self.selected.is_empty() {
+            self.fit(ctx);
+        } else {
+            self.fit_selection(ctx);
+        }
+    }
+    /// Keyboard + and -: zoom about the viewport centre, at the speed of one mouse-wheel notch.
+    fn zoom_step(&mut self, ctx: &egui::Context, zoom_in: bool) {
+        // One key press is about 15 % of the distance, whatever the wheel speed or reverse setting.
+        let speed = self.general_settings.mouse_zoom_speed();
+        let step = if zoom_in { 80. } else { -80. } / if speed.abs() > 1e-6 { speed } else { 1. };
+        self.zoom_camera_at(step, self.viewport.center());
+        self.camera_changed(ctx);
+    }
     fn fit_origin(&mut self, ctx: &egui::Context) {
         self.doc.camera.target = DVec3::ZERO;
         self.changed(ctx);
@@ -2938,6 +2954,20 @@ impl BenchUpApp {
                         }
                         Key::ArrowDown => self.set_axis_lock(None, ctx),
                         Key::F1 => self.help = true,
+                        // View keys only act when no dimension can be typed, so + - and letters
+                        // always go to a length or formula being entered.
+                        Key::Z if !modifiers.alt && !self.precision_available() => {
+                            if modifiers.shift {
+                                self.fit(ctx);
+                            } else {
+                                self.fit_selection_or_model(ctx);
+                            }
+                        }
+                        Key::Plus | Key::Equals | Key::Minus
+                            if !modifiers.alt && !modifiers.ctrl && !self.precision_available() =>
+                        {
+                            self.zoom_step(ctx, key != Key::Minus);
+                        }
                         _ => {}
                     }
                 }

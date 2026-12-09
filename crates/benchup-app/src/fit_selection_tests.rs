@@ -64,3 +64,31 @@ fn fit_selection_without_geometry_leaves_the_camera_and_project_unchanged() {
         assert!(!h.app.project.modified);
     }
 }
+
+#[test]
+fn keyboard_view_actions_fit_the_selection_or_the_model_and_zoom_in_steps() {
+    let mut h = Harness::new();
+    let model = &mut h.app.doc.model;
+    let edge = model.add_edge(DVec3::ZERO, DVec3::X * 4.).unwrap();
+    let part = model.make_object(&BTreeSet::from([edge]), false, "Part").unwrap();
+    model.add_edge(DVec3::splat(100.), DVec3::splat(110.)).unwrap();
+
+    h.app.selected.clear();
+    h.app.fit_selection_or_model(&h.ctx);
+    let whole = h.app.doc.camera.clone();
+    assert_eq!(whole.target, (DVec3::ZERO + DVec3::splat(110.)) * 0.5, "the whole model is framed");
+    h.app.selected = BTreeSet::from([part]);
+    h.app.fit_selection_or_model(&h.ctx);
+    assert_eq!(h.app.doc.camera.target, DVec3::new(2., 0., 0.));
+    assert!(h.app.doc.camera.distance < whole.distance);
+
+    for reverse in [false, true] {
+        h.app.general_settings.reverse_zoom = reverse;
+        let before = h.app.doc.camera.distance;
+        h.app.zoom_step(&h.ctx, true);
+        let zoomed_in = h.app.doc.camera.distance;
+        assert!(zoomed_in < before, "+ zooms in (reverse wheel {reverse})");
+        h.app.zoom_step(&h.ctx, false);
+        assert!(h.app.doc.camera.distance > zoomed_in, "- zooms out (reverse wheel {reverse})");
+    }
+}

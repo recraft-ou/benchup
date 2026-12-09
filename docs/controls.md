@@ -50,8 +50,9 @@
 | Orbit | O + left-drag, or middle-drag from any tool |
 | Orbit while drawing | Hold Ctrl/Command and move the cursor; release Ctrl/Command to resume drawing |
 | Pan | **Hold Shift while orbiting**, including middle-drag |
-| Zoom | Mouse wheel; anchors at the pointer on the camera target plane |
-| Fit all geometry | Fit view button |
+| Zoom | Mouse wheel, anchored at the pointer on the camera target plane; **+** / **-** zoom about the view centre (about 15 % a press). The keys act only when no length can be typed, so **+** and **-** always go to a length or formula being entered |
+| Fit selection | **Z** (fits the model when nothing is selected), or the Fit selection button in the Camera section |
+| Fit all geometry | **Shift Z**, or the Fit view button. Like **Z**, it does not act while a length can be typed |
 | Switch views | **3D**, **Front**, **Side**, or **Top** in the upper-left corner of the viewport |
 | Focus on Edited Group | Enabled by default. View → Focus on Edited Group toggles the group/component currently being edited solid and everything else in muted wireframe, regardless of selection. Has no visual effect outside a group/component |
 | Toggle right sidebar | Tab, or the model inspector button |
