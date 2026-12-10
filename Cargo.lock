@@ -503,6 +503,7 @@ version = "0.7.6"
 dependencies = [
  "benchup-core",
  "flate2",
+ "image",
  "serde",
  "serde_json",
  "sha2",
