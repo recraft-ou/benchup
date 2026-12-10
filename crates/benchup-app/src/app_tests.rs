@@ -7928,6 +7928,24 @@ fn selected_edge_length_labels_hide_behind_faces() {
 }
 
 #[test]
+fn cursor_orbit_origin_pivots_on_the_surface_under_the_pointer() {
+    let mut h = Harness::new();
+    let square = [DVec3::ZERO, DVec3::X * 4., DVec3::new(4., 4., 0.), DVec3::Y * 4., DVec3::ZERO];
+    h.app.doc.model.draw_polyline(&square, false).unwrap();
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.app.orbit_origin = sidebar::OrbitOrigin::Cursor;
+    let target = DVec3::new(1., 1., 0.);
+    let pivot = h.app.orbit_center_at(Some(h.at(target)));
+    assert!(pivot.distance(target) < 1e-3, "{pivot:?}");
+    // Over empty space, or with no pointer (the compass), it falls back to the visible model center.
+    h.app.orbit_origin = sidebar::OrbitOrigin::VisibleModel;
+    let fallback = h.app.orbit_center();
+    h.app.orbit_origin = sidebar::OrbitOrigin::Cursor;
+    assert_eq!(h.app.orbit_center_at(None), fallback);
+    assert_eq!(h.app.orbit_center_at(Some(h.at(DVec3::new(40., 40., 0.)))), fallback);
+}
+
+#[test]
 fn orbit_origin_choices_use_current_project_and_selection() {
     let mut h = Harness::new();
     let edge = h.app.doc.model.add_edge(DVec3::X * 2., DVec3::X * 4.).unwrap();

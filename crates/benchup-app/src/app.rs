@@ -5005,7 +5005,17 @@ impl BenchUpApp {
         self.line_start.or(self.grain_anchor.as_ref().map(|anchor| anchor.point))
     }
     fn orbit_center(&mut self) -> DVec3 {
+        self.orbit_center_at(None)
+    }
+    /// The orbit pivot; `cursor` is the pointer position where an orbit gesture starts.
+    fn orbit_center_at(&mut self, cursor: Option<Pos2>) -> DVec3 {
         match self.orbit_origin {
+            sidebar::OrbitOrigin::Cursor => {
+                // The surface point under the pointer; empty space (or the compass) falls back to the model center.
+                if let Some(point) = cursor.and_then(|pos| self.surface_under(pos)) {
+                    return point;
+                }
+            }
             sidebar::OrbitOrigin::Focused => return self.doc.orbit_focus.unwrap_or(self.doc.camera.target),
             sidebar::OrbitOrigin::World => return DVec3::ZERO,
             sidebar::OrbitOrigin::View => return self.doc.camera.target,
@@ -5135,7 +5145,8 @@ impl BenchUpApp {
             );
             *pivot = None;
         } else if delta != DVec2::ZERO {
-            let center = *pivot.get_or_insert_with(|| self.orbit_center());
+            let cursor = ctx.input(|i| i.pointer.latest_pos());
+            let center = *pivot.get_or_insert_with(|| self.orbit_center_at(cursor));
             self.doc
                 .camera
                 .orbit_around(delta * self.general_settings.mouse_orbit_speed(), center);
@@ -5185,7 +5196,8 @@ impl BenchUpApp {
         }
     }
 
-    pub(super) fn zoom_camera_at(&mut self, scroll: f64, pos: Pos2) {
+    /// The nearest visible surface point under `pos`, if any.
+    fn surface_under(&mut self, pos: Pos2) -> Option<DVec3> {
         let point = dv(pos - self.viewport.min);
         let size = dv(self.viewport.size());
         let ray = self.doc.camera.ray(point, size);
@@ -5200,8 +5212,13 @@ impl BenchUpApp {
         // Context geometry is faded/hidden while editing another group. It
         // must not slow zooming toward the active geometry behind it. The scoped
         // query also excludes inherited object, geometry and tag visibility.
-        let surface = picking.nearest(faces, entities, ray, false)
-            .map(|(_, _, hit)| hit);
+        picking.nearest(faces, entities, ray, false).map(|(_, _, hit)| hit)
+    }
+
+    pub(super) fn zoom_camera_at(&mut self, scroll: f64, pos: Pos2) {
+        let point = dv(pos - self.viewport.min);
+        let size = dv(self.viewport.size());
+        let surface = self.surface_under(pos);
         self.doc.camera.zoom_to_surface(
             scroll * self.general_settings.mouse_zoom_speed(), point, size, surface,
         );

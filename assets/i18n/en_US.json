@@ -2340,6 +2340,7 @@
   "orbit.world_origin": "World origin",
   "orbit.view_center": "View center",
   "orbit.focused": "Focused",
+  "orbit.cursor_point": "Point under cursor",
   "orbit.set_focus": "Set focus",
   "orbit.set_focus_hint": "Click a point in the viewport to set the orbit focus. Right-click to cancel. Focused uses the view center until a focus is set.",
   "orbit.pivot_hint": "Choose the orbit pivot. Selection center uses the visible model center when nothing is selected.",

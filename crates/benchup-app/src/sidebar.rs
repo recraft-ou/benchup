@@ -30,10 +30,11 @@ pub(super) enum OrbitOrigin {
     World,
     View,
     Focused,
+    Cursor,
 }
 
 impl OrbitOrigin {
-    pub(super) const ALL: [Self; 5] = [Self::VisibleModel, Self::Selection, Self::World, Self::View, Self::Focused];
+    pub(super) const ALL: [Self; 6] = [Self::VisibleModel, Self::Selection, Self::World, Self::View, Self::Focused, Self::Cursor];
 
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -42,6 +43,7 @@ impl OrbitOrigin {
             Self::World => tr!("orbit.world_origin"),
             Self::View => tr!("orbit.view_center"),
             Self::Focused => tr!("orbit.focused"),
+            Self::Cursor => tr!("orbit.cursor_point"),
         }
     }
 }
