@@ -44,6 +44,31 @@ struct Adjustment {
     rect: egui::Rect,
     dragging: bool,
 }
+/// Reorders a drawn rectangle to lower-left, lower-right, upper-right,
+/// upper-left as seen from the camera, so the picture's top is at the top
+/// whichever corner was clicked first.
+pub(super) fn upright_corners(points: [DVec3; 4], right: DVec3, up: DVec3) -> [DVec3; 4] {
+    let center = points.iter().sum::<DVec3>() / 4.;
+    let side = |p: DVec3| ((p - center).dot(right), (p - center).dot(up));
+    let pick = |x: f64, y: f64| {
+        points
+            .iter()
+            .copied()
+            .max_by(|a, b| {
+                let (ax, ay) = side(*a);
+                let (bx, by) = side(*b);
+                (ax * x + ay * y).total_cmp(&(bx * x + by * y))
+            })
+            .unwrap()
+    };
+    let ordered = [pick(-1., -1.), pick(1., -1.), pick(1., 1.), pick(-1., 1.)];
+    // Seen edge-on the corners tie; keep the drawn order then.
+    if (0..4).any(|i| (0..i).any(|j| ordered[i] == ordered[j])) {
+        return points;
+    }
+    ordered
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub preferences: Preferences,
@@ -822,6 +847,17 @@ mod tests {
             assert!(app.images.pending.is_none());
         }
     }
+    #[test]
+    fn upright_corners_ignore_which_corner_was_clicked_first() {
+        let c = [DVec3::ZERO, DVec3::X * 2., DVec3::new(2., 0., 1.), DVec3::Z];
+        for start in 0..4 {
+            for step in [1, 3] {
+                let drawn = [0, 1, 2, 3].map(|i| c[(start + step * i) % 4]);
+                assert_eq!(upright_corners(drawn, DVec3::X, DVec3::Z), c);
+            }
+        }
+    }
+
     #[test]
     fn imported_rectangle_applies_offset_once_and_undoes_atomically() {
         let ctx = egui::Context::default();

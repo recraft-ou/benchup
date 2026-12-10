@@ -169,6 +169,7 @@ mod space_mouse;
 mod stock_settings;
 #[path = "image_tools.rs"]
 mod image_tools;
+use image_tools::upright_corners;
 #[path = "text_tools.rs"]
 mod text_tools;
 #[path = "tag_menu.rs"]
@@ -1632,7 +1633,12 @@ impl BenchUpApp {
             return;
         }
         if self.tool == Tool::Image {
-            if self.choose_reference_image(ctx, points[..4].try_into().unwrap(), None) {
+            let corners = upright_corners(
+                points[..4].try_into().unwrap(),
+                self.doc.camera.right(),
+                self.doc.camera.up(),
+            );
+            if self.choose_reference_image(ctx, corners, None) {
                 self.stop_drawing();
             }
             return;
