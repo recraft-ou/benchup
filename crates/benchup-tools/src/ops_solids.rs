@@ -5,6 +5,7 @@
 //! by hand, and a failed call leaves the model untouched.
 use super::*;
 use benchup_core::SolidOperation;
+use crate::scene::mm;
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     let pair = json!({"a": id(), "b": id()});
@@ -17,8 +18,10 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
             pair.clone(), &["a", "b"]),
         def("split", "Split two overlapping closed solids into their pieces: a without b, the shared volume, and b without a. Both a and b are erased and the pieces are created (created lists them, empty pieces skipped). a and b are object ids at the same group level. Fails when they do not overlap.",
             pair, &["a", "b"]),
-        def("split_by_plane", "Cut closed solids (e.g. logs, beams, posts) in two at an axis-aligned plane: the plane is perpendicular to axis and passes through at_mm. Each solid in ids that the plane crosses is replaced by two solids, one on each side, that meet at the cut face; both keep its name. The result lists pieces [{source, below, above}] (below is on the lower side of the plane); solids the plane does not cross are left alone and listed in skipped. To lengthen a frame: split its members at the plane, move everything above the plane along the axis, then push_pull the cut face of each stretched member by the same distance. Fails when no solid is crossed.",
-            json!({"ids": ids(), "axis": axis_enum(), "at_mm": number()}), &["ids", "axis", "at_mm"]),
+        def("split_by_plane", "Cut closed solids (e.g. logs, beams, posts) in two at a plane. Give either axis and at_mm (a plane perpendicular to that axis) or points_mm, three points that are not in a line (any tilted plane, e.g. a cheek cut). The plane's normal is the right-hand normal of the points in order, (p2 - p1) x (p3 - p1); it is returned as plane.normal, and 'above' is the side it points to. Each solid in ids that the plane crosses is replaced by two solids, one on each side, that meet at the cut face; both keep its name. keep (below, above or both; default both) keeps only one side, so the waste is not created. The result lists pieces [{source, below, above}] (a side that was not kept is null); solids the plane does not cross are left alone and listed in skipped. To lengthen a frame: split its members at the plane, move everything above the plane along the axis, then push_pull the cut face of each stretched member by the same distance. Fails when no solid is crossed.",
+            json!({"ids": ids(), "axis": axis_enum(), "at_mm": number(),
+                "points_mm": {"type": "array", "items": vec3(), "minItems": 3, "maxItems": 3},
+                "keep": {"type": "string", "enum": ["below", "above", "both"]}}), &["ids"]),
         def("mirror", "Mirror objects across an axis-aligned plane: the plane is perpendicular to axis and passes through at_mm (a coordinate along that axis); without at_mm it passes through the centre of the objects' bounds, as Flip does in BenchUp. By default the objects themselves are mirrored in place (modified); with copy true they stay and the mirrored copies are created. Component links are kept, and a mirrored board's grain and joints follow it.",
             json!({"ids": ids(), "axis": axis_enum(), "at_mm": number(), "copy": {"type": "boolean"}}),
             &["ids", "axis"]),
@@ -35,8 +38,17 @@ pub(super) struct PairArgs {
 #[serde(deny_unknown_fields)]
 pub(super) struct SplitPlaneArgs {
     ids: Vec<u64>,
-    axis: AxisArg,
-    at_mm: f64,
+    axis: Option<AxisArg>,
+    at_mm: Option<f64>,
+    points_mm: Option<[[f64; 3]; 3]>,
+    keep: Option<Keep>,
+}
+#[derive(Deserialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Keep {
+    Below,
+    Above,
+    Both,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,64 +123,124 @@ pub(super) fn mirror(model: &mut Model, a: MirrorArgs) -> Res {
     Ok(if copy { Done { created: targets.into_iter().collect(), ..Default::default() } } else { modified(&targets) })
 }
 
-/// A temporary box solid from `lo` to `hi` (metres), made like create_board, used as a half-space cutter.
-fn cutter_box(model: &mut Model, lo: DVec3, hi: DVec3) -> Result<u64, Fail> {
-    let corners = [lo, DVec3::new(hi.x, lo.y, lo.z), DVec3::new(hi.x, hi.y, lo.z), DVec3::new(lo.x, hi.y, lo.z), lo];
+/// A temporary solid made like create_board, used as a half-space cutter: a square of half-side `half` on the
+/// plane through `centre` with normal `normal`, extruded `height` along `normal` (negative: against it).
+fn cutter_slab(model: &mut Model, centre: DVec3, normal: DVec3, half: f64, height: f64) -> Result<u64, Fail> {
+    let (u, v) = plane_frame(normal);
+    let at = |a: f64, b: f64| centre + u * (a * half) + v * (b * half);
+    let corners = [at(-1., -1.), at(1., -1.), at(1., 1.), at(-1., 1.), at(-1., -1.)];
     let mut drawing = Model::default();
     drawing.draw_polyline(&corners, false)?;
     let face = drawing.faces.keys().next().copied().ok_or("the cutter base did not form a face")?;
-    drawing.push_pull_along(face, DVec3::Z * (hi.z - lo.z))?;
+    drawing.push_pull_along(face, normal * height)?;
     let roots = model.paste_entities(&drawing, DVec3::ZERO);
     model
         .make_object(&roots, false, "split cutter")
         .ok_or_else(|| fail("the cutter could not be created", "The current editing scope may be locked; try exit_to_root."))
 }
+/// Two unit vectors that, with `normal`, form a right-handed frame; exact for axis-aligned normals.
+fn plane_frame(normal: DVec3) -> (DVec3, DVec3) {
+    let helper = if normal.x.abs() <= normal.y.abs() && normal.x.abs() <= normal.z.abs() {
+        DVec3::X
+    } else if normal.y.abs() <= normal.z.abs() {
+        DVec3::Y
+    } else {
+        DVec3::Z
+    };
+    let u = normal.cross(helper).normalize();
+    (u, normal.cross(u))
+}
 
 pub(super) fn split_by_plane(model: &mut Model, a: SplitPlaneArgs) -> Res {
-    let at = from_mm(finite(a.at_mm, "at_mm")?);
-    let axis = a.axis.axis().vector();
+    let (point, normal) = match (&a.axis, a.at_mm, &a.points_mm) {
+        (Some(axis), Some(at), None) => {
+            let axis = axis.axis().vector();
+            (axis * from_mm(finite(at, "at_mm")?), axis)
+        }
+        (None, None, Some(points)) => {
+            let mut p = [DVec3::ZERO; 3];
+            for (i, q) in points.iter().enumerate() {
+                p[i] = DVec3::new(
+                    from_mm(finite(q[0], "points_mm")?),
+                    from_mm(finite(q[1], "points_mm")?),
+                    from_mm(finite(q[2], "points_mm")?),
+                );
+            }
+            let n = (p[1] - p[0]).cross(p[2] - p[0]);
+            if n.length() < 1.0e-9 * (p[1] - p[0]).length().max((p[2] - p[0]).length()).max(1.0e-9) {
+                return Err(fail("the three points are in a line", "Give three points that span a plane."));
+            }
+            (p[0], n.normalize())
+        }
+        _ => return Err(fail("the plane is not defined", "Give either axis and at_mm, or points_mm (three points).")),
+    };
+    let keep = a.keep.unwrap_or(Keep::Both);
     let mut sources = vec![];
     for id in &a.ids {
         sources.push(one_object(model, *id)?);
     }
     let margin = from_mm(10.);
+    let tolerance = from_mm(0.01);
     let (mut pieces, mut skipped) = (vec![], vec![]);
     let (mut created, mut erased) = (vec![], vec![]);
     for source in sources {
         let set = BTreeSet::from([source]);
         let name = model.objects.get(&source).map(|o| o.name.clone()).unwrap_or_default();
         let (lo, hi) = model.selection_bounds(&set).ok_or_else(|| fail("object has no geometry", "Pass closed solids."))?;
-        let (lo_a, hi_a) = (lo.dot(axis), hi.dot(axis));
-        if at <= lo_a + from_mm(0.01) || at >= hi_a - from_mm(0.01) {
+        let side = |x: f64, y: f64, z: f64| (DVec3::new(x, y, z) - point).dot(normal);
+        let distances: Vec<f64> = [lo.x, hi.x]
+            .iter()
+            .flat_map(|&x| [lo.y, hi.y].into_iter().flat_map(move |y| [lo.z, hi.z].into_iter().map(move |z| (x, y, z))))
+            .map(|(x, y, z)| side(x, y, z))
+            .collect();
+        let (nearest, farthest) = (distances.iter().cloned().fold(f64::MAX, f64::min), distances.iter().cloned().fold(f64::MIN, f64::max));
+        if farthest <= tolerance || nearest >= -tolerance {
             skipped.push(json!({"id": source, "reason": "the plane does not cross it"}));
             continue;
         }
-        // Half-space cutters: everything above the plane, and everything below it, within the part's bounds plus a margin.
-        let (lo_m, hi_m) = (lo - DVec3::splat(margin), hi + DVec3::splat(margin));
-        let along = |v: DVec3, value: f64| v + axis * (value - v.dot(axis));
-        let above = cutter_box(model, along(lo_m, at), along(hi_m, hi_a + margin))?;
-        let below = cutter_box(model, along(lo_m, lo_a - margin), along(hi_m, at))?;
-        let copy = model.paste_entities(&model.copy_entities(&model.expand_entities(&set)), DVec3::ZERO);
-        let copy = model.make_object(&copy, false, "split copy").ok_or_else(|| fail("could not copy the solid", "Pass closed solids."))?;
-        let lower = one_created(model.boolean_solids(above, source, SolidOperation::Trim).map_err(solid_fail)?, model)?;
-        let upper = one_created(model.boolean_solids(below, copy, SolidOperation::Trim).map_err(solid_fail)?, model)?;
+        // Half-space cutters on the plane, big enough to cover the part (bounds diagonal plus a margin).
+        let centre = (lo + hi) / 2.;
+        let on_plane = centre - normal * (centre - point).dot(normal);
+        let half = (hi - lo).length() + 2. * margin;
+        let above = cutter_slab(model, on_plane, normal, half, farthest + margin)?;
+        let below = cutter_slab(model, on_plane, normal, half, nearest - margin)?;
+        let copy = if keep == Keep::Both {
+            let c = model.paste_entities(&model.copy_entities(&model.expand_entities(&set)), DVec3::ZERO);
+            Some(model.make_object(&c, false, "split copy").ok_or_else(|| fail("could not copy the solid", "Pass closed solids."))?)
+        } else {
+            None
+        };
+        // Trim removes the cutter's volume: the above-cutter leaves the lower piece, and vice versa.
+        let lower = if keep != Keep::Above {
+            Some(one_created(model.boolean_solids(above, source, SolidOperation::Trim).map_err(solid_fail)?, model)?)
+        } else {
+            None
+        };
+        let upper = if keep != Keep::Below {
+            let target = copy.unwrap_or(source);
+            Some(one_created(model.boolean_solids(below, target, SolidOperation::Trim).map_err(solid_fail)?, model)?)
+        } else {
+            None
+        };
         model.erase(&BTreeSet::from([above, below]));
         // Both pieces keep the source's name.
-        for piece in [lower, upper] {
+        for piece in [lower, upper].into_iter().flatten() {
             if let Some(object) = model.objects.get_mut(&piece) {
                 object.name = name.clone();
             }
         }
         pieces.push(json!({"source": source, "below": lower, "above": upper}));
-        created.extend([lower, upper]);
+        created.extend([lower, upper].into_iter().flatten());
         erased.push(source);
     }
     if pieces.is_empty() {
-        return Err(fail("the plane crosses none of the solids", "Choose at_mm between the objects' bounds along the axis."));
+        return Err(fail("the plane crosses none of the solids", "Choose a plane that passes through the objects."));
     }
     let mut done = Done { created, erased, ..Default::default() };
     done.extra.insert("pieces".into(), Value::Array(pieces));
     done.extra.insert("skipped".into(), Value::Array(skipped));
+    let n = [normal.x, normal.y, normal.z].map(|c| (c * 1e6).round() / 1e6);
+    done.extra.insert("plane".into(), json!({"point_mm": [mm(point.x), mm(point.y), mm(point.z)], "normal": n}));
     Ok(done)
 }
 fn solid_fail(e: &'static str) -> Fail {

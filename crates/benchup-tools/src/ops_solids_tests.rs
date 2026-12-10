@@ -224,3 +224,45 @@ fn split_by_plane_fails_when_nothing_is_crossed_and_leaves_the_model_alone() {
     let beam = board(&mut model, &mut env, "Beam", [0., 0., 0.], [1000., 100., 50.]);
     err(&mut model, &mut env, "split_by_plane", json!({"ids": [beam], "axis": "x", "at_mm": 1500}));
 }
+
+#[test]
+fn split_by_plane_cuts_on_a_tilted_plane_given_by_three_points() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let beam = board(&mut model, &mut env, "Beam", [0., 0., 0.], [1000., 100., 50.]);
+    // The plane x - 2z = 400 (parallel to y); its right-hand normal is (-1, 0, 2) / sqrt 5.
+    let points = json!([[400., 0., 0.], [500., 0., 50.], [400., 100., 0.]]);
+    let result = ok(&mut model, &mut env, "split_by_plane", json!({"ids": [beam], "points_mm": points}));
+    let n = result["plane"]["normal"].as_array().unwrap();
+    assert!(close(n[0].as_f64().unwrap(), -0.447214) && close(n[2].as_f64().unwrap(), 0.894427));
+    let piece = &result["pieces"][0];
+    let (below, above) = (piece["below"].as_u64().unwrap(), piece["above"].as_u64().unwrap());
+    assert!(close(volume_mm3(&model, below), 2_750_000.), "x > 400 + 2z side");
+    assert!(close(volume_mm3(&model, above), 2_250_000.));
+    assert_eq!(model.objects.len(), 2, "no cutter boxes left behind");
+}
+
+#[test]
+fn split_by_plane_keep_leaves_one_side_only() {
+    for (keep, volume) in [("above", 2_250_000.), ("below", 2_750_000.)] {
+        let (mut model, mut env) = (Model::default(), ToolEnv::default());
+        let beam = board(&mut model, &mut env, "Beam", [0., 0., 0.], [1000., 100., 50.]);
+        let points = json!([[400., 0., 0.], [500., 0., 50.], [400., 100., 0.]]);
+        let result = ok(&mut model, &mut env, "split_by_plane", json!({"ids": [beam], "points_mm": points, "keep": keep}));
+        let piece = &result["pieces"][0];
+        let other = if keep == "above" { "below" } else { "above" };
+        assert!(piece[other].is_null());
+        let kept = piece[keep].as_u64().unwrap();
+        assert!(close(volume_mm3(&model, kept), volume));
+        assert_eq!(model.objects.len(), 1, "only the kept piece remains");
+        assert_eq!(model.objects[&kept].name, "Beam");
+    }
+}
+
+#[test]
+fn split_by_plane_rejects_ambiguous_or_degenerate_planes() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let beam = board(&mut model, &mut env, "Beam", [0., 0., 0.], [1000., 100., 50.]);
+    err(&mut model, &mut env, "split_by_plane", json!({"ids": [beam], "points_mm": [[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]]}));
+    err(&mut model, &mut env, "split_by_plane", json!({"ids": [beam]}));
+    err(&mut model, &mut env, "split_by_plane", json!({"ids": [beam], "axis": "x", "at_mm": 400, "points_mm": [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]}));
+}
