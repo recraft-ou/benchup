@@ -12,15 +12,6 @@ pub struct Welded {
     pub double_faces: Vec<(u64, u64)>,
 }
 
-impl Welded {
-    fn add(&mut self, other: Welded) {
-        self.vertices += other.vertices;
-        self.edges_removed += other.edges_removed;
-        self.faces_removed += other.faces_removed;
-        self.double_faces.extend(other.double_faces);
-    }
-}
-
 impl Model {
     /// Merge the vertices of `selected` that lie within `tolerance` (metres) of
     /// each other, and each `(from, to)` pair of `pairs` whatever the distance.
@@ -130,16 +121,11 @@ impl Model {
         // Edges: rewire, then drop the ones that collapsed or repeat another.
         let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
         let mut dropped = vec![];
-        for id in self.edges.keys().copied().collect::<Vec<_>>() {
-            let edge = self.edges.get_mut(&id).unwrap();
-            let touched = into.contains_key(&edge.a) || into.contains_key(&edge.b);
+        for edge in self.edges.values_mut() {
             edge.a = resolve(edge.a);
             edge.b = resolve(edge.b);
-            let key = (edge.a.min(edge.b), edge.a.max(edge.b));
-            if edge.a == edge.b || (touched && !seen.insert(key)) {
-                dropped.push(id);
-            } else if !touched {
-                seen.insert(key);
+            if edge.a == edge.b || !seen.insert((edge.a.min(edge.b), edge.a.max(edge.b))) {
+                dropped.push(edge.id);
             }
         }
         for id in &dropped {
