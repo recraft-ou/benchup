@@ -891,6 +891,13 @@ impl Model {
             self.connections.insert(id, connection);
         }
     }
+    /// The clipping that builds a boolean result leaves vertices on straight
+    /// edges (where the other solid's faces cut across). Drop them so adjacent
+    /// faces share one edge. The geometry does not change, so a failure here
+    /// leaves the result as it was.
+    fn clean_new_solids(&mut self, solids: &BTreeSet<u64>) {
+        let _ = self.clean_collinear_vertices(solids);
+    }
     fn boolean_solids_in_scope(
         &mut self,
         first: u64,
@@ -949,6 +956,7 @@ impl Model {
             if !self.wood_glue.is_empty() {
                 next.transfer_glue_from(self, &self.expand_entities(&removed), next.expand_entities(&result));
             }
+            next.clean_new_solids(&result);
             next.validate()
                 .map_err(|_| tr!("core.solids.the_result_cannot_be_represented_as_valid_planar"))?;
             *self = next;
@@ -1025,6 +1033,7 @@ impl Model {
         if !self.wood_glue.is_empty() {
             next.transfer_glue_from(self, &self.expand_entities(&removed), next.expand_entities(&result));
         }
+        next.clean_new_solids(&result);
         next.validate()
             .map_err(|_| tr!("core.solids.the_result_cannot_be_represented_as_valid_planar"))?;
         for &id in &result {

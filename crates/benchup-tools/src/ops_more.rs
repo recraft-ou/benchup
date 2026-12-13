@@ -65,6 +65,10 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
             &["face_id"]),
         def("merge_faces", "Merge flat faces of a board that lie in one plane and share an edge, removing the seam edges between them (erase would remove the faces too). Faces that surround an opening, such as the mouth of a mortise, become one face with a hole, and edges that meet another face's edge partway (T-junctions) are handled. Pass the board's id to merge every such pair, or ids of faces to merge only those. Not available inside components.",
             json!({"id": id(), "ids": ids()}), &[]),
+        def("get_vertices", "List the vertices of an object (group or component), nested groups included: id, position_mm, edges (how many edges meet there) and straight_run, true where exactly two edges meet in a straight line, which is a vertex clean_aligned_vertices can remove. Booleans, splits and manual cuts leave such vertices; they stop two faces sharing one edge and can upset later booleans. Returns vertices (at most 200, straight runs first), vertex_count and straight_run_count. straight_only lists only the straight runs.",
+            json!({"id": id(), "straight_only": {"type": "boolean"}}), &["id"]),
+        def("clean_aligned_vertices", "Remove vertices that sit on a straight edge between exactly two collinear edges, so the faces on either side share one edge. The same as Clean aligned vertices in the right-click menu. Face ids, branches, annotations and metadata boundaries are kept. Pass ids of objects (or loose edges); returns removed, the number of vertices removed. union, intersect, trim, split and split_by_plane already do this on their results.",
+            json!({"ids": ids()}), &["ids"]),
         def("change_thickness", "Change the thickness of boards (their thinnest side) to thickness_mm, keeping the piece's outside size: with anchor auto (default), a board on the outside of the given boards keeps its outer face and the others keep their centre. Boards that go into a resized board with a joint (whichever is a or b) are lengthened or shortened so the joint keeps the same share of the new thickness, and boards that only butt against a resized board's face follow that face (joint_adjustments, butt_adjustments). material_id optionally assigns a material. Boards must be square to the axes. anchor applies to every board of the call: call it twice for different anchors.",
             json!({"ids": ids(), "thickness_mm": number(), "anchor": {"type": "string", "enum": ["auto", "min", "center", "max"]},
                 "material_id": {"type": "string", "format": "uuid"}}), &["ids", "thickness_mm"]),
@@ -1727,4 +1731,62 @@ mod tests {
         assert_eq!(merged.outer.len(), 6, "{:?}", merged.outer);
         assert!(merged.holes.is_empty());
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VerticesArgs {
+    id: u64,
+    straight_only: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CleanArgs {
+    ids: Vec<u64>,
+}
+
+const MAX_VERTICES_LISTED: usize = 200;
+
+/// Vertices where exactly two edges meet in a straight line: id and position.
+fn straight_runs(model: &Model, edges: &BTreeSet<u64>) -> (BTreeMap<u64, Vec<u64>>, BTreeSet<u64>) {
+    let mut around: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for edge in edges.iter().filter_map(|id| model.edges.get(id)) {
+        around.entry(edge.a).or_default().push(edge.b);
+        around.entry(edge.b).or_default().push(edge.a);
+    }
+    let straight = around
+        .iter()
+        .filter(|(_, others)| others.len() == 2 && others[0] != others[1])
+        .filter(|(v, others)| {
+            let p = model.vertices[*v].position;
+            let (a, b) = (model.vertices[&others[0]].position - p, model.vertices[&others[1]].position - p);
+            let cross = a.cross(b).length();
+            cross <= 1.0e-9 * a.length() * b.length() && a.dot(b) < 0.
+        })
+        .map(|(v, _)| *v)
+        .collect();
+    (around, straight)
+}
+
+pub(super) fn get_vertices(model: &Model, a: VerticesArgs) -> Res {
+    let object = objects(model, &[a.id], false)?.into_iter().next().ok_or("missing object")?;
+    let edges: BTreeSet<u64> = model.expand_entities(&BTreeSet::from([object])).into_iter().filter(|e| model.edges.contains_key(e)).collect();
+    let (around, straight) = straight_runs(model, &edges);
+    let only = a.straight_only.unwrap_or(false);
+    let listed: Vec<Value> = straight
+        .iter()
+        .copied()
+        .chain(around.keys().copied().filter(|v| !only && !straight.contains(v)))
+        .take(MAX_VERTICES_LISTED)
+        .map(|v| json!({"id": v, "position_mm": scene::point_mm(model.vertices[&v].position), "edges": around[&v].len(), "straight_run": straight.contains(&v)}))
+        .collect();
+    read(json!({"vertices": listed, "vertex_count": around.len(), "straight_run_count": straight.len()}))
+}
+
+pub(super) fn clean_aligned_vertices(model: &mut Model, a: CleanArgs) -> Res {
+    let set = entities(model, &a.ids, true)?;
+    let removed = model.clean_collinear_vertices(&set).map_err(|e| fail(e, "Unlock the objects, or use ids of objects and loose edges."))?;
+    let mut done = modified(&set);
+    done.extra.insert("removed".into(), json!(removed));
+    Ok(done)
 }

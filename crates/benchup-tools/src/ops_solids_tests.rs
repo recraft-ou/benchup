@@ -266,3 +266,21 @@ fn split_by_plane_rejects_ambiguous_or_degenerate_planes() {
     err(&mut model, &mut env, "split_by_plane", json!({"ids": [beam]}));
     err(&mut model, &mut env, "split_by_plane", json!({"ids": [beam], "axis": "x", "at_mm": 400, "points_mm": [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]}));
 }
+
+#[test]
+fn booleans_leave_no_straight_run_vertices_and_the_cleaner_removes_them_from_a_drawn_path() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let (block, bar) = block_and_bar(&mut model, &mut env);
+    let fused = ok(&mut model, &mut env, "union", json!({"a": block, "b": bar}))["created"][0].as_u64().unwrap();
+    let vertices = ok(&mut model, &mut env, "get_vertices", json!({"id": fused}));
+    assert_eq!(vertices["straight_run_count"], 0, "{vertices}");
+    assert_eq!(vertices["vertex_count"], 24, "a cross-shaped union has 24 corners");
+    assert!(err(&mut model, &mut env, "get_vertices", json!({"id": 424242})).to_string().contains("424242"));
+
+    let path = ok(&mut model, &mut env, "draw_polyline", json!({"points_mm": [[0, 500, 0], [100, 500, 0], [200, 500, 0]], "close": false}));
+    let edges = ids_of(&path, "created");
+    let cleaned = ok(&mut model, &mut env, "clean_aligned_vertices", json!({"ids": edges}));
+    assert_eq!(cleaned["removed"], 1, "{cleaned}");
+    let again = ok(&mut model, &mut env, "clean_aligned_vertices", json!({"ids": [fused]}));
+    assert_eq!(again["removed"], 0, "{again}");
+}

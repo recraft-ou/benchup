@@ -65,6 +65,22 @@ fn overlapping_boxes_union_intersection_trim_and_split_have_correct_volumes() {
     }
 }
 #[test]
+fn boolean_results_carry_no_vertices_sitting_on_straight_edges() {
+    // Fused boxes are one 3 x 2 x 2 block; trimming off a corner leaves a box too.
+    for (operation, vertices) in [
+        (SolidOperation::Union, 8),
+        (SolidOperation::OuterShell, 8),
+        (SolidOperation::Intersect, 8),
+        (SolidOperation::Trim, 8),
+    ] {
+        let (mut model, a, b) = pair();
+        model.boolean_solids(a, b, operation).unwrap();
+        let used: BTreeSet<u64> = model.edges.values().flat_map(|e| [e.a, e.b]).collect();
+        let expected = if operation == SolidOperation::Trim { 16 } else { vertices };
+        assert_eq!(used.len(), expected, "{operation:?}");
+    }
+}
+#[test]
 fn booleans_are_undoable_and_invalid_or_locked_operands_do_not_mutate() {
     let (mut model, a, b) = pair();
     let before = model.clone();
