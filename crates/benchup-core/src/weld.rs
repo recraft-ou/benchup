@@ -1,5 +1,5 @@
 //! Merge vertices that sit on top of (or can be told to collapse onto) each other.
-use crate::{Model, document::EPS};
+use crate::Model;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What `Model::weld_vertices` changed.
@@ -166,19 +166,31 @@ impl Model {
                 gone.insert(id);
             }
         }
+        // A face the merge left flat as a line, or bent out of its plane, cannot stay.
+        // Slivers go; a real face that would bend means the tolerance is too large.
         for id in self.faces.keys().copied().collect::<Vec<_>>() {
             if gone.contains(&id) {
                 continue;
             }
-            let ring = &self.faces[&id].vertices;
-            let area = (0..ring.len())
-                .map(|i| self.vertices[&ring[i]].position.cross(self.vertices[&ring[(i + 1) % ring.len()]].position))
+            let face = &self.faces[&id];
+            let rings: Vec<&Vec<u64>> = std::iter::once(&face.vertices).chain(&face.holes).collect();
+            if !rings.iter().any(|ring| ring.iter().any(|v| into.values().any(|to| to == v))) {
+                continue;
+            }
+            if rings.iter().all(|ring| crate::faces::plane(self, ring).is_some()) {
+                continue;
+            }
+            let ring = &face.vertices;
+            let origin = self.vertices[&ring[0]].position;
+            let area = (1..ring.len() - 1)
+                .map(|i| (self.vertices[&ring[i]].position - origin).cross(self.vertices[&ring[i + 1]].position - origin))
                 .sum::<crate::DVec3>()
                 .length()
                 / 2.;
-            if area <= EPS * EPS && ring.iter().any(|v| into.values().any(|to| to == v)) {
-                gone.insert(id);
+            if area > 1.0e-6 {
+                return Err("Welding would bend a face out of its plane; use a smaller tolerance or explicit pairs");
             }
+            gone.insert(id);
         }
         done.faces_removed = gone.len();
         // `erase` would climb from a face to its enclosing group, so drop the faces directly.
@@ -266,5 +278,21 @@ mod tests {
         assert_eq!(model.weld_vertices(&roots, 1.0e-5, &[]).unwrap().vertices, 1);
         assert_eq!(model.vertices.len(), 5);
         model.validate().unwrap();
+    }
+
+    #[test]
+    fn a_weld_that_would_bend_a_real_face_is_refused() {
+        let mut model = Model::default();
+        // The stray vertex has the lower id, so it would win the merge and lift the corner.
+        model.add_edge(DVec3::new(1., 1., 5.0e-5), DVec3::new(5., 5., 5.)).unwrap();
+        let corners = [DVec3::ZERO, DVec3::X, DVec3::new(1., 1., 0.), DVec3::Y];
+        for i in 0..4 {
+            model.add_edge(corners[i], corners[(i + 1) % 4]).unwrap();
+        }
+        assert_eq!(model.faces.len(), 1);
+        let before = model.clone();
+        let roots = model.root_entities();
+        assert!(model.weld_vertices(&roots, 1.0e-4, &[]).is_err());
+        assert_eq!(model, before);
     }
 }
