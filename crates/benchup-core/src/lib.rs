@@ -8,6 +8,7 @@ pub mod joinery;
 pub mod router;
 pub mod wood_glue;
 mod cleanup;
+mod weld;
 pub mod annotations;
 pub mod camera;
 mod csg;
@@ -31,6 +32,7 @@ pub mod tags;
 pub mod units;
 
 pub use annotations::TextAnnotation;
+pub use weld::Welded;
 pub use guides::ConstructionGuide;
 pub use camera::{Camera, CameraView, Projection, Ray, StandardView};
 pub use display::{DisplaySettings, FaceStyle};

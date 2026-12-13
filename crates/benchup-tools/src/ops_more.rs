@@ -69,6 +69,10 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
             json!({"id": id(), "straight_only": {"type": "boolean"}}), &["id"]),
         def("clean_aligned_vertices", "Remove vertices that sit on a straight edge between exactly two collinear edges, so the faces on either side share one edge. The same as Clean aligned vertices in the right-click menu. Face ids, branches, annotations and metadata boundaries are kept. Pass ids of objects (or loose edges); returns removed, the number of vertices removed. union, intersect, trim, split and split_by_plane already do this on their results.",
             json!({"ids": ids()}), &["ids"]),
+        def("weld_vertices", "Merge vertices of the given objects (or loose edges) that sit within tolerance_mm of each other, default 0.1 mm, up to 5. Use it when a boolean or import left duplicate corners a hair apart that stop faces sharing an edge, or fail with 'details smaller than the model precision'. The lower id survives. Edges that collapse or repeat, and faces left with no area, are removed. pairs [[from, to], ...] merges those two vertices whatever the distance (tolerance_mm then defaults to 0); a vertex that also belongs to a face not containing its target is refused, so collapsing the apex of a protruding triangle onto its base works but dragging a solid's corner does not. Vertex ids come from get_vertices. Returns welded, edges_removed, faces_removed and double_faces (face pairs left on the same corners, such as the two sides of a sheet; they are reported, not removed).",
+            json!({"ids": ids(), "tolerance_mm": {"type": "number", "minimum": 0, "maximum": 5},
+                "pairs": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}}),
+            &["ids"]),
         def("change_thickness", "Change the thickness of boards (their thinnest side) to thickness_mm, keeping the piece's outside size: with anchor auto (default), a board on the outside of the given boards keeps its outer face and the others keep their centre. Boards that go into a resized board with a joint (whichever is a or b) are lengthened or shortened so the joint keeps the same share of the new thickness, and boards that only butt against a resized board's face follow that face (joint_adjustments, butt_adjustments). material_id optionally assigns a material. Boards must be square to the axes. anchor applies to every board of the call: call it twice for different anchors.",
             json!({"ids": ids(), "thickness_mm": number(), "anchor": {"type": "string", "enum": ["auto", "min", "center", "max"]},
                 "material_id": {"type": "string", "format": "uuid"}}), &["ids", "thickness_mm"]),
@@ -1788,5 +1792,31 @@ pub(super) fn clean_aligned_vertices(model: &mut Model, a: CleanArgs) -> Res {
     let removed = model.clean_collinear_vertices(&set).map_err(|e| fail(e, "Unlock the objects, or use ids of objects and loose edges."))?;
     let mut done = modified(&set);
     done.extra.insert("removed".into(), json!(removed));
+    Ok(done)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WeldArgs {
+    ids: Vec<u64>,
+    tolerance_mm: Option<f64>,
+    pairs: Option<Vec<[u64; 2]>>,
+}
+
+pub(super) fn weld_vertices(model: &mut Model, a: WeldArgs) -> Res {
+    let set = entities(model, &a.ids, true)?;
+    let pairs: Vec<(u64, u64)> = a.pairs.unwrap_or_default().into_iter().map(|[from, to]| (from, to)).collect();
+    let tolerance = a.tolerance_mm.unwrap_or(if pairs.is_empty() { 0.1 } else { 0. });
+    if !(0. ..=5.).contains(&tolerance) {
+        return Err(fail("tolerance_mm must be between 0 and 5", "Larger gaps need explicit pairs."));
+    }
+    let welded = model
+        .weld_vertices(&set, scene::from_mm(tolerance), &pairs)
+        .map_err(|e| fail(e, "Use get_vertices for vertex ids; unlock the objects first."))?;
+    let mut done = modified(&set);
+    done.extra.insert("welded".into(), json!(welded.vertices));
+    done.extra.insert("edges_removed".into(), json!(welded.edges_removed));
+    done.extra.insert("faces_removed".into(), json!(welded.faces_removed));
+    done.extra.insert("double_faces".into(), json!(welded.double_faces));
     Ok(done)
 }

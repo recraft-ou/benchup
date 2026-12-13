@@ -114,6 +114,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("merge_faces", true),
     ("get_vertices", false),
     ("clean_aligned_vertices", true),
+    ("weld_vertices", true),
     ("union", true),
     ("intersect", true),
     ("trim", true),
@@ -1487,6 +1488,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "merge_faces" => more::merge_faces(model, parse(arguments)?),
         "get_vertices" => more::get_vertices(model, parse(arguments)?),
         "clean_aligned_vertices" => more::clean_aligned_vertices(model, parse(arguments)?),
+        "weld_vertices" => more::weld_vertices(model, parse(arguments)?),
         "union" => solids::union(model, parse(arguments)?),
         "intersect" => solids::intersect(model, parse(arguments)?),
         "trim" => solids::trim(model, parse(arguments)?),
@@ -1560,7 +1562,7 @@ const CREATING: &[&str] = &["add_image", "create_board", "create_copy", "create_
 const AUTO_SCOPE: &[&str] = &[
     "move", "move_to", "rotate", "scale", "resize_board", "rename", "set_material", "set_grain",
     "group", "ungroup", "tag", "paint", "erase", "add_joint", "create_copy", "change_thickness", "distribute",
-    "add_profile", "remove_profile", "set_finish", "merge_faces", "clean_aligned_vertices", "union", "intersect", "trim", "split", "mirror", "split_by_plane",
+    "add_profile", "remove_profile", "set_finish", "merge_faces", "clean_aligned_vertices", "weld_vertices", "union", "intersect", "trim", "split", "mirror", "split_by_plane",
 ];
 
 /// The group to open so that all `ids` are editable, if they share one that is

@@ -284,3 +284,23 @@ fn booleans_leave_no_straight_run_vertices_and_the_cleaner_removes_them_from_a_d
     let again = ok(&mut model, &mut env, "clean_aligned_vertices", json!({"ids": [fused]}));
     assert_eq!(again["removed"], 0, "{again}");
 }
+
+#[test]
+fn weld_vertices_collapses_a_protruding_triangle_and_refuses_to_distort_a_solid() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let cube = board(&mut model, &mut env, "Cube", [0., 0., 0.], [100., 100., 100.]);
+    ok(&mut model, &mut env, "enter_object", json!({"id": cube}));
+    let drawn = ok(&mut model, &mut env, "draw_polyline", json!({"points_mm": [[20, 50, 100], [60, 50, 100], [40, 50, 140]], "close": true}));
+    ok(&mut model, &mut env, "exit_to_root", json!({}));
+    assert_eq!(drawn["face_ids"].as_array().unwrap().len(), 1);
+    let listed = ok(&mut model, &mut env, "get_vertices", json!({"id": cube}));
+    let id_at = |at: [f64; 3]| listed["vertices"].as_array().unwrap().iter().find(|v| v["position_mm"] == json!(at)).unwrap()["id"].as_u64().unwrap();
+    let (base, apex, corner) = (id_at([20., 50., 100.]), id_at([40., 50., 140.]), id_at([0., 0., 0.]));
+
+    err(&mut model, &mut env, "weld_vertices", json!({"ids": [cube], "pairs": [[corner, base]]}));
+    let welded = ok(&mut model, &mut env, "weld_vertices", json!({"ids": [cube], "pairs": [[apex, base]]}));
+    assert_eq!((welded["welded"].as_u64(), welded["faces_removed"].as_u64(), welded["edges_removed"].as_u64()), (Some(1), Some(1), Some(2)), "{welded}");
+    // The triangle's base stays behind as an edge on the top face; the cube keeps its six faces.
+    assert_eq!(ok(&mut model, &mut env, "get_object", json!({"id": cube}))["faces"].as_array().unwrap().len(), 6);
+    err(&mut model, &mut env, "weld_vertices", json!({"ids": [cube], "tolerance_mm": 50}));
+}
