@@ -153,3 +153,52 @@ fn a_notched_half_log_from_a_cad_kernel_imports_as_one_closed_solid() {
     }
     assert!((model.solid_volume(created[0]).unwrap() * 1.0e9 - 50_087_306.).abs() < 100.);
 }
+
+fn write_json(dir: &std::path::Path, name: &str, content: &Value) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, serde_json::to_vec(content).unwrap()).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn path_reads_groups_from_a_file_and_still_honours_offset_and_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write_json(dir.path(), "block.json", &json!({"groups": [{"name": "From file", "faces": block([0., 0., 0.], [40., 40., 40.])}]}));
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let result = ok(&mut model, &mut env, "import_model", json!({"path": file, "offset_mm": [1000., 0., 0.]}));
+    let first = ids_of(&result, "created")[0];
+    assert_eq!(model.objects[&first].name, "From file");
+    assert_eq!(bounds_mm(&model, first), ([1000., 0., 0.], [1040., 40., 40.]));
+    let again = ok(&mut model, &mut env, "import_model", json!({"path": file, "offset_mm": [1000., 0., 0.], "replace": [first]}));
+    assert_eq!(ids_of(&again, "erased"), vec![first]);
+    assert_eq!(model.objects.values().filter(|o| o.name == "From file").count(), 1);
+}
+
+#[test]
+fn path_accepts_the_half_log_fixture_with_many_groups_in_one_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let faces: Value = serde_json::from_str(include_str!("testdata/half_log_faces.json")).unwrap();
+    let file = write_json(dir.path(), "two.json", &json!({"groups": [
+        {"name": "Half log A", "faces": faces.clone()},
+        {"name": "Block", "faces": block([0., 0., 500.], [10., 10., 510.])}]}));
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let result = ok(&mut model, &mut env, "import_model", json!({"path": file}));
+    assert_eq!(ids_of(&result, "created").len(), 2);
+    assert!(result["groups"].as_array().unwrap().iter().all(|g| g["closed_solid"] == json!(true)));
+}
+
+#[test]
+fn path_failures_leave_the_model_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    err(&mut model, &mut env, "import_model", json!({"path": "relative/file.json"}));
+    err(&mut model, &mut env, "import_model", json!({"path": dir.path().join("missing.json").to_str().unwrap()}));
+    err(&mut model, &mut env, "import_model", json!({"path": dir.path().to_str().unwrap()}));
+    let bad = dir.path().join("bad.json");
+    std::fs::write(&bad, b"{ not json").unwrap();
+    err(&mut model, &mut env, "import_model", json!({"path": bad.to_str().unwrap()}));
+    let unknown = write_json(dir.path(), "unknown.json", &json!({"groups": [], "oops": 1}));
+    err(&mut model, &mut env, "import_model", json!({"path": unknown}));
+    let ok_file = write_json(dir.path(), "ok.json", &json!({"groups": [{"name": "x", "faces": block([0., 0., 0.], [1., 1., 1.])}]}));
+    err(&mut model, &mut env, "import_model", json!({"path": ok_file, "groups": [{"name": "y", "faces": block([0., 0., 0.], [1., 1., 1.])}]}));
+}

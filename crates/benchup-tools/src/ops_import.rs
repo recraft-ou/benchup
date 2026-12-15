@@ -9,6 +9,9 @@ use crate::scene::from_mm;
 const MAX_FACES: usize = 200_000;
 /// Vertices that agree after rounding to a nanometre (1e-9 m = 1e-6 mm) are one vertex.
 const SNAP: f64 = 1.0e9;
+/// Largest file `path` will read (same limit as a SketchUp import).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     let ring = json!({"type": "array", "items": vec3(), "minItems": 3});
@@ -30,8 +33,8 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
     });
     vec![def(
         "import_model",
-        "Merge geometry built elsewhere (a CAD kernel, a generator script) into the open project at the current editing level, as one undo step; nothing changes when it fails. Give groups: [{name, color?, faces: [{outer: [[x,y,z],...], holes?: [[[x,y,z],...],...]}]}] with points in millimetres at their final world coordinates. Each group becomes one object, a solid when its faces close up. Rings may start anywhere and run either way, without repeating the first point; faces that meet along an edge must use the same coordinates (points closer than a nanometre merge). Faces must be flat within 0.001 mm (round coordinates to at least 6 decimals); warped faces are split into triangles like a SketchUp import. Alternatively give model: a BenchUp document fragment (metres, ids local to it). offset_mm moves everything on import; replace lists objects at this level that are erased in the same step (swap a part for its regenerated version); name wraps all groups in one extra group. Returns created (the top-level objects), groups with closed_solid and bounds, and tessellated (faces that had to be split).",
-        json!({"groups": {"type": "array", "items": group, "minItems": 1}, "model": {"type": "object"}, "offset_mm": vec3(), "replace": ids(), "name": text()}),
+        "Merge geometry built elsewhere (a CAD kernel, a generator script) into the open project at the current editing level, as one undo step; nothing changes when it fails. Give groups: [{name, color?, faces: [{outer: [[x,y,z],...], holes?: [[[x,y,z],...],...]}]}] with points in millimetres at their final world coordinates. Each group becomes one object, a solid when its faces close up. Rings may start anywhere and run either way, without repeating the first point; faces that meet along an edge must use the same coordinates (points closer than a nanometre merge). Faces must be flat within 0.001 mm (round coordinates to at least 6 decimals); warped faces are split into triangles like a SketchUp import. Alternatively give model: a BenchUp document fragment (metres, ids local to it), or path: the absolute path of a JSON file on this machine holding {groups: [...]} or {model: {...}} in those same formats (best for big parts: a generator writes the file and only the path travels; not available in the web version). offset_mm moves everything on import; replace lists objects at this level that are erased in the same step (swap a part for its regenerated version); name wraps all groups in one extra group. Returns created (the top-level objects), groups with closed_solid and bounds, and tessellated (faces that had to be split).",
+        json!({"groups": {"type": "array", "items": group, "minItems": 1}, "model": {"type": "object"}, "path": text(), "offset_mm": vec3(), "replace": ids(), "name": text()}),
         &[],
     )]
 }
@@ -41,10 +44,37 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
 pub(super) struct ImportArgs {
     groups: Option<Vec<GroupArg>>,
     model: Option<Value>,
+    path: Option<String>,
     offset_mm: Option<[f64; 3]>,
     replace: Option<Vec<u64>>,
     name: Option<String>,
 }
+/// The content of a `path` file: the same `groups` or `model` that could be sent inline.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileContent {
+    groups: Option<Vec<GroupArg>>,
+    model: Option<Value>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_file(path: &str) -> Result<FileContent, Fail> {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return Err(fail("path must be absolute", "Give the full path of a JSON file on the machine running BenchUp."));
+    }
+    let meta = std::fs::metadata(p).map_err(|e| fail(format!("cannot read {path}: {e}"), "Check the path; the file must exist where BenchUp runs."))?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return Err(fail(format!("{path} is not a regular file of at most 64 MiB"), "Split big models into several files."));
+    }
+    let bytes = std::fs::read(p).map_err(|e| fail(format!("cannot read {path}: {e}"), "Check the file permissions."))?;
+    serde_json::from_slice(&bytes).map_err(|e| fail(format!("{path} is not a valid import file: {e}"), "Expected a JSON object with groups or model."))
+}
+#[cfg(target_arch = "wasm32")]
+fn read_file(_path: &str) -> Result<FileContent, Fail> {
+    Err(fail("path is not available in the web version", "Send groups or model inline."))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupArg {
@@ -135,11 +165,20 @@ fn fragment(groups: &[GroupArg], wrapper: Option<&str>) -> Result<Model, Fail> {
 }
 
 pub(super) fn import_model(model: &mut Model, a: ImportArgs) -> Res {
-    let mut incoming = match (&a.groups, &a.model) {
+    let file = match &a.path {
+        Some(path) if a.groups.is_none() && a.model.is_none() => Some(read_file(path)?),
+        Some(_) => return Err(fail("give exactly one of groups, model and path", "path replaces the inline groups or model.")),
+        None => None,
+    };
+    let (groups, fragment_model) = match file {
+        Some(f) => (f.groups, f.model),
+        None => (a.groups, a.model),
+    };
+    let mut incoming = match (&groups, &fragment_model) {
         (Some(groups), None) => fragment(groups, a.name.as_deref().filter(|n| !n.is_empty()))?,
         (None, Some(value)) => serde_json::from_value::<Model>(value.clone())
             .map_err(|e| fail(format!("the model fragment cannot be read: {e}"), "Use the document format written by BenchUp or skp2bup.py (metres)."))?,
-        _ => return Err(fail("give exactly one of groups and model", "groups takes polygons in millimetres; model takes a BenchUp document fragment.")),
+        _ => return Err(fail("give exactly one of groups, model and path", "groups takes polygons in millimetres; model takes a BenchUp document fragment; path names a JSON file holding either.")),
     };
     let offset = match a.offset_mm {
         Some(o) => DVec3::new(from_mm(finite(o[0], "offset_mm")?), from_mm(finite(o[1], "offset_mm")?), from_mm(finite(o[2], "offset_mm")?)),
