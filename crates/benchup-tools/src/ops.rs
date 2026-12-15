@@ -121,6 +121,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("split", true),
     ("mirror", true),
     ("split_by_plane", true),
+    ("import_model", true),
     ("add_image", true),
     ("move", true),
     ("move_to", true),
@@ -334,6 +335,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     ];
     list.extend(more::definitions());
     list.extend(solids::definitions());
+    list.extend(imports::definitions());
     list.extend(images::definitions());
     list
 }
@@ -1489,6 +1491,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "get_vertices" => more::get_vertices(model, parse(arguments)?),
         "clean_aligned_vertices" => more::clean_aligned_vertices(model, parse(arguments)?),
         "weld_vertices" => more::weld_vertices(model, parse(arguments)?),
+        "import_model" => imports::import_model(model, parse(arguments)?),
         "union" => solids::union(model, parse(arguments)?),
         "intersect" => solids::intersect(model, parse(arguments)?),
         "trim" => solids::trim(model, parse(arguments)?),
@@ -1605,6 +1608,7 @@ fn target_ids(name: &str, arguments: &str) -> Vec<u64> {
 fn named_ids(arguments: &str) -> Vec<u64> {
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(arguments) else { return Vec::new() };
     let mut ids: Vec<u64> = map.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect();
+    ids.extend(map.get("replace").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
     ids.extend(["id", "face_id", "a", "b"].iter().filter_map(|key| map.get(*key)?.as_u64()));
     ids
 }
@@ -1825,6 +1829,8 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
 mod more;
 #[path = "ops_solids.rs"]
 mod solids;
+#[path = "ops_import.rs"]
+mod imports;
 #[path = "ops_images.rs"]
 mod images;
 
@@ -1839,6 +1845,10 @@ mod more_tests;
 #[cfg(test)]
 #[path = "ops_solids_tests.rs"]
 mod solids_tests;
+
+#[cfg(test)]
+#[path = "ops_import_tests.rs"]
+mod import_tests;
 
 #[cfg(test)]
 #[path = "ops_images_tests.rs"]
