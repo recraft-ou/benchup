@@ -355,6 +355,32 @@ impl FaceMaterial {
     }
 }
 
+/// Where the wood shader's trunk sits in the part's grain frame (metres): the
+/// pith of `finish_color`'s ring field, `-(0.035, 0.082)` across the grain.
+const PITH: DVec3 = DVec3::new(0., -0.035, -0.082);
+
+/// World-space origin that puts a part's own pith at the middle of its cross
+/// section, so end grain shows concentric rings and knots land inside the part.
+/// `lo`/`hi` are the part's bounds measured in `basis` (grain axis first). The
+/// id seeds a pith offset of up to +-20% of the section and a shift along the
+/// grain, which selects a different knot layout for every part.
+fn anchored_origin(basis: DMat3, lo: DVec3, hi: DVec3, id: u64) -> DVec3 {
+    let mut state = id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
+    let mut unit = || {
+        state ^= state >> 30;
+        state = state.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        state ^= state >> 27;
+        state = state.wrapping_mul(0x94D0_49BB_1331_11EB);
+        state ^= state >> 31;
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let size = hi - lo;
+    let jitter = DVec3::new(0., (unit() - 0.5) * 0.4 * size.y, (unit() - 0.5) * 0.4 * size.z);
+    let slide = 100. * unit();
+    let middle = DVec3::new(lo.x - slide, (lo.y + hi.y) * 0.5, (lo.z + hi.z) * 0.5);
+    basis * (middle + jitter - PITH)
+}
+
 pub(crate) struct Materials<'a> {
     model: &'a Model,
     entities: &'a EntityCache,
@@ -409,13 +435,23 @@ impl<'a> Materials<'a> {
                 DVec3::Y
             };
             let across = helper.cross(axis).normalize();
-            let local = DMat3::from_cols(axis, across, axis.cross(across)).transpose()
-                * frame.linear().inverse();
+            let rows = DMat3::from_cols(axis, across, axis.cross(across)).transpose();
+            let local = rows * frame.linear().inverse();
+            // Groups carry no transform, so `frame.translation` is zero and the
+            // wood would be sampled at world coordinates, far from its pith.
+            // Anchor to the stock-owning part instead.
+            let basis = frame.linear() * rows.transpose();
+            let origin = self
+                .model
+                .selection_bounds_in_basis(&std::collections::BTreeSet::from([stock_owner.id]), basis)
+                .map_or(frame.translation, |(lo, hi)| {
+                    anchored_origin(basis, lo, hi, stock_owner.id)
+                });
             local.is_finite().then_some(FaceMaterial {
                 color: surface.color,
                 params: surface.params,
                 local,
-                origin: frame.translation,
+                origin,
             })
         })
     }
@@ -473,6 +509,26 @@ mod tests {
                 - Vec3::from_array(original.coordinates(point));
             assert!(error.length() < 1e-6);
         }
+    }
+
+    #[test]
+    fn wood_is_anchored_to_the_part_not_the_world_origin() {
+        // A log far from the origin, with its grain along world Y.
+        let basis = DMat3::from_rotation_z(std::f64::consts::FRAC_PI_2);
+        let (lo, hi) = (DVec3::new(18.3, -30., 0.2), DVec3::new(18.45, -25., 0.45));
+        let local = basis.inverse();
+        let mut slides = Vec::new();
+        for id in [1, 2, 3, 99_000] {
+            let origin = anchored_origin(basis, lo, hi, id);
+            let at = |point: DVec3| local * (basis * point - origin);
+            let section_middle = at(DVec3::new(lo.x, (lo.y + hi.y) / 2., (lo.z + hi.z) / 2.));
+            // The pith lies inside the section, within 20% of its middle.
+            assert!((section_middle.y - PITH.y).abs() <= 0.2 * (hi.y - lo.y) + 1e-9);
+            assert!((section_middle.z - PITH.z).abs() <= 0.2 * (hi.z - lo.z) + 1e-9);
+            assert!((0. ..=100.).contains(&section_middle.x));
+            slides.push(section_middle.x);
+        }
+        assert!(slides.windows(2).all(|pair| (pair[0] - pair[1]).abs() > 1e-6));
     }
 
     fn render(settings: &Settings, catalog: &Catalog) -> Surface {
@@ -617,7 +673,13 @@ mod tests {
         let material = lookup(&model);
         let p = DVec3::new(0.17, 0.61, 0.);
         let initial = material.coordinates(p);
-        assert!((initial[0] - 0.61).abs() < 1e-6);
+        // The wood is anchored to the part, so only differences are meaningful:
+        // the grain coordinate advances with world Y and not with X.
+        let along = material.coordinates(p + DVec3::Y * 0.1);
+        // f32 resolves ~4 micrometres at the 40 m grain offset.
+        assert!((along[0] - initial[0] - 0.1).abs() < 1e-4);
+        let across = material.coordinates(p + DVec3::X * 0.1);
+        assert!((across[0] - initial[0]).abs() < 1e-4);
         let roots = std::collections::BTreeSet::from([assembly]);
         let delta = DVec3::new(7., -2., 4.);
         model.move_selection(&roots, delta).unwrap();

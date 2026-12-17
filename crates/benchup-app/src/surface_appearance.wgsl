@@ -20,6 +20,113 @@ fn reference_overflow_tint(color: vec4<f32>, point: vec3<f32>, low: vec4<f32>, h
     return vec4<f32>(color.rgb * (1.0 - warning.a) + warning.rgb * color.a, color.a);
 }
 
+// Procedural knots, after Larsson et al., "Procedural Texturing of Solid Wood
+// with Knots" (SIGGRAPH 2022, MIT, github.com/marialarsson/procedural_knots).
+// Every point gets a growth "time" t. Annual rings are isocontours of t. The
+// stem has t_s = distance to the pith; each knot has its own cone-shaped time
+// field T_b, and the fields are merged with a smooth minimum so the rings
+// bend around and flow into the knot. The x axis is the trunk axis (as in the
+// ring code below). Knots come from a hash of (cell along x, slot), so the
+// shader needs no maps and no uniforms. Distances are in KNOT_UNIT so the
+// paper's constants carry over unchanged.
+const KNOT_UNIT: f32 = 0.12;   // metres per paper unit (~ trunk radius); tune
+const KNOT_PITCH: f32 = 0.45;  // metres along x per knot cell
+const KNOT_SLOTS: u32 = 2u;    // candidate branches per cell
+const KNOT_TILT: f32 = 0.3;    // branch rise along x per metre of radius
+const KNOT_SEED: u32 = 17u;    // should become a per-part seed
+
+fn knot_hash(n: u32) -> u32 {
+    var h = n * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    return (h >> 22u) ^ h;
+}
+fn knot_rand(cell: i32, slot: u32, salt: u32) -> f32 {
+    let h = knot_hash((bitcast<u32>(cell) * 2654435761u) ^ knot_hash(slot * 64u + salt + KNOT_SEED * 4096u));
+    return f32(h) * (1.0 / 4294967296.0);
+}
+// Paper Eq. 2: power smooth minimum of two times.
+// Same value as (a^-k + b^-k)^(-1/k), written so that large k or large times
+// cannot overflow f32 (the textbook a^k * b^k form turns into inf/NaN).
+fn knot_smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    let lo = max(min(a, b), 1e-6);
+    let hi = max(max(a, b), lo);
+    return lo * pow(1.0 + pow(lo / hi, k), -1.0 / k);
+}
+
+struct WoodField {
+    t: f32,       // growth time in metres; equals the pith distance away from knots
+    shade: f32,   // 1 = clear wood, <1 = knot / dead-knot outline
+    weight: f32,  // 0..1 knot influence; ring detail is denser where it is high
+}
+
+fn wood_field(p: vec3<f32>, center: vec2<f32>) -> WoodField {
+    let rel = p.yz - center;
+    let d_m = length(rel);
+    let ts = d_m / KNOT_UNIT;                      // Eq. 1 with a constant growth rate
+    let range0 = 0.1 + ts * 0.8;                   // knot influence range, faded out
+    let range1 = 0.2 + ts * 1.0;
+    var min_t = 9.0;
+    var inv_sq = 0.0;
+    var delta_sum = 0.0;
+    var dead_core = 0.0;
+    var outline = 1.0;
+    var weight = 0.0;
+    let c0 = i32(floor(p.x / KNOT_PITCH));
+    for (var c = c0 - 1; c <= c0 + 1; c++) {
+        for (var s = 0u; s < KNOT_SLOTS; s++) {
+            if knot_rand(c, s, 0u) < 0.35 { continue; }
+            let omega = 6.2831853 * knot_rand(c, s, 2u);
+            let dir = vec2<f32>(cos(omega), sin(omega));
+            // Pseudo-nearest point on the branch skeleton at the same pith distance.
+            let sb = vec3<f32>((f32(c) + knot_rand(c, s, 1u)) * KNOT_PITCH + KNOT_TILT * d_m,
+                center + dir * d_m);
+            let v = p - sb;
+            let db = length(v) / KNOT_UNIT;
+            if db >= range1 { continue; }
+            // Angle around the branch axis drives a periodic wobble of its radius.
+            let beta = atan2(v.x, dot(v.yz, vec2<f32>(-dir.y, dir.x)));
+            let ph = 6.2831853 * vec3<f32>(knot_rand(c, s, 3u), knot_rand(c, s, 4u), knot_rand(c, s, 5u));
+            let wobble = 0.5 * sin(beta + ph.x + 3.0 * ts) + 0.3 * sin(2.0 * beta + ph.y + 5.0 * ts)
+                + 0.2 * sin(5.0 * beta + ph.z + 7.0 * ts);
+            let rb = max(0.2 - 0.1 * sqrt(ts) + 0.03 * wobble, 0.04);
+            var tb = db / rb;
+            if db > range0 { tb = mix(tb, 9.0, (db - range0) / (range1 - range0)); }
+
+            // Eq. 2-3: adaptive smoothness, merged time and its smoothing amount.
+            let dt = ts - tb;
+            let k = 1.75 * dt / (0.3 + abs(dt)) + 3.25;
+            let t_i = knot_smooth_min(ts, tb, k);
+            var delta = t_i - min(ts, tb);
+            // Section 4.2.2: a dead branch stops growing and its smoothing inverts.
+            let death = mix(0.3, 1.6, knot_rand(c, s, 6u));
+            if t_i > death {
+                let after = abs(ts - death);
+                tb += after;
+                let d2 = knot_smooth_min(ts, tb, k + 5.0 * after) - min(ts, tb);
+                let td2 = 8.0 * after - 1.0;
+                delta = (0.35 - 0.85 * td2 / (0.3 + abs(td2))) * d2;
+            }
+            if db > range0 { delta *= 1.0 - (db - range0) / (range1 - range0); }
+            if tb < death {
+                if ts > death { dead_core = max(dead_core, ts - death); }
+                if abs(death - t_i) < 0.02 + 0.008 * sin(3.0 * beta + ph.y) { outline = 0.65; }
+            }
+            min_t = min(min_t, tb);
+            inv_sq += 1.0 / max(tb * tb, 1e-6);
+            delta_sum += delta;
+            weight = max(weight, 1.0 - smoothstep(0.0, range1, db));
+        }
+    }
+    // A knot must not disturb the inside of another knot (Eq. 6).
+    let t_b_min = select(9.0, inverseSqrt(inv_sq), inv_sq > 0.0);
+    let inside = smoothstep(0.0, 1.0, max(ts - t_b_min, 0.0) / max(ts, 1e-4));
+    let t = min(ts, min_t) + delta_sum * (1.0 - inside);
+    // Section 4.3: darken inside the knot; dead knots a little more, with an outline.
+    let g = 1.0 / pow(clamp(1.2 * t_b_min - ts, 0.001, 1.0) + 1.0, 14.0);
+    let shade = (1.0 - g * 0.3 * (1.0 + clamp(3.0 * dead_core, 0.0, 0.5))) * outline;
+    return WoodField(t * KNOT_UNIT, shade, weight);
+}
+
 fn finish_color(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finish: vec4<f32>) -> vec3<f32> {
     return finish_color_with_derivatives(rgb, alpha, p, finish, dpdx(p.xy), dpdy(p.xy), fwidth(p));
 }
@@ -91,13 +198,24 @@ fn finish_color_with_derivatives(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finis
     // An off-center trunk creates long curved stripes on the sides and
     // growth rings on end grain. The same function continues across edges.
     let bend = 0.007 * sin(p.x * 16.0 + p.z * 13.0) + 0.003 * sin(p.x * 43.0);
-    let radius = length(p.yz + vec2<f32>(0.035 + bend, 0.082));
+    let center = -vec2<f32>(0.035 + bend, 0.082);
+    var field = WoodField(length(p.yz - center), 1.0, 0.0);
+    if finish.x > 0.0 { field = wood_field(p, center); }
+    let radius = field.t;
     let phase = radius * 650.0 + 0.8 * sin(radius * 83.0);
     let ring = sin(phase);
     let latewood = smoothstep(0.33, 0.96, ring);
     let pores = sin(phase * 3.0 + 0.62 * sin(p.x * 79.0 + p.y * 113.0));
-    let grain_px = dot(footprint, vec3<f32>(170.0, 650.0, 650.0));
+    // Rings are up to ~5x denser near a knot, so widen the footprint there.
+    let grain_px = dot(footprint, vec3<f32>(170.0, 650.0, 650.0)) * (1.0 + 4.0 * field.weight);
+    // Annual rings: ~100 over a 126 mm radius (1.26 mm each, slightly uneven).
+    // They are far too fine to see from a distance, so the coarse ring bands
+    // above carry the look and the fine rings fade in only when zoomed in.
+    let fine_phase = radius * 5000.0 + 0.5 * sin(radius * 1900.0) + 2.0 * sin(radius * 141.0);
+    let fine_late = smoothstep(0.33, 0.96, sin(fine_phase));
+    let fine_px = grain_px * 9.5;
     let grain = (0.052 - 0.15 * latewood) * (1.0 - smoothstep(0.38, 2.5, grain_px))
+        + (0.02 - 0.07 * fine_late) * (1.0 - smoothstep(0.38, 2.5, fine_px))
         + pores * 0.023 * (1.0 - smoothstep(0.17, 0.8, grain_px));
     // Coarser sanding leaves deeper, wider traces. Fade detail once it is
     // smaller than a pixel so it does not shimmer while the camera moves.
@@ -107,7 +225,8 @@ fn finish_color_with_derivatives(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finis
     let scratch_px = dot(footprint, vec3<f32>(0.045, 1.0, 0.68)) * frequency;
     let scratches = (smoothstep(0.74, 1.0, sin(scratch_phase)) - 0.12) * 0.087
         * (1.0 - smoothstep(0.38, 2.0, scratch_px));
-    let diffuse = rgb * (1.0 + grain * finish.x - scratches * finish.y);
+    // Paint and varnish films lower finish.x, which also hides the knot shading.
+    let diffuse = rgb * (1.0 + grain * finish.x - scratches * finish.y) * mix(1.0, field.shade, finish.x);
     return min(vec3<f32>(alpha), mix(diffuse, vec3<f32>(alpha), finish.w));
 }
 
