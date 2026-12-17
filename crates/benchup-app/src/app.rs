@@ -4109,6 +4109,9 @@ impl BenchUpApp {
                 let object = self.doc.model.objects.get_mut(&id).unwrap();
                 object.stock_material_id = chosen;
                 object.stock_material = None;
+                if chosen.is_some() {
+                    self.doc.model.default_grain_to_longest_axis(id);
+                }
             }
             self.finish_edit(tr!("app.assign_stock_material"), before, ui.ctx());
         }

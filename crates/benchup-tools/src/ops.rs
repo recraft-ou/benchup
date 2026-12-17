@@ -692,6 +692,9 @@ fn assign_material(model: &mut Model, env: &ToolEnv, object: u64, material: Opti
     let target = model.objects.get_mut(&object).ok_or("missing object")?;
     target.stock_material_id = material;
     target.stock_material = None;
+    if material.is_some() {
+        model.default_grain_to_longest_axis(object);
+    }
     Ok(())
 }
 fn tag_named(model: &mut Model, name: &str) -> Result<u64, Fail> {

@@ -76,10 +76,20 @@ impl Model {
         id: u64,
         direction: Option<DVec3>,
     ) -> Result<(), &'static str> {
+        self.set_grain_at_depth(id, direction, false)
+    }
+
+    /// `any_depth` also accepts a part nested below the current editing level.
+    fn set_grain_at_depth(
+        &mut self,
+        id: u64,
+        direction: Option<DVec3>,
+        any_depth: bool,
+    ) -> Result<(), &'static str> {
         let object = self
             .objects
             .get(&id)
-            .filter(|_| self.entity_in_context(id) == Some(id) && !self.is_locked(id))
+            .filter(|_| (any_depth || self.entity_in_context(id) == Some(id)) && !self.is_locked(id))
             .ok_or(tr!("core.objects.select_an_unlocked_part"))?;
         let axis = direction
             .map(|direction| -> Result<DVec3, &'static str> {
@@ -113,6 +123,44 @@ impl Model {
             self.objects.get_mut(&id).unwrap().grain_axis = axis;
         }
         Ok(())
+    }
+
+    /// Give every part under `id` (and `id` itself) that has no grain direction
+    /// the world axis it is clearly longest along. Called when stock is
+    /// assigned, so grain follows each part's length without a separate
+    /// set_grain. Faces take the grain of the part that owns them, so an
+    /// assembly's timbers and key each get their own direction rather than one
+    /// for the wrapper. A direction that is already set, a near-cubic part (no
+    /// axis 20% longer than the others) and a locked part are left alone.
+    pub fn default_grain_to_longest_axis(&mut self, id: u64) {
+        let parts: Vec<u64> = self
+            .expand_entities(&BTreeSet::from([id]))
+            .into_iter()
+            .filter(|part| self.objects.contains_key(part))
+            .collect();
+        // Parts below the editing level cannot be reached while inside another object.
+        let any_depth = self.edit_context.is_none();
+        for part in parts {
+            if self.objects[&part].grain_axis.is_some() {
+                continue;
+            }
+            let Some((lo, hi)) = self.selection_bounds(&BTreeSet::from([part])) else {
+                continue;
+            };
+            let size = hi - lo;
+            let longest = size.abs().max_position();
+            let others = (0..3)
+                .filter(|&axis| axis != longest)
+                .map(|axis| size[axis])
+                .fold(0., f64::max);
+            if size[longest] < others * 1.2 {
+                continue;
+            }
+            let mut axis = DVec3::ZERO;
+            axis[longest] = 1.;
+            // Best effort: a part that cannot be edited here just keeps no grain.
+            let _ = self.set_grain_at_depth(part, Some(axis), any_depth);
+        }
     }
 
     pub fn object_stock_material<'a>(&'a self, object: &'a Object) -> Option<&'a StockMaterial> {
@@ -908,5 +956,59 @@ impl Model {
             return Err(tr!("core.objects.invalid_entity_state"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(model: &mut Model, end: DVec3) -> u64 {
+        let edge = model.add_edge(DVec3::ZERO, end).unwrap();
+        model
+            .make_object(&BTreeSet::from([edge]), false, "Log")
+            .unwrap()
+    }
+
+    #[test]
+    fn stock_defaults_grain_to_the_clearly_longest_axis() {
+        let mut model = Model::default();
+        let log = part(&mut model, DVec3::new(0.2, 5., 0.1));
+        model.default_grain_to_longest_axis(log);
+        assert_eq!(model.objects[&log].grain_axis(), Some(DVec3::Y));
+    }
+
+    #[test]
+    fn stock_on_an_assembly_gives_each_nested_part_its_own_grain() {
+        let mut model = Model::default();
+        let along_y = part(&mut model, DVec3::new(0.2, 5., 0.1));
+        let edge = model.add_edge(DVec3::new(9., 0., 0.), DVec3::new(14., 0.2, 0.1)).unwrap();
+        let along_x = model.make_object(&BTreeSet::from([edge]), false, "Beam").unwrap();
+        let wrapper = model
+            .make_object(&BTreeSet::from([along_y, along_x]), false, "Assembly")
+            .unwrap();
+        model.default_grain_to_longest_axis(wrapper);
+        // Grouping may renumber the parts, so read them back through the wrapper.
+        let mut grains: Vec<_> = model.objects[&wrapper]
+            .entities
+            .iter()
+            .filter_map(|id| model.objects.get(id))
+            .map(|part| part.grain_axis())
+            .collect();
+        grains.sort_by(|a, b| a.unwrap().to_array().partial_cmp(&b.unwrap().to_array()).unwrap());
+        assert_eq!(grains, vec![Some(DVec3::Y), Some(DVec3::X)]);
+    }
+
+    #[test]
+    fn default_grain_keeps_an_existing_direction_and_skips_cubes() {
+        let mut model = Model::default();
+        let log = part(&mut model, DVec3::new(0.2, 5., 0.1));
+        model.set_grain_direction(log, Some(DVec3::X)).unwrap();
+        model.default_grain_to_longest_axis(log);
+        assert_eq!(model.objects[&log].grain_axis(), Some(DVec3::X));
+
+        let cube = part(&mut model, DVec3::new(1., 1.1, 1.));
+        model.default_grain_to_longest_axis(cube);
+        assert_eq!(model.objects[&cube].grain_axis(), None);
     }
 }
