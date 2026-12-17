@@ -92,9 +92,7 @@ impl Mesh {
     }
 }
 pub fn import(bytes: &[u8], extension: &str, name: &str) -> Result<Model, String> {
-    if bytes.len() > super::interchange::MAX_SKP_BYTES {
-        return Err(tr!("mesh_exchange.import_is_limited_to_64_mib").into());
-    }
+    super::interchange::check_import_size(bytes.len() as u64)?;
     match extension {
         "stl" => stl(bytes)?.finish(name),
         "obj" => {
@@ -467,6 +465,16 @@ mod tests {
         assert!(model.validate().is_ok());
         let corrupt = String::from_utf8_lossy(bytes).replace("f -4 -3 -2 -1", "f 1 2 3 999");
         assert!(super::import(corrupt.as_bytes(), "obj", "Panel").is_err());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn obj_files_larger_than_64_mib_import_on_desktop() {
+        let fixture = include_bytes!("../tests/fixtures/quad-negative.obj");
+        let mut bytes = vec![b'#'; 65 * 1024 * 1024];
+        bytes.push(b'\n');
+        bytes.extend_from_slice(fixture);
+        let model = super::import(&bytes, "obj", "Panel").unwrap();
+        assert_eq!(model, super::import(fixture, "obj", "Panel").unwrap());
     }
     use super::*;
     #[test]

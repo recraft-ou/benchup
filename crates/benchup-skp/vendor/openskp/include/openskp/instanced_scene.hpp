@@ -29,6 +29,9 @@ struct LocalPrimitive {
   std::vector<float> uvs;
   std::vector<std::uint32_t> indices;
   std::size_t material_index{};
+  bool unpainted_back{};
+  // Triangle offsets for separately emitted back sides.
+  std::vector<std::uint32_t> back_triangles;
 };
 
 /// A definition's geometry, resolved for one specific rendering context
@@ -44,6 +47,22 @@ struct InstancedMeshResource {
   std::string definition_name;
   std::string variant_key;
   std::vector<LocalPrimitive> primitives;
+};
+
+/// One definition-local loose-edge run (metres, glTF Y-up).
+struct LocalCurve {
+  std::vector<std::array<double, 3>> points_m;
+  bool closed{};
+  std::string layer;
+  std::optional<CurveArc> arc;
+};
+
+/// A definition's loose-edge runs resolved for one inherited-layer context.
+struct InstancedCurveResource {
+  std::string id;
+  std::optional<EntityId> definition_id;
+  std::string definition_name;
+  std::vector<LocalCurve> curves;
 };
 
 /// One placed node in the instanced scene graph.
@@ -84,8 +103,15 @@ struct InstancedNode {
   /// Model-level Instance::attribute_dictionaries keeps both, with
   /// native types.
   std::map<std::string, std::map<std::string, std::string>> attribute_dictionaries;
+  /// Whether this placement itself is hidden (SketchUp's "Hide" on the
+  /// instance, not a tag/layer toggle), the same flag Instance::hidden
+  /// reports. false for the root; std::nullopt when default-constructed or
+  /// on a scene read back with from_fragments(), whose format carries no
+  /// per-instance visibility.
+  std::optional<bool> hidden;
   std::optional<std::string> mesh_resource_id;
   std::vector<InstancedNode> children;
+  std::optional<std::string> curve_resource_id;
 };
 
 /// Axis-aligned bounds of the scene as PLACED, metres and Y-up.
@@ -122,6 +148,19 @@ struct OPENSKP_EXPORT InstancedScene {
   /// through, since the layer concept itself doesn't survive into the
   /// instanced tree/mesh data any other way.
   std::map<std::string, bool> layer_hidden;
+  /// Number of top-level entities dropped when a classic (pre-2021) root
+  /// entity walk stopped early (0 for complete classic files, VFF files,
+  /// and scenes read back from .frag).
+  std::size_t unread_root_entities{};
+  /// Saved scenes (SketchUp's "Scenes" tabs), identical to SkpModel::pages.
+  /// Camera eye/target/up and ortho_height stay in SketchUp's native Z-up
+  /// frame and inches (unlike mesh_resources and node matrices, which are
+  /// Y-up metres). Empty on scenes read back from .frag.
+  std::vector<Page> pages;
+  /// Deduplicated local-space loose-edge curve resources referenced by
+  /// InstancedNode::curve_resource_id, when ParseOptions::include_curve_sets
+  /// is true.
+  std::vector<InstancedCurveResource> curve_resources;
 };
 
 }  // namespace openskp

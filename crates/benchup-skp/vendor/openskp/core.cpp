@@ -97,38 +97,21 @@ std::size_t zip_offset(const ByteBuffer& d) {
   return std::string::npos;
 }
 
-struct Header {
-  std::size_t offset;
-  std::size_t size;
-};
-
-std::vector<Header> headers(const ByteBuffer& d, std::size_t start, std::size_t end) {
-  std::vector<Header> h;
-  for (auto p = start; p + 6 <= end;) {
-    auto n = read_u32(d, p + 2);
-    if (n > end - p - 6) break;
-    h.push_back({p, n});
-    p += 6 + n;
-  }
-  return h;
-}
-
 // Throws if a top-level record declares more bytes than the data holds.
-// headers() stops quietly at such a record, so a model.dat cut short anywhere
+// tlv_headers() stops quietly at such a record, so a model.dat cut short anywhere
 // inside its single F401 record would parse as a model with no geometry and
 // no error. Real files end exactly where their last top-level record does.
 // Records nested inside it are deliberately left lenient: in real files some
 // container payloads end with bytes that are not records, and a strict check
 // there would reject valid models.
-void require_complete_top_level(const ByteBuffer& d) {
-  for (std::size_t p = 0; p + 6 <= d.size();) {
-    auto n = read_u32(d, p + 2);
-    if (n > d.size() - p - 6)
-      throw SkpParseError("model.dat is truncated: the top-level record declares " +
-                              std::to_string(n) + " bytes but only " +
-                              std::to_string(d.size() - p - 6) + " remain",
-                          ParseStage::tlv_walk, {}, {}, tag_at(d, p), p);
-    p += 6 + n;
+void require_complete_top_level(const ByteBuffer& d, const std::vector<TlvHeader>& records) {
+  const auto p = records.empty() ? 0 : records.back().offset + 6 + records.back().size;
+  if (d.size() - p >= 6) {
+    const auto n = read_u32(d, p + 2);
+    throw SkpParseError("model.dat is truncated: the top-level record declares " +
+                            std::to_string(n) + " bytes but only " +
+                            std::to_string(d.size() - p - 6) + " remain",
+                        ParseStage::tlv_walk, {}, {}, tag_at(d, p), p);
   }
 }
 
@@ -143,10 +126,30 @@ std::string str(const ByteBuffer& b) { return {reinterpret_cast<const char*>(b.d
 // ports all use one) would produce. A single regex pass, not five
 // sequential replacements: sequential replacement would double-decode
 // "&amp;lt;" into "<" instead of the correct "&lt;".
-std::string attr(const std::string& s, const std::string& key) {
-  std::regex r("(?:^|\\s)" + key + "\\s*=\\s*[\\\"']([^\\\"']*)[\\\"']", std::regex::icase);
+std::string normalize_xml_eol(const std::string& raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (std::size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] == '\r') {
+      if (i + 1 < raw.size() && raw[i + 1] == '\n') ++i;
+      out += '\n';
+    } else {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
+std::optional<std::string> attr_opt(const std::string& s, const std::string& key) {
+  std::regex r("(?:^|\\s)" + key + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", std::regex::icase);
   std::smatch m;
-  return std::regex_search(s, m, r) ? decode_xml_entities(m[1].str()) : "";
+  if (!std::regex_search(s, m, r)) return std::nullopt;
+  const std::string raw = m[1].matched ? m[1].str() : m[2].str();
+  return decode_xml_entities(normalize_xml_eol(raw));
+}
+
+std::string attr(const std::string& s, const std::string& key) {
+  return attr_opt(s, key).value_or("");
 }
 
 int integer(const std::string& s, int fallback) {
@@ -178,8 +181,7 @@ std::shared_ptr<RawMaterial> material_xml(Zip& zip, const std::string& path,
   if (!std::regex_search(xml, m, tag)) return {};
   auto a = m[1].str();
   auto out = std::make_shared<RawMaterial>();
-  out->name = attr(a, "name");
-  if (out->name.empty()) out->name = "unknown";
+  out->name = attr_opt(a, "name").value_or("unknown");
   out->r = integer(attr(a, "colorRed"), 128);
   out->g = integer(attr(a, "colorGreen"), 128);
   out->b = integer(attr(a, "colorBlue"), 128);
@@ -194,6 +196,35 @@ std::shared_ptr<RawMaterial> material_xml(Zip& zip, const std::string& path,
     t.filename = attr(ta, "textureFilename");
     t.x_scale = number(attr(ta, "xScale"), 0);
     t.y_scale = number(attr(ta, "yScale"), 0);
+    {
+      auto ac_str = attr(ta, "avgColor");
+      std::size_t s0 = 0;
+      std::size_t s1 = ac_str.size();
+      while (s0 < s1 && std::isspace(static_cast<unsigned char>(ac_str[s0]))) ++s0;
+      while (s1 > s0 && std::isspace(static_cast<unsigned char>(ac_str[s1 - 1]))) --s1;
+      if (s0 < s1) {
+        bool all_digits = true;
+        std::uint64_t val = 0;
+        for (std::size_t i = s0; i < s1; ++i) {
+          const char ch = ac_str[i];
+          if (ch < '0' || ch > '9') {
+            all_digits = false;
+            break;
+          }
+          val = val * 10u + static_cast<std::uint64_t>(ch - '0');
+          if (val > 0xFFFFFFFFULL) {
+            all_digits = false;
+            break;
+          }
+        }
+        if (all_digits) {
+          t.avg_color = Color4{static_cast<std::uint8_t>(val & 0xFFu),
+                               static_cast<std::uint8_t>((val >> 8) & 0xFFu),
+                               static_cast<std::uint8_t>((val >> 16) & 0xFFu),
+                               static_cast<std::uint8_t>((val >> 24) & 0xFFu)};
+        }
+      }
+    }
     auto slash = path.find_last_of('/');
     auto folder = slash == std::string::npos ? std::string{} : path.substr(0, slash);
     auto candidate = folder + "/" + t.filename;
@@ -305,6 +336,54 @@ std::optional<RawStyle> style_xml(const ByteBuffer& bytes) {
   return o;
 }
 
+std::optional<std::pair<Color3, Color3>> model_face_colors(const ByteBuffer& model_dat) {
+  static constexpr std::array<std::uint8_t, 6> kFrontTag{0x5C, 0x73, 0x04, 0x00, 0x00, 0x00};
+  static constexpr std::array<std::uint8_t, 6> kBackTag{0x5D, 0x73, 0x04, 0x00, 0x00, 0x00};
+  for (std::size_t at = 0; at + 20 <= model_dat.size(); ++at) {
+    if (std::equal(kFrontTag.begin(), kFrontTag.end(), model_dat.begin() + at) &&
+        std::equal(kBackTag.begin(), kBackTag.end(), model_dat.begin() + at + 10)) {
+      return std::make_pair(Color3{model_dat[at + 6], model_dat[at + 7], model_dat[at + 8]},
+                            Color3{model_dat[at + 16], model_dat[at + 17], model_dat[at + 18]});
+    }
+  }
+  return std::nullopt;
+}
+
+bool model_color_by_tag(const ByteBuffer& model_dat) {
+  auto u16 = [&](std::size_t off) -> std::uint16_t {
+    return static_cast<std::uint16_t>(model_dat[off] | (model_dat[off + 1] << 8));
+  };
+  auto u32 = [&](std::size_t off) -> std::uint32_t {
+    return static_cast<std::uint32_t>(model_dat[off]) |
+           (static_cast<std::uint32_t>(model_dat[off + 1]) << 8) |
+           (static_cast<std::uint32_t>(model_dat[off + 2]) << 16) |
+           (static_cast<std::uint32_t>(model_dat[off + 3]) << 24);
+  };
+  for (std::size_t at = 0; at + 12 <= model_dat.size(); ++at) {
+    if (model_dat[at] == 0xFB && model_dat[at + 1] == 0x01 && model_dat[at + 6] == 0x3C &&
+        model_dat[at + 7] == 0x73) {
+      const auto outer_len = static_cast<std::size_t>(u32(at + 2));
+      const auto inner_len = static_cast<std::size_t>(u32(at + 8));
+      if (outer_len >= 6 && outer_len - 6 == inner_len &&
+          inner_len <= model_dat.size() - (at + 12)) {
+        std::size_t p = at + 12;
+        const std::size_t end = p + inner_len;
+        while (p + 6 <= end) {
+          const auto tag = u16(p);
+          const auto sz = static_cast<std::size_t>(u32(p + 2));
+          p += 6;
+          if (sz > end - p) break;
+          if (tag == 0x7347 && sz == 1 && model_dat[p] <= 1) {
+            return model_dat[p] == 1;
+          }
+          p += sz;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 // Style catalog (model.dat record 0602 > 7869). 7969 lists the model's
 // styles as 6C6B entries (DC05 > DE05 entity id, 6F6B name = the style's
 // folder under styles/), 7A69 holds the current style's id, 7B69 the current
@@ -315,6 +394,48 @@ struct CurrentStyle {
   std::string working_copy;
   bool modified{};
 };
+
+// Model Info > Units (model.dat record 0002 > A861 > A961). Each AA61 is an options provider:
+// AB61 its name, AC61 its options, each an AD61 key followed by an A438 value whose only record
+// tells the type: A738 an int32, A938 a double, AA38 a bool.
+std::optional<UnitsOptions> units_options(const ByteBuffer& manager) {
+  auto options_of = [](const ByteBuffer& provider) -> std::optional<ByteBuffer> {
+    bool units = false;
+    std::optional<ByteBuffer> options;
+    for (auto& [tag, value] : parse_flat(provider)) {
+      if (tag == "AB61") units = str(value) == "UnitsOptions";
+      if (tag == "AC61") options = value;
+    }
+    return units ? options : std::nullopt;
+  };
+  for (auto& [t1, providers] : parse_flat(manager)) {
+    if (t1 != "A861") continue;
+    for (auto& [t2, list] : parse_flat(providers)) {
+      if (t2 != "A961") continue;
+      for (auto& [t3, provider] : parse_flat(list)) {
+        if (t3 != "AA61") continue;
+        auto options = options_of(provider);
+        if (!options) continue;
+        std::optional<int> unit, format, precision;
+        std::string key;
+        for (auto& [tag, value] : parse_flat(*options)) {
+          if (tag == "AD61") key = str(value);
+          if (tag != "A438") continue;
+          for (auto& [type, number] : parse_flat(value)) {
+            if (type != "A738" || number.size() != 4) continue;
+            if (key == "LengthUnit") unit = read_i32(number, 0);
+            if (key == "LengthFormat") format = read_i32(number, 0);
+            if (key == "LengthPrecision") precision = read_i32(number, 0);
+          }
+          key.clear();
+        }
+        if (unit && format && precision) return UnitsOptions{*unit, *format, *precision};
+        return std::nullopt;
+      }
+    }
+  }
+  return std::nullopt;
+}
 
 CurrentStyle current_style(const ByteBuffer& catalog) {
   auto field = [](const ByteBuffer& entry, const char* tag) -> std::optional<ByteBuffer> {
@@ -367,22 +488,48 @@ std::optional<ViewCamera> view_camera(const ByteBuffer& record) {
 // F901 -> 7017 -> 7117 -> 7C15. We unwrap this container into individual
 // 7C15 headers upfront so memory is bounded to one definition at a time,
 // mirroring Python's _unwrap_definitions_container (Issue #264).
-std::vector<Header> unwrap_definitions_container(const ByteBuffer& data, std::size_t offset,
-                                                 std::size_t size) {
-  auto level = headers(data, offset + 6, offset + 6 + size);
+std::vector<TlvHeader> unwrap_definitions_container(const ByteBuffer& data, std::size_t offset,
+                                                    std::size_t size) {
+  auto level = tlv_headers(data, offset + 6, offset + 6 + size);
   for (const char* expected_tag : {"7017", "7117"}) {
-    auto it = std::find_if(level.begin(), level.end(),
-                           [&](const Header& h) { return tag_at(data, h.offset) == expected_tag; });
+    auto it = std::find_if(level.begin(), level.end(), [&](const TlvHeader& h) {
+      return tag_at(data, h.offset) == expected_tag;
+    });
     if (it == level.end()) return {};
-    level = headers(data, it->offset + 6, it->offset + 6 + it->size);
+    level = tlv_headers(data, it->offset + 6, it->offset + 6 + it->size);
   }
-  std::vector<Header> defs;
+  std::vector<TlvHeader> defs;
   for (const auto& h : level) {
     if (tag_at(data, h.offset) == "7C15") {
       defs.push_back(h);
     }
   }
   return defs;
+}
+
+std::vector<TlvHeader> model_records(const ByteBuffer& data) {
+  if (auto wrapped = wrapped_model_records(
+          data.size(), [&](std::size_t p) { return read_u16(data, p); },
+          [&](std::size_t p) { return read_u32(data, p + 2); }))
+    return std::move(*wrapped);
+  auto hs = tlv_headers(data, 0, data.size());
+  require_complete_top_level(data, hs);
+  if (hs.size() == 1 && data.at(hs[0].offset) == 0xf4 && data.at(hs[0].offset + 1) == 1)
+    hs = tlv_headers(data, hs[0].offset + 6, hs[0].offset + 6 + hs[0].size);
+
+  std::vector<TlvHeader> expanded_hs;
+  expanded_hs.reserve(hs.size());
+  for (const auto& h : hs) {
+    if (tag_at(data, h.offset) == "F901") {
+      auto def_headers = unwrap_definitions_container(data, h.offset, h.size);
+      if (!def_headers.empty()) {
+        expanded_hs.insert(expanded_hs.end(), def_headers.begin(), def_headers.end());
+        continue;
+      }
+    }
+    expanded_hs.push_back(h);
+  }
+  return expanded_hs;
 }
 }  // namespace
 
@@ -450,6 +597,11 @@ std::string decode_xml_entities(const std::string& value) {
   return out;
 }
 
+static std::optional<ByteBuffer> read_vff_zip(
+    const ByteBuffer& data, std::size_t off, RawParsed& p,
+    std::vector<std::pair<std::string, std::shared_ptr<RawMaterial>>>& raw_materials,
+    const ParseOptions& o);
+
 RawParsed full_parse(const ByteBuffer& data, const ParseOptions& o) {
   emit_log(o, LogLevel::information, "Parsing buffer (" + std::to_string(data.size()) + " bytes)");
   if (!valid_header(data))
@@ -463,6 +615,180 @@ RawParsed full_parse(const ByteBuffer& data, const ParseOptions& o) {
   auto off = zip_offset(data);
   if (off == std::string::npos)
     throw SkpParseError("No ZIP container found", ParseStage::zip_extract);
+  std::vector<std::pair<std::string, std::shared_ptr<RawMaterial>>> raw_materials;
+  std::optional<ByteBuffer> model;
+  try {
+    model = read_vff_zip(data, off, p, raw_materials, o);
+  } catch (const SkpParseError&) {
+    throw;
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const std::exception& e) {
+    throw SkpParseError(std::string("Invalid or damaged ZIP container: ") + e.what(),
+                        ParseStage::zip_extract, {}, {}, {}, {}, {}, std::current_exception());
+  } catch (...) {
+    throw SkpParseError("Invalid or damaged ZIP container", ParseStage::zip_extract, {}, {}, {}, {},
+                        {}, std::current_exception());
+  }
+  std::vector<TlvHeader> hs;
+  try {
+    hs = model_records(*model);
+  } catch (const SkpParseError&) {
+    throw;
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const std::exception& e) {
+    throw SkpParseError(std::string("Failed while scanning TLV headers: ") + e.what(),
+                        ParseStage::tlv_walk, {}, {}, {}, {}, {}, std::current_exception());
+  } catch (...) {
+    throw SkpParseError("Failed while scanning TLV headers", ParseStage::tlv_walk, {}, {}, {}, {},
+                        {}, std::current_exception());
+  }
+
+  std::map<std::string, Vec3> vertex_positions;
+  const TlvNode* page_node = nullptr;
+  std::vector<TlvNode> page_node_owner;  // keeps page_node's subtree alive past the loop
+
+  auto total = hs.size();
+  CurrentStyle current;
+  std::map<EntityId, std::string> line_styles;
+  std::map<std::string, EntityId> layer_styles;
+  std::map<std::string, std::string> layer_folder_to_name;
+  for (std::size_t i = 0; i < total; ++i) {
+    std::string tag;
+    try {
+      auto one = parse_tlv_recursive(*model, hs[i].offset, hs[i].offset + 6 + hs[i].size);
+      if (one.empty()) {
+        emit_log(o, LogLevel::debug,
+                 "Failed to parse record at offset " + std::to_string(hs[i].offset));
+        continue;
+      }
+      tag = one[0].tag;
+      // The model's current view: FA01 > 34BC.
+      if (tag == "FA01")
+        for (auto& [t, record] : parse_flat(one[0].payload))
+          if (t == "BC34") p.camera = view_camera(record);
+      if (tag == "0002" && !p.units_options) p.units_options = units_options(one[0].payload);
+      if (tag == "0E02")
+        for (const auto& [t, behavior] : parse_flat(one[0].payload))
+          if (t == "581B")
+            for (const auto& [field, value] : parse_flat(behavior))
+              if (field == "5A1B" && value.size() == 4) p.root.no_scale_mask = read_u32(value, 0);
+      if (tag == "0602")
+        for (auto& [t, catalog] : parse_flat(one[0].payload))
+          if (t == "7869") current = current_style(catalog);
+      collect_layers(one, p.layer_id_to_name, p.layer_hidden, layer_styles, &layer_folder_to_name);
+      collect_line_styles(one, line_styles);
+      collect_material_ids(one, p.material_id_to_name);
+      collect_definitions(one, p.definitions);
+      scan_vertex_positions(one[0], vertex_positions);
+      if (!page_node) {
+        if (auto* found = find_page_node(one[0])) {
+          page_node_owner.push_back(*found);
+          page_node = &page_node_owner.back();
+        }
+      }
+      if (one[0].tag == "F601") {
+        collect_geometry(one[0].children, p.root.builder);
+        collect_model_attribute_dictionaries(one[0], p.model_attribute_dicts);
+        p.root.parsed_dictionaries = p.model_attribute_dicts;
+      }
+    } catch (const SkpParseError&) {
+      throw;
+    } catch (const std::bad_alloc&) {
+      throw;
+    } catch (...) {
+      throw SkpParseError("Failed while processing record", ParseStage::tlv_walk, i, total, tag,
+                          hs[i].offset, {}, std::current_exception());
+    }
+    if (i % progress_interval == 0 || i + 1 == total)
+      emit_progress(o, ParseStage::tlv_walk, i + 1, total);
+  }
+  for (auto& s : p.styles) {
+    s.active = !current.folder.empty() && s.folder == current.folder;
+    s.modified = s.active && current.modified;
+    s.working_copy = !current.working_copy.empty() && s.folder == current.working_copy;
+  }
+  try {
+    p.pages = parse_pages(page_node);
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (...) {
+    emit_log(o, LogLevel::debug, "Failed to parse pages");
+  }
+  try {
+    assign_vff_annotations(*model, hs, vertex_positions, p);
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (...) {
+    emit_log(o, LogLevel::debug, "Failed to parse annotations");
+  }
+  try {
+    assign_vff_sections(*model, hs, p);
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (...) {
+    emit_log(o, LogLevel::debug, "Failed to parse section planes");
+  }
+  for (const auto& item : layer_styles)
+    if (line_styles.count(item.second))
+      p.layer_line_styles[item.first] = line_styles.at(item.second);
+  for (const auto& item : p.layer_id_to_name) {
+    p.layer_persistent_ids[item.second] = item.first;
+    if (item.first) p.layer_persistent_id_aliases[item.second].insert(item.first);
+  }
+  std::set<std::string> real_material_folders;
+  for (const auto& item : p.material_id_to_name) real_material_folders.insert(item.second);
+  for (auto& [folder, m] : raw_materials) {
+    const auto exact_layer = layer_folder_to_name.find(folder);
+    const bool has_exact_layer = exact_layer != layer_folder_to_name.end();
+    if ((has_exact_layer || m->name.rfind("Layer_", 0) == 0) &&
+        !real_material_folders.count(folder)) {
+      auto layer_name = has_exact_layer ? exact_layer->second : m->name.substr(6);
+      if (!p.layer_colors.count(layer_name)) p.layer_order.push_back(layer_name);
+      p.layer_colors[layer_name] = {std::uint8_t(m->r), std::uint8_t(m->g), std::uint8_t(m->b)};
+      p.layer_hidden.try_emplace(layer_name, false);
+    } else {
+      p.materials[m->name] = m;
+      if (!folder.empty()) p.materials_by_folder[folder] = m;
+    }
+  }
+  for (const auto& item : p.material_id_to_name) {
+    auto material = p.materials.find(item.second);
+    if (material != p.materials.end()) material->second->native_pid = item.first;
+    auto folder = p.materials_by_folder.find(item.second);
+    if (folder != p.materials_by_folder.end()) folder->second->native_pid = item.first;
+  }
+  try {
+    p.face_colors = model_face_colors(*model);
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (...) {
+    emit_log(o, LogLevel::debug, "Failed to parse model face colours");
+  }
+  try {
+    p.color_by_tag = model_color_by_tag(*model);
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (...) {
+    emit_log(o, LogLevel::debug, "Failed to parse model color_by_tag");
+  }
+  model.reset();
+  if (!p.layer_id_to_name.count(1)) p.layer_id_to_name[1] = "Layer0";
+  if (!p.layer_colors.count("Layer0")) {
+    p.layer_order.push_back("Layer0");
+    p.layer_colors["Layer0"] = {136, 136, 136};
+  }
+  if (!p.layer_hidden.count("Layer0")) p.layer_hidden["Layer0"] = false;
+  emit_log(o, LogLevel::information,
+           "Parse complete: " + std::to_string(p.definitions.size()) + " defs");
+  return p;
+}
+
+static std::optional<ByteBuffer> read_vff_zip(
+    const ByteBuffer& data, std::size_t off, RawParsed& p,
+    std::vector<std::pair<std::string, std::shared_ptr<RawMaterial>>>& raw_materials,
+    const ParseOptions& o) {
   Zip zip(data, off);
   for (auto& n : zip.names)
     if (n.rfind("materials/", 0) == 0 && n.size() >= 12 &&
@@ -471,15 +797,7 @@ RawParsed full_parse(const ByteBuffer& data, const ParseOptions& o) {
         if (auto m = material_xml(zip, n, *b)) {
           auto slash = n.find('/', 10);
           auto folder = n.substr(10, slash == std::string::npos ? std::string::npos : slash - 10);
-          p.materials[m->name] = m;
-          p.materials_by_folder[folder] = m;
-          if (m->name.rfind("Layer_", 0) == 0) {
-            auto layer_name = m->name.substr(6);
-            if (!p.layer_colors.count(layer_name)) p.layer_order.push_back(layer_name);
-            p.layer_colors[layer_name] = {std::uint8_t(m->r), std::uint8_t(m->g),
-                                          std::uint8_t(m->b)};
-            p.layer_hidden[layer_name] = false;
-          }
+          raw_materials.emplace_back(std::move(folder), std::move(m));
         }
     }
   for (auto& n : zip.names)
@@ -499,132 +817,18 @@ RawParsed full_parse(const ByteBuffer& data, const ParseOptions& o) {
           }
           p.styles.push_back(std::move(*s));
         }
-  auto model = zip.get("model.dat");
-  if (!model) throw SkpParseError("model.dat not found in ZIP container", ParseStage::zip_extract);
-  require_complete_top_level(*model);
-  auto hs = headers(*model, 0, model->size());
-  if (hs.size() == 1 && model->at(hs[0].offset) == 0xf4 && model->at(hs[0].offset + 1) == 1)
-    hs = headers(*model, hs[0].offset + 6, hs[0].offset + 6 + hs[0].size);
-
-  std::vector<Header> expanded_hs;
-  expanded_hs.reserve(hs.size());
-  for (const auto& h : hs) {
-    if (tag_at(*model, h.offset) == "F901") {
-      auto def_headers = unwrap_definitions_container(*model, h.offset, h.size);
-      if (!def_headers.empty()) {
-        expanded_hs.insert(expanded_hs.end(), def_headers.begin(), def_headers.end());
-        continue;
-      }
-    }
-    expanded_hs.push_back(h);
-  }
-  hs = std::move(expanded_hs);
-
-  std::map<std::string, Vec3> vertex_positions;
-  std::map<std::string, std::vector<double>> instance_world;
-  const TlvNode* page_node = nullptr;
-  std::vector<TlvNode> page_node_owner;  // keeps page_node's subtree alive past the loop
-
-  auto total = hs.size();
-  CurrentStyle current;
-  std::map<EntityId, std::string> line_styles;
-  std::map<std::string, EntityId> layer_styles;
-  for (std::size_t i = 0; i < total; ++i) {
-    std::string tag;
-    try {
-      auto one = parse_tlv_recursive(*model, hs[i].offset, hs[i].offset + 6 + hs[i].size);
-      if (one.empty()) {
-        emit_log(o, LogLevel::debug,
-                 "Failed to parse record at offset " + std::to_string(hs[i].offset));
-        continue;
-      }
-      tag = one[0].tag;
-      // The model's current view: FA01 > 34BC.
-      if (tag == "FA01")
-        for (auto& [t, record] : parse_flat(one[0].payload))
-          if (t == "BC34") p.camera = view_camera(record);
-      if (tag == "0602")
-        for (auto& [t, catalog] : parse_flat(one[0].payload))
-          if (t == "7869") current = current_style(catalog);
-      collect_layers(one, p.layer_id_to_name, p.layer_hidden, layer_styles);
-      collect_line_styles(one, line_styles);
-      collect_material_ids(one, p.material_id_to_name);
-      collect_definitions(one, p.definitions);
-      scan_vertex_positions(one[0], vertex_positions);
-      scan_instance_transforms(one[0], instance_world);
-      if (!page_node) {
-        if (auto* found = find_page_node(one[0])) {
-          page_node_owner.push_back(*found);
-          page_node = &page_node_owner.back();
-        }
-      }
-      if (one[0].tag == "F601") {
-        collect_geometry(one[0].children, p.root.builder);
-        collect_model_attribute_dictionaries(one[0], p.model_attribute_dicts);
-      }
-    } catch (const SkpParseError&) {
-      throw;
-    } catch (...) {
-      throw SkpParseError("Failed while processing record", ParseStage::tlv_walk, i, total, tag,
-                          hs[i].offset, {}, std::current_exception());
-    }
-    if (i % progress_interval == 0 || i + 1 == total)
-      emit_progress(o, ParseStage::tlv_walk, i + 1, total);
-  }
-  for (auto& s : p.styles) {
-    s.active = !current.folder.empty() && s.folder == current.folder;
-    s.modified = s.active && current.modified;
-    s.working_copy = !current.working_copy.empty() && s.folder == current.working_copy;
-  }
   // Units (meta/meta.dat) - VFF-only; legacy files carry no equivalent
   // container.
   try {
     if (auto meta = zip.get("meta/meta.dat")) p.units = read_meta_units(*meta);
+  } catch (const std::bad_alloc&) {
+    throw;
   } catch (...) {
     p.units = std::nullopt;
     emit_log(o, LogLevel::debug, "Failed to read units from meta/meta.dat");
   }
-  try {
-    p.pages = parse_pages(page_node);
-  } catch (...) {
-    emit_log(o, LogLevel::debug, "Failed to parse pages");
-  }
-  try {
-    // Definition-local annotations need only transforms below their owning definition.
-    // Keep the historical world-space model list for existing clients as well.
-    compose_instance_world(p.root, p.definitions, instance_world);
-    p.dimensions = parse_dimensions(*model, vertex_positions, instance_world);
-    assign_vff_annotations(*model, vertex_positions, instance_world, p);
-  } catch (...) {
-    emit_log(o, LogLevel::debug, "Failed to parse annotations");
-  }
-  try {
-    assign_vff_sections(*model, p);
-  } catch (...) {
-    emit_log(o, LogLevel::debug, "Failed to parse section planes");
-  }
-  for (const auto& item : layer_styles)
-    if (line_styles.count(item.second))
-      p.layer_line_styles[item.first] = line_styles.at(item.second);
-  for (const auto& item : p.layer_id_to_name) {
-    p.layer_persistent_ids[item.second] = item.first;
-    if (item.first) p.layer_persistent_id_aliases[item.second].insert(item.first);
-  }
-  for (const auto& item : p.material_id_to_name) {
-    auto material = p.materials.find(item.second);
-    if (material != p.materials.end()) material->second->native_pid = item.first;
-    auto folder = p.materials_by_folder.find(item.second);
-    if (folder != p.materials_by_folder.end()) folder->second->native_pid = item.first;
-  }
-  model.reset();
-  if (!p.layer_id_to_name.count(1)) p.layer_id_to_name[1] = "Layer0";
-  if (!p.layer_colors.count("Layer0")) {
-    p.layer_order.push_back("Layer0");
-    p.layer_colors["Layer0"] = {136, 136, 136};
-  }
-  if (!p.layer_hidden.count("Layer0")) p.layer_hidden["Layer0"] = false;
-  emit_log(o, LogLevel::information,
-           "Parse complete: " + std::to_string(p.definitions.size()) + " defs");
-  return p;
+  auto model = zip.get("model.dat");
+  if (!model) throw SkpParseError("model.dat not found in ZIP container", ParseStage::zip_extract);
+  return model;
 }
 }  // namespace openskp

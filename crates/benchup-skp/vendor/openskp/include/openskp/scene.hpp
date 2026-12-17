@@ -25,6 +25,10 @@ struct InstanceNode {
   // Model-level Instance::attribute_dictionaries keeps both, with
   // native types.
   std::map<std::string, std::map<std::string, std::string>> attribute_dictionaries;
+  // Every attribute dictionary on the Definition this node places,
+  // stringified (including dynamic_attributes, where Dynamic Component
+  // formulas and option definitions live). Empty on the synthetic ROOT node.
+  std::map<std::string, std::map<std::string, std::string>> definition_attribute_dictionaries;
 };
 
 struct MeshMetadata {
@@ -57,6 +61,10 @@ struct GlbPrimitive {
   std::vector<std::uint32_t> indices;
   std::size_t material_index{};
   std::string geom_name;
+  bool unpainted_back{};
+  // Triangle offsets for separately emitted back sides. Kept at the end so
+  // existing positional aggregate initializers remain valid.
+  std::vector<std::uint32_t> back_triangles;
 };
 
 struct PbrMetallicRoughness {
@@ -75,6 +83,9 @@ struct GltfMaterial {
   std::string texture_path;
   PbrMetallicRoughness pbr_metallic_roughness;
   bool double_sided{};
+  bool colorized{};
+  int colorize_type{};
+  std::optional<Color3> texture_avg_color;
 };
 
 /// One texture image referenced by Scene::gltf_materials.
@@ -86,6 +97,33 @@ struct SceneTexture {
   /// content.
   std::string mime_type;
   std::string filename;
+};
+
+/// An analytic arc recovered for a loose-edge run: points in the run's own
+/// frame (metres, glTF Y-up) plus 0-based [start, mid, end] index triples into
+/// them, ready for IFC4 IfcArcIndex.
+struct CurveArc {
+  std::vector<std::array<double, 3>> points;
+  std::vector<std::array<std::size_t, 3>> segments;
+
+  bool operator==(const CurveArc& other) const {
+    return points == other.points && segments == other.segments;
+  }
+
+  bool operator!=(const CurveArc& other) const { return !(*this == other); }
+};
+
+/// One world-space polyline run of loose edges (edges no face uses).
+struct CurveSetMetadata {
+  std::string name;
+  std::string definition_name;
+  std::string layer;
+  std::string path;
+  bool name_is_generated{};
+  std::vector<std::array<double, 3>> points_m;
+  bool closed{};
+  std::optional<CurveArc> arc;
+  std::map<std::string, std::map<std::string, std::string>> attribute_dictionaries;
 };
 
 struct OPENSKP_EXPORT Scene {
@@ -102,5 +140,17 @@ struct OPENSKP_EXPORT Scene {
   // not yet read here (open gap, see docs/LANGUAGE_PARITY.md), so every
   // VFF layer is absent from this map (treated as visible by consumers).
   std::map<std::string, bool> layer_hidden;
+  // Number of top-level entities dropped when a classic (pre-2021) root
+  // entity walk stopped early (0 for complete classic files and VFF files).
+  std::size_t unread_root_entities{};
+  // Saved scenes (SketchUp's "Scenes" tabs), identical to SkpModel::pages.
+  // Camera eye/target/up and ortho_height stay in SketchUp's native Z-up
+  // frame and inches (unlike glb_primitives, which are Y-up metres).
+  std::vector<Page> pages;
+  /// World-space polyline runs of loose edges (edges no face uses), when
+  /// ParseOptions::include_curve_sets is true.
+  std::vector<CurveSetMetadata> curve_sets;
+
+  std::vector<GlbPrimitive> surface_primitives() const;
 };
 }  // namespace openskp

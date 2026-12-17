@@ -5,7 +5,9 @@ use std::{
 use zip::{ZipWriter, read::read_zipfile_from_stream};
 
 const LOCAL_HEADER: &[u8; 4] = b"PK\x03\x04";
-const MAX_RECOVERED_BYTES: u64 = 256 * 1024 * 1024;
+// Bounds the decompression work spent verifying entries, relative to the
+// largest file that can be imported.
+const MAX_RECOVERED_BYTES: u64 = 4 * crate::interchange::MAX_IMPORT_BYTES;
 
 /// Rebuild an unreadable modern SKP directory from intact local ZIP records.
 /// BenchUp uses geometry and base materials, so only copy entries it needs.
@@ -70,7 +72,9 @@ pub(crate) fn recover(bytes: &[u8]) -> Option<Vec<u8>> {
     let zip = archive.finish().ok()?.into_inner();
     let mut recovered = bytes[..start].to_vec();
     recovered.extend(zip);
-    (recovered.len() <= crate::interchange::MAX_SKP_BYTES).then_some(recovered)
+    crate::interchange::check_import_size(recovered.len() as u64)
+        .ok()
+        .map(|()| recovered)
 }
 
 fn needed(name: &[u8]) -> bool {

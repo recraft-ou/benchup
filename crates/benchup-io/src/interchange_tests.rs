@@ -196,3 +196,76 @@ fn modern_skp_recovers_an_intact_model_with_a_missing_zip_directory() {
     corrupt[entry + 14] ^= 1;
     assert!(import_skp(&corrupt, "Triangle").is_err());
 }
+
+/// Insert a stored entry ahead of the archive entries so `model.dat` lies
+/// beyond `padding` bytes, without committing a large binary fixture.
+#[cfg(not(target_arch = "wasm32"))]
+fn padded_skp(bytes: &[u8], padding: usize) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+    let start = bytes.windows(4).position(|sig| sig == b"PK\x03\x04").unwrap();
+    let mut source = ZipArchive::new(Cursor::new(&bytes[start..])).unwrap();
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    archive.start_file("padding.bin", stored).unwrap();
+    archive.write_all(&vec![0; padding]).unwrap();
+    for index in 0..source.len() {
+        archive
+            .raw_copy_file(source.by_index_raw(index).unwrap())
+            .unwrap();
+    }
+    let mut padded = bytes[..start].to_vec();
+    padded.extend(archive.finish().unwrap().into_inner());
+    padded
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn skp_files_larger_than_64_mib_import_and_recover_on_desktop() {
+    let bytes = include_bytes!("../tests/fixtures/modern-triangle.skp");
+    let expected = import_skp(bytes, "Triangle").unwrap();
+    let padded = padded_skp(bytes, 65 * 1024 * 1024);
+    assert!(padded.len() > 64 * 1024 * 1024);
+    let (model, recovered) = import_skp_with_recovery(&padded, "Triangle").unwrap();
+    assert!(!recovered);
+    assert_eq!(model, expected);
+
+    let directory = padded
+        .windows(4)
+        .position(|sig| sig == b"PK\x01\x02")
+        .unwrap();
+    assert!(directory > 64 * 1024 * 1024);
+    let (model, recovered) = import_skp_with_recovery(&padded[..directory], "Triangle").unwrap();
+    assert!(recovered);
+    assert_eq!(model, expected);
+}
+
+#[test]
+fn import_size_cap_depends_on_the_platform_and_names_the_limit() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        assert_eq!(MAX_IMPORT_BYTES, 1024 * 1024 * 1024);
+        assert!(check_import_size(64 * 1024 * 1024 + 1).is_ok());
+    }
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(MAX_IMPORT_BYTES, 64 * 1024 * 1024);
+    assert!(check_import_size(0).is_ok());
+    assert!(check_import_size(MAX_IMPORT_BYTES).is_ok());
+    let error = check_import_size(MAX_IMPORT_BYTES + 1).unwrap_err();
+    assert!(error.contains(&(MAX_IMPORT_BYTES / (1024 * 1024)).to_string()), "{error}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn files_over_the_import_cap_are_rejected_before_parsing() {
+    // The zeroed allocation is never written, so it is not resident memory.
+    let oversized = vec![0; MAX_IMPORT_BYTES as usize + 1];
+    let expected = check_import_size(oversized.len() as u64).unwrap_err();
+    assert_eq!(import_skp(&oversized, "Huge").unwrap_err(), expected);
+    for extension in ["stl", "obj", "dxf"] {
+        assert_eq!(
+            crate::mesh_exchange::import(&oversized, extension, "Huge").unwrap_err(),
+            expected
+        );
+    }
+}

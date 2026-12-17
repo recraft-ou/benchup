@@ -513,11 +513,9 @@ pub fn import(
         else {
             return Ok(Outcome::Cancelled);
         };
-        if std::fs::metadata(&path).map_err(|e| e.to_string())?.len()
-            > crate::interchange::MAX_SKP_BYTES as u64
-        {
-            return Err(tr!("project_files.geometry_import_is_limited_to_64_mib_per").into());
-        }
+        crate::interchange::check_import_size(
+            std::fs::metadata(&path).map_err(|e| e.to_string())?.len(),
+        )?;
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
         let name = path
             .file_stem()
@@ -547,8 +545,8 @@ pub fn import(
             .pick_file()
             .await
         {
-            if file.inner().size() > crate::interchange::MAX_SKP_BYTES as f64 {
-                Err(tr!("project_files.geometry_import_is_limited_to_64_mib_per").into())
+            if let Err(error) = crate::interchange::check_import_size(file.inner().size() as u64) {
+                Err(error)
             } else {
                 match wasm_bindgen_futures::JsFuture::from(file.inner().array_buffer()).await {
                     Ok(buffer) => {

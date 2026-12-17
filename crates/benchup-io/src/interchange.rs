@@ -42,7 +42,29 @@ fn skp_error_message(error: &str) -> &str {
     }
 }
 
-pub const MAX_SKP_BYTES: usize = 64 * 1024 * 1024;
+/// Largest SketchUp, STL, OBJ, or DXF file accepted for import.
+///
+/// Desktop reads files natively, and the readers' entity and decompression
+/// limits bound the work that follows, so this cap only guards against
+/// choosing a file far larger than any model BenchUp can hold; the SketchUp
+/// reader keeps the file and its extracted entries in memory together. The
+/// browser copies a file between JavaScript, WebAssembly, and the reader worker
+/// within a tab's memory budget, so web imports keep the lower cap.
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_IMPORT_BYTES: u64 = 1024 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+pub const MAX_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Reject a file before reading it when it exceeds [`MAX_IMPORT_BYTES`].
+pub fn check_import_size(bytes: u64) -> Result<(), String> {
+    if bytes > MAX_IMPORT_BYTES {
+        return Err(tr!(
+            "interchange.geometry_import_is_limited_to_mib_per_file",
+            mib = MAX_IMPORT_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import_skp(bytes: &[u8], name: &str) -> Result<Model, String> {
@@ -51,9 +73,7 @@ pub fn import_skp(bytes: &[u8], name: &str) -> Result<Model, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import_skp_with_recovery(bytes: &[u8], name: &str) -> Result<(Model, bool), String> {
-    if bytes.len() > MAX_SKP_BYTES {
-        return Err(tr!("interchange.sketchup_import_is_limited_to_64_mib_per").into());
-    }
+    check_import_size(bytes.len() as u64)?;
     let (json, recovered) = match parse_skp(bytes) {
         Ok(json) => (json, false),
         Err(e) if e.contains("stage=zip_extract") => {
@@ -96,9 +116,7 @@ fn parse_skp(bytes: &[u8]) -> Result<String, String> {
 
 #[cfg(target_arch = "wasm32")]
 pub async fn import_skp_async(bytes: &[u8], name: &str) -> Result<(Model, bool), String> {
-    if bytes.len() > MAX_SKP_BYTES {
-        return Err(tr!("interchange.sketchup_import_is_limited_to_64_mib_per").into());
-    }
+    check_import_size(bytes.len() as u64)?;
     match parse_skp_async(bytes).await {
         Ok(json) => decode_model(&json, name).map(|model| (model, false)),
         Err(error) if error.contains("stage=zip_extract") => {

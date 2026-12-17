@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <optional>
+#include <set>
 
 #include "internal.hpp"
 
@@ -90,9 +92,108 @@ std::optional<Vec3> vec3_of(const std::optional<ByteBuffer>& p) {
   return std::nullopt;
 }
 
-std::optional<Vec3> dimension_connection_point(
-    const std::optional<ByteBuffer>& block_payload, const std::map<std::string, Vec3>& id2pos,
-    const std::map<std::string, std::vector<double>>& inst_world) {
+using PathResolverFn = std::function<std::vector<double>(const std::vector<std::string>&)>;
+using FacePointResolverFn = std::function<std::optional<Vec3>(EntityId, double, double, double,
+                                                              const std::vector<std::string>&)>;
+
+std::optional<Vec3> vff_face_uv_point(const GeometryBuilder* builder, EntityId face_id, double c0,
+                                      double c1, double c2) {
+  if (!builder) return std::nullopt;
+  if (!std::isfinite(c0) || !std::isfinite(c1) || !std::isfinite(c2)) return std::nullopt;
+  const auto fit = builder->faces.find(face_id);
+  if (fit == builder->faces.end() || fit->second.loops.empty() || fit->second.loops[0].size() < 3) {
+    return std::nullopt;
+  }
+  const Vec3& normal = fit->second.normal;
+  if (!std::isfinite(normal[0]) || !std::isfinite(normal[1]) || !std::isfinite(normal[2])) {
+    return std::nullopt;
+  }
+  const double n_len =
+      std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+  if (!std::isfinite(n_len) || n_len < 1e-12) return std::nullopt;
+  const double nhx = normal[0] / n_len;
+  const double nhy = normal[1] / n_len;
+  const double nhz = normal[2] / n_len;
+  std::vector<Vec3> pts;
+  pts.reserve(fit->second.loops[0].size());
+  for (const auto& co : fit->second.loops[0]) {
+    const auto eit = builder->edges.find(co.edge_id);
+    if (eit == builder->edges.end()) return std::nullopt;
+    const auto vid = co.orientation >= 0 ? eit->second.first : eit->second.second;
+    if (!vid) return std::nullopt;
+    const auto vit = builder->vertices.find(*vid);
+    if (vit == builder->vertices.end()) return std::nullopt;
+    const Vec3& vpt = vit->second;
+    if (!std::isfinite(vpt[0]) || !std::isfinite(vpt[1]) || !std::isfinite(vpt[2])) {
+      return std::nullopt;
+    }
+    pts.push_back(vpt);
+  }
+  if (pts.size() < 3) return std::nullopt;
+  const double p0x = pts[0][0];
+  const double p0y = pts[0][1];
+  const double p0z = pts[0][2];
+  double uhx = 0.0;
+  double uhy = 0.0;
+  double uhz = 0.0;
+  bool found_u = false;
+  for (std::size_t i = 1; i < pts.size(); ++i) {
+    const double dx = pts[i][0] - p0x;
+    const double dy = pts[i][1] - p0y;
+    const double dz = pts[i][2] - p0z;
+    const double u_len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (std::isfinite(u_len) && u_len >= 1e-12) {
+      uhx = dx / u_len;
+      uhy = dy / u_len;
+      uhz = dz / u_len;
+      found_u = true;
+      break;
+    }
+  }
+  if (!found_u) return std::nullopt;
+  const double vhx = nhy * uhz - nhz * uhy;
+  const double vhy = nhz * uhx - nhx * uhz;
+  const double vhz = nhx * uhy - nhy * uhx;
+  double u_min = 0.0;
+  double u_max = 0.0;
+  double v_min = 0.0;
+  double v_max = 0.0;
+  for (std::size_t i = 1; i < pts.size(); ++i) {
+    const double dx = pts[i][0] - p0x;
+    const double dy = pts[i][1] - p0y;
+    const double dz = pts[i][2] - p0z;
+    const double du = dx * uhx + dy * uhy + dz * uhz;
+    const double dv = dx * vhx + dy * vhy + dz * vhz;
+    if (du < u_min) u_min = du;
+    if (du > u_max) u_max = du;
+    if (dv < v_min) v_min = dv;
+    if (dv > v_max) v_max = dv;
+  }
+  const double su = c0 * (u_max - u_min);
+  const double sv = c1 * (v_max - v_min);
+  const double rx = p0x + su * uhx + sv * vhx + c2 * nhx;
+  const double ry = p0y + su * uhy + sv * vhy + c2 * nhy;
+  const double rz = p0z + su * uhz + sv * vhz + c2 * nhz;
+  if (!std::isfinite(rx) || !std::isfinite(ry) || !std::isfinite(rz)) return std::nullopt;
+  return Vec3{rx, ry, rz};
+}
+
+PathResolverFn map_path_resolver(const std::map<std::string, std::vector<double>>& inst_world) {
+  return [&inst_world](const std::vector<std::string>& path) -> std::vector<double> {
+    for (auto it = path.rbegin(); it != path.rend(); ++it) {
+      auto w_it = inst_world.find(*it);
+      if (w_it != inst_world.end() && !w_it->second.empty()) {
+        return w_it->second;
+      }
+    }
+    return {};
+  };
+}
+
+std::optional<Vec3> dimension_connection_point(const std::optional<ByteBuffer>& block_payload,
+                                               const std::map<std::string, Vec3>& id2pos,
+                                               const PathResolverFn& resolve_path,
+                                               const FacePointResolverFn& resolve_face = {}) {
   if (!block_payload) return std::nullopt;
   auto blk_items = tlv_items_int(*block_payload);
   auto blk = tlv_find_int(blk_items, 0x5208);
@@ -116,16 +217,25 @@ std::optional<Vec3> dimension_connection_point(
   auto vid = tlv_find_int(fi, 0x53fd);
   auto iid = tlv_find_int(fi, 0x53fe);
   if (!vid) return std::nullopt;
+  if (typ == 7u && resolve_face) {
+    auto pos = tlv_find_int(sub, 0x520a);
+    if (!pos || pos->size() != 24 || vid->empty() || vid->size() > 8) return std::nullopt;
+    const auto face_id = static_cast<EntityId>(parse_varint(*vid, 0, vid->size()));
+    std::vector<std::string> path;
+    if (iid && !iid->empty()) {
+      path = length_prefixed_ids(*iid);
+      if (path.empty()) path.push_back(bytes_to_upper_hex(*iid));
+    }
+    return resolve_face(face_id, read_f64(*pos, 0), read_f64(*pos, 8), read_f64(*pos, 16), path);
+  }
   auto local_it = id2pos.find(bytes_to_upper_hex(*vid));
   if (local_it == id2pos.end()) return std::nullopt;
   if (iid && !iid->empty()) {
     auto path = length_prefixed_ids(*iid);
     if (path.empty()) path.push_back(bytes_to_upper_hex(*iid));
-    for (auto it = path.rbegin(); it != path.rend(); ++it) {
-      auto w_it = inst_world.find(*it);
-      if (w_it != inst_world.end() && !w_it->second.empty()) {
-        return transform_point(w_it->second, local_it->second);
-      }
+    auto w = resolve_path(path);
+    if (!w.empty()) {
+      return transform_point(w, local_it->second);
     }
   }
   return local_it->second;
@@ -159,9 +269,18 @@ std::uint64_t drawing_pid(const std::vector<FlatTlvItem>& fields) {
   return id && !id->empty() && id->size() <= 8 ? parse_varint(*id, 0, id->size()) : 0;
 }
 
-std::optional<RawDimension> parse_one_5bcc(
-    const ByteBuffer& model_dat, std::size_t j, const std::map<std::string, Vec3>& id2pos,
-    const std::map<std::string, std::vector<double>>& inst_world) {
+// The material painted on a drawing element (07D1 of its 07D0 properties), or
+// unset when it has none.
+std::optional<EntityId> drawing_material(const std::vector<FlatTlvItem>& properties) {
+  const auto material = tlv_find_int(properties, 0x07d1);
+  if (!material || material->empty() || material->size() > 8) return std::nullopt;
+  const auto id = parse_varint(*material, 0, material->size());
+  return id ? std::optional<EntityId>(static_cast<EntityId>(id)) : std::nullopt;
+}
+
+std::optional<RawDimension> parse_one_5bcc(const ByteBuffer& model_dat, std::size_t j,
+                                           const std::map<std::string, Vec3>& id2pos,
+                                           const PathResolverFn& resolve_path) {
   const std::size_t n = model_dat.size();
   if (j + 6 > n) return std::nullopt;
   auto ln = read_u32(model_dat, j + 2);
@@ -176,8 +295,8 @@ std::optional<RawDimension> parse_one_5bcc(
     if (it.tag == 0x5bce) has_second = true;
   }
   if (!has_first || !has_second) return std::nullopt;
-  auto a = dimension_connection_point(tlv_find_int(body, 0x5bcd), id2pos, inst_world);
-  auto b = dimension_connection_point(tlv_find_int(body, 0x5bce), id2pos, inst_world);
+  auto a = dimension_connection_point(tlv_find_int(body, 0x5bcd), id2pos, resolve_path);
+  auto b = dimension_connection_point(tlv_find_int(body, 0x5bce), id2pos, resolve_path);
   if (!a || !b) return std::nullopt;
   RawDimension d;
   d.a = *a;
@@ -188,6 +307,7 @@ std::optional<RawDimension> parse_one_5bcc(
     if (const auto draw = tlv_find_int(tlv_items_int(*base), 0x07d0)) {
       const auto properties = tlv_items_int(*draw);
       d.native_pid = drawing_pid(properties);
+      d.material_id = drawing_material(properties);
       if (const auto layer = tlv_find_int(properties, 0x07d2); layer && !layer->empty())
         d.layer = std::to_string(parse_varint(*layer, 0, layer->size()));
       if (const auto flags = tlv_find_int(properties, 0x07d3); flags && !flags->empty())
@@ -219,7 +339,8 @@ std::optional<RawDimension> parse_one_5bcc(
 
 std::optional<TextEntity> parse_text(const ByteBuffer& model_dat, std::size_t j,
                                      const std::map<std::string, Vec3>& id2pos,
-                                     const std::map<std::string, std::vector<double>>& transforms) {
+                                     const PathResolverFn& resolve_path,
+                                     const FacePointResolverFn& resolve_face = {}) {
   const auto size = read_u32(model_dat, j + 2);
   const auto fields =
       tlv_items_int(ByteBuffer(model_dat.begin() + j + 6, model_dat.begin() + j + 6 + size));
@@ -228,8 +349,9 @@ std::optional<TextEntity> parse_text(const ByteBuffer& model_dat, std::size_t j,
   if (!value || !connection) return std::nullopt;
   TextEntity text;
   text.text.assign(value->begin(), value->end());
-  text.point = dimension_connection_point(connection, id2pos, transforms);
+  text.point = dimension_connection_point(connection, id2pos, resolve_path, resolve_face);
   text.label_point = vec3_of(tlv_find_int(fields, 0x55f5));
+  text.leader = text.label_point;
   const auto x = tlv_find_int(fields, 0x55f2), y = tlv_find_int(fields, 0x55f3);
   if (x && y && x->size() == 8 && y->size() == 8)
     text.screen_position = std::array<double, 2>{read_f64(*x, 0), read_f64(*y, 0)};
@@ -242,6 +364,7 @@ std::optional<TextEntity> parse_text(const ByteBuffer& model_dat, std::size_t j,
   if (const auto draw = tlv_find_int(fields, 0x07d0)) {
     const auto properties = tlv_items_int(*draw);
     text.persistent_id = drawing_pid(properties);
+    text.material_id = drawing_material(properties);
     if (const auto layer = tlv_find_int(properties, 0x07d2); layer && !layer->empty())
       text.layer = std::to_string(parse_varint(*layer, 0, layer->size()));
     if (const auto flags = tlv_find_int(properties, 0x07d3); flags && !flags->empty())
@@ -260,6 +383,7 @@ Dimension public_dimension(const RawDimension& d) {
   dim.normal = d.normal;
   dim.offset_vector = d.offset_vector;
   dim.layer = d.layer;
+  dim.material_id = d.material_id;
   dim.hidden = d.hidden;
   return dim;
 }
@@ -269,22 +393,6 @@ struct DefSpan {
   std::size_t end{};
   EntityId id{};
 };
-
-struct TlvHeader {
-  std::size_t offset{};
-  std::size_t size{};
-};
-
-std::vector<TlvHeader> tlv_headers(const ByteBuffer& md, std::size_t start, std::size_t end) {
-  std::vector<TlvHeader> out;
-  for (std::size_t p = start; p + 6 <= end;) {
-    const auto n = read_u32(md, p + 2);
-    if (n > end - p - 6) break;
-    out.push_back({p, n});
-    p += 6 + n;
-  }
-  return out;
-}
 
 // Same first-id rule as collect_definitions: direct DE05 or DC05, then
 // recurse only dictionary / entity-header containers. Walking C409/6419
@@ -327,34 +435,13 @@ std::optional<EntityId> entity_id_from_tlv(const ByteBuffer& md, std::size_t rec
 // F601/geometry false-matches and parks model-root (or in-group) 5BCC on
 // the wrong definition.
 std::vector<DefSpan> scan_definition_spans(const ByteBuffer& md,
+                                           const std::vector<TlvHeader>& records,
                                            const std::map<EntityId, RawDefinition>& defs) {
   std::vector<DefSpan> spans;
-  if (md.size() < 6) return spans;
-  auto hs = tlv_headers(md, 0, md.size());
-  if (hs.size() == 1 && md[hs[0].offset] == 0xf4 && md[hs[0].offset + 1] == 1) {
-    hs = tlv_headers(md, hs[0].offset + 6, hs[0].offset + 6 + hs[0].size);
-  }
-  for (const auto& h : hs) {
-    if (tag_at(md, h.offset) != "F901") continue;
-    auto level = tlv_headers(md, h.offset + 6, h.offset + 6 + h.size);
-    bool ok = true;
-    for (const char* expected : {"7017", "7117"}) {
-      auto it = std::find_if(level.begin(), level.end(), [&](const TlvHeader& rec) {
-        return tag_at(md, rec.offset) == expected;
-      });
-      if (it == level.end()) {
-        ok = false;
-        break;
-      }
-      level = tlv_headers(md, it->offset + 6, it->offset + 6 + it->size);
-    }
-    if (!ok) continue;
-    for (const auto& rec : level) {
-      if (tag_at(md, rec.offset) != "7C15") continue;
-      auto id = entity_id_from_tlv(md, rec.offset, rec.offset + 6 + rec.size);
-      if (!id || !defs.count(*id)) continue;
-      spans.push_back({rec.offset, rec.offset + 6 + rec.size, *id});
-    }
+  for (const auto& rec : records) {
+    if (tag_at(md, rec.offset) != "7C15") continue;
+    auto id = entity_id_from_tlv(md, rec.offset, rec.offset + 6 + rec.size);
+    if (id && defs.count(*id)) spans.push_back({rec.offset, rec.offset + 6 + rec.size, *id});
   }
   return spans;
 }
@@ -373,11 +460,8 @@ std::optional<EntityId> owning_definition(const std::vector<DefSpan>& spans, std
   return best;
 }
 
-// Recursive tag search over buf[begin, end), in place. Same acceptance as
-// walking tlv_items_int level by level (a malformed level contributes
-// nothing), without copying every nested payload.
-bool tlv_contains_tag(const ByteBuffer& buf, std::size_t begin, std::size_t end, std::uint16_t tag,
-                      int depth = 0) {
+bool tlv_has_nonempty_tag(const ByteBuffer& buf, std::size_t begin, std::size_t end,
+                          std::uint16_t tag, int depth = 0) {
   if (depth > 64) return false;
   std::size_t off = begin;
   while (off < end) {
@@ -390,11 +474,259 @@ bool tlv_contains_tag(const ByteBuffer& buf, std::size_t begin, std::size_t end,
   for (off = begin; off < end;) {
     const auto t = static_cast<std::uint16_t>(buf[off] | (buf[off + 1] << 8));
     const auto ln = read_u32(buf, off + 2);
-    if (t == tag || tlv_contains_tag(buf, off + 6, off + 6 + ln, tag, depth + 1)) return true;
+    if ((t == tag && ln > 0) || tlv_has_nonempty_tag(buf, off + 6, off + 6 + ln, tag, depth + 1))
+      return true;
     off += 6 + ln;
   }
   return false;
 }
+
+class InstancePathResolver {
+ public:
+  InstancePathResolver(const RawDefinition& root,
+                       const std::map<EntityId, RawDefinition>& definitions, std::size_t max_visits)
+      : root_(root), definitions_(definitions), max_visits_(max_visits) {}
+
+  std::size_t visits() const { return visits_; }
+
+  struct PathRes {
+    bool matched{false};
+    std::vector<double> xf;
+    std::optional<EntityId> leaf_def;
+  };
+
+  PathRes resolve_path_with_leaf(std::optional<EntityId> owner,
+                                 const std::vector<std::string>& raw_path,
+                                 std::optional<EntityId> fallback_owner = std::nullopt) {
+    if (raw_path.empty()) return {};
+    std::vector<std::string> norm;
+    norm.reserve(raw_path.size());
+    std::string key = owner ? std::to_string(*owner) : std::string("ROOT");
+    key.push_back(':');
+    key.append(fallback_owner ? std::to_string(*fallback_owner) : std::string("NONE"));
+    for (const auto& part : raw_path) {
+      std::string upper = to_upper_ascii(part);
+      key.push_back('/');
+      key.append(upper);
+      norm.push_back(std::move(upper));
+    }
+    if (auto it = resolved_.find(key); it != resolved_.end()) return it->second;
+
+    std::size_t query_visits = 0;
+    const auto* start_builder = builder_for(owner);
+    auto res = walk_exact(owner, start_builder, norm, 0, {}, 0, query_visits);
+    if (res.matched) {
+      resolved_.emplace(std::move(key), res);
+      return res;
+    }
+    if (query_visits >= max_visits_) return {};
+
+    ensure_index();
+    std::set<std::optional<EntityId>> valid_holders;
+    std::optional<PathRes> fb_result;
+    if (auto it = holders_of_pid_.find(norm[0]); it != holders_of_pid_.end()) {
+      for (const auto& holder : it->second) {
+        if (holder == owner) continue;
+        if (query_visits >= max_visits_) break;
+        auto h_res = walk_exact(holder, builder_for(holder), norm, 0, {}, 0, query_visits);
+        if (h_res.matched) {
+          valid_holders.insert(holder);
+          if (fallback_owner && holder == fallback_owner) fb_result = std::move(h_res);
+        }
+      }
+    }
+
+    if (!valid_holders.empty() && query_visits < max_visits_) {
+      std::set<std::optional<EntityId>> can_reach = valid_holders;
+      std::vector<EntityId> queue;
+      for (const auto& h : valid_holders) {
+        if (h) queue.push_back(*h);
+      }
+      for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+        const EntityId cur = queue[qi];
+        auto pit = parents_of_def_.find(cur);
+        if (pit == parents_of_def_.end()) continue;
+        for (const auto& parent_owner : pit->second) {
+          if (can_reach.insert(parent_owner).second && parent_owner) {
+            queue.push_back(*parent_owner);
+          }
+        }
+      }
+
+      if (can_reach.count(owner)) {
+        std::set<EntityId> active_defs;
+        if (owner) active_defs.insert(*owner);
+        std::map<EntityId, int> failed_min_depth;
+
+        std::function<PathRes(std::optional<EntityId>, const GeometryBuilder*,
+                              const std::vector<double>&, int)>
+            walk_to_holder = [&](std::optional<EntityId> cur_owner,
+                                 const GeometryBuilder* cur_builder,
+                                 const std::vector<double>& parent_xf, int depth) -> PathRes {
+          if (depth > 64 || !cur_builder || query_visits >= max_visits_) return {};
+          if (depth > 0 && valid_holders.count(cur_owner) &&
+              depth + static_cast<int>(norm.size()) <= 65) {
+            auto tail = walk_exact(cur_owner, cur_builder, norm, 0, parent_xf, depth, query_visits);
+            if (tail.matched || query_visits >= max_visits_) return tail;
+          }
+          for (const auto& inst : cur_builder->instances) {
+            if (query_visits >= max_visits_) return {};
+            if (!inst.ref_idx) continue;
+            const EntityId ref_idx = *inst.ref_idx;
+            if (!can_reach.count(ref_idx) || active_defs.count(ref_idx)) continue;
+            if (auto fit = failed_min_depth.find(ref_idx);
+                fit != failed_min_depth.end() && depth + 1 >= fit->second) {
+              continue;
+            }
+            const auto* child_builder = builder_for(ref_idx);
+            if (!child_builder) continue;
+            ++visits_;
+            ++query_visits;
+            std::vector<double> here =
+                inst.matrix.empty() ? parent_xf : multiply_matrices(parent_xf, inst.matrix);
+            active_defs.insert(ref_idx);
+            auto found = walk_to_holder(ref_idx, child_builder, here, depth + 1);
+            active_defs.erase(ref_idx);
+            if (found.matched) return found;
+            if (query_visits >= max_visits_) return {};
+          }
+          if (cur_owner) {
+            auto fit = failed_min_depth.find(*cur_owner);
+            if (fit == failed_min_depth.end() || depth < fit->second) {
+              failed_min_depth[*cur_owner] = depth;
+            }
+          }
+          return {};
+        };
+
+        res = walk_to_holder(owner, start_builder, {}, 0);
+      }
+    }
+
+    if (!res.matched && fallback_owner && fallback_owner != owner) {
+      if (fb_result) {
+        res = std::move(*fb_result);
+      } else if (query_visits < max_visits_ && valid_holders.count(fallback_owner)) {
+        res = walk_exact(fallback_owner, builder_for(fallback_owner), norm, 0, {}, 0, query_visits);
+      }
+    }
+
+    if (query_visits < max_visits_) {
+      resolved_.emplace(std::move(key), res);
+    }
+    return res;
+  }
+
+  std::vector<double> resolve_path(std::optional<EntityId> owner,
+                                   const std::vector<std::string>& raw_path,
+                                   std::optional<EntityId> fallback_owner = std::nullopt) {
+    auto res = resolve_path_with_leaf(owner, raw_path, fallback_owner);
+    return res.matched ? std::move(res.xf) : std::vector<double>{};
+  }
+
+  std::optional<Vec3> resolve_face_point(std::optional<EntityId> owner, EntityId face_id, double c0,
+                                         double c1, double c2,
+                                         const std::vector<std::string>& raw_path) {
+    if (raw_path.empty()) {
+      return vff_face_uv_point(builder_for(owner), face_id, c0, c1, c2);
+    }
+    auto res = resolve_path_with_leaf(owner, raw_path);
+    if (!res.matched || !res.leaf_def) return std::nullopt;
+    auto local = vff_face_uv_point(builder_for(*res.leaf_def), face_id, c0, c1, c2);
+    if (!local) return std::nullopt;
+    if (!res.xf.empty()) {
+      const Vec3 pt = transform_point(res.xf, *local);
+      if (!std::isfinite(pt[0]) || !std::isfinite(pt[1]) || !std::isfinite(pt[2])) {
+        return std::nullopt;
+      }
+      return pt;
+    }
+    return local;
+  }
+
+ private:
+  static std::string to_upper_ascii(const std::string& s) {
+    std::string upper = s;
+    for (char& ch : upper) {
+      if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    return upper;
+  }
+
+  const GeometryBuilder* builder_for(std::optional<EntityId> owner) const {
+    if (!owner) return &root_.builder;
+    auto it = definitions_.find(*owner);
+    return it != definitions_.end() ? &it->second.builder : nullptr;
+  }
+
+  const std::map<std::string, const RawInstance*>& pid_map(std::optional<EntityId> owner,
+                                                           const GeometryBuilder& builder) {
+    const EntityId key = owner.value_or(-1);
+    if (auto it = by_pid_.find(key); it != by_pid_.end()) return it->second;
+    auto& map = by_pid_[key];
+    for (const auto& inst : builder.instances) {
+      if (inst.persistent_id.empty()) continue;
+      map[to_upper_ascii(inst.persistent_id)] = &inst;
+    }
+    return map;
+  }
+
+  void ensure_index() {
+    if (indexed_) return;
+    indexed_ = true;
+    std::vector<std::optional<EntityId>> owners;
+    owners.reserve(1 + definitions_.size());
+    owners.push_back(std::nullopt);
+    for (const auto& kv : definitions_) owners.push_back(kv.first);
+    for (const auto& def_owner : owners) {
+      const auto* builder = builder_for(def_owner);
+      if (!builder) continue;
+      std::set<std::string> seen_pids;
+      std::set<EntityId> seen_refs;
+      for (const auto& inst : builder->instances) {
+        if (!inst.persistent_id.empty()) {
+          std::string norm_pid = to_upper_ascii(inst.persistent_id);
+          if (seen_pids.insert(norm_pid).second) {
+            holders_of_pid_[norm_pid].push_back(def_owner);
+          }
+        }
+        if (inst.ref_idx && definitions_.count(*inst.ref_idx) &&
+            seen_refs.insert(*inst.ref_idx).second) {
+          parents_of_def_[*inst.ref_idx].push_back(def_owner);
+        }
+      }
+    }
+  }
+
+  PathRes walk_exact(std::optional<EntityId> owner, const GeometryBuilder* builder,
+                     const std::vector<std::string>& path, std::size_t idx,
+                     const std::vector<double>& parent_xf, int depth, std::size_t& query_visits) {
+    if (depth > 64 || !builder || query_visits >= max_visits_) return {};
+    const auto& map = pid_map(owner, *builder);
+    auto it = map.find(path[idx]);
+    if (it == map.end()) return {};
+    ++visits_;
+    ++query_visits;
+    const RawInstance* inst = it->second;
+    std::vector<double> here =
+        inst->matrix.empty() ? parent_xf : multiply_matrices(parent_xf, inst->matrix);
+    if (idx + 1 == path.size()) return {true, std::move(here), inst->ref_idx};
+    if (!inst->ref_idx) return {};
+    const auto* child_builder = builder_for(*inst->ref_idx);
+    if (!child_builder) return {};
+    return walk_exact(*inst->ref_idx, child_builder, path, idx + 1, here, depth + 1, query_visits);
+  }
+
+  const RawDefinition& root_;
+  const std::map<EntityId, RawDefinition>& definitions_;
+  std::size_t max_visits_;
+  std::size_t visits_{0};
+  bool indexed_{false};
+  std::map<EntityId, std::map<std::string, const RawInstance*>> by_pid_;
+  std::map<std::string, std::vector<std::optional<EntityId>>> holders_of_pid_;
+  std::map<EntityId, std::vector<std::optional<EntityId>>> parents_of_def_;
+  std::map<std::string, PathRes> resolved_;
+};
 
 }  // namespace
 
@@ -464,13 +796,17 @@ void scan_instance_transforms(const TlvNode& top,
   visit(top, {});
 }
 
-void compose_instance_world(const RawDefinition& root,
-                            const std::map<EntityId, RawDefinition>& definitions,
-                            std::map<std::string, std::vector<double>>& world) {
+std::size_t compose_instance_world(const RawDefinition& root,
+                                   const std::map<EntityId, RawDefinition>& definitions,
+                                   std::map<std::string, std::vector<double>>& world,
+                                   std::size_t max_visits) {
+  std::size_t visits = 0;
   std::function<void(const RawDefinition&, const std::vector<double>&, int)> walk =
       [&](const RawDefinition& def, const std::vector<double>& parent, int depth) {
-        if (depth > 64) return;
+        if (depth > 64 || visits >= max_visits) return;
         for (const auto& inst : def.builder.instances) {
+          if (visits >= max_visits) return;
+          ++visits;
           const std::vector<double> here =
               inst.matrix.empty() ? parent : multiply_matrices(parent, inst.matrix);
           if (!inst.persistent_id.empty()) world[inst.persistent_id] = here;
@@ -480,6 +816,7 @@ void compose_instance_world(const RawDefinition& root,
         }
       };
   walk(root, {}, 0);
+  return visits;
 }
 
 // Linear dimensions (SketchUp's Dimension tool). 5BCC records inside a
@@ -492,27 +829,24 @@ std::vector<RawDimension> parse_dimensions(
     const std::map<std::string, std::vector<double>>& inst_world) {
   std::vector<RawDimension> dims;
   const ByteBuffer needle{0xcc, 0x5b};
+  const auto resolve_path = map_path_resolver(inst_world);
   std::size_t i = 0;
   while (true) {
     auto found = std::search(model_dat.begin() + i, model_dat.end(), needle.begin(), needle.end());
     if (found == model_dat.end()) break;
     std::size_t j = static_cast<std::size_t>(found - model_dat.begin());
     i = j + 1;
-    if (auto d = parse_one_5bcc(model_dat, j, id2pos, inst_world)) dims.push_back(std::move(*d));
+    if (auto d = parse_one_5bcc(model_dat, j, id2pos, resolve_path)) dims.push_back(std::move(*d));
   }
   return dims;
 }
 
-void assign_vff_annotations(const ByteBuffer& model_dat, const std::map<std::string, Vec3>& id2pos,
-                            const std::map<std::string, std::vector<double>>& model_world,
-                            RawParsed& parsed) {
-  const auto spans = scan_definition_spans(model_dat, parsed.definitions);
-  // One definition's composed instance transforms at a time. A definition's 5BCC records sit
-  // inside its own 7C15 span, so they arrive together; keeping a composed map for every owner
-  // grew by gigabytes on large models with many dimensioned components.
-  std::optional<EntityId> composed_owner;
-  std::map<std::string, std::vector<double>> local_world;
-  const std::map<std::string, std::vector<double>> no_xf;
+std::size_t assign_vff_annotations(const ByteBuffer& model_dat,
+                                   const std::vector<TlvHeader>& records,
+                                   const std::map<std::string, Vec3>& id2pos, RawParsed& parsed,
+                                   std::size_t max_visits) {
+  std::optional<std::vector<DefSpan>> spans;
+  InstancePathResolver resolver(parsed.root, parsed.definitions, max_visits);
   std::size_t i = 0;
   while (true) {
     auto found = model_dat.begin() + i;
@@ -533,40 +867,47 @@ void assign_vff_annotations(const ByteBuffer& model_dat, const std::map<std::str
     if (!flat_tlv_has_fields(model_dat, j + 6, j + 6 + ln, is_text ? 0x55f1 : 0x5bcd,
                              is_text ? 0x55f4 : 0x5bce))
       continue;
-    const auto owner = owning_definition(spans, j);
-    const std::map<std::string, std::vector<double>>* xf = &model_world;
-    if (owner) {
-      // Same-def type-2 5BCC has no 53FE; don't compose an instance-xf map
-      // that parse_one_5bcc would never consult.
-      if (tlv_contains_tag(model_dat, j + 6, j + 6 + ln, 0x53fe)) {
-        if (composed_owner != owner) {
-          local_world.clear();
-          compose_instance_world(parsed.definitions[*owner], parsed.definitions, local_world);
-          composed_owner = owner;
-        }
-        xf = &local_world;
-      } else {
-        xf = &no_xf;
-      }
-    }
+    if (!spans) spans = scan_definition_spans(model_dat, records, parsed.definitions);
+    const auto owner = owning_definition(*spans, j);
+    const PathResolverFn owner_resolver = [&](const std::vector<std::string>& path) {
+      return resolver.resolve_path(owner, path);
+    };
     if (is_text) {
-      if (auto text = parse_text(model_dat, j, id2pos, *xf)) {
+      const FacePointResolverFn owner_face_resolver = [&](EntityId face_id, double c0, double c1,
+                                                          double c2,
+                                                          const std::vector<std::string>& path) {
+        return resolver.resolve_face_point(owner, face_id, c0, c1, c2, path);
+      };
+      if (auto text = parse_text(model_dat, j, id2pos, owner_resolver, owner_face_resolver)) {
         auto& builder = owner ? parsed.definitions[*owner].builder : parsed.root.builder;
         builder.texts.push_back(std::move(*text));
       }
       continue;
     }
-    auto d = parse_one_5bcc(model_dat, j, id2pos, *xf);
-    if (!d) continue;
-    if (owner) {
-      parsed.definitions[*owner].builder.dimensions.push_back(public_dimension(*d));
+    auto d = parse_one_5bcc(model_dat, j, id2pos, owner_resolver);
+    if (d) {
+      if (owner) {
+        parsed.definitions[*owner].builder.dimensions.push_back(public_dimension(*d));
+      } else {
+        parsed.root.builder.dimensions.push_back(public_dimension(*d));
+      }
+    }
+    if (!owner || !tlv_has_nonempty_tag(model_dat, j + 6, j + 6 + ln, 0x53fe)) {
+      if (d) parsed.dimensions.push_back(std::move(*d));
     } else {
-      parsed.root.builder.dimensions.push_back(public_dimension(*d));
+      const PathResolverFn world_resolver = [&](const std::vector<std::string>& path) {
+        return resolver.resolve_path(std::nullopt, path, owner);
+      };
+      if (auto wd = parse_one_5bcc(model_dat, j, id2pos, world_resolver)) {
+        parsed.dimensions.push_back(std::move(*wd));
+      }
     }
   }
+  return resolver.visits();
 }
 
-void assign_vff_sections(const ByteBuffer& md, RawParsed& parsed) {
+void assign_vff_sections(const ByteBuffer& md, const std::vector<TlvHeader>& records,
+                         RawParsed& parsed) {
   const auto read_owner = [&](std::size_t begin, std::size_t end, GeometryBuilder& builder) {
     for (const auto& container : tlv_headers(md, begin, end)) {
       if (tag_at(md, container.offset) != "8813") continue;
@@ -608,12 +949,9 @@ void assign_vff_sections(const ByteBuffer& md, RawParsed& parsed) {
       }
     }
   };
-  for (const auto& span : scan_definition_spans(md, parsed.definitions))
+  for (const auto& span : scan_definition_spans(md, records, parsed.definitions))
     read_owner(span.begin + 6, span.end, parsed.definitions.at(span.id).builder);
-  auto top = tlv_headers(md, 0, md.size());
-  if (top.size() == 1 && tag_at(md, top[0].offset) == "F401")
-    top = tlv_headers(md, top[0].offset + 6, top[0].offset + 6 + top[0].size);
-  for (const auto& record : top)
+  for (const auto& record : records)
     if (tag_at(md, record.offset) == "F601")
       read_owner(record.offset + 6, record.offset + 6 + record.size, parsed.root.builder);
 }
@@ -658,9 +996,24 @@ RawCamera parse_camera(const ByteBuffer& record) {
 // * 6F54 > 6F55 - page name (UTF-8)
 // * 714A > 34BC - camera (see parse_camera)
 // * 7150 - layers hidden in this page: (u8 length, var-int layer id) runs
+// * 714B - entities hidden in this page, as their persistent ids, in the same runs (empty, or
+//   absent, when the page hides none)
 //
 // Each page's 6F54 also carries its entity id (DC05 > DE05), and 6D62 next to
 // 6D61 holds the id of the scene selected when the model was saved.
+// (u8 length, var-int id) runs, as 7150 and 714B store them.
+std::vector<EntityId> parse_id_runs(const std::optional<ByteBuffer>& runs) {
+  std::vector<EntityId> ids;
+  std::size_t off = 0;
+  while (runs && off + 1 <= runs->size()) {
+    std::uint8_t ln = (*runs)[off];
+    if (ln == 0 || off + 1 + ln > runs->size()) break;
+    ids.push_back(static_cast<EntityId>(parse_varint(*runs, off + 1, ln)));
+    off += 1 + ln;
+  }
+  return ids;
+}
+
 std::vector<RawPage> parse_pages(const TlvNode* node) {
   std::vector<RawPage> pages;
   if (!node) return pages;
@@ -679,6 +1032,11 @@ std::vector<RawPage> parse_pages(const TlvNode* node) {
         if (items.empty()) continue;
 
         RawPage page;
+
+        auto flags = tlv_find_int(items, 0x7149);
+        if (flags && flags->size() == 4) {
+          page.capture_flags = read_u32(*flags, 0);
+        }
 
         auto head_payload = tlv_find_int(items, 0x6f54);
         std::vector<FlatTlvItem> head;
@@ -706,15 +1064,8 @@ std::vector<RawPage> parse_pages(const TlvNode* node) {
           page.ortho_height = cam.ortho_height;
         }
 
-        auto hidden = tlv_find_int(items, 0x7150);
-        std::size_t off = 0;
-        while (hidden && off + 1 <= hidden->size()) {
-          std::uint8_t ln = (*hidden)[off];
-          if (ln == 0 || off + 1 + ln > hidden->size()) break;
-          page.hidden_layer_ids.push_back(
-              static_cast<EntityId>(parse_varint(*hidden, off + 1, ln)));
-          off += 1 + ln;
-        }
+        page.hidden_layer_ids = parse_id_runs(tlv_find_int(items, 0x7150));
+        page.hidden_entity_ids = parse_id_runs(tlv_find_int(items, 0x714b));
 
         // A scene that doesn't save its camera ("Camera Location" unticked) is
         // still a scene: it keeps its name and hidden layers, eye/target/up unset.

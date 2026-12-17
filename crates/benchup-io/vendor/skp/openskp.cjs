@@ -31,19 +31,55 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var index_exports = {};
 __export(index_exports, {
   ComponentDefinitionBuilder: () => ComponentDefinitionBuilder,
+  DEFAULT_VFF_TEMPLATE: () => DEFAULT_VFF_TEMPLATE,
   METRES_TO_INCHES: () => METRES_TO_INCHES,
+  METRES_TO_MM: () => METRES_TO_MM,
+  PAGE_USE_AXES: () => PAGE_USE_AXES,
+  PAGE_USE_CAMERA: () => PAGE_USE_CAMERA,
+  PAGE_USE_HIDDEN: () => PAGE_USE_HIDDEN,
+  PAGE_USE_HIDDEN_GEOMETRY: () => PAGE_USE_HIDDEN_GEOMETRY,
+  PAGE_USE_HIDDEN_LAYERS: () => PAGE_USE_HIDDEN_LAYERS,
+  PAGE_USE_HIDDEN_OBJECTS: () => PAGE_USE_HIDDEN_OBJECTS,
+  PAGE_USE_RENDERING_OPTIONS: () => PAGE_USE_RENDERING_OPTIONS,
+  PAGE_USE_SECTION_PLANES: () => PAGE_USE_SECTION_PLANES,
+  PAGE_USE_SHADOW_INFO: () => PAGE_USE_SHADOW_INFO,
   PROGRESS_INTERVAL: () => PROGRESS_INTERVAL,
   SkpBuilder: () => SkpBuilder,
   SkpFile: () => SkpFile,
   SkpParseError: () => SkpParseError,
+  SkpVffBuilder: () => SkpVffBuilder,
   SkpWriteError: () => SkpWriteError,
+  VffBuilder: () => VffBuilder,
+  VffComponentDefinitionBuilder: () => VffComponentDefinitionBuilder,
+  VffCurveHandle: () => VffCurveHandle,
+  VffGroupBuilder: () => VffGroupBuilder,
+  attrArray: () => attrArray,
+  attrBool: () => attrBool,
+  attrByte: () => attrByte,
+  attrColor: () => attrColor,
+  attrDouble: () => attrDouble,
+  attrFloat: () => attrFloat,
+  attrInt32: () => attrInt32,
+  attrLength: () => attrLength,
+  attrNull: () => attrNull,
+  attrPoint3d: () => attrPoint3d,
+  attrShort: () => attrShort,
+  attrString: () => attrString,
+  attrTime: () => attrTime,
+  attrVector3d: () => attrVector3d,
+  buildBlankVff: () => buildBlankVff,
   buildInstancedScene: () => buildInstancedScene,
   buildModelFromParsed: () => buildModelFromParsed,
+  buildPagesFromRaw: () => buildPagesFromRaw,
+  buildPlainPng: () => buildPlainPng,
   buildScene: () => buildScene,
   buildSceneFromParsed: () => buildSceneFromParsed,
+  checkIntegrity: () => checkIntegrity,
   classifyElement: () => classifyElement,
   computeFaceUv: () => computeFaceUv,
+  computeIntegrityWord: () => computeIntegrityWord,
   create: () => create,
+  createVff: () => createVff,
   emitLog: () => emitLog,
   emitProgress: () => emitProgress,
   exportDXF: () => exportDXF,
@@ -55,11 +91,17 @@ __export(index_exports, {
   faceUvBasis: () => faceUvBasis,
   fromFragments: () => fromFragments,
   generateIFCGUID: () => generateIFCGUID,
+  getSurfacePrimitives: () => getSurfacePrimitives,
   isDrawableEdge: () => isDrawableEdge,
+  isTypedAttributeValue: () => isTypedAttributeValue,
+  looseEdgeRuns: () => looseEdgeRuns,
   openExisting: () => openExisting,
+  pageCaptureFlags: () => pageCaptureFlags,
   parseSkp: () => parseSkp,
+  readStoredIntegrityWord: () => readStoredIntegrityWord,
   resolveMaterialFromMaps: () => resolveMaterialFromMaps,
   sniffImageMime: () => sniffImageMime,
+  stepText: () => stepText,
   toDXF: () => toDXF,
   toFragments: () => toFragments,
   toGLB: () => toGLB,
@@ -154,12 +196,14 @@ var CONTAINER_TAGS = /* @__PURE__ */ new Set([
   // definition looks "never placed".
   "9013",
   "401F",
-  // VFF per-definition guide lines/points and their entity/drawbase wrappers.
+  // VFF per-definition guide lines/points, section planes, and their entity/drawbase wrappers.
   "9113",
   "9213",
+  "9313",
   "6942",
   "6C42",
-  "6842"
+  "6842",
+  "5C44"
 ]);
 function readU32(data, offset) {
   if (offset + 4 > data.length) {
@@ -190,6 +234,17 @@ function parseVarInt(data, offset, length) {
   return val;
 }
 var MAX_TLV_DEPTH = 64;
+var TLV_WRAP = 4294967296;
+var HEX_BYTE = Array.from(
+  { length: 256 },
+  (_, i) => i.toString(16).toUpperCase().padStart(2, "0")
+);
+function tagHexAt(data, pos) {
+  return HEX_BYTE[data[pos]] + HEX_BYTE[data[pos + 1]];
+}
+function readU16Le(data, pos) {
+  return data[pos] | data[pos + 1] << 8;
+}
 function nestingError(tag, offset) {
   return new SkpParseError(`TLV records nest deeper than ${MAX_TLV_DEPTH} levels`, {
     stage: "tlv_walk",
@@ -197,31 +252,305 @@ function nestingError(tag, offset) {
     offset
   });
 }
+var Chain = class {
+  constructor() {
+    this.runs = [];
+    this.candidates = [];
+    this.indexed = false;
+  }
+  end() {
+    const r = this.runs[this.runs.length - 1];
+    return r.offset + r.count * (r.size + 6);
+  }
+  runAt(p) {
+    let lo = 0;
+    let hi = this.runs.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (p < this.runs[mid].offset) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return lo - 1;
+  }
+  contains(p) {
+    if (p < this.runs[0].offset || p >= this.end()) return false;
+    const r = this.runs[this.runAt(p)];
+    return (p - r.offset) % (r.size + 6) === 0;
+  }
+  clip(limit) {
+    const end = this.end();
+    if (limit >= end) return end;
+    const r = this.runs[this.runAt(limit)];
+    const step = r.size + 6;
+    return r.offset + Math.floor((limit - r.offset) / step) * step;
+  }
+  append(p, size) {
+    const n = this.runs.length;
+    if (n > 0 && this.runs[n - 1].size === size && this.end() === p) {
+      this.runs[n - 1].count += 1;
+    } else {
+      this.runs.push({ offset: p, size, count: 1 });
+    }
+  }
+};
+function lowerBoundCandidate(candidates, targetOffset) {
+  let lo = 0;
+  let hi = candidates.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (candidates[mid].offset < targetOffset) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+var HeaderResolver = class _HeaderResolver {
+  constructor(lengthFn, containerFn, limit) {
+    this.lengthFn = lengthFn;
+    this.containerFn = containerFn;
+    this.limit = limit;
+    this.attempts = 256;
+    this.chains = [];
+    this.decisions = /* @__PURE__ */ new Map();
+  }
+  chainAt(p) {
+    for (let i = this.chains.length - 1; i >= 0; i--) {
+      if (this.chains[i].contains(p)) return this.chains[i];
+    }
+    return void 0;
+  }
+  ordinary(start, end) {
+    const views = [];
+    let p = start;
+    while (end - p >= 6) {
+      const cached = this.chainAt(p);
+      if (cached !== void 0) {
+        const next = cached.clip(end);
+        if (next > p) views.push({ chain: cached, begin: p, end: next });
+        p = next;
+        if (p < cached.end()) return { views, stop: p };
+        continue;
+      }
+      const chain = new Chain();
+      const begin = p;
+      let probes = 0;
+      let joined = false;
+      while (end - p >= 6) {
+        if (probes > 0 && probes % 1024 === 0 && this.chainAt(p) !== void 0) {
+          joined = true;
+          break;
+        }
+        const size = this.lengthFn(p);
+        if (size > end - p - 6) break;
+        chain.append(p, size);
+        p += 6 + size;
+        probes += 1;
+      }
+      if (p > begin) {
+        this.chains.push(chain);
+        views.push({ chain, begin, end: p });
+      }
+      if (!joined) return { views, stop: p };
+    }
+    return { views, stop: p };
+  }
+  index(chain) {
+    if (chain.indexed) return;
+    chain.indexed = true;
+    for (const r of chain.runs) {
+      const step = r.size + 6;
+      for (let k = 0; k < r.count; k++) {
+        const p = r.offset + k * step;
+        if (this.limit - p - step < TLV_WRAP) return;
+        if (this.containerFn(p)) chain.candidates.push({ offset: p, size: r.size });
+      }
+    }
+  }
+  static replace(original, h, size, suffix, end) {
+    const views = [];
+    for (const v of original.views) {
+      if (v.begin >= h.offset) break;
+      views.push({ chain: v.chain, begin: v.begin, end: Math.min(v.end, h.offset) });
+      if (v.end >= h.offset) break;
+    }
+    const extended = new Chain();
+    extended.append(h.offset, size);
+    views.push({ chain: extended, begin: h.offset, end: h.offset + 6 + size });
+    for (const v of suffix.views) views.push(v);
+    return { views, stop: end };
+  }
+  solve(start, end, depth) {
+    const normal = this.ordinary(start, end);
+    if (normal.stop === end) return normal;
+    const key = `${start}:${end}:${depth}`;
+    if (this.decisions.has(key)) return this.decisions.get(key);
+    for (const v of normal.views) {
+      this.index(v.chain);
+      const candidates = v.chain.candidates;
+      for (let idx = lowerBoundCandidate(candidates, v.begin); idx < candidates.length && candidates[idx].offset < v.end; idx++) {
+        const h = candidates[idx];
+        const available = end - h.offset - 6;
+        if (available - h.size < TLV_WRAP) break;
+        let n = h.size + TLV_WRAP;
+        while (n <= available) {
+          if (depth >= MAX_TLV_DEPTH || this.attempts === 0) {
+            throw new SkpParseError("TLV length recovery exceeded its depth or attempt limit", {
+              stage: "tlv_walk",
+              offset: h.offset
+            });
+          }
+          this.attempts -= 1;
+          const next = h.offset + 6 + n;
+          const suffix = this.solve(next, end, depth + 1);
+          if (suffix !== null && this.solve(h.offset + 6, next, depth + 1) !== null) {
+            const result = _HeaderResolver.replace(normal, h, n, suffix, end);
+            this.decisions.set(key, result);
+            return result;
+          }
+          if (available - n < TLV_WRAP) break;
+          n += TLV_WRAP;
+        }
+      }
+    }
+    this.decisions.set(key, null);
+    return null;
+  }
+  static materialize(plan) {
+    const out = [];
+    for (const v of plan.views) {
+      let i = v.chain.runAt(v.begin);
+      while (i < v.chain.runs.length && v.chain.runs[i].offset < v.end) {
+        const r = v.chain.runs[i++];
+        const step = r.size + 6;
+        const rEnd = r.offset + r.count * step;
+        const stop = Math.min(v.end, rEnd);
+        const k0 = v.begin <= r.offset ? 0 : Math.floor((v.begin - r.offset) / step);
+        const k1 = stop <= r.offset ? 0 : Math.floor((stop - r.offset) / step);
+        for (let k = k0; k < k1; k++) {
+          out.push({ offset: r.offset + k * step, size: r.size });
+        }
+      }
+    }
+    return out;
+  }
+  headers(start, end) {
+    const plan = this.solve(start, end, 0);
+    if (plan !== null) return _HeaderResolver.materialize(plan);
+    return _HeaderResolver.materialize(this.ordinary(start, end));
+  }
+};
+function wrappedModelRecords(end, tag, length) {
+  if (end < 6 || end - 6 < TLV_WRAP || tag(0) !== 500 || length(0) !== (end - 6) % TLV_WRAP) {
+    return null;
+  }
+  const storedRootEnd = 6 + length(0);
+  let storedParentEnd = storedRootEnd;
+  let contradictsStoredLengths = false;
+  let pos = 6;
+  const checkedLength = () => {
+    const size = length(pos);
+    const crosses = (limit) => pos <= limit && limit - pos >= 6 && size > limit - pos - 6;
+    if (crosses(storedRootEnd) || crosses(storedParentEnd)) {
+      contradictsStoredLengths = true;
+    }
+    return size;
+  };
+  const has = (expected) => end - pos >= 6 && tag(pos) === expected;
+  const advance = () => {
+    if (end - pos < 6) return false;
+    const size = checkedLength();
+    if (size > end - pos - 6) return false;
+    pos += 6 + size;
+    return true;
+  };
+  while (!has(505)) {
+    if (!advance()) return null;
+  }
+  const catalog = pos;
+  const wrappers = [];
+  const path = [505, 6e3, 6001];
+  for (let i = 0; i < path.length; i++) {
+    if (!has(path[i])) return null;
+    wrappers.push(pos);
+    const size = checkedLength();
+    if (pos <= storedParentEnd && storedParentEnd - pos >= 6 && size <= storedParentEnd - pos - 6) {
+      storedParentEnd = pos + 6 + size;
+    }
+    pos += 6;
+    if (has(99) && !advance()) return null;
+  }
+  const definitions = pos;
+  while (has(5500)) {
+    if (!advance()) return null;
+  }
+  const entities = pos;
+  if (definitions === entities || !has(502)) return null;
+  for (const offset of wrappers) {
+    if (length(offset) !== (entities - offset - 6) % TLV_WRAP) return null;
+  }
+  storedParentEnd = storedRootEnd;
+  while (pos < end) {
+    if (!advance()) return null;
+  }
+  if (!contradictsStoredLengths) return null;
+  const records = [];
+  const append = (begin, stop) => {
+    for (let p = begin; p < stop; ) {
+      const size = length(p);
+      records.push({ offset: p, size });
+      p += 6 + size;
+    }
+  };
+  append(6, catalog);
+  append(definitions, entities);
+  append(entities, end);
+  return records;
+}
+function tlvHeaders(start, end, length, container) {
+  if (start < 0 || start > end) throw new RangeError("invalid TLV range");
+  if (end - start >= TLV_WRAP) {
+    return new HeaderResolver(length, container, end).headers(start, end);
+  }
+  const out = [];
+  let p = start;
+  while (end - p >= 6) {
+    const n = length(p);
+    if (n > end - p - 6) break;
+    out.push({ offset: p, size: n });
+    p += 6 + n;
+  }
+  return out;
+}
+function tlvHeadersBuffer(data, start, end, containerTags = CONTAINER_TAGS) {
+  if (start < 0 || start > end || end > data.length) {
+    throw new RangeError("invalid TLV range");
+  }
+  return tlvHeaders(
+    start,
+    end,
+    (p) => readU32(data, p + 2),
+    (p) => containerTags.has(tagHexAt(data, p))
+  );
+}
 function parseTlvRecursive(data, start, end, containerTags = CONTAINER_TAGS, depth = 0) {
-  let pos = start;
+  if (start < 0 || start > end || end > data.length) {
+    throw new RangeError("invalid TLV range");
+  }
   const elements = [];
-  while (pos <= end - 6) {
-    const tagBytes = data.subarray(pos, pos + 2);
-    const size = readU32(data, pos + 2);
-    if (pos + 6 + size > end) {
-      break;
-    }
-    let tagHex = "";
-    for (let i = 0; i < 2; i++) {
-      const hex = tagBytes[i].toString(16).toUpperCase();
-      tagHex += hex.length === 1 ? "0" + hex : hex;
-    }
+  for (const header of tlvHeadersBuffer(data, start, end, containerTags)) {
+    const pos = header.offset;
+    const size = header.size;
+    const tagHex = tagHexAt(data, pos);
     let children = [];
     const isContainer = containerTags.has(tagHex);
     if (isContainer && size > 0) {
       if (depth >= MAX_TLV_DEPTH) throw nestingError(tagHex, pos);
-      children = parseTlvRecursive(
-        data,
-        pos + 6,
-        pos + 6 + size,
-        containerTags,
-        depth + 1
-      );
+      children = parseTlvRecursive(data, pos + 6, pos + 6 + size, containerTags, depth + 1);
     }
     const payload = children.length > 0 ? new Uint8Array(0) : data.subarray(pos + 6, pos + 6 + size);
     elements.push({
@@ -231,39 +560,36 @@ function parseTlvRecursive(data, start, end, containerTags = CONTAINER_TAGS, dep
       children,
       payload
     });
-    pos += 6 + size;
   }
   return elements;
 }
-function flatHeaders(data, start, end) {
+function flatHeaders(data, start, end, containerTags = CONTAINER_TAGS) {
+  if (end - start >= TLV_WRAP) {
+    return tlvHeadersBuffer(data, start, end, containerTags).map((h) => [
+      tagHexAt(data, h.offset),
+      h.offset,
+      h.size
+    ]);
+  }
   const headers = [];
   let pos = start;
   while (pos <= end - 6) {
-    const tagBytes = data.subarray(pos, pos + 2);
     const size = readU32(data, pos + 2);
     if (pos + 6 + size > end) break;
-    let tagHex = "";
-    for (let i = 0; i < 2; i++) {
-      const hex = tagBytes[i].toString(16).toUpperCase();
-      tagHex += hex.length === 1 ? "0" + hex : hex;
-    }
-    headers.push([tagHex, pos, size]);
+    headers.push([tagHexAt(data, pos), pos, size]);
     pos += 6 + size;
   }
   return headers;
 }
-function requireCompleteTopLevel(data, start, end) {
-  let pos = start;
-  while (pos <= end - 6) {
+function requireCompleteTopLevel(data, start, end, headers) {
+  const pos = headers.length === 0 ? start : headers[headers.length - 1][1] + 6 + headers[headers.length - 1][2];
+  if (end - pos >= 6) {
     const size = readU32(data, pos + 2);
-    if (pos + 6 + size > end) {
-      const tag = (data[pos] << 8 | data[pos + 1]).toString(16).toUpperCase().padStart(4, "0");
-      throw new SkpParseError(
-        `model.dat is truncated: the top-level record declares ${size} bytes but only ${end - pos - 6} remain`,
-        { stage: "tlv_walk", tag, offset: pos }
-      );
-    }
-    pos += 6 + size;
+    const tag = tagHexAt(data, pos);
+    throw new SkpParseError(
+      `model.dat is truncated: the top-level record declares ${size} bytes but only ${end - pos - 6} remain`,
+      { stage: "tlv_walk", tag, offset: pos }
+    );
   }
 }
 var PASS_THROUGH_WRAPPERS = /* @__PURE__ */ new Set(["F901", "7017", "7117"]);
@@ -274,7 +600,12 @@ function expandWrappers(data, headers, containerTags, depth = 0) {
     if (PASS_THROUGH_WRAPPERS.has(tag) && containerTags.has(tag)) {
       if (depth >= MAX_TLV_DEPTH) throw nestingError(tag, offset);
       out.push(
-        ...expandWrappers(data, flatHeaders(data, offset + 6, offset + 6 + size), containerTags, depth + 1)
+        ...expandWrappers(
+          data,
+          flatHeaders(data, offset + 6, offset + 6 + size, containerTags),
+          containerTags,
+          depth + 1
+        )
       );
     } else {
       out.push(header);
@@ -283,13 +614,23 @@ function expandWrappers(data, headers, containerTags, depth = 0) {
   return out;
 }
 function* iterTopLevelLazy(data, start, end, containerTags = CONTAINER_TAGS) {
-  requireCompleteTopLevel(data, start, end);
-  let headers = flatHeaders(data, start, end);
-  if (headers.length === 1 && headers[0][0] === "F401") {
-    const [, f401Offset, f401Size] = headers[0];
-    headers = flatHeaders(data, f401Offset + 6, f401Offset + 6 + f401Size);
+  let headers;
+  const wrapped = start === 0 && end === data.length && containerTags.has("F401") && end >= 6 && end - 6 >= TLV_WRAP ? wrappedModelRecords(
+    end,
+    (p) => readU16Le(data, p),
+    (p) => readU32(data, p + 2)
+  ) : null;
+  if (wrapped !== null) {
+    headers = wrapped.map((h) => [tagHexAt(data, h.offset), h.offset, h.size]);
+  } else {
+    headers = flatHeaders(data, start, end, containerTags);
+    requireCompleteTopLevel(data, start, end, headers);
+    if (headers.length === 1 && headers[0][0] === "F401") {
+      const [, f401Offset, f401Size] = headers[0];
+      headers = flatHeaders(data, f401Offset + 6, f401Offset + 6 + f401Size, containerTags);
+    }
+    headers = expandWrappers(data, headers, containerTags);
   }
-  headers = expandWrappers(data, headers, containerTags);
   const total = headers.length;
   let index = 0;
   for (const [, offset, size] of headers) {
@@ -461,6 +802,227 @@ function extractSkpContents(data, options) {
     materialFiles,
     metaData
   };
+}
+
+// src/glb-textures.ts
+var import_fflate2 = require("fflate");
+
+// src/binary-input.ts
+function toUint8ArrayView(input) {
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  return new Uint8Array(input);
+}
+
+// src/triangulator.ts
+var import_earcut = __toESM(require("earcut"));
+function splitQuadAlong02(p) {
+  if (p.some((q2) => !q2)) return true;
+  const q = p;
+  const area2 = (a, b, c) => {
+    const ux = q[b].x - q[a].x, uy = q[b].y - q[a].y, uz = q[b].z - q[a].z;
+    const vx = q[c].x - q[a].x, vy = q[c].y - q[a].y, vz = q[c].z - q[a].z;
+    return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+  };
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const t012 = area2(0, 1, 2);
+  const t023 = area2(0, 2, 3);
+  if (dot(t012, t023) >= 0) return true;
+  const t123 = area2(1, 2, 3);
+  const t130 = area2(1, 3, 0);
+  return Math.sqrt(dot(t123, t123)) + Math.sqrt(dot(t130, t130)) >= Math.sqrt(dot(t012, t012)) + Math.sqrt(dot(t023, t023));
+}
+function triangulateFace3D(vertices3D, loops, normal) {
+  if (loops.length === 0) return [];
+  const getVertex = (id) => {
+    let pt;
+    if (typeof vertices3D.get === "function") {
+      pt = vertices3D.get(id);
+    } else {
+      pt = vertices3D[id];
+    }
+    if (!pt) return null;
+    if (Array.isArray(pt)) {
+      return { x: pt[0], y: pt[1], z: pt[2] };
+    }
+    return pt;
+  };
+  if (loops.length === 1 && loops[0].length === 3) {
+    return [loops[0]];
+  }
+  if (loops.length === 1 && loops[0].length === 4) {
+    const v = loops[0];
+    if (splitQuadAlong02(v.map(getVertex))) {
+      return [
+        [v[0], v[1], v[2]],
+        [v[0], v[2], v[3]]
+      ];
+    }
+    return [
+      [v[1], v[2], v[3]],
+      [v[1], v[3], v[0]]
+    ];
+  }
+  let nx = normal[0];
+  let ny = normal[1];
+  let nz = normal[2];
+  const normVal = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (normVal > 1e-6) {
+    nx /= normVal;
+    ny /= normVal;
+    nz /= normVal;
+  } else {
+    nx = 0;
+    ny = 0;
+    nz = 1;
+  }
+  let u_axis;
+  if (Math.abs(nx) < 0.9) {
+    u_axis = [1, 0, 0];
+  } else {
+    u_axis = [0, 1, 0];
+  }
+  let ux = ny * u_axis[2] - nz * u_axis[1];
+  let uy = nz * u_axis[0] - nx * u_axis[2];
+  let uz = nx * u_axis[1] - ny * u_axis[0];
+  const uLen = Math.sqrt(ux * ux + uy * uy + uz * uz);
+  if (uLen < 1e-12) {
+    ux = 1;
+    uy = 0;
+    uz = 0;
+  } else {
+    ux /= uLen;
+    uy /= uLen;
+    uz /= uLen;
+  }
+  let vx = ny * uz - nz * uy;
+  let vy = nz * ux - nx * uz;
+  let vz = nx * uy - ny * ux;
+  const vLen = Math.sqrt(vx * vx + vy * vy + vz * vz);
+  if (vLen > 1e-12) {
+    vx /= vLen;
+    vy /= vLen;
+    vz /= vLen;
+  }
+  const loops2d = [];
+  for (const loop of loops) {
+    const pts = [];
+    for (const vId of loop) {
+      const pt = getVertex(vId);
+      if (!pt) {
+        return [];
+      }
+      pts.push({ u: pt.x * ux + pt.y * uy + pt.z * uz, v: pt.x * vx + pt.y * vy + pt.z * vz });
+    }
+    loops2d.push(pts);
+  }
+  if (loops.length > 2 && holesOverlap(loops2d)) {
+    return triangulateByFilteringHoles(loops, loops2d);
+  }
+  const allVIds = [];
+  const holeIndices = [];
+  let currentOffset = 0;
+  for (let l = 0; l < loops.length; l++) {
+    if (l > 0) {
+      holeIndices.push(currentOffset);
+    }
+    const loop = loops[l];
+    for (const vId of loop) {
+      allVIds.push(vId);
+    }
+    currentOffset += loop.length;
+  }
+  const flatCoords = [];
+  for (const pts of loops2d) {
+    for (const { u, v } of pts) {
+      flatCoords.push(u, v);
+    }
+  }
+  let triIndices;
+  try {
+    triIndices = (0, import_earcut.default)(flatCoords, holeIndices, 2);
+  } catch {
+    const outerLoop = loops[0];
+    const fallback = [];
+    for (let i = 1; i < outerLoop.length - 1; i++) {
+      fallback.push([outerLoop[0], outerLoop[i], outerLoop[i + 1]]);
+    }
+    return fallback;
+  }
+  const result = [];
+  for (let i = 0; i < triIndices.length; i += 3) {
+    const idx0 = triIndices[i];
+    const idx1 = triIndices[i + 1];
+    const idx2 = triIndices[i + 2];
+    result.push([
+      allVIds[idx0],
+      allVIds[idx1],
+      allVIds[idx2]
+    ]);
+  }
+  return result;
+}
+function holesOverlap(loops2d) {
+  for (let i = 1; i < loops2d.length; i++) {
+    for (let j = i + 1; j < loops2d.length; j++) {
+      if (anyVertexInside(loops2d[i], loops2d[j]) || anyVertexInside(loops2d[j], loops2d[i])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function anyVertexInside(points, polygon) {
+  for (const p of points) {
+    if (pointInPolygon(p.u, p.v, polygon)) return true;
+  }
+  return false;
+}
+function pointInPolygon(u, v, polygon) {
+  let inside = false;
+  const n = polygon.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const ui = polygon[i].u, vi = polygon[i].v;
+    const uj = polygon[j].u, vj = polygon[j].v;
+    const intersects = vi > v !== vj > v && u < (uj - ui) * (v - vi) / (vj - vi) + ui;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+function triangulateByFilteringHoles(loops, loops2d) {
+  const outerLoop = loops[0];
+  const outer2d = loops2d[0];
+  const flatOuter = [];
+  for (const { u, v } of outer2d) {
+    flatOuter.push(u, v);
+  }
+  let triIndices;
+  try {
+    triIndices = (0, import_earcut.default)(flatOuter, [], 2);
+  } catch {
+    const fallback = [];
+    for (let i = 1; i < outerLoop.length - 1; i++) {
+      fallback.push([outerLoop[0], outerLoop[i], outerLoop[i + 1]]);
+    }
+    return fallback;
+  }
+  const result = [];
+  for (let i = 0; i < triIndices.length; i += 3) {
+    const ia = triIndices[i], ib = triIndices[i + 1], ic = triIndices[i + 2];
+    const cu = (outer2d[ia].u + outer2d[ib].u + outer2d[ic].u) / 3;
+    const cv = (outer2d[ia].v + outer2d[ib].v + outer2d[ic].v) / 3;
+    let insideAnyHole = false;
+    for (let h = 1; h < loops2d.length; h++) {
+      if (pointInPolygon(cu, cv, loops2d[h])) {
+        insideAnyHole = true;
+        break;
+      }
+    }
+    if (insideAnyHole) continue;
+    result.push([outerLoop[ia], outerLoop[ib], outerLoop[ic]]);
+  }
+  return result;
 }
 
 // src/edge-flags.ts
@@ -790,6 +1352,8 @@ var GeometryBuilder = class {
     /** Edge id -> display flag byte (D307). Backed by a Uint8Array rather
      * than a Map: the value is one byte, and a Map entry costs ~30. */
     this.edgeFlags = new EdgeFlagStore();
+    /** Edge id -> layer entity id (VFF D207 or classic drawbase layer id). */
+    this.edgeLayers = /* @__PURE__ */ new Map();
     /** Edge id -> the entity id of the Curve the edge belongs to (SketchUp's
      * `Edge#curve`). Absent means the edge belongs to no curve. */
     this.edgeCurves = /* @__PURE__ */ new Map();
@@ -805,6 +1369,16 @@ var GeometryBuilder = class {
     this.constructionPoints = [];
   }
 };
+var WIN_GUID_ORDER = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+function guidFromWindowsBytes(bytes) {
+  if (bytes.length !== 16) throw new Error("GUID must contain exactly 16 bytes");
+  let hex = "";
+  for (const idx of WIN_GUID_ORDER) {
+    const h = bytes[idx].toString(16).toUpperCase();
+    hex += h.length === 1 ? "0" + h : h;
+  }
+  return hex;
+}
 function findChildTag(nodes, target) {
   for (const n of nodes) {
     if (n.tag === target) {
@@ -923,6 +1497,10 @@ function extractGeometryFromNodes(elements, builder, options) {
           if (d307 && d307.payload.length > 0) {
             builder.edgeFlags.set(eId, d307.payload[0]);
           }
+          const d207 = d007.children.find((c) => c.tag === "D207");
+          if (d207 && d207.payload.length > 0) {
+            builder.edgeLayers.set(eId, parseVarInt(d207.payload, 0, d207.payload.length));
+          }
         }
         const bb0b = findChildTag(el.children, "BB0B");
         if (bb0b && bb0b.payload.length > 0) {
@@ -994,18 +1572,30 @@ function extractGeometryFromNodes(elements, builder, options) {
           }
         }
         let faceMatId = null;
+        let faceLayerId = null;
         let uvFront = null;
         let uvBack = null;
         let faceHidden = false;
+        let faceAttrDicts;
         const d007 = el.children.find((c) => c.tag === "D007");
         if (d007) {
           const d107 = d007.children.find((c) => c.tag === "D107");
           if (d107) {
             faceMatId = parseVarInt(d107.payload, 0, d107.payload.length);
           }
+          const d207 = d007.children.find((c) => c.tag === "D207");
+          if (d207 && d207.payload.length > 0) {
+            faceLayerId = parseVarInt(d207.payload, 0, d207.payload.length);
+          }
           const dc05 = d007.children.find((c) => c.tag === "DC05");
           if (dc05) {
             [uvFront, uvBack] = extractUvTransforms(dc05.payload);
+            if (findFlat(tlvFlat(dc05.payload), "DD05") !== null) {
+              const dicts = extractAttributeDictionaries(d007, options);
+              if (Object.keys(dicts).length > 0) {
+                faceAttrDicts = dicts;
+              }
+            }
           }
           const d307 = d007.children.find((c) => c.tag === "D307");
           if (d307 && d307.payload.length > 0) {
@@ -1024,7 +1614,9 @@ function extractGeometryFromNodes(elements, builder, options) {
           backMaterialId: backMatId,
           uvTransform: uvFront,
           uvTransformBack: uvBack,
-          hidden: faceHidden
+          hidden: faceHidden,
+          layerId: faceLayerId,
+          attributeDicts: faceAttrDicts
         });
       }
     } else if (tag === "6419") {
@@ -1035,12 +1627,7 @@ function extractGeometryFromNodes(elements, builder, options) {
       const matrix = [];
       const guidNode = findChildTag(nodesToSearch, "6819");
       if (guidNode && guidNode.payload.length === 16) {
-        let hex = "";
-        for (let i = 0; i < 16; i++) {
-          const h = guidNode.payload[i].toString(16).toUpperCase();
-          hex += h.length === 1 ? "0" + h : h;
-        }
-        guid = hex;
+        guid = guidFromWindowsBytes(guidNode.payload);
       }
       const defIdxNode = findChildTag(nodesToSearch, "6719");
       if (defIdxNode) {
@@ -1050,7 +1637,7 @@ function extractGeometryFromNodes(elements, builder, options) {
       if (nameNode) {
         try {
           const decoder = new TextDecoder("utf-8");
-          name = decoder.decode(nameNode.payload).replace(/\0/g, "").trim();
+          name = decoder.decode(nameNode.payload);
         } catch (e) {
           name = "";
           emitLog(options, "debug", `Failed to decode instance name: ${e.message}`);
@@ -1065,8 +1652,36 @@ function extractGeometryFromNodes(elements, builder, options) {
       let instMatId = null;
       let instLayerId = null;
       let instHidden = false;
+      let instPid = "";
+      let instAttrDicts;
+      let instProps;
       const d007 = el.children.find((c) => c.tag === "D007");
       if (d007) {
+        const dc05 = d007.children.find((c) => c.tag === "DC05");
+        if (dc05 && dc05.payload.length > 0) {
+          let idb = dc05.payload;
+          if (idb.length >= 6 && idb[0] === 222 && idb[1] === 5) {
+            const z = readU32(idb, 2);
+            if (z <= idb.length - 6) idb = idb.subarray(6, 6 + z);
+          }
+          for (let k = 0; k < idb.length; k++) {
+            const h = idb[k].toString(16).toUpperCase();
+            instPid += h.length === 1 ? "0" + h : h;
+          }
+          if (findFlat(tlvFlat(dc05.payload), "DD05") !== null) {
+            const dicts = extractAttributeDictionaries(d007, options);
+            if (Object.keys(dicts).length > 0) {
+              instAttrDicts = dicts;
+              const dynamic = dicts["dynamic_attributes"];
+              if (dynamic) {
+                instProps = {};
+                for (const key of Object.keys(dynamic)) {
+                  instProps[key] = stringifyVffAttrValue(dynamic[key]);
+                }
+              }
+            }
+          }
+        }
         const d107 = d007.children.find((c) => c.tag === "D107");
         if (d107) {
           instMatId = parseVarInt(d107.payload, 0, d107.payload.length);
@@ -1082,7 +1697,9 @@ function extractGeometryFromNodes(elements, builder, options) {
         }
       }
       builder.instances.push({
+        persistentId: instPid,
         offset: el.offset,
+        id: extractEntityId(el),
         refGuid: guid || "",
         refIdx: defIdx !== null ? defIdx : -1,
         name: name || "",
@@ -1090,6 +1707,8 @@ function extractGeometryFromNodes(elements, builder, options) {
         materialId: instMatId,
         layerId: instLayerId,
         hidden: instHidden,
+        properties: instProps,
+        attributeDicts: instAttrDicts,
         children: el.children
       });
     } else if (tag === "6942") {
@@ -1103,26 +1722,60 @@ function extractGeometryFromNodes(elements, builder, options) {
           point[1] + direction[1] * distance,
           point[2] + direction[2] * distance
         ] : null;
+        const flagsNode = findChildTag(el.children, "D307");
+        const hidden = flagsNode && flagsNode.payload.length > 0 ? (flagsNode.payload[0] & 1) !== 0 : false;
+        const layerNode = findChildTag(el.children, "D207");
+        const layerId = layerNode && layerNode.payload.length > 0 ? parseVarInt(layerNode.payload, 0, layerNode.payload.length) : null;
         builder.constructionLines.push({
           point,
           direction,
           start: endpoint(readF64(p, 48)),
-          end: endpoint(readF64(p, 56))
+          end: endpoint(readF64(p, 56)),
+          layerId,
+          hidden
         });
       }
     } else if (tag === "6C42") {
       const pos = findChildTag(el.children, "6D42");
       if (pos && pos.payload.length >= 24) {
+        const flagsNode = findChildTag(el.children, "D307");
+        const hidden = flagsNode && flagsNode.payload.length > 0 ? (flagsNode.payload[0] & 1) !== 0 : false;
+        const layerNode = findChildTag(el.children, "D207");
+        const layerId = layerNode && layerNode.payload.length > 0 ? parseVarInt(layerNode.payload, 0, layerNode.payload.length) : null;
         builder.constructionPoints.push({
-          position: [readF64(pos.payload, 0), readF64(pos.payload, 8), readF64(pos.payload, 16)]
+          position: [readF64(pos.payload, 0), readF64(pos.payload, 8), readF64(pos.payload, 16)],
+          layerId,
+          hidden
         });
       }
+    } else if (tag === "5C44") {
+      const planeNode = findChildTag(el.children, "5D44");
+      const nameNode = findChildTag(el.children, "5E44");
+      const symbolNode = findChildTag(el.children, "5F44");
+      const flagsNode = findChildTag(el.children, "D307");
+      const hidden = flagsNode && flagsNode.payload.length > 0 ? (flagsNode.payload[0] & 1) !== 0 : false;
+      const layerNode = findChildTag(el.children, "D207");
+      const layerId = layerNode && layerNode.payload.length > 0 ? parseVarInt(layerNode.payload, 0, layerNode.payload.length) : null;
+      const plane = planeNode && planeNode.payload.length === 32 ? [
+        readF64(planeNode.payload, 0),
+        readF64(planeNode.payload, 8),
+        readF64(planeNode.payload, 16),
+        readF64(planeNode.payload, 24)
+      ] : [0, 0, 1, 0];
+      const decoder = new TextDecoder("utf-8");
+      builder.sectionPlanes.push({
+        plane,
+        name: nameNode ? decoder.decode(nameNode.payload) : "",
+        label: symbolNode ? decoder.decode(symbolNode.payload) : "",
+        hidden,
+        layerId
+      });
     } else if (el.children && el.children.length > 0) {
       extractGeometryFromNodes(el.children, builder, options);
     }
   }
 }
-function collectLayers(nodes, layerIdToName = /* @__PURE__ */ new Map(), options, layerHidden) {
+function collectLayers(nodes, layerIdToName = /* @__PURE__ */ new Map(), options, layerHidden, layerStyles, layerFolderToName) {
   for (const el of nodes) {
     if (el.tag === "993A") {
       for (const child of el.children) {
@@ -1141,15 +1794,50 @@ function collectLayers(nodes, layerIdToName = /* @__PURE__ */ new Map(), options
             let lName = "";
             try {
               const decoder = new TextDecoder("utf-8");
-              lName = decoder.decode(nameNode.payload).replace(/\0/g, "").trim();
+              lName = decoder.decode(nameNode.payload);
             } catch (e) {
               emitLog(options, "debug", `Failed to decode layer name for id ${lId}: ${e.message}`);
             }
             layerIdToName.set(lId, lName);
+            if (layerFolderToName) {
+              const matWrap = findChildTag(child.children, "8F3C");
+              if (matWrap && matWrap.payload.length >= 6) {
+                const pl = matWrap.payload;
+                let pos = 0;
+                while (pos <= pl.length - 6) {
+                  const subSize = readU32(pl, pos + 2);
+                  if (pos + 6 + subSize > pl.length) break;
+                  if (pl[pos] === 200 && pl[pos + 1] === 50) {
+                    let ip = pos + 6;
+                    const iend = pos + 6 + subSize;
+                    while (ip <= iend - 6) {
+                      const iSize = readU32(pl, ip + 2);
+                      if (ip + 6 + iSize > iend) break;
+                      if (pl[ip] === 204 && pl[ip + 1] === 50) {
+                        const decoder = new TextDecoder("utf-8");
+                        layerFolderToName.set(decoder.decode(pl.subarray(ip + 6, ip + 6 + iSize)), lName);
+                      }
+                      ip += 6 + iSize;
+                    }
+                  }
+                  pos += 6 + subSize;
+                }
+              }
+            }
             if (layerHidden) {
               const hiddenNode = findChildTag(child.children, "8E3C");
               if (hiddenNode && hiddenNode.payload.length > 0) {
                 layerHidden.set(lName, hiddenNode.payload[0] === 1);
+              }
+            }
+            if (layerStyles) {
+              const styleNode = findChildTag(child.children, "913C");
+              if (styleNode && styleNode.payload.length > 0) {
+                const sp = styleNode.payload;
+                const sid = sp.length >= 6 && sp[0] === 222 && sp[1] === 5 ? parseVarInt(sp, 6, readU32(sp, 2)) : parseVarInt(sp, 0, sp.length);
+                if (sid) {
+                  layerStyles.set(lName, sid);
+                }
               }
             }
           }
@@ -1157,10 +1845,41 @@ function collectLayers(nodes, layerIdToName = /* @__PURE__ */ new Map(), options
       }
     }
     if (el.children && el.children.length > 0) {
-      collectLayers(el.children, layerIdToName, options, layerHidden);
+      collectLayers(el.children, layerIdToName, options, layerHidden, layerStyles, layerFolderToName);
     }
   }
   return layerIdToName;
+}
+function collectLineStylesBuf(payload, out) {
+  const decoder = new TextDecoder("utf-8");
+  for (const [rtag, rbody] of tlvFlat(payload)) {
+    if (rtag === "7640") {
+      let id = 0;
+      let name = "";
+      for (const [ctag, cbody] of tlvFlat(rbody)) {
+        if (ctag === "DC05" && cbody.length > 0) {
+          id = cbody.length >= 6 && cbody[0] === 222 && cbody[1] === 5 ? parseVarInt(cbody, 6, readU32(cbody, 2)) : parseVarInt(cbody, 0, cbody.length);
+        } else if (ctag === "7740") {
+          name = decoder.decode(cbody);
+        }
+      }
+      if (id && name.length > 0) {
+        out.set(id, name);
+      }
+    } else if (rbody.length > 0) {
+      collectLineStylesBuf(rbody, out);
+    }
+  }
+}
+function collectLineStyles(nodes, lineStyles = /* @__PURE__ */ new Map()) {
+  for (const el of nodes) {
+    if (el.tag === "0802" && el.payload.length > 0) {
+      collectLineStylesBuf(el.payload, lineStyles);
+    } else if (el.children && el.children.length > 0) {
+      collectLineStyles(el.children, lineStyles);
+    }
+  }
+  return lineStyles;
 }
 function collectDefs(nodes, defsDict = /* @__PURE__ */ new Map(), options) {
   for (const el of nodes) {
@@ -1173,16 +1892,11 @@ function collectDefs(nodes, defsDict = /* @__PURE__ */ new Map(), options) {
       let shadowsFaceSun = false;
       for (const child of el.children) {
         if (child.tag === "7D15" && child.payload.length === 16) {
-          let hex = "";
-          for (let i = 0; i < 16; i++) {
-            const h = child.payload[i].toString(16).toUpperCase();
-            hex += h.length === 1 ? "0" + h : h;
-          }
-          guid = hex;
+          guid = guidFromWindowsBytes(child.payload);
         } else if (child.tag === "7E15") {
           try {
             const decoder = new TextDecoder("utf-8");
-            name = decoder.decode(child.payload).replace(/\0/g, "").trim();
+            name = decoder.decode(child.payload);
           } catch (e) {
             name = "";
             emitLog(options, "debug", `Failed to decode definition name: ${e.message}`);
@@ -1217,6 +1931,7 @@ function collectDefs(nodes, defsDict = /* @__PURE__ */ new Map(), options) {
           isGroup,
           alwaysFacesCamera: facesCamera,
           shadowsFaceSun,
+          attributeDictionaries: entityAttributeDictionaries(el.children, options),
           builder
         });
       }
@@ -1227,61 +1942,6 @@ function collectDefs(nodes, defsDict = /* @__PURE__ */ new Map(), options) {
   }
   return defsDict;
 }
-function extractDynamicProperties(d007, options) {
-  const dc05 = d007.children.find((c) => c.tag === "DC05");
-  if (!dc05) {
-    return {};
-  }
-  const propContainerTags = /* @__PURE__ */ new Set([
-    "DD05",
-    "B536",
-    "B136",
-    "B236",
-    "B336",
-    "B036",
-    "A438"
-  ]);
-  const propElements = parseTlvRecursive(
-    dc05.payload,
-    0,
-    dc05.payload.length,
-    propContainerTags
-  );
-  const properties = {};
-  let currentKey = null;
-  function extractProps(nodes) {
-    for (const n of nodes) {
-      const tag = n.tag;
-      if (tag === "B636") {
-        try {
-          const decoder = new TextDecoder("utf-8");
-          currentKey = decoder.decode(n.payload).replace(/\0/g, "").trim();
-        } catch (e) {
-          currentKey = null;
-          emitLog(options, "debug", `Failed to decode dynamic property key: ${e.message}`);
-        }
-      } else if (tag === "AD38" && currentKey) {
-        try {
-          const decoder = new TextDecoder("utf-8");
-          const val = decoder.decode(n.payload).replace(/\0/g, "").trim();
-          properties[currentKey] = val;
-        } catch (e) {
-          emitLog(
-            options,
-            "debug",
-            `Failed to decode dynamic property value for key ${currentKey}: ${e.message}`
-          );
-        }
-        currentKey = null;
-      }
-      if (n.children && n.children.length > 0) {
-        extractProps(n.children);
-      }
-    }
-  }
-  extractProps(propElements);
-  return properties;
-}
 var VFF_ATTR_DOUBLE_TAGS = /* @__PURE__ */ new Set(["AF38", "A938"]);
 function decodeVffAttrValue(a438Node) {
   if (!a438Node.children || a438Node.children.length === 0) return null;
@@ -1290,13 +1950,15 @@ function decodeVffAttrValue(a438Node) {
   const payload = child.payload;
   if (tag === "AD38") {
     try {
-      return new TextDecoder("utf-8").decode(payload).replace(/\0/g, "").trim();
+      return new TextDecoder("utf-8").decode(payload);
     } catch {
       return null;
     }
   }
+  if (tag === "AA38" && payload.length === 1) return payload[0] !== 0;
   if (VFF_ATTR_DOUBLE_TAGS.has(tag) && payload.length === 8) return readF64(payload, 0);
   if (tag === "A738" && payload.length === 4) return readI32(payload, 0);
+  if (tag === "AC38" && payload.length === 4) return readI32(payload, 0) >>> 0;
   if ((tag === "B438" || tag === "B538") && payload.length === 24) {
     return [readF64(payload, 0), readF64(payload, 8), readF64(payload, 16)];
   }
@@ -1307,6 +1969,7 @@ function decodeVffAttrValue(a438Node) {
 }
 function stringifyVffAttrValue(value) {
   if (value === null || value === void 0) return "";
+  if (typeof value === "boolean") return value ? "1" : "0";
   if (Array.isArray(value)) {
     return value.map((v) => stringifyVffAttrValue(v)).join(",");
   }
@@ -1336,12 +1999,12 @@ function extractAttributeDictionaries(d007, options) {
       if (tag === "B636") {
         try {
           const decoder = new TextDecoder("utf-8");
-          currentKey = decoder.decode(n.payload).replace(/\0/g, "").trim();
+          currentKey = decoder.decode(n.payload);
         } catch (e) {
           currentKey = null;
           emitLog(options, "debug", `Failed to decode attribute dictionary key: ${e.message}`);
         }
-      } else if (tag === "A438" && currentKey) {
+      } else if (tag === "A438" && currentKey !== null) {
         entries[currentKey] = decodeVffAttrValue(n);
         currentKey = null;
       } else if (n.children && n.children.length > 0) {
@@ -1355,7 +2018,7 @@ function extractAttributeDictionaries(d007, options) {
         let name = "";
         try {
           const decoder = new TextDecoder("utf-8");
-          name = decoder.decode(nodes[i].payload).replace(/\0/g, "").trim();
+          name = decoder.decode(nodes[i].payload);
         } catch (e) {
           emitLog(options, "debug", `Failed to decode attribute dictionary name: ${e.message}`);
         }
@@ -1372,6 +2035,13 @@ function extractAttributeDictionaries(d007, options) {
   }
   walk2(propElements);
   return dictionaries;
+}
+function entityAttributeDictionaries(nodes, options) {
+  const entity = nodes.find((n) => n.tag === "8813");
+  if (!entity) return {};
+  const d007 = entity.children.find((n) => n.tag === "D007");
+  if (!d007) return {};
+  return extractAttributeDictionaries(d007, options);
 }
 var GENERIC_DEFINITION_NAME_PATTERN = /^(?:Group|Component)\d*#\d+$/;
 function isGenericDefinitionName(name) {
@@ -1446,9 +2116,9 @@ function parseMaterialXml(xmlText) {
     const attrRegex = new RegExp(`\\b${name2}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
     const m = attrsString.match(attrRegex);
     const raw = m ? m[1] !== void 0 ? m[1] : m[2] : null;
-    return raw === null ? null : decodeXmlEntities(raw);
+    return raw === null ? null : decodeXmlEntities(raw.replace(/\r\n?/g, "\n"));
   };
-  const name = getAttr("name") || "unknown";
+  const name = getAttr("name") ?? "unknown";
   const colorRed = parseInt(getAttr("colorRed") || "128", 10);
   const colorGreen = parseInt(getAttr("colorGreen") || "128", 10);
   const colorBlue = parseInt(getAttr("colorBlue") || "128", 10);
@@ -1467,6 +2137,7 @@ function parseMaterialXml(xmlText) {
   let textureFilename = "";
   let xScale = 0;
   let yScale = 0;
+  let avgColor = null;
   if (textureMatch) {
     hasTexture = true;
     const texAttrs = textureMatch[1];
@@ -1481,6 +2152,19 @@ function parseMaterialXml(xmlText) {
     xScale = Number.isNaN(xs) ? 0 : xs;
     const ys = parseFloat(getTexAttr("yScale") || "0");
     yScale = Number.isNaN(ys) ? 0 : ys;
+    const avgAttr = (getTexAttr("avgColor") || "").trim();
+    if (/^\d+$/.test(avgAttr)) {
+      const packed = BigInt(avgAttr);
+      if (packed >= 0n && packed <= 0xffffffffn) {
+        const u322 = Number(packed);
+        avgColor = [
+          u322 & 255,
+          u322 >>> 8 & 255,
+          u322 >>> 16 & 255,
+          u322 >>> 24 & 255
+        ];
+      }
+    }
   }
   const imageMatch = xmlText.match(
     /<(?:[a-zA-Z0-9_]+:)?image\b[^>]*\bpath\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*\/?>/
@@ -1498,33 +2182,52 @@ function parseMaterialXml(xmlText) {
     textureFilename,
     xScale,
     yScale,
+    avgColor,
     imagePath
   };
 }
 function parseStyleXml(xmlText) {
-  const styleMatch = xmlText.match(/<(?:[a-zA-Z0-9_]+:)?style\b([^>]*)>/);
+  const styleMatch = xmlText.match(/<(?:[A-Za-z_][\w.-]*:)?style\b([^>]*)>/i);
   if (!styleMatch) return null;
   const attrsString = styleMatch[1];
-  const nameMatch = attrsString.match(/\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/);
-  const name = nameMatch ? nameMatch[1] !== void 0 ? nameMatch[1] : nameMatch[2] : "";
+  const getXmlAttr = (src, attrName) => {
+    const r = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i");
+    const m2 = src.match(r);
+    if (!m2) return "";
+    return decodeXmlEntities(m2[1] !== void 0 ? m2[1] : m2[2]);
+  };
+  const name = getXmlAttr(attrsString, "name");
+  const description = getXmlAttr(attrsString, "desc");
   const colors = {};
-  const itemRegex = /<(?:[a-zA-Z0-9_]+:)?item\s+id\s*=\s*(?:"(\d+)"|'(\d+)')[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?item>/g;
+  const items = {};
+  const itemRegex = /<(?:[A-Za-z_][\w.-]*:)?item\b([^>]*)>([\s\S]*?)<\/(?:[A-Za-z_][\w.-]*:)?item>/gi;
+  const variantRegex = /<(?:[A-Za-z_][\w.-]*:)?variant\b([^>]*)>([\s\S]*?)<\/(?:[A-Za-z_][\w.-]*:)?variant>/i;
   let m;
   while ((m = itemRegex.exec(xmlText)) !== null) {
-    const id = m[1] !== void 0 ? m[1] : m[2];
-    if (id !== "2002" && id !== "2003") continue;
-    const inner = m[3];
-    const variantMatch = inner.match(/<(?:[a-zA-Z0-9_]+:)?variant\b[^>]*>(-?\d+)<\/(?:[a-zA-Z0-9_]+:)?variant>/);
-    if (!variantMatch) continue;
-    const raw = parseInt(variantMatch[1], 10);
-    if (Number.isNaN(raw)) continue;
-    const v = raw >>> 0;
-    colors[id] = [v & 255, v >> 8 & 255, v >> 16 & 255];
+    const idStr = getXmlAttr(m[1], "id");
+    if (!/^-?\d+$/.test(idStr)) continue;
+    const id = parseInt(idStr, 10);
+    if (id < 0 || Number.isNaN(id)) continue;
+    const vm = m[2].match(variantRegex);
+    if (!vm) continue;
+    const typeStr = getXmlAttr(vm[1], "type");
+    const typeParsed = /^-?\d+$/.test(typeStr) ? parseInt(typeStr, 10) : 0;
+    const vtype = Number.isNaN(typeParsed) ? 0 : typeParsed;
+    const value = vm[2].replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+    if (id === 2002 || id === 2003) {
+      if (/^[+-]?\d+$/.test(value)) {
+        const v = Number(BigInt(value) & 0xffffffffn);
+        colors[id] = [v & 255, v >>> 8 & 255, v >>> 16 & 255];
+      }
+    }
+    items[id] = { type: vtype, value };
   }
   return {
     name,
-    frontColor: colors["2002"] ?? null,
-    backColor: colors["2003"] ?? null
+    description,
+    frontColor: colors[2002] ?? null,
+    backColor: colors[2003] ?? null,
+    items
   };
 }
 function lstripChars(s, chars) {
@@ -1566,6 +2269,32 @@ function resolveTextureBytes(materialFiles, xmlName, filename, imagePath) {
     }
   }
   return { data, filename: resolvedFilename };
+}
+function summarizeFaceLayers(builder, layerIdToName) {
+  if (builder.faces.size === 0) {
+    return { uniformLayer: null, hasUntaggedFace: false };
+  }
+  let allSame = true;
+  let hasUntaggedFace = false;
+  let commonName = null;
+  for (const f of builder.faces.values()) {
+    const lid = f.layerId;
+    const fname = lid ? layerIdToName.get(lid) ?? "" : "";
+    if (fname && fname !== "Layer0") {
+      if (commonName === null) {
+        commonName = fname;
+      } else if (fname !== commonName) {
+        allSame = false;
+      }
+    } else {
+      allSame = false;
+      hasUntaggedFace = true;
+    }
+  }
+  return {
+    uniformLayer: allSame ? commonName : null,
+    hasUntaggedFace
+  };
 }
 
 // src/transforms.ts
@@ -1644,222 +2373,1199 @@ function multiplyMatrices(a, b) {
   }
 }
 
-// src/triangulator.ts
-var import_earcut = __toESM(require("earcut"));
-function splitQuadAlong02(p) {
-  if (p.some((q2) => !q2)) return true;
-  const q = p;
-  const area2 = (a, b, c) => {
-    const ux = q[b].x - q[a].x, uy = q[b].y - q[a].y, uz = q[b].z - q[a].z;
-    const vx = q[c].x - q[a].x, vy = q[c].y - q[a].y, vz = q[c].z - q[a].z;
-    return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-  };
-  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const t012 = area2(0, 1, 2);
-  const t023 = area2(0, 2, 3);
-  if (dot(t012, t023) >= 0) return true;
-  const t123 = area2(1, 2, 3);
-  const t130 = area2(1, 3, 0);
-  return Math.sqrt(dot(t123, t123)) + Math.sqrt(dot(t130, t130)) >= Math.sqrt(dot(t012, t012)) + Math.sqrt(dot(t023, t023));
+// src/curves.ts
+var INCHES_TO_M = 0.0254;
+var NON_DRAWABLE_EDGE_MASK = 1 | 8 | 16;
+var _round6Dv = new DataView(new ArrayBuffer(8));
+function round6(x) {
+  if (!Number.isFinite(x) || Math.abs(x) >= 8589934592 || x === 0) return x;
+  const absScaled = Math.abs(x * 1e6);
+  if (absScaled < 45e11) {
+    const fl = Math.floor(absScaled);
+    const frac = absScaled - fl;
+    if (Math.abs(frac - 0.5) > 1e-3) {
+      const res2 = (frac > 0.5 ? fl + 1 : fl) / 1e6;
+      return x < 0 ? -res2 : res2;
+    }
+  }
+  _round6Dv.setFloat64(0, Math.abs(x), true);
+  const bits = _round6Dv.getBigUint64(0, true);
+  const rawExp = Number(bits >> 52n & 0x7ffn);
+  if (rawExp === 0) return x < 0 ? -0 : 0;
+  const mant = 1n << 52n | bits & 0xfffffffffffffn;
+  const shift = BigInt(1069 - rawExp);
+  const num = mant * 15625n;
+  let k = num >> shift;
+  const rem = num & (1n << shift) - 1n;
+  const half = 1n << shift - 1n;
+  if (rem > half || rem === half && (k & 1n) === 1n) {
+    k += 1n;
+  }
+  const res = Number(k) / 1e6;
+  return x < 0 ? -res : res;
 }
-function triangulateFace3D(vertices3D, loops, normal) {
-  if (loops.length === 0) return [];
-  const getVertex = (id) => {
-    let pt;
-    if (typeof vertices3D.get === "function") {
-      pt = vertices3D.get(id);
-    } else {
-      pt = vertices3D[id];
-    }
-    if (!pt) return null;
-    if (Array.isArray(pt)) {
-      return { x: pt[0], y: pt[1], z: pt[2] };
-    }
-    return pt;
-  };
-  if (loops.length === 1 && loops[0].length === 3) {
-    return [loops[0]];
-  }
-  if (loops.length === 1 && loops[0].length === 4) {
-    const v = loops[0];
-    if (splitQuadAlong02(v.map(getVertex))) {
-      return [
-        [v[0], v[1], v[2]],
-        [v[0], v[2], v[3]]
-      ];
-    }
-    return [
-      [v[1], v[2], v[3]],
-      [v[1], v[3], v[0]]
-    ];
-  }
-  let nx = normal[0];
-  let ny = normal[1];
-  let nz = normal[2];
-  const normVal = Math.sqrt(nx * nx + ny * ny + nz * nz);
-  if (normVal > 1e-6) {
-    nx /= normVal;
-    ny /= normVal;
-    nz /= normVal;
-  } else {
-    nx = 0;
-    ny = 0;
-    nz = 1;
-  }
-  let u_axis;
-  if (Math.abs(nx) < 0.9) {
-    u_axis = [1, 0, 0];
-  } else {
-    u_axis = [0, 1, 0];
-  }
-  let ux = ny * u_axis[2] - nz * u_axis[1];
-  let uy = nz * u_axis[0] - nx * u_axis[2];
-  let uz = nx * u_axis[1] - ny * u_axis[0];
-  const uLen = Math.sqrt(ux * ux + uy * uy + uz * uz);
-  if (uLen < 1e-12) {
-    ux = 1;
-    uy = 0;
-    uz = 0;
-  } else {
-    ux /= uLen;
-    uy /= uLen;
-    uz /= uLen;
-  }
-  let vx = ny * uz - nz * uy;
-  let vy = nz * ux - nx * uz;
-  let vz = nx * uy - ny * ux;
-  const vLen = Math.sqrt(vx * vx + vy * vy + vz * vz);
-  if (vLen > 1e-12) {
-    vx /= vLen;
-    vy /= vLen;
-    vz /= vLen;
-  }
-  const loops2d = [];
-  for (const loop of loops) {
-    const pts = [];
-    for (const vId of loop) {
-      const pt = getVertex(vId);
-      if (!pt) {
-        return [];
+function orderCurveEdges(endsOf, eids) {
+  const remaining = new Set(eids);
+  const runs = [];
+  while (remaining.size > 0) {
+    const adj = /* @__PURE__ */ new Map();
+    for (const e of remaining) {
+      const ends = endsOf(e);
+      if (!ends) continue;
+      const [a, b] = ends;
+      let listA = adj.get(a);
+      if (!listA) {
+        listA = [];
+        adj.set(a, listA);
       }
-      pts.push({ u: pt.x * ux + pt.y * uy + pt.z * uz, v: pt.x * vx + pt.y * vy + pt.z * vz });
-    }
-    loops2d.push(pts);
-  }
-  if (loops.length > 2 && holesOverlap(loops2d)) {
-    return triangulateByFilteringHoles(loops, loops2d);
-  }
-  const allVIds = [];
-  const holeIndices = [];
-  let currentOffset = 0;
-  for (let l = 0; l < loops.length; l++) {
-    if (l > 0) {
-      holeIndices.push(currentOffset);
-    }
-    const loop = loops[l];
-    for (const vId of loop) {
-      allVIds.push(vId);
-    }
-    currentOffset += loop.length;
-  }
-  const flatCoords = [];
-  for (const pts of loops2d) {
-    for (const { u, v } of pts) {
-      flatCoords.push(u, v);
-    }
-  }
-  let triIndices;
-  try {
-    triIndices = (0, import_earcut.default)(flatCoords, holeIndices, 2);
-  } catch {
-    const outerLoop = loops[0];
-    const fallback = [];
-    for (let i = 1; i < outerLoop.length - 1; i++) {
-      fallback.push([outerLoop[0], outerLoop[i], outerLoop[i + 1]]);
-    }
-    return fallback;
-  }
-  const result = [];
-  for (let i = 0; i < triIndices.length; i += 3) {
-    const idx0 = triIndices[i];
-    const idx1 = triIndices[i + 1];
-    const idx2 = triIndices[i + 2];
-    result.push([
-      allVIds[idx0],
-      allVIds[idx1],
-      allVIds[idx2]
-    ]);
-  }
-  return result;
-}
-function holesOverlap(loops2d) {
-  for (let i = 1; i < loops2d.length; i++) {
-    for (let j = i + 1; j < loops2d.length; j++) {
-      if (anyVertexInside(loops2d[i], loops2d[j]) || anyVertexInside(loops2d[j], loops2d[i])) {
-        return true;
+      listA.push([e, b]);
+      let listB = adj.get(b);
+      if (!listB) {
+        listB = [];
+        adj.set(b, listB);
       }
+      listB.push([e, a]);
     }
-  }
-  return false;
-}
-function anyVertexInside(points, polygon) {
-  for (const p of points) {
-    if (pointInPolygon(p.u, p.v, polygon)) return true;
-  }
-  return false;
-}
-function pointInPolygon(u, v, polygon) {
-  let inside = false;
-  const n = polygon.length;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const ui = polygon[i].u, vi = polygon[i].v;
-    const uj = polygon[j].u, vj = polygon[j].v;
-    const intersects = vi > v !== vj > v && u < (uj - ui) * (v - vi) / (vj - vi) + ui;
-    if (intersects) inside = !inside;
-  }
-  return inside;
-}
-function triangulateByFilteringHoles(loops, loops2d) {
-  const outerLoop = loops[0];
-  const outer2d = loops2d[0];
-  const flatOuter = [];
-  for (const { u, v } of outer2d) {
-    flatOuter.push(u, v);
-  }
-  let triIndices;
-  try {
-    triIndices = (0, import_earcut.default)(flatOuter, [], 2);
-  } catch {
-    const fallback = [];
-    for (let i = 1; i < outerLoop.length - 1; i++) {
-      fallback.push([outerLoop[0], outerLoop[i], outerLoop[i + 1]]);
-    }
-    return fallback;
-  }
-  const result = [];
-  for (let i = 0; i < triIndices.length; i += 3) {
-    const ia = triIndices[i], ib = triIndices[i + 1], ic = triIndices[i + 2];
-    const cu = (outer2d[ia].u + outer2d[ib].u + outer2d[ic].u) / 3;
-    const cv = (outer2d[ia].v + outer2d[ib].v + outer2d[ic].v) / 3;
-    let insideAnyHole = false;
-    for (let h = 1; h < loops2d.length; h++) {
-      if (pointInPolygon(cu, cv, loops2d[h])) {
-        insideAnyHole = true;
+    if (adj.size === 0) break;
+    let start;
+    for (const [v, neighbors] of adj.entries()) {
+      if (neighbors.length === 1) {
+        start = v;
         break;
       }
     }
-    if (insideAnyHole) continue;
-    result.push([outerLoop[ia], outerLoop[ib], outerLoop[ic]]);
+    if (start === void 0) {
+      start = adj.keys().next().value;
+    }
+    const first = adj.get(start)[0];
+    const eid = first[0];
+    let nxt = first[1];
+    remaining.delete(eid);
+    const chainEids = [eid];
+    const chain = [start, nxt];
+    let closed = false;
+    while (true) {
+      const neighbors = adj.get(nxt);
+      const nextOpt = neighbors ? neighbors.find((t) => remaining.has(t[0])) : void 0;
+      if (!nextOpt) break;
+      const [e2, v2] = nextOpt;
+      remaining.delete(e2);
+      chainEids.push(e2);
+      if (v2 === chain[0]) {
+        closed = true;
+        break;
+      }
+      chain.push(v2);
+      nxt = v2;
+    }
+    runs.push({ edgeIds: chainEids, vertexIds: chain, closed });
   }
-  return result;
+  return runs;
+}
+function chainLooseEdges(builder, respectVisibility = false) {
+  if (builder.edges.size === 0) return [];
+  const used = /* @__PURE__ */ new Set();
+  for (const face of builder.faces.values()) {
+    for (const loop of face.loops) {
+      for (const co of loop) {
+        used.add(co.edgeId);
+      }
+    }
+  }
+  const groups = /* @__PURE__ */ new Map();
+  const runs = [];
+  for (const [eid, [v1, v2]] of builder.edges.entries()) {
+    if (used.has(eid)) continue;
+    if (v1 === null || v2 === null || v1 === v2) continue;
+    if (respectVisibility && ((builder.edgeFlags.get(eid) ?? 0) & NON_DRAWABLE_EDGE_MASK) !== 0) {
+      continue;
+    }
+    const cid = builder.edgeCurves.get(eid);
+    if (cid) {
+      let grp = groups.get(cid);
+      if (!grp) {
+        grp = [];
+        groups.set(cid, grp);
+      }
+      grp.push(eid);
+    } else {
+      runs.push({ edgeIds: [eid], vertexIds: [v1, v2], closed: false });
+    }
+  }
+  const endsOf = (eid) => {
+    const a = builder.edges.v1(eid);
+    const b = builder.edges.v2(eid);
+    if (a === null || a === void 0 || b === null || b === void 0) return void 0;
+    return [a, b];
+  };
+  for (const eids of groups.values()) {
+    runs.push(...orderCurveEdges(endsOf, eids));
+  }
+  return runs;
+}
+function indexEdgeCurves(builder) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const cid of builder.edgeCurves.values()) {
+    if (cid) {
+      counts.set(cid, (counts.get(cid) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+function resolveExplicitRunLayer(builder, layerIdToName, edgeIds) {
+  if (builder.edgeLayers.size === 0) return void 0;
+  const counts = /* @__PURE__ */ new Map();
+  for (const eid of edgeIds) {
+    const lid = builder.edgeLayers.get(eid);
+    if (lid) counts.set(lid, (counts.get(lid) ?? 0) + 1);
+  }
+  if (counts.size === 0) return void 0;
+  let bestLid = 0;
+  let bestCount = -1;
+  for (const [lid, count] of counts.entries()) {
+    if (count > bestCount) {
+      bestLid = lid;
+      bestCount = count;
+    }
+  }
+  return layerIdToName.get(bestLid);
+}
+function prepareDefinitionCurves(builder, layerIdToName, respectVisibility = false) {
+  const rawRuns = chainLooseEdges(builder, respectVisibility);
+  if (rawRuns.length === 0) return { runs: [] };
+  const runs = [];
+  for (const run of rawRuns) {
+    const localVerts = [];
+    let complete = true;
+    for (const vk of run.vertexIds) {
+      const v = builder.vertices.get(vk);
+      if (!v) {
+        complete = false;
+        break;
+      }
+      localVerts.push(v);
+    }
+    if (!complete || localVerts.length < 2) continue;
+    runs.push({
+      edgeIds: run.edgeIds,
+      localVerts,
+      closed: run.closed,
+      explicitLayer: resolveExplicitRunLayer(builder, layerIdToName, run.edgeIds)
+    });
+  }
+  if (runs.length === 0) return { runs: [] };
+  const curveEdgeCounts = builder.arcCurves.size > 0 ? indexEdgeCurves(builder) : void 0;
+  return { runs, curveEdgeCounts };
+}
+function dist3(p, q) {
+  const dx = p[0] - q[0];
+  const dy = p[1] - q[1];
+  const dz = p[2] - q[2];
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+function solveRunArc(builder, eids, matrix, pts, closed = false, curveEdgeCounts) {
+  if (builder.arcCurves.size === 0 || eids.length === 0) return null;
+  const cid = builder.edgeCurves.get(eids[0]);
+  if (cid === void 0) return null;
+  const frame = builder.arcCurves.get(cid);
+  if (!frame) return null;
+  let curveEdgeCount = 0;
+  if (curveEdgeCounts !== void 0) {
+    curveEdgeCount = curveEdgeCounts.get(cid) ?? 0;
+  } else {
+    for (const v of builder.edgeCurves.values()) {
+      if (v === cid) curveEdgeCount++;
+    }
+  }
+  if (curveEdgeCount !== eids.length) return null;
+  const fm = matrix && matrix.length >= 12 ? foldScale(matrix) : null;
+  let mirrored = false;
+  if (fm) {
+    const det = fm.length === 16 ? fm[0] * (fm[5] * fm[10] - fm[6] * fm[9]) - fm[4] * (fm[1] * fm[10] - fm[2] * fm[9]) + fm[8] * (fm[1] * fm[6] - fm[2] * fm[5]) : fm[0] * (fm[4] * fm[8] - fm[5] * fm[7]) - fm[1] * (fm[3] * fm[8] - fm[5] * fm[6]) + fm[2] * (fm[3] * fm[7] - fm[4] * fm[6]);
+    mirrored = det < 0;
+  }
+  const xfPoint = (p) => {
+    if (!fm) {
+      return [p[0] * INCHES_TO_M, p[2] * INCHES_TO_M, -p[1] * INCHES_TO_M];
+    }
+    let q0;
+    let q1;
+    let q2;
+    if (fm.length === 16) {
+      q0 = fm[0] * p[0] + fm[4] * p[1] + fm[8] * p[2] + fm[12];
+      q1 = fm[1] * p[0] + fm[5] * p[1] + fm[9] * p[2] + fm[13];
+      q2 = fm[2] * p[0] + fm[6] * p[1] + fm[10] * p[2] + fm[14];
+    } else {
+      q0 = fm[0] * p[0] + fm[1] * p[1] + fm[2] * p[2] + fm[9];
+      q1 = fm[3] * p[0] + fm[4] * p[1] + fm[5] * p[2] + fm[10];
+      q2 = fm[6] * p[0] + fm[7] * p[1] + fm[8] * p[2] + fm[11];
+    }
+    return [q0 * INCHES_TO_M, q2 * INCHES_TO_M, -q1 * INCHES_TO_M];
+  };
+  const xfVec = (v) => {
+    let x;
+    let y;
+    let z;
+    if (!fm) {
+      [x, y, z] = v;
+    } else if (fm.length === 16) {
+      x = fm[0] * v[0] + fm[4] * v[1] + fm[8] * v[2];
+      y = fm[1] * v[0] + fm[5] * v[1] + fm[9] * v[2];
+      z = fm[2] * v[0] + fm[6] * v[1] + fm[10] * v[2];
+    } else {
+      x = fm[0] * v[0] + fm[1] * v[1] + fm[2] * v[2];
+      y = fm[3] * v[0] + fm[4] * v[1] + fm[5] * v[2];
+      z = fm[6] * v[0] + fm[7] * v[1] + fm[8] * v[2];
+    }
+    return [x * INCHES_TO_M, z * INCHES_TO_M, -y * INCHES_TO_M];
+  };
+  const c = xfPoint(frame.center);
+  const xa = xfVec(frame.xAxis);
+  const ya = xfVec(frame.yAxis);
+  const na = xfVec(frame.normal);
+  const r = Math.sqrt(xa[0] * xa[0] + xa[1] * xa[1] + xa[2] * xa[2]);
+  if (r <= 0) return null;
+  const nlen = Math.sqrt(na[0] * na[0] + na[1] * na[1] + na[2] * na[2]);
+  if (nlen <= 0) return null;
+  const nSign = mirrored ? -1 : 1;
+  const nh = [
+    nSign * na[0] / nlen,
+    nSign * na[1] / nlen,
+    nSign * na[2] / nlen
+  ];
+  const cross2 = [
+    nh[1] * xa[2] - nh[2] * xa[1],
+    nh[2] * xa[0] - nh[0] * xa[2],
+    nh[0] * xa[1] - nh[1] * xa[0]
+  ];
+  if (dist3(cross2, ya) > 1e-6 * r) return null;
+  const invR = 1 / r;
+  const xh = [xa[0] * invR, xa[1] * invR, xa[2] * invR];
+  const yh = [ya[0] * invR, ya[1] * invR, ya[2] * invR];
+  const tol = Math.max(1e-5, 1e-6 * r);
+  for (const p of pts) {
+    if (Math.abs(dist3(p, c) - r) > tol) return null;
+  }
+  const theta = (p) => {
+    const dx = p[0] - c[0];
+    const dy = p[1] - c[1];
+    const dz = p[2] - c[2];
+    return Math.atan2(
+      dx * yh[0] + dy * yh[1] + dz * yh[2],
+      dx * xh[0] + dy * xh[1] + dz * xh[2]
+    );
+  };
+  const thetas = pts.map(theta);
+  const pairs = [];
+  for (let i = 0; i + 1 < thetas.length; i++) {
+    pairs.push([thetas[i], thetas[i + 1]]);
+  }
+  if (closed && thetas.length > 2) {
+    pairs.push([thetas[thetas.length - 1], thetas[0]]);
+  }
+  const stepLimit = Math.PI * 0.5 * (1 + 1e-9);
+  const steps = [];
+  let total = 0;
+  for (const [a, b] of pairs) {
+    let d = b - a;
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d < -Math.PI) d += 2 * Math.PI;
+    if (Math.abs(d) > stepLimit) return null;
+    if (steps.length > 0 && d > 0 !== steps[0] > 0) return null;
+    steps.push(d);
+    total += d;
+  }
+  if (steps.length === 0 || total === 0) return null;
+  const at = (t) => {
+    const ct = Math.cos(t);
+    const st = Math.sin(t);
+    return [
+      c[0] + ct * xa[0] + st * ya[0],
+      c[1] + ct * xa[1] + st * ya[1],
+      c[2] + ct * xa[2] + st * ya[2]
+    ];
+  };
+  const t0 = thetas[0];
+  if (Math.abs(total) >= 2 * Math.PI - 1e-6 * Math.max(1, Math.abs(total))) {
+    return {
+      points: [at(t0), at(t0 + total * 0.25), at(t0 + total * 0.5), at(t0 + total * 0.75)],
+      segments: [
+        [0, 1, 2],
+        [2, 3, 0]
+      ]
+    };
+  }
+  return {
+    points: [at(t0), at(t0 + total * 0.5), at(t0 + total)],
+    segments: [[0, 1, 2]]
+  };
+}
+
+// src/model.ts
+var PAGE_USE_CAMERA = 1;
+var PAGE_USE_RENDERING_OPTIONS = 2;
+var PAGE_USE_SHADOW_INFO = 4;
+var PAGE_USE_AXES = 8;
+var PAGE_USE_HIDDEN = 16;
+var PAGE_USE_HIDDEN_LAYERS = 32;
+var PAGE_USE_SECTION_PLANES = 64;
+var PAGE_USE_HIDDEN_GEOMETRY = 128;
+var PAGE_USE_HIDDEN_OBJECTS = 256;
+function pageCaptureFlags(captureFlags) {
+  const flag = (bit) => captureFlags === null ? null : (captureFlags & bit) !== 0;
+  const split = captureFlags !== null && (captureFlags & (PAGE_USE_HIDDEN_GEOMETRY | PAGE_USE_HIDDEN_OBJECTS)) !== 0;
+  return {
+    captureFlags,
+    useCamera: flag(PAGE_USE_CAMERA),
+    useRenderingOptions: flag(PAGE_USE_RENDERING_OPTIONS),
+    useShadowInfo: flag(PAGE_USE_SHADOW_INFO),
+    useAxes: flag(PAGE_USE_AXES),
+    useHiddenLayers: flag(PAGE_USE_HIDDEN_LAYERS),
+    useSectionPlanes: flag(PAGE_USE_SECTION_PLANES),
+    useHiddenGeometry: flag(split ? PAGE_USE_HIDDEN_GEOMETRY : PAGE_USE_HIDDEN),
+    useHiddenObjects: flag(split ? PAGE_USE_HIDDEN_OBJECTS : PAGE_USE_HIDDEN)
+  };
+}
+function looseEdgeRuns(definition) {
+  const used = /* @__PURE__ */ new Set();
+  for (const face of definition.faces) {
+    for (const loop of face.loops) {
+      for (const co of loop) {
+        used.add(co.edgeId);
+      }
+    }
+  }
+  const edgesById = /* @__PURE__ */ new Map();
+  const groups = /* @__PURE__ */ new Map();
+  const runs = [];
+  for (const e of definition.edges) {
+    if (used.has(e.id) || e.v1Id === e.v2Id) continue;
+    if (e.curveId) {
+      edgesById.set(e.id, [e.v1Id, e.v2Id]);
+      let grp = groups.get(e.curveId);
+      if (!grp) {
+        grp = [];
+        groups.set(e.curveId, grp);
+      }
+      grp.push(e.id);
+    } else {
+      runs.push({ edgeIds: [e.id], vertexIds: [e.v1Id, e.v2Id], closed: false });
+    }
+  }
+  const endsOf = (eid) => edgesById.get(eid);
+  for (const eids of groups.values()) {
+    runs.push(...orderCurveEdges(endsOf, eids));
+  }
+  return runs;
+}
+function isDrawableEdge(edge) {
+  return !edge.soft && !edge.smooth && !edge.hidden;
+}
+function getSurfacePrimitives(scene) {
+  return scene.glbPrimitives.filter((p) => !p.unpaintedBack);
+}
+function sniffImageMime(data) {
+  if (data.length >= 3 && data[0] === 255 && data[1] === 216 && data[2] === 255) {
+    return "image/jpeg";
+  }
+  if (data.length >= 8 && data[0] === 137 && data[1] === 80 && data[2] === 78 && data[3] === 71 && data[4] === 13 && data[5] === 10 && data[6] === 26 && data[7] === 10) {
+    return "image/png";
+  }
+  return null;
+}
+function buildModelFromParsed(parsed) {
+  const {
+    version,
+    units,
+    layerColors,
+    layerHidden,
+    layerIdToName,
+    dimensions,
+    materialIdToName,
+    materialsMap,
+    materialsByFolder,
+    styles,
+    defsDict
+  } = parsed;
+  const materialsById = /* @__PURE__ */ new Map();
+  for (const [mId, mName] of materialIdToName.entries()) {
+    const mat = materialsMap.get(mName) ?? materialsByFolder.get(mName);
+    if (!mat) continue;
+    if (mat.id === null) {
+      mat.id = mId;
+    }
+    materialsById.set(mId, mat);
+  }
+  const finalLayersList = Array.from(layerColors.entries()).map(([name, c]) => ({
+    name,
+    color: { r: c[0], g: c[1], b: c[2] },
+    hidden: layerHidden.get(name) ?? false,
+    lineStyle: parsed.layerLineStyles?.get(name) ?? "",
+    attributeDictionaries: parsed.layerAttributeDictionaries?.get(name) ?? {},
+    typedAttributeDictionaries: parsed.layerTypedAttributeDictionaries?.get(name) ?? []
+  }));
+  const finalMaterialsList = Array.from(materialsMap.values());
+  const finalPagesList = buildPagesFromRaw(parsed);
+  const finalDimensionsList = dimensions.map((dm) => ({
+    a: dm.a,
+    b: dm.b,
+    offset: dm.offset,
+    planeX: dm.planeX,
+    normal: dm.normal,
+    offsetVector: dm.offsetVector ?? null,
+    text: dm.text,
+    hidden: dm.hidden ?? false,
+    layer: resolveAnnotationLayer(dm.layer, void 0, layerIdToName),
+    materialId: dm.materialId ?? null
+  }));
+  const finalDefinitions = /* @__PURE__ */ new Map();
+  let rootDefinition = null;
+  for (const [id, d] of defsDict.entries()) {
+    const defn = buildDefinition(typeof id === "number" ? id : 0, d, layerIdToName);
+    if (typeof id === "number") {
+      finalDefinitions.set(id, defn);
+    } else {
+      rootDefinition = defn;
+    }
+  }
+  const modelAttributeDictionaries = parsed.modelAttributeDictionaries ?? {};
+  const modelTypedAttributeDictionaries = parsed.modelTypedAttributeDictionaries ?? [];
+  return {
+    version,
+    definitions: finalDefinitions,
+    // The implicit top-level model definition: its instances are the
+    // entities placed directly in the model (not inside any component/
+    // group). Kept out of `definitions` (which is numeric-ID-only, one
+    // entry per real component/group definition) and exposed here instead,
+    // matching the .NET and Dart ports' `Root`/`root` field.
+    root: rootDefinition ?? { id: 0, guid: "ROOT", name: "ROOT_MODEL", vertices: [], edges: [], faces: [], instances: [], sectionPlanes: [], texts: [], dimensions: [], constructionLines: [], constructionPoints: [], arcs: /* @__PURE__ */ new Map(), isImage: false, isGroup: false, alwaysFacesCamera: false, shadowsFaceSun: false, attributeDictionaries: modelAttributeDictionaries, typedAttributeDictionaries: modelTypedAttributeDictionaries },
+    layers: finalLayersList,
+    pages: finalPagesList,
+    camera: parsed.camera ?? null,
+    dimensions: finalDimensionsList,
+    materials: finalMaterialsList,
+    materialsById,
+    styles,
+    faceFrontColor: parsed.faceColors?.[0] ?? null,
+    faceBackColor: parsed.faceColors?.[1] ?? null,
+    colorByTag: Boolean(parsed.colorByTag),
+    attributeDictionaries: modelAttributeDictionaries,
+    typedAttributeDictionaries: modelTypedAttributeDictionaries,
+    units,
+    unreadRootEntities: parsed.unreadRootEntities ?? 0
+  };
+}
+function resolveAnnotationLayer(rawLayer, rawLayerId, layerIdToName) {
+  if (rawLayerId != null && rawLayerId !== 0) {
+    return layerIdToName?.get(rawLayerId) ?? String(rawLayerId);
+  }
+  if (!rawLayer) return "";
+  const num = Number(rawLayer);
+  if (Number.isInteger(num) && String(num) === rawLayer) {
+    if (num === 0) return "";
+    return layerIdToName?.get(num) ?? rawLayer;
+  }
+  return rawLayer;
+}
+function buildDefinition(id, d, layerIdToName) {
+  const isLegacy2 = d.builder.edgePids !== void 0;
+  const vertices = Array.from(d.builder.vertices.entries()).map(([vId, [x, y, z]]) => ({
+    id: vId,
+    x,
+    y,
+    z
+  }));
+  const edges = Array.from(d.builder.edges.entries()).map(([eId, [v1, v2]]) => {
+    const flags = d.builder.edgeFlags.get(eId) ?? 0;
+    const edgeLayerId = d.builder.edgeLayers?.get(eId);
+    return {
+      id: eId,
+      v1Id: v1 ?? 0,
+      v2Id: v2 ?? 0,
+      soft: (flags & 8) !== 0,
+      smooth: (flags & 16) !== 0,
+      hidden: (flags & 1) !== 0,
+      curveId: d.builder.edgeCurves?.get(eId) ?? null,
+      persistentId: isLegacy2 ? d.builder.edgePids?.get(eId) ?? 0 : eId,
+      layer: edgeLayerId != null ? layerIdToName?.get(edgeLayerId) ?? String(edgeLayerId) : ""
+    };
+  });
+  const arcs = /* @__PURE__ */ new Map();
+  for (const [curveId, f] of d.builder.arcCurves ?? []) {
+    const radius = Math.hypot(f.xAxis[0], f.xAxis[1], f.xAxis[2]);
+    const sweep = ((f.endAngle - f.startAngle) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+    arcs.set(curveId, {
+      center: [...f.center],
+      normal: [...f.normal],
+      xAxis: [...f.xAxis],
+      yAxis: [...f.yAxis],
+      startAngle: f.startAngle,
+      endAngle: f.endAngle,
+      radius,
+      isFullCircle: Math.min(sweep, 2 * Math.PI - sweep) < 1e-9
+    });
+  }
+  const faces = Array.from(d.builder.faces.entries()).map(([fId, fData]) => ({
+    id: fId,
+    loops: fData.loops,
+    normal: fData.normal,
+    materialId: fData.materialId ?? null,
+    backMaterialId: fData.backMaterialId ?? null,
+    uvTransform: fData.uvTransform ?? null,
+    uvTransformBack: fData.uvTransformBack ?? null,
+    uvProjected: fData.uvProjected ?? false,
+    uvProjectedBack: fData.uvProjectedBack ?? false,
+    hidden: fData.hidden ?? false,
+    persistentId: isLegacy2 ? fData.persistentId ?? 0 : fId,
+    layer: fData.layerId != null ? layerIdToName?.get(fData.layerId) ?? String(fData.layerId) : "",
+    attributeDictionaries: fData.attributeDicts ?? {},
+    typedAttributeDictionaries: fData.typedAttributeDicts ?? []
+  }));
+  const instances = d.builder.instances.map((inst) => ({
+    id: inst.id ?? null,
+    name: inst.name,
+    refIdx: inst.refIdx,
+    guid: inst.refGuid,
+    matrix: inst.matrix,
+    materialId: inst.materialId,
+    hidden: inst.hidden ?? false,
+    isGroup: inst.isGroup ?? false,
+    layer: (inst.layerId != null ? layerIdToName?.get(inst.layerId) : void 0) ?? "",
+    properties: inst.properties ?? {},
+    attributeDictionaries: inst.attributeDicts ?? {},
+    typedAttributeDictionaries: inst.typedAttributeDicts ?? []
+  }));
+  const sectionPlanes = (d.builder.sectionPlanes || []).map((sp) => ({
+    plane: sp.plane || [0, 0, 1, 0],
+    name: sp.name || "",
+    label: sp.label || "",
+    hidden: sp.hidden || false,
+    layer: resolveAnnotationLayer(sp.layer, sp.layerId, layerIdToName)
+  }));
+  const texts = (d.builder.texts || []).map((txt) => ({
+    text: txt.text || "",
+    hidden: txt.hidden || false,
+    layer: resolveAnnotationLayer(txt.layer, txt.layerId, layerIdToName),
+    point: txt.point ?? null,
+    labelPoint: txt.labelPoint ?? null,
+    leader: txt.leader ?? txt.labelPoint ?? null,
+    screenPosition: txt.screenPosition ?? null,
+    leaderType: txt.leaderType ?? 2,
+    arrowType: txt.arrowType ?? 3,
+    displayLeader: txt.displayLeader ?? true,
+    materialId: txt.materialId ?? null
+  }));
+  const dimensions = (d.builder.dimensions || []).map((dim) => ({
+    text: dim.text || "",
+    hidden: dim.hidden || false,
+    a: dim.a ?? null,
+    b: dim.b ?? null,
+    offset: dim.offset ?? 0,
+    planeX: dim.planeX ?? null,
+    normal: dim.normal ?? null,
+    offsetVector: dim.offsetVector ?? null,
+    layer: resolveAnnotationLayer(dim.layer, dim.layerId, layerIdToName),
+    materialId: dim.materialId ?? null
+  }));
+  const constructionLines = (d.builder.constructionLines || []).map((cl) => ({
+    point: cl.point,
+    direction: cl.direction,
+    start: cl.start,
+    end: cl.end,
+    layer: (cl.layerId != null ? layerIdToName?.get(cl.layerId) : void 0) ?? "",
+    hidden: cl.hidden ?? false
+  }));
+  const constructionPoints = (d.builder.constructionPoints || []).map((cp) => ({
+    position: cp.position,
+    layer: (cp.layerId != null ? layerIdToName?.get(cp.layerId) : void 0) ?? "",
+    hidden: cp.hidden ?? false
+  }));
+  return {
+    id,
+    guid: d.guid,
+    name: d.name,
+    vertices,
+    edges,
+    faces,
+    instances,
+    sectionPlanes,
+    texts,
+    dimensions,
+    constructionLines,
+    constructionPoints,
+    arcs,
+    isImage: d.isImage,
+    isGroup: d.isGroup || false,
+    alwaysFacesCamera: d.alwaysFacesCamera,
+    shadowsFaceSun: d.shadowsFaceSun || false,
+    attributeDictionaries: d.attributeDictionaries ?? {},
+    typedAttributeDictionaries: d.typedAttributeDictionaries ?? []
+  };
+}
+function invertMatrix3x3(m) {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+  if (Math.abs(det) < 1e-12) {
+    return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  }
+  const invDet = 1 / det;
+  return [
+    (e * i - f * h) * invDet,
+    (c * h - b * i) * invDet,
+    (b * f - c * e) * invDet,
+    (f * g - d * i) * invDet,
+    (a * i - c * g) * invDet,
+    (c * d - a * f) * invDet,
+    (d * h - e * g) * invDet,
+    (b * g - a * h) * invDet,
+    (a * e - b * d) * invDet
+  ];
+}
+var UV_VERTICAL_TOLERANCE = 1e-3;
+function faceUvBasis(n) {
+  const [nx, ny, nz] = n;
+  const cx = -ny;
+  const cy = nx;
+  const clen = Math.sqrt(cx * cx + cy * cy);
+  let xr;
+  let yr;
+  if (clen < UV_VERTICAL_TOLERANCE) {
+    xr = nz >= 0 ? [1, 0, 0] : [-1, 0, 0];
+    yr = [0, 1, 0];
+  } else {
+    xr = [cx / clen, cy / clen, 0];
+    yr = [ny * xr[2] - nz * xr[1], nz * xr[0] - nx * xr[2], nx * xr[1] - ny * xr[0]];
+  }
+  return { xr, yr };
+}
+function computeFaceUv(p, xr, yr, uvTransform, tileW, tileH) {
+  const px = p[0] * xr[0] + p[1] * xr[1] + p[2] * xr[2];
+  const py = p[0] * yr[0] + p[1] * yr[1] + p[2] * yr[2];
+  if (!uvTransform) {
+    return [px / tileW, py / tileH];
+  }
+  const inv = invertMatrix3x3(uvTransform);
+  const u = px * inv[0] + py * inv[3] + inv[6];
+  const v = px * inv[1] + py * inv[4] + inv[7];
+  let q = px * inv[2] + py * inv[5] + inv[8];
+  if (Math.abs(q) < 1e-12) q = 1;
+  return [u / q / tileW, v / q / tileH];
+}
+function buildSceneFromParsed(parsed, options) {
+  const t0 = Date.now();
+  const {
+    layerColors,
+    layerHidden,
+    layerIdToName,
+    materialIdToName,
+    materialsMap,
+    materialsByFolder,
+    defsDict
+  } = parsed;
+  emitLog(options, "info", `Building scene: ${defsDict.size} definitions available`);
+  const instanceCounter = { count: 0 };
+  const meshCounter = { count: 0 };
+  const meshIndex = {};
+  const glbPrimitives = [];
+  const curveSets = [];
+  const curveSeq = /* @__PURE__ */ new Map();
+  const includeCurveSets = options?.includeCurveSets !== false;
+  const respectEdgeVis = options?.respectEdgeVisibility === true;
+  const includeHidden = options?.includeHidden === true;
+  const preparedCurvesCache = /* @__PURE__ */ new Map();
+  const pathUpdates = /* @__PURE__ */ new Map();
+  const getLayerColor = (name) => {
+    const c = layerColors.get(name) || [136, 136, 136];
+    return { r: c[0], g: c[1], b: c[2] };
+  };
+  const styleColors = unpaintedStyleColors(parsed.faceColors, options?.unpaintedFaces);
+  const textures = [];
+  const textureIndexFor = createTextureIndexFor(textures, options);
+  const colorToMaterialIndex = /* @__PURE__ */ new Map();
+  const gltfMaterials = [];
+  const boundsMin = [Infinity, Infinity, Infinity];
+  const boundsMax = [-Infinity, -Infinity, -Infinity];
+  const activeDefinitions = /* @__PURE__ */ new Set();
+  function getMaterialIndex(color, doubleSided, textureIndex, transparency = 1, colorized = false, colorizeType = 0, materialName, avgRgb) {
+    const effectiveColorized = colorized && textureIndex !== null;
+    const effectiveColorizeType = effectiveColorized ? colorizeType : 0;
+    const effectiveAvg = effectiveColorized && avgRgb ? avgRgb : null;
+    const avgKey = effectiveAvg ? `${effectiveAvg[0]},${effectiveAvg[1]},${effectiveAvg[2]}` : "";
+    const key = `${color.r},${color.g},${color.b},${doubleSided},${textureIndex ?? -1},${transparency},${effectiveColorized ? 1 : 0},${effectiveColorizeType},${avgKey}\0${materialName ?? ""}`;
+    if (colorToMaterialIndex.has(key)) {
+      return colorToMaterialIndex.get(key);
+    }
+    const idx = gltfMaterials.length;
+    const pbr = {
+      baseColorFactor: [color.r / 255, color.g / 255, color.b / 255, transparency],
+      metallicFactor: 0,
+      roughnessFactor: 0.8
+    };
+    if (textureIndex !== null) {
+      pbr.baseColorTexture = { index: textureIndex };
+    }
+    const material = { pbrMetallicRoughness: pbr };
+    if (materialName) material.name = materialName;
+    if (effectiveColorized) {
+      const skpExtras = {
+        colorized: true,
+        colorize_type: effectiveColorizeType
+      };
+      if (effectiveAvg) {
+        skpExtras.avg_color = [effectiveAvg[0], effectiveAvg[1], effectiveAvg[2]];
+      }
+      material.extras = { sketchup: skpExtras };
+    }
+    if (doubleSided) material.doubleSided = true;
+    if (transparency < 1) {
+      material.alphaMode = "BLEND";
+    } else if (textureIndex !== null) {
+      material.alphaMode = "MASK";
+    }
+    gltfMaterials.push(material);
+    colorToMaterialIndex.set(key, idx);
+    return idx;
+  }
+  const resolveFaceTagColor = (layerId) => {
+    const fname = layerId ? layerIdToName.get(layerId) ?? "" : "";
+    return fname && fname !== "Layer0" ? getLayerColor(fname) : null;
+  };
+  const faceLayerCache = /* @__PURE__ */ new Map();
+  function getFaceLayerSummary(defId) {
+    let hit = faceLayerCache.get(defId);
+    if (hit !== void 0) return hit;
+    const d = defsDict.get(defId);
+    hit = d ? summarizeFaceLayers(d.builder, layerIdToName) : { uniformLayer: null, hasUntaggedFace: false };
+    faceLayerCache.set(defId, hit);
+    return hit;
+  }
+  const definitionDictsCache = /* @__PURE__ */ new Map();
+  function getDefinitionDicts(refIdx) {
+    if (refIdx === null || refIdx === void 0) return {};
+    let cached = definitionDictsCache.get(refIdx);
+    if (cached !== void 0) return cached;
+    cached = {};
+    const raw = defsDict.get(refIdx)?.attributeDictionaries;
+    if (raw) {
+      for (const dictName of Object.keys(raw)) {
+        const entries = raw[dictName];
+        const stringified = {};
+        for (const key of Object.keys(entries)) {
+          stringified[key] = stringifyVffAttrValue(entries[key]);
+        }
+        cached[dictName] = stringified;
+      }
+    }
+    definitionDictsCache.set(refIdx, cached);
+    return cached;
+  }
+  function instantiate(defId, currentMatrix, parentLayer = "Layer0", pathName = "ROOT", inheritedMaterial) {
+    const d = defsDict.get(defId);
+    if (!d) return [];
+    const builder = d.builder;
+    const summary = getFaceLayerSummary(defId);
+    const meshLayer = parentLayer === "Layer0" ? summary.uniformLayer ?? parentLayer : parentLayer;
+    if (builder.faces.size > 0) {
+      const [fallbackColor, fallbackBackColor] = styleColors ?? (() => {
+        const c = getLayerColor(parentLayer);
+        return [c, c];
+      })();
+      const faceGroups = buildLocalFaceGroups(builder, {
+        resolveMaterial: (matId) => resolveMaterialFromMaps(matId, materialIdToName, materialsMap, materialsByFolder),
+        textureIndexFor,
+        inheritedMaterial,
+        fallbackLayerColor: fallbackColor,
+        fallbackBackColor,
+        faceTagColor: !inheritedMaterial && !styleColors ? resolveFaceTagColor : void 0,
+        definitionId: defId,
+        includeHidden,
+        frontSideOnly: options?.frontSideOnly
+      });
+      for (const group of faceGroups.values()) {
+        if (group.localFaces.length === 0) continue;
+        const isRoot = pathName === "ROOT";
+        const tx = isRoot ? 0 : (currentMatrix[9] ?? 0) * 25.4;
+        const ty = isRoot ? 0 : (currentMatrix[10] ?? 0) * 25.4;
+        const tz = isRoot ? 0 : (currentMatrix[11] ?? 0) * 25.4;
+        let safePath = pathName.replace(/ \/ /g, "__").replace(/ /g, "_");
+        if (safePath.length > 80) safePath = safePath.slice(0, 80);
+        const colorSuffix = faceGroups.size > 1 ? `_${group.color.r}_${group.color.g}_${group.color.b}_${group.doubleSided ? "ds" : "ss"}` : "";
+        const geomName = `mesh_${meshCounter.count}_${safePath}_${meshLayer}${colorSuffix}`;
+        meshCounter.count++;
+        meshIndex[geomName] = {
+          name: isRoot ? "ROOT" : pathName.split(" / ").pop() || "",
+          definitionName: d.name || "",
+          layer: meshLayer,
+          positionMm: [Math.round(tx * 100) / 100, Math.round(ty * 100) / 100, Math.round(tz * 100) / 100],
+          properties: {},
+          attributeDictionaries: {},
+          path: pathName
+        };
+        const scale = 0.0254;
+        const positions = new Float32Array(group.localVerts.length * 3);
+        const normals = new Float32Array(group.localVerts.length * 3);
+        const uvs = new Float32Array(group.localVerts.length * 2);
+        const vertexNormalsAccum = group.normalsAccum;
+        for (let i = 0; i < group.localVerts.length; i++) {
+          const v = group.localVerts[i];
+          const pt = transformPoint(currentMatrix, v);
+          positions[i * 3] = pt[0] * scale;
+          positions[i * 3 + 1] = pt[2] * scale;
+          positions[i * 3 + 2] = -pt[1] * scale;
+          const wx = positions[i * 3];
+          const wy = positions[i * 3 + 1];
+          const wz = positions[i * 3 + 2];
+          if (wx < boundsMin[0]) boundsMin[0] = wx;
+          if (wy < boundsMin[1]) boundsMin[1] = wy;
+          if (wz < boundsMin[2]) boundsMin[2] = wz;
+          if (wx > boundsMax[0]) boundsMax[0] = wx;
+          if (wy > boundsMax[1]) boundsMax[1] = wy;
+          if (wz > boundsMax[2]) boundsMax[2] = wz;
+          uvs[i * 2] = group.localUvs[i][0];
+          uvs[i * 2 + 1] = group.localUvs[i][1];
+          const rawNorm = vertexNormalsAccum[i];
+          const normLen = Math.sqrt(rawNorm[0] ** 2 + rawNorm[1] ** 2 + rawNorm[2] ** 2);
+          const n = normLen > 1e-6 ? [rawNorm[0] / normLen, rawNorm[1] / normLen, rawNorm[2] / normLen] : [0, 0, 1];
+          const nx = currentMatrix[0] * n[0] + currentMatrix[1] * n[1] + currentMatrix[2] * n[2];
+          const ny = currentMatrix[3] * n[0] + currentMatrix[4] * n[1] + currentMatrix[5] * n[2];
+          const nz = currentMatrix[6] * n[0] + currentMatrix[7] * n[1] + currentMatrix[8] * n[2];
+          const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+          if (l > 1e-6) {
+            normals[i * 3] = nx / l;
+            normals[i * 3 + 1] = nz / l;
+            normals[i * 3 + 2] = -ny / l;
+          } else {
+            normals[i * 3] = 0;
+            normals[i * 3 + 1] = 1;
+            normals[i * 3 + 2] = 0;
+          }
+        }
+        const indices = new Uint32Array(group.localFaces.length * 3);
+        for (let i = 0; i < group.localFaces.length; i++) {
+          indices[i * 3] = group.localFaces[i][0];
+          indices[i * 3 + 1] = group.localFaces[i][1];
+          indices[i * 3 + 2] = group.localFaces[i][2];
+        }
+        const materialIndex = getMaterialIndex(
+          group.color,
+          group.doubleSided,
+          group.textureIndex,
+          group.transparency,
+          group.colorized,
+          group.colorizeType,
+          group.materialName,
+          group.avgRgb
+        );
+        glbPrimitives.push({
+          positions,
+          normals,
+          uvs,
+          indices,
+          backTriangles: new Uint32Array(group.backTriangles),
+          materialIndex,
+          geomName,
+          unpaintedBack: group.unpaintedBack
+        });
+      }
+    }
+    if (includeCurveSets) {
+      let prepared = preparedCurvesCache.get(defId);
+      if (prepared === void 0) {
+        prepared = prepareDefinitionCurves(builder, layerIdToName, respectEdgeVis);
+        preparedCurvesCache.set(defId, prepared);
+      }
+      if (prepared.runs.length > 0) {
+        const fm = currentMatrix && currentMatrix.length >= 12 ? foldScale(currentMatrix) : null;
+        const defNameStr = d.name || "";
+        const compName = pathName === "ROOT" ? "" : pathName.split(" / ").pop() || "";
+        for (const run of prepared.runs) {
+          const pts = new Array(run.localVerts.length);
+          if (!fm) {
+            for (let i = 0; i < run.localVerts.length; i++) {
+              const v = run.localVerts[i];
+              pts[i] = [
+                round6(v[0] * INCHES_TO_M),
+                round6(v[2] * INCHES_TO_M),
+                round6(-v[1] * INCHES_TO_M)
+              ];
+            }
+          } else if (fm.length === 16) {
+            for (let i = 0; i < run.localVerts.length; i++) {
+              const v = run.localVerts[i];
+              const px = fm[0] * v[0] + fm[4] * v[1] + fm[8] * v[2] + fm[12];
+              const py = fm[1] * v[0] + fm[5] * v[1] + fm[9] * v[2] + fm[13];
+              const pz = fm[2] * v[0] + fm[6] * v[1] + fm[10] * v[2] + fm[14];
+              pts[i] = [
+                round6(px * INCHES_TO_M),
+                round6(pz * INCHES_TO_M),
+                round6(-py * INCHES_TO_M)
+              ];
+            }
+          } else {
+            for (let i = 0; i < run.localVerts.length; i++) {
+              const v = run.localVerts[i];
+              const px = fm[0] * v[0] + fm[1] * v[1] + fm[2] * v[2] + fm[9];
+              const py = fm[3] * v[0] + fm[4] * v[1] + fm[5] * v[2] + fm[10];
+              const pz = fm[6] * v[0] + fm[7] * v[1] + fm[8] * v[2] + fm[11];
+              pts[i] = [
+                round6(px * INCHES_TO_M),
+                round6(pz * INCHES_TO_M),
+                round6(-py * INCHES_TO_M)
+              ];
+            }
+          }
+          const runLayer = run.explicitLayer ?? meshLayer;
+          let cname;
+          let cgen;
+          if (pathName === "ROOT") {
+            const seq = (curveSeq.get(runLayer) ?? 0) + 1;
+            curveSeq.set(runLayer, seq);
+            cname = `${runLayer}_${seq}`;
+            cgen = true;
+          } else {
+            cname = compName;
+            cgen = false;
+          }
+          curveSets.push({
+            name: cname,
+            nameIsGenerated: cgen,
+            definitionName: defNameStr,
+            layer: runLayer,
+            path: pathName,
+            pointsM: pts,
+            closed: run.closed,
+            arc: solveRunArc(builder, run.edgeIds, fm, pts, run.closed, prepared.curveEdgeCounts),
+            attributeDictionaries: {}
+          });
+        }
+      }
+    }
+    const childInstancesInfo = [];
+    for (const inst of builder.instances) {
+      if (!includeHidden && inst.hidden) continue;
+      const refIdx = inst.refIdx;
+      const instMatrix = inst.matrix;
+      const newMatrix = multiplyMatrices(currentMatrix, instMatrix);
+      let lName = parentLayer;
+      let instMaterial = inheritedMaterial;
+      let properties = { ...inst.properties || {} };
+      if (inst.layerId !== null && inst.layerId !== void 0) {
+        lName = layerIdToName.get(inst.layerId) || parentLayer;
+      }
+      if (inst.materialId !== null && inst.materialId !== void 0) {
+        const matName = materialIdToName.get(inst.materialId);
+        if (matName !== void 0) {
+          const mat = materialsMap.get(matName) ?? materialsByFolder.get(matName);
+          if (mat) {
+            instMaterial = mat;
+          }
+        }
+      }
+      const d007 = inst.children.find((c) => c.tag === "D007");
+      let attributeDicts = inst.attributeDicts ?? null;
+      if (d007) {
+        try {
+          attributeDicts = extractAttributeDictionaries(d007, options);
+          const dynamic = attributeDicts["dynamic_attributes"];
+          properties = {};
+          if (dynamic) {
+            for (const key of Object.keys(dynamic)) {
+              properties[key] = stringifyVffAttrValue(dynamic[key]);
+            }
+          }
+        } catch (e) {
+          properties = {};
+          attributeDicts = null;
+          emitLog(
+            options,
+            "debug",
+            `Failed to extract dynamic properties for instance ${inst.name ?? ""} (refIdx=${refIdx}): ${e.message}`
+          );
+        }
+      }
+      const childDefName = defsDict.get(refIdx)?.name || "";
+      const defNameIsReal = !!childDefName && !isGenericDefinitionName(childDefName);
+      const nameOverride = findNameOverride(attributeDicts);
+      const instNameNonEmpty = !!inst.name;
+      const instName = instNameNonEmpty ? inst.name : defNameIsReal ? childDefName : `Component_${refIdx}`;
+      const displayName = nameOverride ?? instName;
+      const nameIsGenerated = nameOverride === null && !instNameNonEmpty && !defNameIsReal;
+      const fullPathName = `${pathName} / ${instName}`;
+      instanceCounter.count++;
+      if (instanceCounter.count % PROGRESS_INTERVAL === 0) {
+        emitProgress(options, "build_scene", instanceCounter.count, instanceCounter.count);
+        emitLog(options, "debug", `Processed ${instanceCounter.count} placed instances`);
+      }
+      if (activeDefinitions.has(refIdx)) {
+        throw new SkpParseError("Recursive component definition", {
+          stage: "build_scene",
+          definitionId: refIdx
+        });
+      }
+      activeDefinitions.add(refIdx);
+      const childNodes = instantiate(refIdx, newMatrix, lName, fullPathName, instMaterial);
+      activeDefinitions.delete(refIdx);
+      const tx = (newMatrix[9] ?? 0) * 25.4;
+      const ty = (newMatrix[10] ?? 0) * 25.4;
+      const tz = (newMatrix[11] ?? 0) * 25.4;
+      const attributeDictionaries = {};
+      if (attributeDicts) {
+        for (const dictName of Object.keys(attributeDicts)) {
+          if (dictName === "dynamic_attributes" || dictName === "SU_InstanceSet") continue;
+          const entries = attributeDicts[dictName];
+          const stringified = {};
+          for (const key of Object.keys(entries)) stringified[key] = stringifyVffAttrValue(entries[key]);
+          attributeDictionaries[dictName] = stringified;
+        }
+      }
+      const nodeLayer = lName === "Layer0" && childNodes.length === 0 && defsDict.has(refIdx) ? getFaceLayerSummary(refIdx).uniformLayer ?? lName : lName;
+      const instInfo = {
+        name: displayName,
+        nameIsGenerated,
+        definitionName: childDefName,
+        layer: nodeLayer,
+        positionMm: [
+          Math.round(tx * 100) / 100,
+          Math.round(ty * 100) / 100,
+          Math.round(tz * 100) / 100
+        ],
+        properties,
+        attributeDictionaries,
+        definitionAttributeDictionaries: getDefinitionDicts(refIdx),
+        guid: inst.refGuid || "",
+        children: childNodes
+      };
+      childInstancesInfo.push(instInfo);
+      pathUpdates.set(fullPathName, { properties, name: displayName, attributeDictionaries });
+    }
+    return childInstancesInfo;
+  }
+  const identityMat = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const rootChildren = instantiate("ROOT", identityMat);
+  for (const geomName of Object.keys(meshIndex)) {
+    const existing = meshIndex[geomName];
+    const update = existing ? pathUpdates.get(existing.path) : void 0;
+    if (existing && update) {
+      existing.properties = update.properties;
+      existing.name = update.name;
+      existing.attributeDictionaries = update.attributeDictionaries;
+    }
+  }
+  for (const geomName of Object.keys(meshIndex)) {
+    const existing = meshIndex[geomName];
+    if (existing && existing.path === "ROOT") {
+      existing.name = existing.name || "ROOT";
+      existing.definitionName = existing.definitionName || "ROOT_MODEL";
+      existing.layer = existing.layer || "Layer0";
+      existing.positionMm = [0, 0, 0];
+      existing.properties = existing.properties || {};
+      existing.attributeDictionaries = existing.attributeDictionaries || {};
+    }
+  }
+  const sceneHierarchy = {
+    name: "ROOT",
+    nameIsGenerated: false,
+    definitionName: "ROOT_MODEL",
+    layer: "Layer0",
+    positionMm: [0, 0, 0],
+    properties: {},
+    attributeDictionaries: {},
+    definitionAttributeDictionaries: {},
+    guid: "",
+    children: rootChildren
+  };
+  const bakedSceneTextures = bakeSceneTextures(
+    textures,
+    gltfMaterials,
+    options?.onLog,
+    options?.imageCodec
+  );
+  emitLog(
+    options,
+    "info",
+    `Scene build complete: ${instanceCounter.count} instances, ${Object.keys(meshIndex).length} meshes, ${glbPrimitives.length} primitives (${((Date.now() - t0) / 1e3).toFixed(2)}s)`
+  );
+  const bounds = Number.isFinite(boundsMin[0]) ? {
+    min: [boundsMin[0], boundsMin[1], boundsMin[2]],
+    max: [boundsMax[0], boundsMax[1], boundsMax[2]],
+    size: [
+      boundsMax[0] - boundsMin[0],
+      boundsMax[1] - boundsMin[1],
+      boundsMax[2] - boundsMin[2]
+    ],
+    center: [
+      (boundsMin[0] + boundsMax[0]) / 2,
+      (boundsMin[1] + boundsMax[1]) / 2,
+      (boundsMin[2] + boundsMax[2]) / 2
+    ]
+  } : null;
+  return {
+    sceneHierarchy,
+    meshIndex,
+    glbPrimitives,
+    curveSets,
+    surfacePrimitives: glbPrimitives.filter((p) => !p.unpaintedBack),
+    gltfMaterials: bakedSceneTextures.materials,
+    textures: bakedSceneTextures.textures,
+    bounds,
+    unreadRootEntities: parsed.unreadRootEntities ?? 0,
+    pages: buildPagesFromRaw(parsed),
+    layerHidden: layerHidden ? Object.fromEntries(layerHidden) : {}
+  };
+}
+function buildPagesFromRaw(parsed) {
+  return (parsed.pages ?? []).map((pg) => ({
+    name: pg.name,
+    eye: pg.eye,
+    target: pg.target,
+    up: pg.up,
+    fov: pg.fov,
+    parallel: pg.parallel,
+    orthoHeight: pg.orthoHeight,
+    hiddenLayers: (pg.hiddenLayerIds ?? []).map((id) => parsed.layerIdToName?.get(id)).filter((name) => name !== void 0),
+    hiddenEntityIds: [...pg.hiddenEntityIds ?? []],
+    selected: Boolean(pg.selected),
+    ...pageCaptureFlags(pg.captureFlags ?? null)
+  }));
+}
+function resolveMaterialFromMaps(matId, materialIdToName, materialsMap, materialsByFolder) {
+  if (matId === void 0 || matId === null) return void 0;
+  const matName = materialIdToName.get(matId);
+  if (matName === void 0) return void 0;
+  return materialsMap.get(matName) ?? materialsByFolder.get(matName);
 }
 
 // src/face-groups.ts
+var IDENTITY_UV_TRANSFORM = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+function uvTransformsEqual(a, b) {
+  if (!a && !b) return true;
+  const va = a ?? IDENTITY_UV_TRANSFORM;
+  const vb = b ?? IDENTITY_UV_TRANSFORM;
+  if (va.length !== vb.length) return false;
+  for (let i = 0; i < va.length; i++) {
+    if (va[i] !== vb[i]) return false;
+  }
+  return true;
+}
+function unpaintedStyleColors(faceColors, unpaintedFaces = "style") {
+  if (unpaintedFaces !== "style" && unpaintedFaces !== "tag") {
+    throw new RangeError(
+      `unpaintedFaces must be "style" or "tag", not ${JSON.stringify(unpaintedFaces)}`
+    );
+  }
+  if (unpaintedFaces !== "style" || !faceColors) return null;
+  const [f, b] = faceColors;
+  return [
+    { r: f[0], g: f[1], b: f[2] },
+    { r: b[0], g: b[1], b: b[2] }
+  ];
+}
 var SMOOTH_EDGE = 16;
 function smoothCornerNormals(builder, ctx) {
+  const includeHidden = ctx.includeHidden === true;
   const edgeFaces = /* @__PURE__ */ new Map();
   for (const [fId, face] of builder.faces.entries()) {
-    if (ctx.respectVisibility && face.hidden) continue;
+    if (!includeHidden && face.hidden) continue;
     for (const loop of face.loops) {
       for (const { edgeId } of loop) {
         if (((builder.edgeFlags.get(edgeId) ?? 0) & SMOOTH_EDGE) === 0) continue;
@@ -1924,22 +3630,34 @@ function smoothCornerNormals(builder, ctx) {
 function buildLocalFaceGroups(builder, ctx) {
   const faceGroups = /* @__PURE__ */ new Map();
   const smoothCorner = smoothCornerNormals(builder, ctx);
-  const addSide = (triangles, fn, color, doubleSided, reverse, mat, uvTransform, xr, yr, fId) => {
-    const texIndex = ctx.textureIndexFor(mat?.texture);
+  const addSide = (triangles, fn, color, doubleSided, reverse, mat, uvTransform, xr, yr, fId, unpaintedBack = false) => {
+    const texIndex = ctx.textureIndexFor(mat?.texture, mat?.name);
     const colorAlpha = color.a !== void 0 ? color.a / 255 : 1;
     const transparency = colorAlpha * (mat?.transparency ?? 1);
-    const colorKey = `${color.r},${color.g},${color.b},${doubleSided},${texIndex ?? -1},${transparency}`;
+    const colorized = Boolean(mat?.colorized) && texIndex !== null;
+    const colorizeType = colorized ? mat?.colorizeType ?? 0 : 0;
+    const rawAvg = colorized ? mat?.texture?.avgColor : null;
+    const avgRgb = rawAvg && rawAvg.length >= 3 ? [rawAvg[0], rawAvg[1], rawAvg[2]] : null;
+    const materialName = mat?.name || void 0;
+    const avgKey = avgRgb ? `${avgRgb[0]},${avgRgb[1]},${avgRgb[2]}` : "";
+    const colorKey = `${color.r},${color.g},${color.b},${doubleSided},${texIndex ?? -1},${transparency},${unpaintedBack ? 1 : 0},${colorized ? 1 : 0},${colorizeType},${avgKey}\0${materialName ?? ""}`;
     let group = faceGroups.get(colorKey);
     if (!group) {
       group = {
         color,
         transparency,
         doubleSided,
+        unpaintedBack,
+        colorized,
+        colorizeType,
+        avgRgb,
+        materialName,
         textureIndex: texIndex,
         localVerts: [],
         localUvs: [],
         normalsAccum: [],
         localFaces: [],
+        backTriangles: [],
         localVMap: /* @__PURE__ */ new Map()
       };
       faceGroups.set(colorKey, group);
@@ -1979,17 +3697,23 @@ function buildLocalFaceGroups(builder, ctx) {
         faceIndices.push(idx);
       }
       if (faceIndices.length === 3) {
+        if (reverse) {
+          group.backTriangles.push(group.localFaces.length);
+        }
         group.localFaces.push(faceIndices);
       }
     }
   };
+  const includeHidden = ctx.includeHidden === true;
   for (const [fId, fData] of builder.faces.entries()) {
-    if (ctx.respectVisibility && fData.hidden) continue;
+    if (!includeHidden && fData.hidden) continue;
     const fallbackColor = ctx.inheritedMaterial?.color ?? ctx.fallbackLayerColor;
+    const fallbackBackColor = ctx.inheritedMaterial?.color ?? ctx.fallbackBackColor ?? ctx.fallbackLayerColor;
     const frontMat = ctx.resolveMaterial(fData.materialId) ?? ctx.inheritedMaterial;
     const backMat = ctx.resolveMaterial(fData.backMaterialId) ?? ctx.inheritedMaterial;
-    const frontColor = frontMat?.color ?? fallbackColor;
-    const backColor = backMat?.color ?? fallbackColor;
+    const faceFallback = ctx.faceTagColor && (!frontMat || !backMat) ? ctx.faceTagColor(fData.layerId) : null;
+    const frontColor = frontMat?.color ?? faceFallback ?? fallbackColor;
+    const backColor = backMat?.color ?? faceFallback ?? fallbackBackColor;
     const loops = [];
     for (const loop of fData.loops) {
       const loopVerts = reconstructLoopVertices(loop, builder.edges);
@@ -2012,556 +3736,3943 @@ function buildLocalFaceGroups(builder, ctx) {
     const { xr, yr } = faceUvBasis(fn);
     const uvTransform = fData.uvTransform;
     const uvTransformBack = fData.uvTransformBack;
-    const sameColor = frontColor.r === backColor.r && frontColor.g === backColor.g && frontColor.b === backColor.b;
-    if (sameColor || ctx.frontSideOnly) {
+    let sameSide = !frontMat && !backMat ? frontColor.r === backColor.r && frontColor.g === backColor.g && frontColor.b === backColor.b : frontMat === backMat;
+    if (sameSide && frontMat?.texture && !uvTransformsEqual(uvTransform, uvTransformBack)) {
+      sameSide = false;
+    }
+    if (sameSide || ctx.frontSideOnly) {
       addSide(triangles, fn, frontColor, true, false, frontMat, uvTransform, xr, yr, fId);
     } else {
       addSide(triangles, fn, frontColor, false, false, frontMat, uvTransform, xr, yr, fId);
-      addSide(triangles, fn, backColor, false, true, backMat, uvTransformBack, xr, yr, fId);
+      addSide(
+        triangles,
+        fn,
+        backColor,
+        false,
+        true,
+        backMat,
+        uvTransformBack,
+        xr,
+        yr,
+        fId,
+        !frontMat && !backMat
+      );
     }
   }
   return faceGroups;
 }
-
-// src/model.ts
-function isDrawableEdge(edge) {
-  return !edge.soft && !edge.smooth && !edge.hidden;
-}
-function sniffImageMime(data) {
-  if (data.length >= 3 && data[0] === 255 && data[1] === 216 && data[2] === 255) {
-    return "image/jpeg";
+var ORIGINAL_IMAGE_MIME = {
+  TIFF: "image/tiff",
+  GIF: "image/gif",
+  BMP: "image/bmp",
+  TGA: "image/x-tga",
+  WebP: "image/webp",
+  PSD: "image/vnd.adobe.photoshop",
+  DDS: "image/vnd.ms-dds",
+  "JPEG 2000": "image/jp2"
+};
+function asciiStartsWith(data, offset, text) {
+  if (offset + text.length > data.length) return false;
+  for (let i = 0; i < text.length; i++) {
+    if (data[offset + i] !== text.charCodeAt(i)) return false;
   }
-  if (data.length >= 8 && data[0] === 137 && data[1] === 80 && data[2] === 78 && data[3] === 71 && data[4] === 13 && data[5] === 10 && data[6] === 26 && data[7] === 10) {
-    return "image/png";
+  return true;
+}
+function describeImageFormat(data, filename = "") {
+  if (data.length >= 4 && (data[0] === 73 && data[1] === 73 && data[2] === 42 && data[3] === 0 || data[0] === 77 && data[1] === 77 && data[2] === 0 && data[3] === 42)) {
+    return "TIFF";
+  }
+  if (asciiStartsWith(data, 0, "BM")) return "BMP";
+  if (asciiStartsWith(data, 0, "GIF87a") || asciiStartsWith(data, 0, "GIF89a")) return "GIF";
+  if (asciiStartsWith(data, 0, "RIFF") && asciiStartsWith(data, 8, "WEBP")) return "WebP";
+  if (asciiStartsWith(data, 0, "8BPS")) return "PSD";
+  if (asciiStartsWith(data, 0, "DDS ")) return "DDS";
+  if (data.length >= 8 && data[0] === 0 && data[1] === 0 && data[2] === 0 && data[3] === 12 && asciiStartsWith(data, 4, "jP  ")) {
+    return "JPEG 2000";
+  }
+  const tailStart = Math.max(0, data.length - 26);
+  for (let i = tailStart; i + 16 <= data.length; i++) {
+    if (asciiStartsWith(data, i, "TRUEVISION-XFILE")) return "TGA";
+  }
+  const base = filename.replace(/\\/g, "/").split("/").pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  const ext = dot >= 0 ? base.slice(dot + 1) : "";
+  return ext.length > 0 && ext.length <= 5 ? ext.toUpperCase() : "an unrecognized format";
+}
+function originalImageMime(data) {
+  return ORIGINAL_IMAGE_MIME[describeImageFormat(data)] ?? null;
+}
+function warnSkippedTexture(options, warned, materialName, tex, data) {
+  const filename = tex.filename ?? "";
+  const fmt = describeImageFormat(data, filename);
+  const warnKey = `${materialName ?? ""}\0${fmt}`;
+  if (warned.has(warnKey)) return;
+  warned.add(warnKey);
+  const base = filename.replace(/\\/g, "/").split("/").pop() ?? "";
+  const keepable = originalImageMime(data) !== null;
+  const label = materialName ? `'${materialName}'` : "'(unnamed)'";
+  const suffix = base ? ` (${base})` : "";
+  const hint = keepable ? " (pass originalTextures: true to keep it in its own format)" : "";
+  emitLog(
+    options,
+    "warn",
+    `Texture of material ${label}${suffix} is ${fmt}, which a scene cannot carry (only PNG and JPEG): the material is built without its texture${hint}`
+  );
+}
+function fnv1a32(data) {
+  let h = 2166136261;
+  for (let i = 0; i < data.length; i++) {
+    h ^= data[i];
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+function createTextureIndexFor(textures, options) {
+  const indexByObject = /* @__PURE__ */ new WeakMap();
+  const buckets = /* @__PURE__ */ new Map();
+  const skippedTextures = /* @__PURE__ */ new Set();
+  return function textureIndexFor(tex, materialName) {
+    if (!tex || !tex.data || tex.data.length === 0) return null;
+    const data = tex.data;
+    const cached = indexByObject.get(data);
+    if (cached !== void 0) return cached;
+    let mimeType = sniffImageMime(data);
+    if (mimeType === null && options?.originalTextures) {
+      mimeType = originalImageMime(data);
+    }
+    if (mimeType === null) {
+      warnSkippedTexture(options, skippedTextures, materialName, tex, data);
+      return null;
+    }
+    const hash = fnv1a32(data);
+    let bucket = buckets.get(hash);
+    if (bucket) {
+      for (const cand of bucket) {
+        if (bytesEqual(textures[cand].data, data)) {
+          indexByObject.set(data, cand);
+          return cand;
+        }
+      }
+    } else {
+      bucket = [];
+      buckets.set(hash, bucket);
+    }
+    const idx = textures.length;
+    textures.push({ data, mimeType, filename: tex.filename });
+    bucket.push(idx);
+    indexByObject.set(data, idx);
+    return idx;
+  };
+}
+function createByteContentKeyer() {
+  const idByObject = /* @__PURE__ */ new WeakMap();
+  const buckets = /* @__PURE__ */ new Map();
+  const seen = [];
+  return (data) => {
+    const cached = idByObject.get(data);
+    if (cached !== void 0) return cached;
+    const hash = fnv1a32(data);
+    let bucket = buckets.get(hash);
+    if (bucket) {
+      for (const cand of bucket) {
+        if (bytesEqual(seen[cand], data)) {
+          idByObject.set(data, cand);
+          return cand;
+        }
+      }
+    } else {
+      bucket = [];
+      buckets.set(hash, bucket);
+    }
+    const id = seen.length;
+    seen.push(data);
+    bucket.push(id);
+    idByObject.set(data, id);
+    return id;
+  };
+}
+
+// src/glb-textures.ts
+var MAX_COLORIZE_BLOCK_PIXELS = 262144;
+var MAX_DECODE_TEXTURE_PIXELS = 178956970;
+var MAX_DECODE_TEXTURE_PIXELS_BIG = 178956970n;
+var PNG_SIG = [137, 80, 78, 71, 13, 10, 26, 10];
+var CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+function crc32(buf, start, len) {
+  let c = 4294967295;
+  const end = start + len;
+  for (let i = start; i < end; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
+  }
+  return (c ^ 4294967295) >>> 0;
+}
+function readU32BE(buf, off) {
+  return (buf[off] << 24 | buf[off + 1] << 16 | buf[off + 2] << 8 | buf[off + 3]) >>> 0;
+}
+function writeU32BE(buf, off, val) {
+  buf[off] = val >>> 24 & 255;
+  buf[off + 1] = val >>> 16 & 255;
+  buf[off + 2] = val >>> 8 & 255;
+  buf[off + 3] = val & 255;
+}
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+function stripJpegExifApp1(input) {
+  const data = toUint8ArrayView(input);
+  const n = data.length;
+  if (n < 4 || data[0] !== 255 || data[1] !== 216) return data;
+  const dropRanges = [];
+  let pos = 2;
+  while (pos < n) {
+    if (data[pos] !== 255) break;
+    const markerStart = pos;
+    while (pos < n && data[pos] === 255) pos++;
+    if (pos >= n) break;
+    const marker = data[pos++];
+    if (marker === 0 || marker === 217) break;
+    if (marker === 1 || marker >= 208 && marker <= 216) continue;
+    if (pos + 2 > n) break;
+    const segLen = data[pos] << 8 | data[pos + 1];
+    if (segLen < 2 || pos + segLen > n) break;
+    const segEnd = pos + segLen;
+    if (marker === 218) break;
+    if (marker === 225) {
+      dropRanges.push([markerStart, segEnd]);
+    }
+    pos = segEnd;
+  }
+  if (dropRanges.length === 0) return data;
+  let dropped = 0;
+  for (const [s, e] of dropRanges) dropped += e - s;
+  const out = new Uint8Array(n - dropped);
+  let cursor = 0;
+  let dst = 0;
+  for (const [start, end] of dropRanges) {
+    if (start > cursor) {
+      const slice = data.subarray(cursor, start);
+      out.set(slice, dst);
+      dst += slice.length;
+    }
+    cursor = end;
+  }
+  if (cursor < n) {
+    out.set(data.subarray(cursor), dst);
+  }
+  return out;
+}
+function readJpegDimensions(input) {
+  const data = toUint8ArrayView(input);
+  const n = data.length;
+  if (n < 4 || data[0] !== 255 || data[1] !== 216) return null;
+  let pos = 2;
+  while (pos < n) {
+    if (data[pos] !== 255) break;
+    while (pos < n && data[pos] === 255) pos++;
+    if (pos >= n) break;
+    const marker = data[pos++];
+    if (marker === 0 || marker === 217 || marker === 218) break;
+    if (marker === 1 || marker >= 208 && marker <= 216) continue;
+    if (pos + 2 > n) break;
+    const segLen = data[pos] << 8 | data[pos + 1];
+    if (segLen < 2 || pos + segLen > n) break;
+    if (marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204) {
+      if (segLen < 7) return null;
+      const height = data[pos + 3] << 8 | data[pos + 4];
+      const width = data[pos + 5] << 8 | data[pos + 6];
+      return { width, height };
+    }
+    pos += segLen;
   }
   return null;
 }
-function buildModelFromParsed(parsed) {
-  const {
-    version,
-    units,
-    layerColors,
-    layerHidden,
-    layerIdToName,
-    pages,
-    dimensions,
-    materialIdToName,
-    materialsMap,
-    materialsByFolder,
-    styles,
-    defsDict
-  } = parsed;
-  const materialsById = /* @__PURE__ */ new Map();
-  for (const [mId, mName] of materialIdToName.entries()) {
-    const mat = materialsMap.get(mName) || materialsByFolder.get(mName);
-    if (!mat) continue;
-    if (mat.id === null) {
-      mat.id = mId;
-    }
-    materialsById.set(mId, mat);
+function checkPixelLimit(width, height) {
+  if (width <= 0 || height <= 0) {
+    throw new Error(`invalid image dimensions ${width}x${height}`);
   }
-  const finalLayersList = Array.from(layerColors.entries()).map(([name, c]) => ({
-    name,
-    color: { r: c[0], g: c[1], b: c[2] },
-    hidden: layerHidden.get(name) ?? false
-  }));
-  const finalMaterialsList = Array.from(materialsMap.values());
-  const finalPagesList = pages.map((pg) => ({
-    name: pg.name,
-    eye: pg.eye,
-    target: pg.target,
-    up: pg.up,
-    fov: pg.fov,
-    parallel: pg.parallel,
-    orthoHeight: pg.orthoHeight,
-    hiddenLayers: pg.hiddenLayerIds.map((id) => layerIdToName.get(id)).filter((name) => name !== void 0)
-  }));
-  const finalDimensionsList = dimensions.map((dm) => ({
-    a: dm.a,
-    b: dm.b,
-    offset: dm.offset,
-    planeX: dm.planeX,
-    normal: dm.normal,
-    text: dm.text,
-    hidden: false
-  }));
-  const finalDefinitions = /* @__PURE__ */ new Map();
-  let rootDefinition = null;
-  for (const [id, d] of defsDict.entries()) {
-    const defn = buildDefinition(typeof id === "number" ? id : 0, d, layerIdToName);
-    if (typeof id === "number") {
-      finalDefinitions.set(id, defn);
-    } else {
-      rootDefinition = defn;
+  const totalPixels = BigInt(width) * BigInt(height);
+  if (totalPixels > MAX_DECODE_TEXTURE_PIXELS_BIG) {
+    throw new Error(
+      `image dimensions ${width}x${height} (${totalPixels.toString()} pixels) exceed maximum of ${MAX_DECODE_TEXTURE_PIXELS} pixels`
+    );
+  }
+}
+var ADAM7_PASSES = [
+  [0, 8, 0, 8],
+  [4, 8, 0, 8],
+  [0, 4, 4, 8],
+  [2, 4, 0, 4],
+  [0, 2, 2, 4],
+  [1, 2, 0, 2],
+  [0, 1, 1, 2]
+];
+function decodePngRgba(input) {
+  const data = toUint8ArrayView(input);
+  if (data.length < 33) throw new Error("truncated PNG header");
+  for (let i = 0; i < 8; i++) {
+    if (data[i] !== PNG_SIG[i]) throw new Error("invalid PNG signature");
+  }
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  let channels = 0;
+  let seenIhdr = false;
+  let palette = null;
+  let trns = null;
+  const idatParts = [];
+  let totalIdatLen = 0;
+  let pos = 8;
+  while (pos + 8 <= data.length) {
+    const len = readU32BE(data, pos);
+    const type = readU32BE(data, pos + 4);
+    if (len > data.length - pos - 12) {
+      throw new Error("truncated PNG chunk");
+    }
+    const payloadStart = pos + 8;
+    const payloadEnd = payloadStart + len;
+    if (!seenIhdr) {
+      if (type !== 1229472850 || len !== 13) {
+        throw new Error("missing or invalid PNG IHDR chunk");
+      }
+      width = readU32BE(data, payloadStart);
+      height = readU32BE(data, payloadStart + 4);
+      checkPixelLimit(width, height);
+      bitDepth = data[payloadStart + 8];
+      colorType = data[payloadStart + 9];
+      const compMethod = data[payloadStart + 10];
+      const filterMethod = data[payloadStart + 11];
+      interlace = data[payloadStart + 12];
+      if (compMethod !== 0 || filterMethod !== 0 || interlace !== 0 && interlace !== 1) {
+        throw new Error("unsupported PNG compression/filter/interlace mode");
+      }
+      if (colorType === 0) {
+        if (bitDepth !== 1 && bitDepth !== 2 && bitDepth !== 4 && bitDepth !== 8 && bitDepth !== 16) {
+          throw new Error(`unsupported greyscale PNG bit depth ${bitDepth}`);
+        }
+        channels = 1;
+      } else if (colorType === 2) {
+        if (bitDepth !== 8 && bitDepth !== 16) {
+          throw new Error(`unsupported RGB PNG bit depth ${bitDepth}`);
+        }
+        channels = 3;
+      } else if (colorType === 3) {
+        if (bitDepth !== 1 && bitDepth !== 2 && bitDepth !== 4 && bitDepth !== 8) {
+          throw new Error(`unsupported indexed PNG bit depth ${bitDepth}`);
+        }
+        channels = 1;
+      } else if (colorType === 4) {
+        if (bitDepth !== 8 && bitDepth !== 16) {
+          throw new Error(`unsupported grey+alpha PNG bit depth ${bitDepth}`);
+        }
+        channels = 2;
+      } else if (colorType === 6) {
+        if (bitDepth !== 8 && bitDepth !== 16) {
+          throw new Error(`unsupported RGBA PNG bit depth ${bitDepth}`);
+        }
+        channels = 4;
+      } else {
+        throw new Error(`unsupported PNG color type ${colorType}`);
+      }
+      seenIhdr = true;
+    } else if (type === 1347179589) {
+      if (len < 3 || len > 768 || len % 3 !== 0) {
+        throw new Error("invalid PNG PLTE chunk");
+      }
+      palette = data.subarray(payloadStart, payloadEnd);
+    } else if (type === 1951551059) {
+      trns = data.subarray(payloadStart, payloadEnd);
+    } else if (type === 1229209940) {
+      if (len > 0) {
+        idatParts.push(data.subarray(payloadStart, payloadEnd));
+        totalIdatLen += len;
+      }
+    } else if (type === 1229278788) {
+      break;
+    }
+    pos = payloadEnd + 4;
+  }
+  if (!seenIhdr || totalIdatLen === 0) {
+    throw new Error("PNG contains no IDAT image data");
+  }
+  if (colorType === 3 && !palette) {
+    throw new Error("indexed PNG missing PLTE chunk");
+  }
+  const passSpecs = [];
+  let expectedRawBytes = 0;
+  if (interlace === 0) {
+    const rowBytes = Math.floor((width * channels * bitDepth + 7) / 8);
+    expectedRawBytes = height * (1 + rowBytes);
+    passSpecs.push([0, 1, 0, 1, width, height]);
+  } else {
+    for (const [x0, dx, y0, dy] of ADAM7_PASSES) {
+      const pw = width > x0 ? Math.floor((width - x0 + dx - 1) / dx) : 0;
+      const ph = height > y0 ? Math.floor((height - y0 + dy - 1) / dy) : 0;
+      if (pw > 0 && ph > 0) {
+        const rowBytes = Math.floor((pw * channels * bitDepth + 7) / 8);
+        expectedRawBytes += ph * (1 + rowBytes);
+        passSpecs.push([x0, dx, y0, dy, pw, ph]);
+      }
     }
   }
+  let idat;
+  if (idatParts.length === 1) {
+    idat = idatParts[0];
+  } else {
+    idat = new Uint8Array(totalIdatLen);
+    let off = 0;
+    for (const part of idatParts) {
+      idat.set(part, off);
+      off += part.length;
+    }
+  }
+  const inflated = (0, import_fflate2.unzlibSync)(idat, { out: new Uint8Array(expectedRawBytes) });
+  if (inflated.length < expectedRawBytes) {
+    throw new Error("truncated PNG IDAT deflate stream");
+  }
+  const rgba = new Uint8Array(width * height * 4);
+  const bpp = Math.max(1, channels * bitDepth + 7 >> 3);
+  const hasGreyTrns = colorType === 0 && trns !== null && trns.length >= 2;
+  const greyTrnsVal = hasGreyTrns ? (trns[0] << 8 | trns[1]) & (bitDepth === 16 ? 65535 : (1 << bitDepth) - 1) : -1;
+  const hasRgbTrns = colorType === 2 && trns !== null && trns.length >= 6;
+  const rgbTrnsR = hasRgbTrns ? (trns[0] << 8 | trns[1]) & (bitDepth === 16 ? 65535 : 255) : -1;
+  const rgbTrnsG = hasRgbTrns ? (trns[2] << 8 | trns[3]) & (bitDepth === 16 ? 65535 : 255) : -1;
+  const rgbTrnsB = hasRgbTrns ? (trns[4] << 8 | trns[5]) & (bitDepth === 16 ? 65535 : 255) : -1;
+  const palEntries = palette ? palette.length / 3 : 0;
+  let rawCursor = 0;
+  for (const [x0, dx, y0, dy, pw, ph] of passSpecs) {
+    const rowBytes = Math.floor((pw * channels * bitDepth + 7) / 8);
+    let prevRow = new Uint8Array(rowBytes);
+    let currRow = new Uint8Array(rowBytes);
+    for (let py = 0; py < ph; py++) {
+      const filterType = inflated[rawCursor++];
+      const srcBase = rawCursor;
+      rawCursor += rowBytes;
+      if (filterType === 0) {
+        currRow.set(inflated.subarray(srcBase, srcBase + rowBytes));
+      } else if (filterType === 1) {
+        for (let i = 0; i < rowBytes; i++) {
+          const left = i >= bpp ? currRow[i - bpp] : 0;
+          currRow[i] = inflated[srcBase + i] + left & 255;
+        }
+      } else if (filterType === 2) {
+        for (let i = 0; i < rowBytes; i++) {
+          currRow[i] = inflated[srcBase + i] + prevRow[i] & 255;
+        }
+      } else if (filterType === 3) {
+        for (let i = 0; i < rowBytes; i++) {
+          const left = i >= bpp ? currRow[i - bpp] : 0;
+          currRow[i] = inflated[srcBase + i] + (left + prevRow[i] >>> 1) & 255;
+        }
+      } else if (filterType === 4) {
+        for (let i = 0; i < rowBytes; i++) {
+          const left = i >= bpp ? currRow[i - bpp] : 0;
+          const upLeft = i >= bpp ? prevRow[i - bpp] : 0;
+          currRow[i] = inflated[srcBase + i] + paethPredictor(left, prevRow[i], upLeft) & 255;
+        }
+      } else {
+        throw new Error(`invalid PNG filter type ${filterType}`);
+      }
+      const dstY = y0 + py * dy;
+      if (interlace === 0 && bitDepth === 8 && colorType === 6) {
+        rgba.set(currRow, dstY * width * 4);
+      } else if (interlace === 0 && bitDepth === 8 && colorType === 2 && !hasRgbTrns) {
+        let sOff = 0;
+        let dOff = dstY * width * 4;
+        for (let px = 0; px < pw; px++) {
+          rgba[dOff] = currRow[sOff];
+          rgba[dOff + 1] = currRow[sOff + 1];
+          rgba[dOff + 2] = currRow[sOff + 2];
+          rgba[dOff + 3] = 255;
+          sOff += 3;
+          dOff += 4;
+        }
+      } else {
+        for (let px = 0; px < pw; px++) {
+          const dstIdx = (dstY * width + (x0 + px * dx)) * 4;
+          if (colorType === 6) {
+            if (bitDepth === 8) {
+              const s = px * 4;
+              rgba[dstIdx] = currRow[s];
+              rgba[dstIdx + 1] = currRow[s + 1];
+              rgba[dstIdx + 2] = currRow[s + 2];
+              rgba[dstIdx + 3] = currRow[s + 3];
+            } else {
+              const s = px * 8;
+              rgba[dstIdx] = (currRow[s] << 8 | currRow[s + 1]) * 255 + 32895 >>> 16;
+              rgba[dstIdx + 1] = (currRow[s + 2] << 8 | currRow[s + 3]) * 255 + 32895 >>> 16;
+              rgba[dstIdx + 2] = (currRow[s + 4] << 8 | currRow[s + 5]) * 255 + 32895 >>> 16;
+              rgba[dstIdx + 3] = (currRow[s + 6] << 8 | currRow[s + 7]) * 255 + 32895 >>> 16;
+            }
+          } else if (colorType === 2) {
+            if (bitDepth === 8) {
+              const s = px * 3;
+              const r = currRow[s];
+              const g = currRow[s + 1];
+              const b = currRow[s + 2];
+              rgba[dstIdx] = r;
+              rgba[dstIdx + 1] = g;
+              rgba[dstIdx + 2] = b;
+              rgba[dstIdx + 3] = hasRgbTrns && r === rgbTrnsR && g === rgbTrnsG && b === rgbTrnsB ? 0 : 255;
+            } else {
+              const s = px * 6;
+              const r16 = currRow[s] << 8 | currRow[s + 1];
+              const g16 = currRow[s + 2] << 8 | currRow[s + 3];
+              const b16 = currRow[s + 4] << 8 | currRow[s + 5];
+              rgba[dstIdx] = r16 * 255 + 32895 >>> 16;
+              rgba[dstIdx + 1] = g16 * 255 + 32895 >>> 16;
+              rgba[dstIdx + 2] = b16 * 255 + 32895 >>> 16;
+              rgba[dstIdx + 3] = hasRgbTrns && r16 === rgbTrnsR && g16 === rgbTrnsG && b16 === rgbTrnsB ? 0 : 255;
+            }
+          } else if (colorType === 4) {
+            if (bitDepth === 8) {
+              const g = currRow[px * 2];
+              rgba[dstIdx] = g;
+              rgba[dstIdx + 1] = g;
+              rgba[dstIdx + 2] = g;
+              rgba[dstIdx + 3] = currRow[px * 2 + 1];
+            } else {
+              const s = px * 4;
+              const g = (currRow[s] << 8 | currRow[s + 1]) * 255 + 32895 >>> 16;
+              rgba[dstIdx] = g;
+              rgba[dstIdx + 1] = g;
+              rgba[dstIdx + 2] = g;
+              rgba[dstIdx + 3] = (currRow[s + 2] << 8 | currRow[s + 3]) * 255 + 32895 >>> 16;
+            }
+          } else if (colorType === 0) {
+            if (bitDepth === 8) {
+              const g = currRow[px];
+              rgba[dstIdx] = g;
+              rgba[dstIdx + 1] = g;
+              rgba[dstIdx + 2] = g;
+              rgba[dstIdx + 3] = hasGreyTrns && g === greyTrnsVal ? 0 : 255;
+            } else if (bitDepth === 16) {
+              const g16 = currRow[px * 2] << 8 | currRow[px * 2 + 1];
+              const g = g16 * 255 + 32895 >>> 16;
+              rgba[dstIdx] = g;
+              rgba[dstIdx + 1] = g;
+              rgba[dstIdx + 2] = g;
+              rgba[dstIdx + 3] = hasGreyTrns && g16 === greyTrnsVal ? 0 : 255;
+            } else {
+              const bitPos = px * bitDepth;
+              const byteIdx = bitPos >>> 3;
+              const shift = 8 - bitDepth - (bitPos & 7);
+              const mask = (1 << bitDepth) - 1;
+              const sample = currRow[byteIdx] >>> shift & mask;
+              const g = Math.round(sample * 255 / mask);
+              rgba[dstIdx] = g;
+              rgba[dstIdx + 1] = g;
+              rgba[dstIdx + 2] = g;
+              rgba[dstIdx + 3] = hasGreyTrns && sample === greyTrnsVal ? 0 : 255;
+            }
+          } else {
+            let idx;
+            if (bitDepth === 8) {
+              idx = currRow[px];
+            } else {
+              const bitPos = px * bitDepth;
+              const byteIdx = bitPos >>> 3;
+              const shift = 8 - bitDepth - (bitPos & 7);
+              idx = currRow[byteIdx] >>> shift & (1 << bitDepth) - 1;
+            }
+            if (idx >= palEntries) {
+              throw new Error(`PNG palette index ${idx} out of range (${palEntries})`);
+            }
+            rgba[dstIdx] = palette[idx * 3];
+            rgba[dstIdx + 1] = palette[idx * 3 + 1];
+            rgba[dstIdx + 2] = palette[idx * 3 + 2];
+            rgba[dstIdx + 3] = trns && idx < trns.length ? trns[idx] : 255;
+          }
+        }
+      }
+      const tmp = prevRow;
+      prevRow = currRow;
+      currRow = tmp;
+    }
+  }
+  return { width, height, rgba };
+}
+function writePngChunk(out, offset, typeAscii, payload) {
+  const len = payload.length;
+  writeU32BE(out, offset, len);
+  const crcStart = offset + 4;
+  out[crcStart] = typeAscii.charCodeAt(0);
+  out[crcStart + 1] = typeAscii.charCodeAt(1);
+  out[crcStart + 2] = typeAscii.charCodeAt(2);
+  out[crcStart + 3] = typeAscii.charCodeAt(3);
+  if (len > 0) {
+    out.set(payload, crcStart + 4);
+  }
+  const c = crc32(out, crcStart, 4 + len);
+  writeU32BE(out, crcStart + 4 + len, c);
+  return crcStart + 8 + len;
+}
+function encodePngU8(pixels, width, height, channels) {
+  if (width <= 0 || height <= 0 || channels !== 3 && channels !== 4) {
+    throw new Error("encodePngU8 requires positive dimensions and 3 or 4 channels");
+  }
+  const rowBytes = width * channels;
+  const rawScanlines = new Uint8Array(height * (1 + rowBytes));
+  const cand = new Uint8Array(rowBytes);
+  const bpp = channels;
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * rowBytes;
+    const prevOff = (y - 1) * rowBytes;
+    const dstScanOff = y * (1 + rowBytes);
+    let bestFilter = 0;
+    let bestScore = Infinity;
+    for (let f = 0; f < 5; f++) {
+      if (y === 0 && f === 2) continue;
+      let score = 0;
+      if (f === 0) {
+        for (let i = 0; i < rowBytes; i++) {
+          const v = pixels[rowOff + i];
+          cand[i] = v;
+          score += v < 128 ? v : 256 - v;
+        }
+      } else if (f === 1) {
+        for (let i = 0; i < rowBytes; i++) {
+          const left = i >= bpp ? pixels[rowOff + i - bpp] : 0;
+          const v = pixels[rowOff + i] - left & 255;
+          cand[i] = v;
+          score += v < 128 ? v : 256 - v;
+        }
+      } else if (f === 2) {
+        for (let i = 0; i < rowBytes; i++) {
+          const v = pixels[rowOff + i] - pixels[prevOff + i] & 255;
+          cand[i] = v;
+          score += v < 128 ? v : 256 - v;
+        }
+      } else if (f === 3) {
+        for (let i = 0; i < rowBytes; i++) {
+          const left = i >= bpp ? pixels[rowOff + i - bpp] : 0;
+          const up = y > 0 ? pixels[prevOff + i] : 0;
+          const v = pixels[rowOff + i] - (left + up >>> 1) & 255;
+          cand[i] = v;
+          score += v < 128 ? v : 256 - v;
+        }
+      } else {
+        for (let i = 0; i < rowBytes; i++) {
+          const left = i >= bpp ? pixels[rowOff + i - bpp] : 0;
+          const up = y > 0 ? pixels[prevOff + i] : 0;
+          const upLeft = y > 0 && i >= bpp ? pixels[prevOff + i - bpp] : 0;
+          const v = pixels[rowOff + i] - paethPredictor(left, up, upLeft) & 255;
+          cand[i] = v;
+          score += v < 128 ? v : 256 - v;
+        }
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestFilter = f;
+        rawScanlines[dstScanOff] = f;
+        rawScanlines.set(cand, dstScanOff + 1);
+      }
+    }
+    void bestFilter;
+  }
+  const compressed = (0, import_fflate2.zlibSync)(rawScanlines, { level: 6 });
+  const ihdr = new Uint8Array(13);
+  writeU32BE(ihdr, 0, width);
+  writeU32BE(ihdr, 4, height);
+  ihdr[8] = 8;
+  ihdr[9] = channels === 4 ? 6 : 2;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const out = new Uint8Array(8 + 25 + 12 + compressed.length + 12);
+  out.set(PNG_SIG, 0);
+  let cursor = 8;
+  cursor = writePngChunk(out, cursor, "IHDR", ihdr);
+  cursor = writePngChunk(out, cursor, "IDAT", compressed);
+  writePngChunk(out, cursor, "IEND", new Uint8Array(0));
+  return out;
+}
+function rgbToHlsF64(r, g, b) {
+  const maxc = Math.max(r, g, b);
+  const minc = Math.min(r, g, b);
+  const sumc = maxc + minc;
+  const rangec = maxc - minc;
+  const l = sumc / 2;
+  if (minc === maxc) return [0, l, 0];
+  const s = l <= 0.5 ? rangec / sumc : rangec / (2 - maxc - minc);
+  const rc = (maxc - r) / rangec;
+  const gc = (maxc - g) / rangec;
+  const bc = (maxc - b) / rangec;
+  let h;
+  if (r === maxc) {
+    h = bc - gc;
+  } else if (g === maxc) {
+    h = 2 + rc - bc;
+  } else {
+    h = 4 + gc - rc;
+  }
+  h = h / 6 % 1;
+  if (h < 0) h += 1;
+  return [h, l, s];
+}
+function colorizePixelsImpl(rgba, dst, width, height, targetRgb, colorizeType, keepAlpha, maxBlockPixels = MAX_COLORIZE_BLOCK_PIXELS, avgRgb) {
+  if (width <= 0 || height <= 0) return;
+  const nPx = width * height;
+  const outChannels = keepAlpha ? 4 : 3;
+  let avgR;
+  let avgG;
+  let avgB;
+  if (avgRgb && avgRgb.length >= 3) {
+    avgR = avgRgb[0] / 255;
+    avgG = avgRgb[1] / 255;
+    avgB = avgRgb[2] / 255;
+  } else {
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    for (let i = 0; i < nPx; i++) {
+      const p4 = i * 4;
+      sumR += rgba[p4];
+      sumG += rgba[p4 + 1];
+      sumB += rgba[p4 + 2];
+    }
+    avgR = Math.floor(sumR / nPx) / 255;
+    avgG = Math.floor(sumG / nPx) / 255;
+    avgB = Math.floor(sumB / nPx) / 255;
+  }
+  const [avgH, avgL, avgS] = rgbToHlsF64(avgR, avgG, avgB);
+  const [tgtH, tgtL, tgtS] = rgbToHlsF64(
+    targetRgb[0] / 255,
+    targetRgb[1] / 255,
+    targetRgb[2] / 255
+  );
+  const fr = Math.fround;
+  const isShift = (colorizeType | 0) === 0;
+  const deltaH = fr(tgtH - avgH);
+  const deltaL = fr(tgtL - avgL);
+  const deltaS = fr(tgtS === 0 && avgS > 0 ? -1 : tgtS - avgS);
+  const tgtHF = fr(tgtH);
+  const ONE_SIXTH = fr(1 / 6);
+  const ONE_THIRD = fr(1 / 3);
+  const NEG_ONE_THIRD = fr(-1 / 3);
+  const HALF = fr(0.5);
+  const ONE = fr(1);
+  const TWO = fr(2);
+  const FOUR = fr(4);
+  const SIX = fr(6);
+  const MIN_L = fr(0.01);
+  const UNDEF_H = fr(-1 / 360);
+  const EPS = fr(1e-6);
+  const SCALE_255 = fr(255);
+  const ZERO = fr(0);
+  const OFFSETS = [ONE_THIRD, ZERO, NEG_ONE_THIRD];
+  const effBlock = Math.max(1, Math.floor(maxBlockPixels));
+  const blockRows = Math.min(height, Math.max(1, Math.floor(effBlock / width)));
+  for (let y0 = 0; y0 < height; y0 += blockRows) {
+    const y1 = Math.min(height, y0 + blockRows);
+    const pStart = y0 * width;
+    const pEnd = y1 * width;
+    for (let p = pStart; p < pEnd; p++) {
+      const p4 = p * 4;
+      const srcR = rgba[p4];
+      const srcG = rgba[p4 + 1];
+      const srcB = rgba[p4 + 2];
+      const srcA = rgba[p4 + 3];
+      const r = fr(srcR / SCALE_255);
+      const g = fr(srcG / SCALE_255);
+      const b = fr(srcB / SCALE_255);
+      const cm = Math.max(r, g, b);
+      const cn = Math.min(r, g, b);
+      const rg = fr(cm - cn);
+      const sum = fr(cm + cn);
+      let lt = fr(sum * HALF);
+      const nz = rg > EPS;
+      let st = ZERO;
+      if (nz) {
+        const denom = lt <= HALF ? sum : fr(TWO - sum);
+        st = fr(rg / denom);
+      }
+      let nh = tgtHF;
+      if (isShift) {
+        if (!nz) {
+          nh = UNDEF_H;
+        } else {
+          if (r === cm) {
+            nh = fr(fr(g - b) / rg);
+          } else if (g === cm) {
+            nh = fr(fr(fr(b - r) / rg) + TWO);
+          } else {
+            nh = fr(fr(fr(r - g) / rg) + FOUR);
+          }
+          nh = fr(nh * ONE_SIXTH);
+          nh = fr(nh - fr(Math.floor(nh)));
+        }
+        nh = fr(nh + deltaH);
+        nh = fr(nh - fr(Math.floor(nh)));
+      }
+      lt = fr(lt + deltaL);
+      if (lt < MIN_L) lt = MIN_L;
+      else if (lt > ONE) lt = ONE;
+      st = fr(st + deltaS);
+      if (st < ZERO) st = ZERO;
+      else if (st > ONE) st = ONE;
+      const m2 = lt > HALF ? fr(lt + fr(st * fr(ONE - lt))) : fr(lt + fr(lt * st));
+      const m1 = fr(fr(lt * TWO) - m2);
+      const span = fr(m2 - m1);
+      const achromatic = st <= EPS;
+      const outOff = p * outChannels;
+      for (let ch = 0; ch < 3; ch++) {
+        let t1 = nh;
+        const off = OFFSETS[ch];
+        if (off !== ZERO) {
+          t1 = fr(t1 + off);
+          t1 = fr(t1 - fr(Math.floor(t1)));
+        }
+        t1 = fr(fr(t1 * SIX) - TWO);
+        t1 = fr(TWO - Math.abs(t1));
+        if (t1 < ZERO) t1 = ZERO;
+        else if (t1 > ONE) t1 = ONE;
+        let val = lt;
+        if (!achromatic) {
+          val = t1 === ONE ? m2 : fr(fr(t1 * span) + m1);
+        }
+        val = fr(val * SCALE_255);
+        if (val < ZERO) val = ZERO;
+        else if (val > SCALE_255) val = SCALE_255;
+        dst[outOff + ch] = val | 0;
+      }
+      if (keepAlpha) {
+        dst[outOff + 3] = srcA;
+      }
+    }
+  }
+}
+function colorizeImageU8(rgba, width, height, targetRgb, colorizeType, keepAlpha = true, maxBlockPixels = MAX_COLORIZE_BLOCK_PIXELS, avgRgb) {
+  if (width <= 0 || height <= 0) return new Uint8Array(0);
+  const outChannels = keepAlpha ? 4 : 3;
+  const out = new Uint8Array(width * height * outChannels);
+  colorizePixelsImpl(
+    rgba,
+    out,
+    width,
+    height,
+    targetRgb,
+    colorizeType,
+    keepAlpha,
+    maxBlockPixels,
+    avgRgb
+  );
+  return out;
+}
+function srgbToLinear(c) {
+  if (c <= 0) return 0;
+  if (c >= 1) return 1;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+function linearizeBaseColorFactor(pbr) {
+  const bcf = pbr?.baseColorFactor;
+  if (!Array.isArray(bcf) || bcf.length < 3) return pbr;
   return {
-    version,
-    definitions: finalDefinitions,
-    // The implicit top-level model definition: its instances are the
-    // entities placed directly in the model (not inside any component/
-    // group). Kept out of `definitions` (which is numeric-ID-only, one
-    // entry per real component/group definition) and exposed here instead,
-    // matching the .NET and Dart ports' `Root`/`root` field.
-    root: rootDefinition ?? { id: 0, guid: "ROOT", name: "ROOT_MODEL", vertices: [], edges: [], faces: [], instances: [], sectionPlanes: [], texts: [], dimensions: [], constructionLines: [], constructionPoints: [], arcs: /* @__PURE__ */ new Map(), isImage: false, isGroup: false, alwaysFacesCamera: false, shadowsFaceSun: false },
-    layers: finalLayersList,
-    pages: finalPagesList,
-    dimensions: finalDimensionsList,
-    materials: finalMaterialsList,
-    materialsById,
-    styles,
-    units
+    ...pbr,
+    baseColorFactor: [
+      srgbToLinear(bcf[0]),
+      srgbToLinear(bcf[1]),
+      srgbToLinear(bcf[2]),
+      bcf.length > 3 ? bcf[3] : 1
+    ]
   };
 }
-function buildDefinition(id, d, layerIdToName) {
-  const vertices = Array.from(d.builder.vertices.entries()).map(([vId, [x, y, z]]) => ({
-    id: vId,
-    x,
-    y,
-    z
-  }));
-  const edges = Array.from(d.builder.edges.entries()).map(([eId, [v1, v2]]) => {
-    const flags = d.builder.edgeFlags.get(eId) ?? 0;
-    return {
-      id: eId,
-      v1Id: v1 ?? 0,
-      v2Id: v2 ?? 0,
-      soft: (flags & 8) !== 0,
-      smooth: (flags & 16) !== 0,
-      hidden: (flags & 1) !== 0,
-      curveId: d.builder.edgeCurves?.get(eId) ?? null
-    };
-  });
-  const arcs = /* @__PURE__ */ new Map();
-  for (const [curveId, f] of d.builder.arcCurves ?? []) {
-    const radius = Math.hypot(f.xAxis[0], f.xAxis[1], f.xAxis[2]);
-    const sweep = ((f.endAngle - f.startAngle) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-    arcs.set(curveId, {
-      center: [...f.center],
-      normal: [...f.normal],
-      xAxis: [...f.xAxis],
-      yAxis: [...f.yAxis],
-      startAngle: f.startAngle,
-      endAngle: f.endAngle,
-      radius,
-      isFullCircle: Math.min(sweep, 2 * Math.PI - sweep) < 1e-9
-    });
-  }
-  const faces = Array.from(d.builder.faces.entries()).map(([fId, fData]) => ({
-    id: fId,
-    loops: fData.loops,
-    normal: fData.normal,
-    materialId: fData.materialId ?? null,
-    backMaterialId: fData.backMaterialId ?? null,
-    uvTransform: fData.uvTransform ?? null,
-    uvTransformBack: fData.uvTransformBack ?? null,
-    uvProjected: fData.uvProjected ?? false,
-    uvProjectedBack: fData.uvProjectedBack ?? false,
-    hidden: fData.hidden ?? false
-  }));
-  const instances = d.builder.instances.map((inst) => ({
-    name: inst.name,
-    refIdx: inst.refIdx,
-    guid: inst.refGuid,
-    matrix: inst.matrix,
-    materialId: inst.materialId,
-    hidden: inst.hidden ?? false,
-    layer: (inst.layerId != null ? layerIdToName?.get(inst.layerId) : void 0) ?? "",
-    properties: inst.properties ?? {}
-  }));
-  const sectionPlanes = (d.builder.sectionPlanes || []).map((sp) => ({
-    plane: sp.plane || [0, 0, 1, 0],
-    name: sp.name || "",
-    label: sp.label || "",
-    hidden: sp.hidden || false
-  }));
-  const texts = (d.builder.texts || []).map((txt) => ({
-    text: txt.text || "",
-    hidden: txt.hidden || false
-  }));
-  const dimensions = (d.builder.dimensions || []).map((dim) => ({
-    text: dim.text || "",
-    hidden: dim.hidden || false,
-    a: null,
-    b: null,
-    offset: 0,
-    planeX: null,
-    normal: null
-  }));
-  const constructionLines = (d.builder.constructionLines || []).map((cl) => ({
-    point: cl.point,
-    direction: cl.direction,
-    start: cl.start,
-    end: cl.end
-  }));
-  const constructionPoints = (d.builder.constructionPoints || []).map((cp) => ({
-    position: cp.position
-  }));
-  return {
-    id,
-    guid: d.guid,
-    name: d.name,
-    vertices,
-    edges,
-    faces,
-    instances,
-    sectionPlanes,
-    texts,
-    dimensions,
-    constructionLines,
-    constructionPoints,
-    arcs,
-    isImage: d.isImage,
-    isGroup: d.isGroup || false,
-    alwaysFacesCamera: d.alwaysFacesCamera,
-    shadowsFaceSun: d.shadowsFaceSun || false
-  };
+function isColorizedMaterial(mat) {
+  return Boolean(mat?.extras?.sketchup?.colorized);
 }
-function invertMatrix3x3(m) {
-  const [a, b, c, d, e, f, g, h, i] = m;
-  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-  if (Math.abs(det) < 1e-12) {
-    return [1, 0, 0, 0, 1, 0, 0, 0, 1];
-  }
-  const invDet = 1 / det;
+function readMaterialAvgRgb(mat) {
+  const raw = mat?.extras?.sketchup?.avg_color;
+  if (!Array.isArray(raw) || raw.length < 3) return null;
+  const r = Number(raw[0]);
+  const g = Number(raw[1]);
+  const b = Number(raw[2]);
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
   return [
-    (e * i - f * h) * invDet,
-    (c * h - b * i) * invDet,
-    (b * f - c * e) * invDet,
-    (f * g - d * i) * invDet,
-    (a * i - c * g) * invDet,
-    (c * d - a * f) * invDet,
-    (d * h - e * g) * invDet,
-    (b * g - a * h) * invDet,
-    (a * e - b * d) * invDet
+    Math.max(0, Math.min(255, r | 0)),
+    Math.max(0, Math.min(255, g | 0)),
+    Math.max(0, Math.min(255, b | 0))
   ];
 }
-function faceUvBasis(n) {
-  const [nx, ny, nz] = n;
-  const cx = -ny;
-  const cy = nx;
-  const clen = Math.sqrt(cx * cx + cy * cy);
-  let xr;
-  let yr;
-  if (clen < 1e-9) {
-    xr = [1, 0, 0];
-    yr = [0, nz >= 0 ? 1 : -1, 0];
-  } else {
-    xr = [cx / clen, cy / clen, 0];
-    yr = [ny * xr[2] - nz * xr[1], nz * xr[0] - nx * xr[2], nx * xr[1] - ny * xr[0]];
+function resolveGltfTextures(rawTextures, rawMaterials, embed, onLog, imageCodec, stats) {
+  if (!embed || rawTextures.length === 0) {
+    const stripped = rawMaterials.map((mat) => {
+      const m = mat;
+      const pbr = m?.pbrMetallicRoughness;
+      if (!pbr) return mat;
+      const nextPbr = linearizeBaseColorFactor(pbr);
+      if (nextPbr.baseColorTexture) {
+        const restPbr = { ...nextPbr };
+        delete restPbr.baseColorTexture;
+        return { ...m, pbrMetallicRoughness: restPbr };
+      }
+      return nextPbr === pbr ? mat : { ...m, pbrMetallicRoughness: nextPbr };
+    });
+    return { textures: [], materials: stripped };
   }
-  return { xr, yr };
-}
-function computeFaceUv(p, xr, yr, uvTransform, tileW, tileH) {
-  const px = p[0] * xr[0] + p[1] * xr[1] + p[2] * xr[2];
-  const py = p[0] * yr[0] + p[1] * yr[1] + p[2] * yr[2];
-  if (!uvTransform) {
-    return [px / tileW, py / tileH];
+  const warnedUnsupported = /* @__PURE__ */ new Set();
+  for (let i = 0; i < rawTextures.length; i++) {
+    const tex = rawTextures[i];
+    if (tex.mimeType !== "image/png" && tex.mimeType !== "image/jpeg") {
+      const filename = tex.filename ?? "";
+      const base = filename.replace(/\\/g, "/").split("/").pop() ?? "";
+      const fmt = describeImageFormat(tex.data, filename);
+      const warnKey = `${base}\0${fmt}`;
+      if (!warnedUnsupported.has(warnKey)) {
+        warnedUnsupported.add(warnKey);
+        const label = base ? ` '${base}'` : "";
+        onLog?.(
+          "warn",
+          `Texture${label} is ${fmt}, which glTF 2.0 cannot carry (only PNG and JPEG): leaving it out of the GLB`
+        );
+      }
+    }
   }
-  const inv = invertMatrix3x3(uvTransform);
-  const u = px * inv[0] + py * inv[3] + inv[6];
-  const v = px * inv[1] + py * inv[4] + inv[7];
-  let q = px * inv[2] + py * inv[5] + inv[8];
-  if (Math.abs(q) < 1e-12) q = 1;
-  return [u / q / tileW, v / q / tileH];
-}
-function buildSceneFromParsed(parsed, options) {
-  const t0 = Date.now();
-  const { layerColors, layerIdToName, materialIdToName, materialsMap, materialsByFolder, defsDict } = parsed;
-  emitLog(options, "info", `Building scene: ${defsDict.size} definitions available`);
-  const instanceCounter = { count: 0 };
-  const meshCounter = { count: 0 };
-  const meshIndex = {};
-  const glbPrimitives = [];
-  const pathUpdates = /* @__PURE__ */ new Map();
-  const getLayerColor = (name) => {
-    const c = layerColors.get(name) || [136, 136, 136];
-    return { r: c[0], g: c[1], b: c[2] };
+  const uniqueColorizeKeys = /* @__PURE__ */ new Set();
+  const remainingVariants = /* @__PURE__ */ new Map();
+  for (const rawMat of rawMaterials) {
+    const m = rawMat;
+    const pbr = m?.pbrMetallicRoughness;
+    const texRef = pbr?.baseColorTexture;
+    if (!texRef || typeof texRef.index !== "number") continue;
+    const texIdx = texRef.index;
+    if (texIdx < 0 || texIdx >= rawTextures.length) continue;
+    const tex = rawTextures[texIdx];
+    if (tex.mimeType !== "image/png" && tex.mimeType !== "image/jpeg") continue;
+    if (!isColorizedMaterial(m)) continue;
+    if (tex.mimeType === "image/jpeg" && !imageCodec) continue;
+    const bcf = Array.isArray(pbr.baseColorFactor) ? pbr.baseColorFactor : [1, 1, 1, 1];
+    const r = Math.max(0, Math.min(255, Math.round((bcf[0] ?? 1) * 255)));
+    const g = Math.max(0, Math.min(255, Math.round((bcf[1] ?? 1) * 255)));
+    const b = Math.max(0, Math.min(255, Math.round((bcf[2] ?? 1) * 255)));
+    const ctype = Number(m?.extras?.sketchup?.colorize_type ?? 0) | 0;
+    const avgRgb = readMaterialAvgRgb(m);
+    const avgKey = avgRgb ? `${avgRgb[0]},${avgRgb[1]},${avgRgb[2]}` : "";
+    const ckey = `${texIdx}:1:${ctype}:${r},${g},${b}:${avgKey}`;
+    if (!uniqueColorizeKeys.has(ckey)) {
+      uniqueColorizeKeys.add(ckey);
+      remainingVariants.set(texIdx, (remainingVariants.get(texIdx) ?? 0) + 1);
+    }
+  }
+  const outTextures = [];
+  const resolvedByKey = /* @__PURE__ */ new Map();
+  const decodedByTex = /* @__PURE__ */ new Map();
+  let warnedNoJpegCodec = false;
+  const getPlainTextureIndex = (texIdx) => {
+    const key = `${texIdx}:0`;
+    const cached = resolvedByKey.get(key);
+    if (cached !== void 0) return cached.index;
+    const tex = rawTextures[texIdx];
+    const bytes = tex.mimeType === "image/jpeg" ? stripJpegExifApp1(tex.data) : toUint8ArrayView(tex.data);
+    const gltfIdx = outTextures.length;
+    outTextures.push({ data: bytes, mimeType: tex.mimeType, filename: tex.filename });
+    resolvedByKey.set(key, { index: gltfIdx, baked: false });
+    return gltfIdx;
   };
-  const textures = [];
-  const textureIndexByKey = /* @__PURE__ */ new Map();
-  function textureIndexFor(tex) {
-    if (!tex || !tex.data || tex.data.length === 0) return null;
-    const mimeType = sniffImageMime(tex.data);
-    if (mimeType === null) return null;
-    const head = Array.from(tex.data.subarray(0, 16)).join(",");
-    const key = `${tex.data.length}:${head}`;
-    const hit = textureIndexByKey.get(key);
-    if (hit !== void 0) return hit;
-    const idx = textures.length;
-    textures.push({ data: tex.data, mimeType, filename: tex.filename });
-    textureIndexByKey.set(key, idx);
-    return idx;
-  }
-  const colorToMaterialIndex = /* @__PURE__ */ new Map();
-  const gltfMaterials = [];
-  const boundsMin = [Infinity, Infinity, Infinity];
-  const boundsMax = [-Infinity, -Infinity, -Infinity];
-  const activeDefinitions = /* @__PURE__ */ new Set();
-  function getMaterialIndex(color, doubleSided, textureIndex, transparency = 1) {
-    const key = `${color.r},${color.g},${color.b},${doubleSided},${textureIndex ?? -1},${transparency}`;
-    if (colorToMaterialIndex.has(key)) {
-      return colorToMaterialIndex.get(key);
+  const getDecoded = (texIdx) => {
+    if (decodedByTex.has(texIdx)) {
+      return decodedByTex.get(texIdx);
     }
-    const idx = gltfMaterials.length;
-    const pbr = {
-      baseColorFactor: [color.r / 255, color.g / 255, color.b / 255, transparency],
-      metallicFactor: 0,
-      roughnessFactor: 0.8
-    };
-    if (textureIndex !== null) {
-      pbr.baseColorTexture = { index: textureIndex };
-    }
-    const material = { pbrMetallicRoughness: pbr };
-    if (doubleSided) material.doubleSided = true;
-    if (transparency < 1) {
-      material.alphaMode = "BLEND";
-    } else if (textureIndex !== null) {
-      material.alphaMode = "MASK";
-    }
-    gltfMaterials.push(material);
-    colorToMaterialIndex.set(key, idx);
-    return idx;
-  }
-  function instantiate(defId, currentMatrix, parentLayer = "Layer0", pathName = "ROOT", inheritedMaterial) {
-    const d = defsDict.get(defId);
-    if (!d) return [];
-    const builder = d.builder;
-    if (builder.faces.size > 0) {
-      const faceGroups = buildLocalFaceGroups(builder, {
-        resolveMaterial: (matId) => resolveMaterialFromMaps(matId, materialIdToName, materialsMap, materialsByFolder),
-        textureIndexFor,
-        inheritedMaterial,
-        fallbackLayerColor: getLayerColor(parentLayer),
-        definitionId: defId,
-        respectVisibility: options?.respectEdgeVisibility,
-        frontSideOnly: options?.frontSideOnly
-      });
-      for (const group of faceGroups.values()) {
-        if (group.localFaces.length === 0) continue;
-        const isRoot = pathName === "ROOT";
-        const tx = isRoot ? 0 : (currentMatrix[9] ?? 0) * 25.4;
-        const ty = isRoot ? 0 : (currentMatrix[10] ?? 0) * 25.4;
-        const tz = isRoot ? 0 : (currentMatrix[11] ?? 0) * 25.4;
-        let safePath = pathName.replace(/ \/ /g, "__").replace(/ /g, "_");
-        if (safePath.length > 80) safePath = safePath.slice(0, 80);
-        const colorSuffix = faceGroups.size > 1 ? `_${group.color.r}_${group.color.g}_${group.color.b}_${group.doubleSided ? "ds" : "ss"}` : "";
-        const geomName = `mesh_${meshCounter.count}_${safePath}_${parentLayer}${colorSuffix}`;
-        meshCounter.count++;
-        meshIndex[geomName] = {
-          name: isRoot ? "ROOT" : pathName.split(" / ").pop() || "",
-          definitionName: d.name || "",
-          layer: parentLayer,
-          positionMm: [Math.round(tx * 100) / 100, Math.round(ty * 100) / 100, Math.round(tz * 100) / 100],
-          properties: {},
-          attributeDictionaries: {},
-          path: pathName
-        };
-        const scale = 0.0254;
-        const positions = new Float32Array(group.localVerts.length * 3);
-        const normals = new Float32Array(group.localVerts.length * 3);
-        const uvs = new Float32Array(group.localVerts.length * 2);
-        const vertexNormalsAccum = group.normalsAccum;
-        for (let i = 0; i < group.localVerts.length; i++) {
-          const v = group.localVerts[i];
-          const pt = transformPoint(currentMatrix, v);
-          positions[i * 3] = pt[0] * scale;
-          positions[i * 3 + 1] = pt[2] * scale;
-          positions[i * 3 + 2] = -pt[1] * scale;
-          const wx = positions[i * 3];
-          const wy = positions[i * 3 + 1];
-          const wz = positions[i * 3 + 2];
-          if (wx < boundsMin[0]) boundsMin[0] = wx;
-          if (wy < boundsMin[1]) boundsMin[1] = wy;
-          if (wz < boundsMin[2]) boundsMin[2] = wz;
-          if (wx > boundsMax[0]) boundsMax[0] = wx;
-          if (wy > boundsMax[1]) boundsMax[1] = wy;
-          if (wz > boundsMax[2]) boundsMax[2] = wz;
-          uvs[i * 2] = group.localUvs[i][0];
-          uvs[i * 2 + 1] = group.localUvs[i][1];
-          const rawNorm = vertexNormalsAccum[i];
-          const normLen = Math.sqrt(rawNorm[0] ** 2 + rawNorm[1] ** 2 + rawNorm[2] ** 2);
-          const n = normLen > 1e-6 ? [rawNorm[0] / normLen, rawNorm[1] / normLen, rawNorm[2] / normLen] : [0, 0, 1];
-          const nx = currentMatrix[0] * n[0] + currentMatrix[1] * n[1] + currentMatrix[2] * n[2];
-          const ny = currentMatrix[3] * n[0] + currentMatrix[4] * n[1] + currentMatrix[5] * n[2];
-          const nz = currentMatrix[6] * n[0] + currentMatrix[7] * n[1] + currentMatrix[8] * n[2];
-          const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
-          if (l > 1e-6) {
-            normals[i * 3] = nx / l;
-            normals[i * 3 + 1] = nz / l;
-            normals[i * 3 + 2] = -ny / l;
-          } else {
-            normals[i * 3] = 0;
-            normals[i * 3 + 1] = 1;
-            normals[i * 3 + 2] = 0;
-          }
+    if (stats) stats.decodeCalls++;
+    const tex = rawTextures[texIdx];
+    let entry;
+    try {
+      if (tex.mimeType === "image/png") {
+        const dec = decodePngRgba(tex.data);
+        entry = { width: dec.width, height: dec.height, rgba: dec.rgba, ownedBuffer: true };
+      } else {
+        const dims = readJpegDimensions(tex.data);
+        if (!dims) {
+          throw new Error("missing or corrupt JPEG SOF header");
         }
-        const indices = new Uint32Array(group.localFaces.length * 3);
-        for (let i = 0; i < group.localFaces.length; i++) {
-          indices[i * 3] = group.localFaces[i][0];
-          indices[i * 3 + 1] = group.localFaces[i][1];
-          indices[i * 3 + 2] = group.localFaces[i][2];
+        checkPixelLimit(dims.width, dims.height);
+        const dec = imageCodec.decode(toUint8ArrayView(tex.data), tex.mimeType);
+        if (!dec) {
+          throw new Error("imageCodec.decode returned null");
         }
-        const materialIndex = getMaterialIndex(group.color, group.doubleSided, group.textureIndex, group.transparency);
-        glbPrimitives.push({
-          positions,
-          normals,
-          uvs,
-          indices,
-          materialIndex,
-          geomName
-        });
-      }
-    }
-    const childInstancesInfo = [];
-    for (const inst of builder.instances) {
-      const refIdx = inst.refIdx;
-      const instMatrix = inst.matrix;
-      const newMatrix = multiplyMatrices(currentMatrix, instMatrix);
-      let lName = parentLayer;
-      let instMaterial = inheritedMaterial;
-      let properties = { ...inst.properties || {} };
-      if (inst.layerId !== null && inst.layerId !== void 0) {
-        lName = layerIdToName.get(inst.layerId) || parentLayer;
-      }
-      if (inst.materialId !== null && inst.materialId !== void 0) {
-        const matName = materialIdToName.get(inst.materialId);
-        if (matName) {
-          const mat = materialsMap.get(matName) || materialsByFolder.get(matName);
-          if (mat) {
-            instMaterial = mat;
-          }
-        }
-      }
-      const d007 = inst.children.find((c) => c.tag === "D007");
-      let attributeDicts = null;
-      if (d007) {
-        try {
-          properties = extractDynamicProperties(d007, options);
-          attributeDicts = extractAttributeDictionaries(d007, options);
-        } catch (e) {
-          emitLog(
-            options,
-            "debug",
-            `Failed to extract dynamic properties for instance ${inst.name ?? ""} (refIdx=${refIdx}): ${e.message}`
+        checkPixelLimit(dec.width, dec.height);
+        const expectedLen = dec.width * dec.height * 4;
+        const rgbaView = dec.data instanceof Uint8ClampedArray ? dec.data : toUint8ArrayView(dec.data);
+        if (rgbaView.length < expectedLen) {
+          throw new Error(
+            `imageCodec.decode returned ${rgbaView.length} bytes for ${dec.width}x${dec.height} RGBA (expected ${expectedLen})`
           );
         }
+        entry = {
+          width: dec.width,
+          height: dec.height,
+          rgba: rgbaView.length === expectedLen ? rgbaView : rgbaView.subarray(0, expectedLen),
+          ownedBuffer: false
+        };
       }
-      const instName = inst.name || `Component_${refIdx}`;
-      const fullPathName = `${pathName} / ${instName}`;
-      instanceCounter.count++;
-      if (instanceCounter.count % PROGRESS_INTERVAL === 0) {
-        emitProgress(options, "build_scene", instanceCounter.count, instanceCounter.count);
-        emitLog(options, "debug", `Processed ${instanceCounter.count} placed instances`);
+    } catch (err) {
+      const namePart = tex.filename ? ` ('${tex.filename}')` : "";
+      const reason = err instanceof Error ? err.message : String(err);
+      onLog?.("warn", `Failed to decode texture ${texIdx}${namePart} for GLB export: ${reason}`);
+      entry = null;
+    }
+    decodedByTex.set(texIdx, entry);
+    return entry;
+  };
+  const materials = rawMaterials.map((mat) => {
+    const m = mat;
+    const pbr = m?.pbrMetallicRoughness;
+    if (!pbr) return mat;
+    const texRef = pbr.baseColorTexture;
+    if (!texRef || typeof texRef.index !== "number") {
+      const nextPbr = linearizeBaseColorFactor(pbr);
+      return nextPbr === pbr ? mat : { ...m, pbrMetallicRoughness: nextPbr };
+    }
+    const texIdx = texRef.index;
+    const tex = texIdx >= 0 && texIdx < rawTextures.length ? rawTextures[texIdx] : null;
+    if (!tex || tex.mimeType !== "image/png" && tex.mimeType !== "image/jpeg") {
+      const restPbr = linearizeBaseColorFactor(pbr);
+      delete restPbr.baseColorTexture;
+      const nextMat = { ...m, pbrMetallicRoughness: restPbr };
+      if (nextMat.alphaMode === "MASK") delete nextMat.alphaMode;
+      return nextMat;
+    }
+    const bcf = Array.isArray(pbr.baseColorFactor) ? pbr.baseColorFactor : [1, 1, 1, 1];
+    const alpha = bcf.length > 3 ? bcf[3] : 1;
+    if (!isColorizedMaterial(m)) {
+      const mapped = getPlainTextureIndex(texIdx);
+      return {
+        ...m,
+        pbrMetallicRoughness: {
+          ...pbr,
+          baseColorFactor: [1, 1, 1, alpha],
+          baseColorTexture: mapped === texIdx ? texRef : { ...texRef, index: mapped }
+        }
+      };
+    }
+    if (tex.mimeType === "image/jpeg" && !imageCodec) {
+      if (!warnedNoJpegCodec) {
+        warnedNoJpegCodec = true;
+        onLog?.(
+          "warn",
+          "No imageCodec provided; colorized JPEG textures in GLB export stay untinted with their material factor (pass imageCodec in GlbOptions to bake colorized JPEGs)."
+        );
       }
-      if (activeDefinitions.has(refIdx)) {
-        throw new SkpParseError("Recursive component definition", {
-          stage: "build_scene",
-          definitionId: refIdx
-        });
-      }
-      activeDefinitions.add(refIdx);
-      const childNodes = instantiate(refIdx, newMatrix, lName, fullPathName, instMaterial);
-      activeDefinitions.delete(refIdx);
-      const tx = (newMatrix[9] ?? 0) * 25.4;
-      const ty = (newMatrix[10] ?? 0) * 25.4;
-      const tz = (newMatrix[11] ?? 0) * 25.4;
-      const childDefName = defsDict.get(refIdx)?.name || "";
-      const defNameIsReal = !!childDefName && !isGenericDefinitionName(childDefName);
-      const nameOverride = findNameOverride(attributeDicts);
-      const instNameNonEmpty = !!inst.name;
-      const fallbackName = instNameNonEmpty ? inst.name : defNameIsReal ? childDefName : `Component_${refIdx}`;
-      const displayName = nameOverride ?? fallbackName;
-      const nameIsGenerated = nameOverride === null && !instNameNonEmpty && !defNameIsReal;
-      const attributeDictionaries = {};
-      if (attributeDicts) {
-        for (const dictName of Object.keys(attributeDicts)) {
-          if (dictName === "dynamic_attributes" || dictName === "SU_InstanceSet") continue;
-          const entries = attributeDicts[dictName];
-          const stringified = {};
-          for (const key of Object.keys(entries)) stringified[key] = stringifyVffAttrValue(entries[key]);
-          attributeDictionaries[dictName] = stringified;
+      const mapped = getPlainTextureIndex(texIdx);
+      if (mapped === texIdx) return mat;
+      return {
+        ...m,
+        pbrMetallicRoughness: {
+          ...pbr,
+          baseColorTexture: { ...texRef, index: mapped }
+        }
+      };
+    }
+    const r = Math.max(0, Math.min(255, Math.round((bcf[0] ?? 1) * 255)));
+    const g = Math.max(0, Math.min(255, Math.round((bcf[1] ?? 1) * 255)));
+    const b = Math.max(0, Math.min(255, Math.round((bcf[2] ?? 1) * 255)));
+    const ctype = Number(m?.extras?.sketchup?.colorize_type ?? 0) | 0;
+    const avgRgb = readMaterialAvgRgb(m);
+    const avgKey = avgRgb ? `${avgRgb[0]},${avgRgb[1]},${avgRgb[2]}` : "";
+    const ckey = `${texIdx}:1:${ctype}:${r},${g},${b}:${avgKey}`;
+    let resolved = resolvedByKey.get(ckey);
+    if (resolved === void 0) {
+      const rem = (remainingVariants.get(texIdx) ?? 1) - 1;
+      remainingVariants.set(texIdx, Math.max(0, rem));
+      const decoded = getDecoded(texIdx);
+      if (!decoded) {
+        const plainIdx = getPlainTextureIndex(texIdx);
+        resolved = { index: plainIdx, baked: false };
+        resolvedByKey.set(ckey, resolved);
+      } else {
+        try {
+          if (stats) stats.colorizeCalls++;
+          const nPx = decoded.width * decoded.height;
+          let encoded;
+          if (tex.mimeType === "image/jpeg") {
+            const bakedRgba = colorizeImageU8(
+              decoded.rgba,
+              decoded.width,
+              decoded.height,
+              [r, g, b],
+              ctype,
+              true,
+              MAX_COLORIZE_BLOCK_PIXELS,
+              avgRgb
+            );
+            if (rem <= 0) decodedByTex.delete(texIdx);
+            encoded = toUint8ArrayView(
+              imageCodec.encode(
+                { width: decoded.width, height: decoded.height, data: bakedRgba },
+                "image/jpeg",
+                95
+              )
+            );
+            if (encoded.length === 0) {
+              throw new Error("imageCodec.encode returned empty output");
+            }
+          } else {
+            let keepAlpha = false;
+            const rawRgba = decoded.rgba;
+            for (let p = 0; p < nPx; p++) {
+              if (rawRgba[p * 4 + 3] < 255) {
+                keepAlpha = true;
+                break;
+              }
+            }
+            const outCh = keepAlpha ? 4 : 3;
+            if (rem <= 0 && decoded.ownedBuffer && rawRgba instanceof Uint8Array) {
+              colorizePixelsImpl(
+                rawRgba,
+                rawRgba,
+                decoded.width,
+                decoded.height,
+                [r, g, b],
+                ctype,
+                keepAlpha,
+                MAX_COLORIZE_BLOCK_PIXELS,
+                avgRgb
+              );
+              encoded = encodePngU8(
+                rawRgba.subarray(0, nPx * outCh),
+                decoded.width,
+                decoded.height,
+                outCh
+              );
+              decodedByTex.delete(texIdx);
+            } else {
+              const baked = colorizeImageU8(
+                rawRgba,
+                decoded.width,
+                decoded.height,
+                [r, g, b],
+                ctype,
+                keepAlpha,
+                MAX_COLORIZE_BLOCK_PIXELS,
+                avgRgb
+              );
+              encoded = encodePngU8(baked, decoded.width, decoded.height, outCh);
+            }
+          }
+          const gltfIdx = outTextures.length;
+          outTextures.push({ data: encoded, mimeType: tex.mimeType, filename: tex.filename });
+          resolved = { index: gltfIdx, baked: true };
+          resolvedByKey.set(ckey, resolved);
+        } catch (err) {
+          const namePart = tex.filename ? ` ('${tex.filename}')` : "";
+          const reason = err instanceof Error ? err.message : String(err);
+          onLog?.("warn", `Failed to encode baked texture ${texIdx}${namePart} for GLB export: ${reason}`);
+          const plainIdx = getPlainTextureIndex(texIdx);
+          resolved = { index: plainIdx, baked: false };
+          resolvedByKey.set(ckey, resolved);
         }
       }
-      const instInfo = {
-        name: displayName,
-        nameIsGenerated,
-        definitionName: childDefName,
-        layer: lName,
-        positionMm: [
-          Math.round(tx * 100) / 100,
-          Math.round(ty * 100) / 100,
-          Math.round(tz * 100) / 100
-        ],
-        properties,
-        attributeDictionaries,
-        guid: inst.refGuid || "",
-        children: childNodes
+    }
+    if (!resolved.baked) {
+      if (resolved.index === texIdx) return mat;
+      return {
+        ...m,
+        pbrMetallicRoughness: {
+          ...pbr,
+          baseColorTexture: { ...texRef, index: resolved.index }
+        }
       };
-      childInstancesInfo.push(instInfo);
-      pathUpdates.set(fullPathName, { properties, name: inst.name || "", attributeDictionaries });
     }
-    return childInstancesInfo;
-  }
-  const identityMat = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
-  const rootChildren = instantiate("ROOT", identityMat);
-  for (const geomName of Object.keys(meshIndex)) {
-    const existing = meshIndex[geomName];
-    const update = existing ? pathUpdates.get(existing.path) : void 0;
-    if (existing && update) {
-      existing.properties = update.properties;
-      existing.name = update.name;
-      existing.attributeDictionaries = update.attributeDictionaries;
-    }
-  }
-  for (const geomName of Object.keys(meshIndex)) {
-    const existing = meshIndex[geomName];
-    if (existing && existing.path === "ROOT") {
-      existing.name = "ROOT";
-      existing.definitionName = "ROOT_MODEL";
-      existing.layer = "Layer0";
-      existing.positionMm = [0, 0, 0];
-      existing.properties = {};
-      existing.attributeDictionaries = {};
-    }
-  }
-  const sceneHierarchy = {
-    name: "ROOT",
-    nameIsGenerated: false,
-    definitionName: "ROOT_MODEL",
-    layer: "Layer0",
-    positionMm: [0, 0, 0],
-    properties: {},
-    attributeDictionaries: {},
-    guid: "",
-    children: rootChildren
-  };
-  emitLog(
-    options,
-    "info",
-    `Scene build complete: ${instanceCounter.count} instances, ${Object.keys(meshIndex).length} meshes, ${glbPrimitives.length} primitives (${((Date.now() - t0) / 1e3).toFixed(2)}s)`
-  );
-  const bounds = Number.isFinite(boundsMin[0]) ? {
-    min: [boundsMin[0], boundsMin[1], boundsMin[2]],
-    max: [boundsMax[0], boundsMax[1], boundsMax[2]],
-    size: [
-      boundsMax[0] - boundsMin[0],
-      boundsMax[1] - boundsMin[1],
-      boundsMax[2] - boundsMin[2]
-    ],
-    center: [
-      (boundsMin[0] + boundsMax[0]) / 2,
-      (boundsMin[1] + boundsMax[1]) / 2,
-      (boundsMin[2] + boundsMax[2]) / 2
-    ]
-  } : null;
-  return { sceneHierarchy, meshIndex, glbPrimitives, gltfMaterials, textures, bounds };
+    return {
+      ...m,
+      pbrMetallicRoughness: {
+        ...pbr,
+        baseColorFactor: [1, 1, 1, alpha],
+        baseColorTexture: resolved.index === texIdx ? texRef : { ...texRef, index: resolved.index }
+      }
+    };
+  });
+  return { textures: outTextures, materials };
 }
-function resolveMaterialFromMaps(matId, materialIdToName, materialsMap, materialsByFolder) {
-  if (matId === void 0 || matId === null) return void 0;
-  const matName = materialIdToName.get(matId);
-  if (!matName) return void 0;
-  return materialsMap.get(matName) || materialsByFolder.get(matName);
+function stripColorizeExtras(mat) {
+  const nextMat = { ...mat };
+  const extras = nextMat.extras;
+  if (extras && typeof extras === "object") {
+    const nextExtras = { ...extras };
+    const skp = nextExtras.sketchup;
+    if (skp && typeof skp === "object") {
+      const nextSkp = { ...skp };
+      delete nextSkp.colorized;
+      delete nextSkp.colorize_type;
+      delete nextSkp.avg_color;
+      if (Object.keys(nextSkp).length > 0) {
+        nextExtras.sketchup = nextSkp;
+      } else {
+        delete nextExtras.sketchup;
+      }
+    }
+    if (Object.keys(nextExtras).length > 0) {
+      nextMat.extras = nextExtras;
+    } else {
+      delete nextMat.extras;
+    }
+  }
+  return nextMat;
+}
+function bakeSceneTextures(rawTextures, rawMaterials, onLog, imageCodec, stats) {
+  if (rawTextures.length === 0) {
+    return { textures: rawTextures, materials: rawMaterials };
+  }
+  let hasColorized = false;
+  for (const rawMat of rawMaterials) {
+    const m = rawMat;
+    const texRef = m?.pbrMetallicRoughness?.baseColorTexture;
+    if (texRef && typeof texRef.index === "number" && texRef.index >= 0 && texRef.index < rawTextures.length && isColorizedMaterial(m)) {
+      hasColorized = true;
+      break;
+    }
+  }
+  if (!hasColorized) {
+    return { textures: rawTextures, materials: rawMaterials };
+  }
+  const uniqueColorizeKeys = /* @__PURE__ */ new Set();
+  const remainingVariants = /* @__PURE__ */ new Map();
+  let sawUnbakedJpegWithoutCodec = false;
+  for (const rawMat of rawMaterials) {
+    const m = rawMat;
+    const pbr = m?.pbrMetallicRoughness;
+    const texRef = pbr?.baseColorTexture;
+    if (!texRef || typeof texRef.index !== "number") continue;
+    const texIdx = texRef.index;
+    if (texIdx < 0 || texIdx >= rawTextures.length) continue;
+    if (!isColorizedMaterial(m)) continue;
+    const tex = rawTextures[texIdx];
+    if (tex.mimeType !== "image/png" && tex.mimeType !== "image/jpeg") continue;
+    if (tex.mimeType === "image/jpeg" && !imageCodec) {
+      sawUnbakedJpegWithoutCodec = true;
+      continue;
+    }
+    const bcf = Array.isArray(pbr.baseColorFactor) ? pbr.baseColorFactor : [1, 1, 1, 1];
+    const r = Math.max(0, Math.min(255, Math.round((bcf[0] ?? 1) * 255)));
+    const g = Math.max(0, Math.min(255, Math.round((bcf[1] ?? 1) * 255)));
+    const b = Math.max(0, Math.min(255, Math.round((bcf[2] ?? 1) * 255)));
+    const ctype = Number(m?.extras?.sketchup?.colorize_type ?? 0) | 0;
+    const avgRgb = readMaterialAvgRgb(m);
+    const avgKey = avgRgb ? `${avgRgb[0]},${avgRgb[1]},${avgRgb[2]}` : "";
+    const ckey = `${texIdx}:1:${ctype}:${r},${g},${b}:${avgKey}`;
+    if (!uniqueColorizeKeys.has(ckey)) {
+      uniqueColorizeKeys.add(ckey);
+      remainingVariants.set(texIdx, (remainingVariants.get(texIdx) ?? 0) + 1);
+    }
+  }
+  if (uniqueColorizeKeys.size === 0) {
+    if (sawUnbakedJpegWithoutCodec) {
+      onLog?.(
+        "warn",
+        "No imageCodec provided; colorized JPEG textures in scene stay untinted with their material factor (pass imageCodec in SceneOptions to bake colorized JPEGs)."
+      );
+    }
+    return { textures: rawTextures, materials: rawMaterials };
+  }
+  const outTextures = [];
+  const resolvedByKey = /* @__PURE__ */ new Map();
+  const decodedByTex = /* @__PURE__ */ new Map();
+  let warnedNoJpegCodec = false;
+  const getPlainTextureIndex = (texIdx) => {
+    const key = `${texIdx}:0`;
+    const cached = resolvedByKey.get(key);
+    if (cached !== void 0) return cached.index;
+    const gltfIdx = outTextures.length;
+    outTextures.push(rawTextures[texIdx]);
+    resolvedByKey.set(key, { index: gltfIdx, baked: false });
+    return gltfIdx;
+  };
+  const getDecoded = (texIdx) => {
+    if (decodedByTex.has(texIdx)) {
+      return decodedByTex.get(texIdx);
+    }
+    if (stats) stats.decodeCalls++;
+    const tex = rawTextures[texIdx];
+    let entry;
+    try {
+      if (tex.mimeType === "image/png") {
+        const dec = decodePngRgba(tex.data);
+        entry = { width: dec.width, height: dec.height, rgba: dec.rgba, ownedBuffer: true };
+      } else {
+        const dims = readJpegDimensions(tex.data);
+        if (!dims) {
+          throw new Error("missing or corrupt JPEG SOF header");
+        }
+        checkPixelLimit(dims.width, dims.height);
+        const dec = imageCodec.decode(toUint8ArrayView(tex.data), tex.mimeType);
+        if (!dec) {
+          throw new Error("imageCodec.decode returned null");
+        }
+        checkPixelLimit(dec.width, dec.height);
+        const expectedLen = dec.width * dec.height * 4;
+        const rgbaView = dec.data instanceof Uint8ClampedArray ? dec.data : toUint8ArrayView(dec.data);
+        if (rgbaView.length < expectedLen) {
+          throw new Error(
+            `imageCodec.decode returned ${rgbaView.length} bytes for ${dec.width}x${dec.height} RGBA (expected ${expectedLen})`
+          );
+        }
+        entry = {
+          width: dec.width,
+          height: dec.height,
+          rgba: rgbaView.length === expectedLen ? rgbaView : rgbaView.subarray(0, expectedLen),
+          ownedBuffer: false
+        };
+      }
+    } catch (err) {
+      const namePart = tex.filename ? ` ('${tex.filename}')` : "";
+      const reason = err instanceof Error ? err.message : String(err);
+      onLog?.("warn", `Failed to decode texture ${texIdx}${namePart} for scene baking: ${reason}`);
+      entry = null;
+    }
+    decodedByTex.set(texIdx, entry);
+    return entry;
+  };
+  const materials = rawMaterials.map((mat) => {
+    const m = mat;
+    const pbr = m?.pbrMetallicRoughness;
+    if (!pbr) return mat;
+    const texRef = pbr.baseColorTexture;
+    if (!texRef || typeof texRef.index !== "number") return mat;
+    const texIdx = texRef.index;
+    if (texIdx < 0 || texIdx >= rawTextures.length) return mat;
+    const tex = rawTextures[texIdx];
+    if (!isColorizedMaterial(m)) {
+      const mapped = getPlainTextureIndex(texIdx);
+      if (mapped === texIdx) return mat;
+      return {
+        ...m,
+        pbrMetallicRoughness: {
+          ...pbr,
+          baseColorTexture: { ...texRef, index: mapped }
+        }
+      };
+    }
+    if (tex.mimeType !== "image/png" && tex.mimeType !== "image/jpeg") {
+      const mapped = getPlainTextureIndex(texIdx);
+      if (mapped === texIdx) return mat;
+      return {
+        ...m,
+        pbrMetallicRoughness: {
+          ...pbr,
+          baseColorTexture: { ...texRef, index: mapped }
+        }
+      };
+    }
+    if (tex.mimeType === "image/jpeg" && !imageCodec) {
+      if (!warnedNoJpegCodec) {
+        warnedNoJpegCodec = true;
+        onLog?.(
+          "warn",
+          "No imageCodec provided; colorized JPEG textures in scene stay untinted with their material factor (pass imageCodec in SceneOptions to bake colorized JPEGs)."
+        );
+      }
+      const mapped = getPlainTextureIndex(texIdx);
+      if (mapped === texIdx) return mat;
+      return {
+        ...m,
+        pbrMetallicRoughness: {
+          ...pbr,
+          baseColorTexture: { ...texRef, index: mapped }
+        }
+      };
+    }
+    const bcf = Array.isArray(pbr.baseColorFactor) ? pbr.baseColorFactor : [1, 1, 1, 1];
+    const r = Math.max(0, Math.min(255, Math.round((bcf[0] ?? 1) * 255)));
+    const g = Math.max(0, Math.min(255, Math.round((bcf[1] ?? 1) * 255)));
+    const b = Math.max(0, Math.min(255, Math.round((bcf[2] ?? 1) * 255)));
+    const ctype = Number(m?.extras?.sketchup?.colorize_type ?? 0) | 0;
+    const avgRgb = readMaterialAvgRgb(m);
+    const avgKey = avgRgb ? `${avgRgb[0]},${avgRgb[1]},${avgRgb[2]}` : "";
+    const ckey = `${texIdx}:1:${ctype}:${r},${g},${b}:${avgKey}`;
+    let resolved = resolvedByKey.get(ckey);
+    if (resolved === void 0) {
+      const rem = (remainingVariants.get(texIdx) ?? 1) - 1;
+      remainingVariants.set(texIdx, Math.max(0, rem));
+      const decoded = getDecoded(texIdx);
+      if (!decoded) {
+        const plainIdx = getPlainTextureIndex(texIdx);
+        resolved = { index: plainIdx, baked: false };
+        resolvedByKey.set(ckey, resolved);
+      } else {
+        try {
+          if (stats) stats.colorizeCalls++;
+          const nPx = decoded.width * decoded.height;
+          let encoded;
+          if (tex.mimeType === "image/jpeg") {
+            const bakedRgba = colorizeImageU8(
+              decoded.rgba,
+              decoded.width,
+              decoded.height,
+              [r, g, b],
+              ctype,
+              true,
+              MAX_COLORIZE_BLOCK_PIXELS,
+              avgRgb
+            );
+            if (rem <= 0) decodedByTex.delete(texIdx);
+            encoded = toUint8ArrayView(
+              imageCodec.encode(
+                { width: decoded.width, height: decoded.height, data: bakedRgba },
+                "image/jpeg",
+                95
+              )
+            );
+            if (encoded.length === 0) {
+              throw new Error("imageCodec.encode returned empty output");
+            }
+          } else {
+            let keepAlpha = false;
+            const rawRgba = decoded.rgba;
+            for (let p = 0; p < nPx; p++) {
+              if (rawRgba[p * 4 + 3] < 255) {
+                keepAlpha = true;
+                break;
+              }
+            }
+            const outCh = keepAlpha ? 4 : 3;
+            if (rem <= 0 && decoded.ownedBuffer && rawRgba instanceof Uint8Array) {
+              colorizePixelsImpl(
+                rawRgba,
+                rawRgba,
+                decoded.width,
+                decoded.height,
+                [r, g, b],
+                ctype,
+                keepAlpha,
+                MAX_COLORIZE_BLOCK_PIXELS,
+                avgRgb
+              );
+              encoded = encodePngU8(
+                rawRgba.subarray(0, nPx * outCh),
+                decoded.width,
+                decoded.height,
+                outCh
+              );
+              decodedByTex.delete(texIdx);
+            } else {
+              const baked = colorizeImageU8(
+                rawRgba,
+                decoded.width,
+                decoded.height,
+                [r, g, b],
+                ctype,
+                keepAlpha,
+                MAX_COLORIZE_BLOCK_PIXELS,
+                avgRgb
+              );
+              encoded = encodePngU8(baked, decoded.width, decoded.height, outCh);
+            }
+          }
+          const gltfIdx = outTextures.length;
+          outTextures.push({ data: encoded, mimeType: tex.mimeType, filename: tex.filename });
+          resolved = { index: gltfIdx, baked: true };
+          resolvedByKey.set(ckey, resolved);
+        } catch (err) {
+          const namePart = tex.filename ? ` ('${tex.filename}')` : "";
+          const reason = err instanceof Error ? err.message : String(err);
+          onLog?.("warn", `Failed to encode baked texture ${texIdx}${namePart} for scene baking: ${reason}`);
+          const plainIdx = getPlainTextureIndex(texIdx);
+          resolved = { index: plainIdx, baked: false };
+          resolvedByKey.set(ckey, resolved);
+        }
+      }
+    }
+    if (!resolved.baked) {
+      if (resolved.index === texIdx) return mat;
+      return {
+        ...m,
+        pbrMetallicRoughness: {
+          ...pbr,
+          baseColorTexture: { ...texRef, index: resolved.index }
+        }
+      };
+    }
+    const stripped = stripColorizeExtras(m);
+    stripped.pbrMetallicRoughness = {
+      ...pbr,
+      baseColorTexture: resolved.index === texIdx ? texRef : { ...texRef, index: resolved.index }
+    };
+    return stripped;
+  });
+  return { textures: outTextures, materials };
+}
+
+// src/blank-document.ts
+var UTF16_STRING_MARKER = [255, 254, 255];
+var ATTR_NULL = 0;
+var ATTR_BYTE = 2;
+var ATTR_SHORT = 3;
+var ATTR_INT32 = 4;
+var ATTR_FLOAT = 5;
+var ATTR_DOUBLE = 6;
+var ATTR_BOOL = 7;
+var ATTR_COLOR = 8;
+var ATTR_TIME = 9;
+var ATTR_STRING = 10;
+var ATTR_ARRAY = 11;
+var ATTR_LENGTH = 12;
+var ATTR_POINT3D = 17;
+var ATTR_VECTOR3D = 18;
+function isTypedAttributeValue(value) {
+  return typeof value === "object" && value !== null && value.__openskpAttr === true;
+}
+function attrNull() {
+  return { __openskpAttr: true, kind: "null" };
+}
+function attrByte(value) {
+  return { __openskpAttr: true, kind: "byte", value };
+}
+function attrShort(value) {
+  return { __openskpAttr: true, kind: "short", value };
+}
+function attrInt32(value) {
+  return { __openskpAttr: true, kind: "int32", value };
+}
+function attrFloat(value) {
+  return { __openskpAttr: true, kind: "float", value };
+}
+function attrDouble(value) {
+  return { __openskpAttr: true, kind: "double", value };
+}
+function attrBool(value) {
+  return { __openskpAttr: true, kind: "bool", value: Boolean(value) };
+}
+function attrColor(r, g, b, a = 255) {
+  return { __openskpAttr: true, kind: "color", value: [r, g, b, a] };
+}
+function attrTime(value) {
+  return { __openskpAttr: true, kind: "time", value };
+}
+function attrString(value) {
+  return { __openskpAttr: true, kind: "string", value };
+}
+function attrArray(items) {
+  return { __openskpAttr: true, kind: "array", items: [...items] };
+}
+function attrLength(value) {
+  return { __openskpAttr: true, kind: "length", value };
+}
+function attrPoint3d(x, y, z) {
+  return { __openskpAttr: true, kind: "point3d", value: [x, y, z] };
+}
+function attrVector3d(x, y, z) {
+  return { __openskpAttr: true, kind: "vector3d", value: [x, y, z] };
+}
+function coerceToTypedAttrValue(value) {
+  if (isTypedAttributeValue(value)) return value;
+  if (value === null || value === void 0) return attrNull();
+  if (typeof value === "boolean") return attrBool(value);
+  if (typeof value === "string") return attrString(value);
+  if (typeof value === "number") {
+    if (Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31) {
+      return attrInt32(value);
+    }
+    return attrDouble(value);
+  }
+  if (Array.isArray(value)) {
+    return attrArray(value.map(coerceToTypedAttrValue));
+  }
+  throw new Error(`unsupported classic attribute value: ${String(value)}`);
+}
+function encodeClassicAttrDicts(dicts) {
+  const out = [];
+  for (const [dname, entries] of dicts) {
+    const list = [];
+    if (Array.isArray(entries)) {
+      for (const [k, v] of entries) list.push([k, coerceToTypedAttrValue(v)]);
+    } else {
+      for (const [k, v] of Object.entries(entries)) list.push([k, coerceToTypedAttrValue(v)]);
+    }
+    out.push([dname, list]);
+  }
+  return out;
+}
+var STYLE_BOOL = 1;
+var STYLE_INT32 = 3;
+var STYLE_UINT32 = 4;
+var STYLE_COLOR = 5;
+var STYLE_FLOAT32 = 6;
+var STYLE_FLOAT64 = 7;
+var FILE_MAGIC_TEXT = "SketchUp Model";
+var VERSION_STRING_V17 = "{17.0.1}";
+var DEFAULT_MODEL_GUID = "76774bbc-1cde-5fba-b9ba-6914fe7e4bda";
+var DEFAULT_SAVE_TIMESTAMP_UNIX = 946684800;
+var UTF16LE_CODEPAGE = 1200;
+var INITIAL_NEXT_PERSISTENT_ID = 6;
+var SAVED_STYLE_PID = 1;
+var DIM_STYLE_FONT_PID = 2;
+var TEXT_STYLE_FONT_PID = 3;
+var LAYER0_PID = 4;
+var LAYER0_MATERIAL_PID = 5;
+var DEFAULT_SAVED_STYLE_GUID = "d2957f00-13db-5621-8993-cee60bbb9f03";
+var DEFAULT_WORKING_STYLE_GUID = "9cc8082f-1730-5af9-a42a-02571a0803bb";
+var DEFAULT_STYLE_NAME = "OpenSKP Default";
+var DEFAULT_STYLE_DESCRIPTION = "Plain white background with neutral front and back face shading.";
+var DEFAULT_CAMERA_EYE = [90, -120, 80];
+var DEFAULT_CAMERA_TARGET = [0, 0, 0];
+var DEFAULT_CAMERA_UP = [-24 / 85, 32 / 85, 15 / 17];
+var DEFAULT_CAMERA_CLIP_NEAR = 1;
+var DEFAULT_CAMERA_CLIP_FAR = 2e3;
+var DEFAULT_CAMERA_PERSPECTIVE = true;
+var DEFAULT_CAMERA_FOV = 35;
+var DEFAULT_CAMERA_ORTHO_HEIGHT = 150;
+var DEFAULT_SHADOW_TIME_UNIX = 1742479200;
+var DEFAULT_CITY = "";
+var DEFAULT_COUNTRY = "";
+var DEFAULT_LONGITUDE = 0;
+var DEFAULT_LATITUDE = 0;
+var DEFAULT_TZ_OFFSET = 0;
+var DEFAULT_SHADOW_LIGHT = 75;
+var DEFAULT_SHADOW_DARK = 35;
+var DEFAULT_FONT_NAME = "Verdana";
+var DEFAULT_FONT_POINT_SIZE = 10;
+var DEFAULT_BACKGROUND_COLOR = [255, 255, 255, 255];
+var DEFAULT_FOREGROUND_COLOR = [0, 0, 0, 255];
+var DEFAULT_FACE_FRONT_COLOR = [242, 242, 242, 255];
+var DEFAULT_FACE_BACK_COLOR = [148, 166, 184, 255];
+var DEFAULT_SKY_COLOR = [220, 232, 244, 255];
+var DEFAULT_GROUND_COLOR = [210, 208, 202, 255];
+var DEFAULT_HORIZON_COLOR = [255, 255, 255, 0];
+var DEFAULT_HIGHLIGHT_COLOR = [0, 120, 215, 255];
+var DEFAULT_LOCKED_COLOR = [200, 40, 40, 255];
+var DEFAULT_CONSTRUCTION_COLOR = [112, 112, 112, 255];
+var DEFAULT_SECTION_ACTIVE_COLOR = [80, 120, 160, 255];
+var DEFAULT_SECTION_INACTIVE_COLOR = [176, 176, 176, 255];
+var DEFAULT_SECTION_CUT_COLOR = [32, 32, 32, 255];
+var DEFAULT_SECTION_FILL_COLOR = [48, 48, 48, 255];
+var DEFAULT_LAYER0_COLOR = [120, 120, 120, 255];
+var DEFAULT_CREASE_ANGLE_RAD = 0.2617993877991494;
+var VERSION_MAP_V17 = [
+  ["CArcCurve", 3],
+  ["CAttribute", 0],
+  ["CAttributeContainer", 0],
+  ["CAttributeNamed", 1],
+  ["CBackgroundImage", 10],
+  ["CCamera", 5],
+  ["CComponent", 11],
+  ["CComponentBehavior", 5],
+  ["CComponentDefinition", 10],
+  ["CComponentInstance", 5],
+  ["CConstructionGeometry", 0],
+  ["CConstructionLine", 1],
+  ["CConstructionPoint", 0],
+  ["CCurve", 4],
+  ["CDefinitionList", 0],
+  ["CDib", 3],
+  ["CDimension", 1],
+  ["CDimensionLinear", 6],
+  ["CDimensionRadial", 2],
+  ["CDimensionStyle", 4],
+  ["CDrawingElement", 9],
+  ["CEdge", 2],
+  ["CEdgeUse", 1],
+  ["CEntity", 5],
+  ["CFace", 3],
+  ["CFaceTextureCoords", 4],
+  ["CFontManager", 0],
+  ["CGroup", 1],
+  ["CImage", 1],
+  ["CLayer", 2],
+  ["CLayerManager", 4],
+  ["CLoop", 1],
+  ["CMaterial", 12],
+  ["CMaterialManager", 4],
+  ["CPageList", 1],
+  ["CPolyline3d", 0],
+  ["CRelationship", 0],
+  ["CRelationshipMap", 0],
+  ["CRenderingOptions", 36],
+  ["CSchemaFile", 1],
+  ["CSchemaFilterFile", 0],
+  ["CSchemaZipFile", 1],
+  ["CSectionPlane", 2],
+  ["CShadowInfo", 7],
+  ["CSkFont", 1],
+  ["CSketchCS", 0],
+  ["CSketchUpModel", 26],
+  ["CSketchUpPage", 1],
+  ["CSkpStyle", 1],
+  ["CSkpStyleManager", 2],
+  ["CText", 9],
+  ["CTextStyle", 5],
+  ["CTexture", 6],
+  ["CThumbnail", 1],
+  ["CVertex", 0],
+  ["CViewPage", 12],
+  ["CWatermark", 1],
+  ["CWatermarkManager", 2]
+];
+var VERSION_MAP_SENTINEL = "End-Of-Version-Map";
+function packAbgr(r, g, b, a = 255) {
+  return (r & 255 | (g & 255) << 8 | (b & 255) << 16 | (a & 255) << 24) >>> 0;
+}
+function unpackAbgr(word) {
+  const u = Math.trunc(word) >>> 0;
+  return [u & 255, u >>> 8 & 255, u >>> 16 & 255, u >>> 24 & 255];
+}
+function uuidToBytesLe(canonicalGuid) {
+  const hex = canonicalGuid.replace(/-/g, "");
+  const raw = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    raw[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+  }
+  const order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    out[i] = raw[order[i]];
+  }
+  return out;
+}
+function bytesLeToUuid(raw, pos) {
+  const order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+  const hex = [];
+  for (let i = 0; i < 16; i++) {
+    hex.push(raw[pos + order[i]].toString(16).padStart(2, "0"));
+  }
+  return hex.slice(0, 4).join("") + "-" + hex.slice(4, 6).join("") + "-" + hex.slice(6, 8).join("") + "-" + hex.slice(8, 10).join("") + "-" + hex.slice(10, 16).join("");
+}
+function encodeUtf16Str(text) {
+  const codeUnits = text.length;
+  let headerLen = 4;
+  if (codeUnits >= 65535) {
+    headerLen = 10;
+  } else if (codeUnits >= 255) {
+    headerLen = 6;
+  }
+  const out = new Uint8Array(headerLen + codeUnits * 2);
+  out[0] = UTF16_STRING_MARKER[0];
+  out[1] = UTF16_STRING_MARKER[1];
+  out[2] = UTF16_STRING_MARKER[2];
+  let pos = 3;
+  if (codeUnits < 255) {
+    out[pos++] = codeUnits;
+  } else if (codeUnits < 65535) {
+    out[pos++] = 255;
+    out[pos++] = codeUnits & 255;
+    out[pos++] = codeUnits >>> 8 & 255;
+  } else {
+    out[pos++] = 255;
+    out[pos++] = 255;
+    out[pos++] = 255;
+    out[pos++] = codeUnits & 255;
+    out[pos++] = codeUnits >>> 8 & 255;
+    out[pos++] = codeUnits >>> 16 & 255;
+    out[pos++] = codeUnits >>> 24 & 255;
+  }
+  for (let i = 0; i < codeUnits; i++) {
+    const cu = text.charCodeAt(i);
+    out[pos++] = cu & 255;
+    out[pos++] = cu >>> 8 & 255;
+  }
+  return out;
+}
+function packSkFontBody(faceName = DEFAULT_FONT_NAME, pointSize = DEFAULT_FONT_POINT_SIZE, flags = 0, useWorldSize = false, worldSize = 1) {
+  const faceBytes = encodeUtf16Str(faceName);
+  const out = new Uint8Array(3 + faceBytes.length + 15);
+  const dv = new DataView(out.buffer);
+  out.set(faceBytes, 3);
+  let p = 3 + faceBytes.length;
+  dv.setUint16(p, flags & 65535, true);
+  p += 2;
+  dv.setUint32(p, pointSize >>> 0, true);
+  p += 4;
+  out[p++] = useWorldSize ? 1 : 0;
+  dv.setFloat64(p, worldSize, true);
+  return out;
+}
+function packCameraBody(opts) {
+  const clipNear = opts.clipNear ?? DEFAULT_CAMERA_CLIP_NEAR;
+  const clipFar = opts.clipFar ?? DEFAULT_CAMERA_CLIP_FAR;
+  const perspective = opts.perspective ?? DEFAULT_CAMERA_PERSPECTIVE;
+  const fov = opts.fov ?? DEFAULT_CAMERA_FOV;
+  const orthoHeight = opts.orthoHeight ?? DEFAULT_CAMERA_ORTHO_HEIGHT;
+  const windowParams = opts.windowParams ?? [0, 0, 0];
+  const aspectRatio = opts.aspectRatio ?? 0;
+  const fovIsHeight = opts.fovIsHeight ?? true;
+  const cameraFlag = opts.cameraFlag ?? 0;
+  const description = opts.description ?? "";
+  const imageWidth = opts.imageWidth ?? 0;
+  const is2d = opts.is2d ?? false;
+  const scale2d = opts.scale2d ?? 1;
+  const center2d = opts.center2d ?? [0, 0];
+  const descBytes = encodeUtf16Str(description);
+  const out = new Uint8Array(139 + descBytes.length + 33);
+  const dv = new DataView(out.buffer);
+  let p = 0;
+  const putF64 = (v) => {
+    dv.setFloat64(p, v, true);
+    p += 8;
+  };
+  putF64(opts.eye[0]);
+  putF64(opts.eye[1]);
+  putF64(opts.eye[2]);
+  putF64(opts.target[0]);
+  putF64(opts.target[1]);
+  putF64(opts.target[2]);
+  putF64(opts.up[0]);
+  putF64(opts.up[1]);
+  putF64(opts.up[2]);
+  putF64(clipNear);
+  putF64(clipFar);
+  out[p++] = perspective ? 1 : 0;
+  putF64(fov);
+  putF64(orthoHeight);
+  putF64(windowParams[0]);
+  putF64(windowParams[1]);
+  putF64(windowParams[2]);
+  putF64(aspectRatio);
+  out[p++] = fovIsHeight ? 1 : 0;
+  out[p++] = cameraFlag & 255;
+  out.set(descBytes, p);
+  p += descBytes.length;
+  putF64(imageWidth);
+  out[p++] = is2d ? 1 : 0;
+  putF64(scale2d);
+  putF64(center2d[0]);
+  putF64(center2d[1]);
+  return out;
+}
+var DEFAULT_STYLE_PROPERTIES = [
+  [1e3, STYLE_UINT32, 1],
+  // EdgeDisplayMode: show edges
+  [1001, STYLE_UINT32, 0],
+  // EdgeType: standard strokes
+  [1002, STYLE_UINT32, 1],
+  // EdgeColorMode: all same
+  [1004, STYLE_BOOL, 0],
+  // ExtendLines: false
+  [1005, STYLE_UINT32, 4],
+  // LineExtension: 4 px
+  [1006, STYLE_BOOL, 1],
+  // DrawSilhouettes (Profiles): true
+  [1007, STYLE_UINT32, 2],
+  // SilhouetteWidth: 2 px
+  [1008, STYLE_BOOL, 0],
+  // DrawDepthQue: false
+  [1009, STYLE_UINT32, 3],
+  // DepthQueWidth: 3 px
+  [1010, STYLE_BOOL, 0],
+  // DrawLineEnds (Endpoints): false
+  [1011, STYLE_UINT32, 4],
+  // LineEndWidth: 4 px
+  [1012, STYLE_BOOL, 0],
+  // JitterEdges: false
+  [1014, STYLE_UINT32, packAbgr(...DEFAULT_FOREGROUND_COLOR)],
+  // ForegroundColor: black
+  [1015, STYLE_BOOL, 0],
+  // DrawBackEdges: false
+  [1016, STYLE_BOOL, 1],
+  // Edge halo / stroke flag: true
+  [2001, STYLE_UINT32, 2],
+  // RenderMode: ShadedWithTextures
+  [2002, STYLE_UINT32, packAbgr(...DEFAULT_FACE_FRONT_COLOR)],
+  // FaceFrontColor: neutral light grey
+  [2003, STYLE_UINT32, packAbgr(...DEFAULT_FACE_BACK_COLOR)],
+  // FaceBackColor: slate blue-grey
+  [2004, STYLE_BOOL, 0],
+  // ModelTransparency (X-ray): false
+  [2005, STYLE_BOOL, 1],
+  // MaterialTransparency: true
+  [2006, STYLE_UINT32, 0],
+  // TransparencySort: faster (0)
+  [2007, STYLE_BOOL, 1],
+  // Texture: true
+  [2008, STYLE_FLOAT64, 0.5],
+  // X-ray transparency factor: 0.5
+  [4e3, STYLE_UINT32, packAbgr(...DEFAULT_BACKGROUND_COLOR)],
+  // BackgroundColor: white
+  [4001, STYLE_UINT32, packAbgr(...DEFAULT_SKY_COLOR)],
+  // SkyColor
+  [4002, STYLE_BOOL, 0],
+  // DrawHorizon (Sky): false
+  [4003, STYLE_UINT32, packAbgr(...DEFAULT_GROUND_COLOR)],
+  // GroundColor
+  [4004, STYLE_BOOL, 0],
+  // DrawGround: false
+  [4005, STYLE_UINT32, 50],
+  // GroundTransparency: 50
+  [4006, STYLE_BOOL, 1],
+  // DrawUnderground: true
+  [4007, STYLE_UINT32, packAbgr(...DEFAULT_HORIZON_COLOR)],
+  // HorizonColor: transparent white
+  [5e3, STYLE_BOOL, 0],
+  // DisplayWatermarks: false
+  [5001, null, 0],
+  // Watermarks list: empty (count = 0)
+  [7e3, STYLE_UINT32, packAbgr(...DEFAULT_HIGHLIGHT_COLOR)],
+  // HighlightColor
+  [7001, STYLE_UINT32, packAbgr(...DEFAULT_LOCKED_COLOR)],
+  // LockedColor
+  [7002, STYLE_UINT32, packAbgr(...DEFAULT_CONSTRUCTION_COLOR)],
+  // ConstructionColor
+  [7003, STYLE_UINT32, packAbgr(...DEFAULT_SECTION_ACTIVE_COLOR)],
+  // SectionActiveColor
+  [7004, STYLE_UINT32, packAbgr(...DEFAULT_SECTION_INACTIVE_COLOR)],
+  // SectionInactiveColor
+  [7005, STYLE_UINT32, packAbgr(...DEFAULT_SECTION_CUT_COLOR)],
+  // SectionDefaultCutColor
+  [7008, STYLE_BOOL, 1],
+  // DisplaySketchAxes: true
+  [7010, STYLE_BOOL, 0],
+  // DrawHidden: false
+  [7011, STYLE_BOOL, 0],
+  // DisplayColorByLayer: false
+  [7012, STYLE_BOOL, 0],
+  // HideConstructionGeometry: false
+  [7013, STYLE_UINT32, 3],
+  // SectionDisplayMode: planes (1) | cuts (2)
+  [7014, STYLE_UINT32, 3],
+  // SectionCutWidth: 3 px
+  [7015, STYLE_BOOL, 0],
+  // SectionCutFilled: false
+  [7016, STYLE_UINT32, packAbgr(...DEFAULT_SECTION_FILL_COLOR)],
+  // SectionDefaultFillColor
+  [7017, STYLE_BOOL, 0],
+  // DrawHiddenGeometry: false
+  [7018, STYLE_BOOL, 0],
+  // DrawHiddenObjects: false
+  [8e3, STYLE_BOOL, 1],
+  // Match Photo background image: true
+  [8001, STYLE_FLOAT64, 1],
+  // Match Photo background opacity: 1.0
+  [8002, STYLE_BOOL, 0],
+  // Match Photo foreground photo: false
+  [8003, STYLE_FLOAT64, 0.5],
+  // Match Photo foreground opacity: 0.5
+  [8100, STYLE_BOOL, 0],
+  // AmbientOcclusion: false
+  [8102, STYLE_FLOAT32, 10],
+  // AmbientOcclusionDistance: 10.0
+  [8103, STYLE_FLOAT32, 0]
+  // AmbientOcclusionIntensity: 0.0
+];
+function defaultClassicDefaults() {
+  return {
+    modelGuid: DEFAULT_MODEL_GUID,
+    hasModelGuid: false,
+    saveTimestamp: DEFAULT_SAVE_TIMESTAMP_UNIX,
+    noScaleMask: 0,
+    modelDescription: "",
+    showTransition: true,
+    transitionTime: 1,
+    loopSlideshow: true,
+    slideTime: 2,
+    lengthPrecision: 3,
+    lengthFormat: 0,
+    lengthUnit: 0,
+    lengthSnapEnabled: false,
+    lengthSnapLength: 0.1,
+    anglePrecision: 1,
+    angleSnapEnabled: true,
+    snapAngle: 15,
+    suppressUnitsDisplay: false,
+    forceInchDisplay: false,
+    areaUnit: 0,
+    volumeUnit: 0,
+    areaPrecision: 3,
+    volumePrecision: 3,
+    cameraEye: DEFAULT_CAMERA_EYE,
+    cameraTarget: DEFAULT_CAMERA_TARGET,
+    cameraUp: DEFAULT_CAMERA_UP,
+    cameraClipNear: DEFAULT_CAMERA_CLIP_NEAR,
+    cameraClipFar: DEFAULT_CAMERA_CLIP_FAR,
+    cameraPerspective: DEFAULT_CAMERA_PERSPECTIVE,
+    cameraFov: DEFAULT_CAMERA_FOV,
+    cameraOrthoHeight: DEFAULT_CAMERA_ORTHO_HEIGHT,
+    cameraWindowParams: [0, 0, 0],
+    cameraAspectRatio: 0,
+    cameraFovIsHeight: true,
+    cameraFlag: 0,
+    cameraDescription: "",
+    cameraImageWidth: 0,
+    cameraIs2d: false,
+    cameraScale2d: 1,
+    cameraCenter2d: [0, 0],
+    layer0Color: DEFAULT_LAYER0_COLOR,
+    layer0Hidden: false,
+    shadowTime: DEFAULT_SHADOW_TIME_UNIX,
+    daylightSavings: false,
+    city: DEFAULT_CITY,
+    country: DEFAULT_COUNTRY,
+    longitude: DEFAULT_LONGITUDE,
+    latitude: DEFAULT_LATITUDE,
+    tzOffset: DEFAULT_TZ_OFFSET,
+    northAngle: 0,
+    northDirX: 1,
+    northDirY: 0,
+    displayNorth: false,
+    displayOnAllFaces: true,
+    displayOnGroundPlane: true,
+    edgesCastShadows: false,
+    shadowLight: DEFAULT_SHADOW_LIGHT,
+    shadowDark: DEFAULT_SHADOW_DARK,
+    useSunForAllShading: false,
+    dimFontName: DEFAULT_FONT_NAME,
+    dimFontFlags: 0,
+    dimFontPointSize: DEFAULT_FONT_POINT_SIZE,
+    dimFontUseWorldSize: false,
+    dimFontWorldSize: 1,
+    textFontName: DEFAULT_FONT_NAME,
+    textFontFlags: 0,
+    textFontPointSize: DEFAULT_FONT_POINT_SIZE,
+    textFontUseWorldSize: false,
+    textFontWorldSize: 1,
+    savedStyleGuid: DEFAULT_SAVED_STYLE_GUID,
+    savedStyleName: DEFAULT_STYLE_NAME,
+    savedStyleDescription: DEFAULT_STYLE_DESCRIPTION,
+    savedStyleItems: /* @__PURE__ */ new Map(),
+    workingStyleGuid: DEFAULT_WORKING_STYLE_GUID,
+    workingStyleName: DEFAULT_STYLE_NAME,
+    workingStyleDescription: DEFAULT_STYLE_DESCRIPTION,
+    workingStyleItems: /* @__PURE__ */ new Map(),
+    activeStyleChanged: false,
+    displayShadows: false,
+    displayInstanceAxes: false,
+    drawProfilesOnly: false,
+    inactiveFade: 0.7,
+    instanceFade: 0.5,
+    inactiveHidden: false,
+    instanceHidden: false,
+    displayFog: false,
+    fogColor: DEFAULT_BACKGROUND_COLOR,
+    fogUseBkColor: true,
+    fogStartDist: -1,
+    fogEndDist: -1,
+    displayText: true,
+    displayDims: true,
+    creaseAngleRad: DEFAULT_CREASE_ANGLE_RAD,
+    showViewName: true,
+    geoReferenceEntries: [],
+    modelAttributeDicts: [],
+    layer0AttributeDicts: []
+  };
+}
+var BlankArchiveBuilder = class {
+  constructor(d) {
+    this.d = d;
+    this.buf = new Uint8Array(8192);
+    this.len = 0;
+    this.scratch = new DataView(new ArrayBuffer(8));
+    this.nextSlot = 1;
+    this.classSlot = {};
+  }
+  toUint8Array() {
+    return this.buf.slice(0, this.len);
+  }
+  reserve(extra) {
+    const needed = this.len + extra;
+    if (needed <= this.buf.length) return;
+    let cap = this.buf.length * 2;
+    while (cap < needed) cap *= 2;
+    const next = new Uint8Array(cap);
+    next.set(this.buf.subarray(0, this.len));
+    this.buf = next;
+  }
+  appendBytes(src) {
+    this.reserve(src.length);
+    for (let i = 0; i < src.length; i++) {
+      this.buf[this.len++] = src[i] & 255;
+    }
+  }
+  u8(value) {
+    this.reserve(1);
+    this.buf[this.len++] = value & 255;
+  }
+  u16(value) {
+    this.reserve(2);
+    this.buf[this.len++] = value & 255;
+    this.buf[this.len++] = value >>> 8 & 255;
+  }
+  u32(value) {
+    this.reserve(4);
+    const v = value >>> 0;
+    this.buf[this.len++] = v & 255;
+    this.buf[this.len++] = v >>> 8 & 255;
+    this.buf[this.len++] = v >>> 16 & 255;
+    this.buf[this.len++] = v >>> 24 & 255;
+  }
+  i16(value) {
+    this.u16(value & 65535);
+  }
+  i32(value) {
+    this.u32(value >>> 0);
+  }
+  u64(value) {
+    this.u32(value >>> 0);
+    this.u32(Math.floor(value / 4294967296) >>> 0);
+  }
+  f32(value) {
+    this.scratch.setFloat32(0, value, true);
+    this.reserve(4);
+    for (let i = 0; i < 4; i++) this.buf[this.len++] = this.scratch.getUint8(i);
+  }
+  f64(value) {
+    this.scratch.setFloat64(0, value, true);
+    this.reserve(8);
+    for (let i = 0; i < 8; i++) this.buf[this.len++] = this.scratch.getUint8(i);
+  }
+  rgba(r, g, b, a = 255) {
+    this.reserve(4);
+    this.buf[this.len++] = r & 255;
+    this.buf[this.len++] = g & 255;
+    this.buf[this.len++] = b & 255;
+    this.buf[this.len++] = a & 255;
+  }
+  uuid(canonicalGuid) {
+    this.appendBytes(uuidToBytesLe(canonicalGuid));
+  }
+  str(text) {
+    this.appendBytes(encodeUtf16Str(text));
+  }
+  zeros(count) {
+    this.reserve(count);
+    this.buf.fill(0, this.len, this.len + count);
+    this.len += count;
+  }
+  allocSlot() {
+    const slot = this.nextSlot;
+    this.nextSlot += 1;
+    return slot;
+  }
+  nullRef() {
+    this.u16(0);
+  }
+  backref(slot) {
+    this.u16(slot);
+  }
+  newObject(className, schema) {
+    const existing = this.classSlot[className];
+    if (existing === void 0) {
+      this.u16(65535);
+      this.u16(schema);
+      this.u16(className.length);
+      this.reserve(className.length);
+      for (let i = 0; i < className.length; i++) {
+        this.buf[this.len++] = className.charCodeAt(i) & 127;
+      }
+      this.classSlot[className] = this.allocSlot();
+      return this.allocSlot();
+    }
+    this.u16(32768 | existing);
+    return this.allocSlot();
+  }
+  encodePid(pid) {
+    let mask = 0;
+    const payload = [];
+    let rem = pid;
+    for (let bit = 0; bit < 8; bit++) {
+      const byteVal = rem & 255;
+      rem = Math.floor(rem / 256);
+      if (byteVal !== 0) {
+        mask |= 1 << bit;
+        payload.push(byteVal);
+      }
+    }
+    this.u8(mask);
+    this.appendBytes(payload);
+  }
+  entityPreamble(pid = 0) {
+    this.nullRef();
+    this.encodePid(pid);
+  }
+  writeTypedAttrValue(v) {
+    switch (v.kind) {
+      case "null":
+        this.u8(ATTR_NULL);
+        break;
+      case "byte":
+        this.u8(ATTR_BYTE);
+        this.u8(v.value & 255);
+        break;
+      case "short":
+        this.u8(ATTR_SHORT);
+        this.i16(v.value);
+        break;
+      case "int32":
+        this.u8(ATTR_INT32);
+        this.i32(v.value);
+        break;
+      case "float":
+        this.u8(ATTR_FLOAT);
+        this.f32(v.value);
+        break;
+      case "double":
+        this.u8(ATTR_DOUBLE);
+        this.f64(v.value);
+        break;
+      case "bool":
+        this.u8(ATTR_BOOL);
+        this.u8(v.value ? 1 : 0);
+        break;
+      case "color":
+        this.u8(ATTR_COLOR);
+        this.rgba(v.value[0], v.value[1], v.value[2], v.value[3]);
+        break;
+      case "time":
+        this.u8(ATTR_TIME);
+        this.u32(v.value >>> 0);
+        break;
+      case "string":
+        this.u8(ATTR_STRING);
+        this.str(v.value);
+        break;
+      case "array":
+        this.u8(ATTR_ARRAY);
+        this.u32(v.items.length);
+        for (const item of v.items) {
+          this.writeTypedAttrValue(item);
+        }
+        break;
+      case "length":
+        this.u8(ATTR_LENGTH);
+        this.f64(v.value);
+        break;
+      case "point3d":
+        this.u8(ATTR_POINT3D);
+        this.f64(v.value[0]);
+        this.f64(v.value[1]);
+        this.f64(v.value[2]);
+        break;
+      case "vector3d":
+        this.u8(ATTR_VECTOR3D);
+        this.f64(v.value[0]);
+        this.f64(v.value[1]);
+        this.f64(v.value[2]);
+        break;
+    }
+  }
+  writeTypedAttrDict(dictName, entries) {
+    this.newObject("CAttributeNamed", 1);
+    this.entityPreamble(0);
+    this.u32(0);
+    this.str(dictName);
+    for (const [k, val] of entries) {
+      this.str(k);
+      this.writeTypedAttrValue(val);
+    }
+    this.str("");
+    this.u32(0);
+  }
+  writeAttrEntry(key, tag, value) {
+    this.str(key);
+    this.u8(tag);
+    const valOffset = this.len;
+    if (tag === ATTR_BOOL) {
+      this.u8(value ? 1 : 0);
+    } else if (tag === ATTR_INT32) {
+      this.i32(Number(value));
+    } else if (tag === ATTR_TIME) {
+      this.u32(Number(value));
+    } else if (tag === ATTR_DOUBLE) {
+      this.f64(Number(value));
+    } else if (tag === ATTR_STRING) {
+      this.str(String(value));
+    } else {
+      throw new Error(`unsupported attribute tag 0x${tag.toString(16)}`);
+    }
+    return valOffset;
+  }
+  // ── document sections ────────────────────────────────────────────────────
+  writeFileHeader() {
+    this.str(FILE_MAGIC_TEXT);
+    this.str(VERSION_STRING_V17);
+    const modelGuidOffset = this.len;
+    this.uuid(this.d.modelGuid);
+    this.str("");
+    this.u32(this.d.saveTimestamp);
+    return modelGuidOffset;
+  }
+  writeVersionMap() {
+    this.newObject("CVersionMap", 0);
+    for (const [clsName, schemaVer] of VERSION_MAP_V17) {
+      this.str(clsName);
+      this.u32(schemaVer);
+    }
+    this.str(VERSION_MAP_SENTINEL);
+  }
+  writeModelPreamble() {
+    this.u32(0);
+    this.u32(1);
+    this.u32(UTF16LE_CODEPAGE);
+    this.u32(0);
+    const pidCounterOffset = this.len;
+    this.u64(INITIAL_NEXT_PERSISTENT_ID);
+    this.nullRef();
+    this.u32(1);
+    this.zeros(7);
+    const noScaleMaskOffset = this.len;
+    this.u32(this.d.noScaleMask);
+    this.str(this.d.modelDescription);
+    this.u32(3);
+    return [pidCounterOffset, noScaleMaskOffset];
+  }
+  writeOptionsProviders() {
+    const d = this.d;
+    this.u32(4);
+    this.str("NamedOptions");
+    this.str("");
+    this.str("PageOptions");
+    this.writeAttrEntry("ShowTransition", ATTR_BOOL, d.showTransition);
+    this.writeAttrEntry("TransitionTime", ATTR_DOUBLE, d.transitionTime);
+    this.str("");
+    this.str("SlideshowOptions");
+    this.writeAttrEntry("LoopSlideshow", ATTR_BOOL, d.loopSlideshow);
+    this.writeAttrEntry("SlideTime", ATTR_DOUBLE, d.slideTime);
+    this.str("");
+    this.str("UnitsOptions");
+    const unitOffsets = {};
+    unitOffsets.LengthPrecision = this.writeAttrEntry("LengthPrecision", ATTR_INT32, d.lengthPrecision);
+    unitOffsets.LengthFormat = this.writeAttrEntry("LengthFormat", ATTR_INT32, d.lengthFormat);
+    unitOffsets.LengthUnit = this.writeAttrEntry("LengthUnit", ATTR_INT32, d.lengthUnit);
+    this.writeAttrEntry("LengthSnapEnabled", ATTR_BOOL, d.lengthSnapEnabled);
+    this.writeAttrEntry("LengthSnapLength", ATTR_DOUBLE, d.lengthSnapLength);
+    this.writeAttrEntry("AnglePrecision", ATTR_INT32, d.anglePrecision);
+    this.writeAttrEntry("AngleSnapEnabled", ATTR_BOOL, d.angleSnapEnabled);
+    this.writeAttrEntry("SnapAngle", ATTR_DOUBLE, d.snapAngle);
+    this.writeAttrEntry("SuppressUnitsDisplay", ATTR_BOOL, d.suppressUnitsDisplay);
+    this.writeAttrEntry("ForceInchDisplay", ATTR_BOOL, d.forceInchDisplay);
+    unitOffsets.AreaUnit = this.writeAttrEntry("AreaUnit", ATTR_INT32, d.areaUnit);
+    unitOffsets.VolumeUnit = this.writeAttrEntry("VolumeUnit", ATTR_INT32, d.volumeUnit);
+    this.writeAttrEntry("AreaPrecision", ATTR_INT32, d.areaPrecision);
+    this.writeAttrEntry("VolumePrecision", ATTR_INT32, d.volumePrecision);
+    this.str("");
+    return unitOffsets;
+  }
+  writeModelProperties() {
+    this.newObject("CAttributeContainer", 0);
+    this.entityPreamble(0);
+    this.newObject("CAttributeNamed", 1);
+    this.entityPreamble(0);
+    this.u32(0);
+    this.str("ModelProperties");
+    this.writeAttrEntry("IsClassified", ATTR_BOOL, false);
+    this.writeAttrEntry("IsDynamic", ATTR_BOOL, false);
+    this.writeAttrEntry("IsLive", ATTR_BOOL, false);
+    this.str("");
+    this.nullRef();
+    this.zeros(6);
+  }
+  writeModelCamera() {
+    const d = this.d;
+    this.newObject("CCamera", 5);
+    const bodyOffset = this.len;
+    const body = packCameraBody({
+      eye: d.cameraEye,
+      target: d.cameraTarget,
+      up: d.cameraUp,
+      clipNear: d.cameraClipNear,
+      clipFar: d.cameraClipFar,
+      perspective: d.cameraPerspective,
+      fov: d.cameraFov,
+      orthoHeight: d.cameraOrthoHeight,
+      windowParams: d.cameraWindowParams,
+      aspectRatio: d.cameraAspectRatio,
+      fovIsHeight: d.cameraFovIsHeight,
+      cameraFlag: d.cameraFlag,
+      description: d.cameraDescription,
+      imageWidth: d.cameraImageWidth,
+      is2d: d.cameraIs2d,
+      scale2d: d.cameraScale2d,
+      center2d: d.cameraCenter2d
+    });
+    this.appendBytes(body);
+    return [bodyOffset, body.length];
+  }
+  writeRenderingOptions() {
+    this.entityPreamble(0);
+    const roStart = this.len;
+    const fields = [];
+    const overrides = this.d.workingStyleItems;
+    const styleU8 = (defaultVal, styleItem) => {
+      if (styleItem !== void 0 && overrides.has(styleItem)) {
+        return overrides.get(styleItem) !== 0 ? 1 : 0;
+      }
+      return defaultVal;
+    };
+    const styleU322 = (defaultVal, styleItem) => {
+      if (styleItem !== void 0 && overrides.has(styleItem)) {
+        return Math.trunc(overrides.get(styleItem)) >>> 0;
+      }
+      return defaultVal;
+    };
+    const styleF64 = (defaultVal, styleItem) => overrides.has(styleItem) ? overrides.get(styleItem) : defaultVal;
+    const roU8 = (val, styleItem) => {
+      if (styleItem !== void 0) fields.push([styleItem, this.len, true]);
+      this.u8(styleU8(val, styleItem));
+    };
+    const roU32 = (val, styleItem) => {
+      if (styleItem !== void 0) fields.push([styleItem, this.len, false]);
+      this.u32(styleU322(val, styleItem));
+    };
+    const roRgba = (rgba, styleItem) => {
+      if (styleItem !== void 0) {
+        fields.push([styleItem, this.len, false]);
+        if (overrides.has(styleItem)) {
+          const [r, g, b, a] = unpackAbgr(overrides.get(styleItem));
+          this.rgba(r, g, b, a);
+          return;
+        }
+      }
+      this.rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
+    };
+    const d = this.d;
+    roU32(2, 2001);
+    roU8(0, 2004);
+    roU8(1, 2005);
+    roU8(0, 1012);
+    roU32(1, 1e3);
+    roRgba(DEFAULT_BACKGROUND_COLOR, 4e3);
+    roRgba(DEFAULT_FOREGROUND_COLOR, 1014);
+    roRgba(DEFAULT_HIGHLIGHT_COLOR, 7e3);
+    roRgba(DEFAULT_CONSTRUCTION_COLOR, 7002);
+    roU8(d.displayShadows ? 1 : 0);
+    roU8(d.displayInstanceAxes ? 1 : 0);
+    roU8(0, 7011);
+    roU8(1, 2007);
+    roU32(1, 1002);
+    roU8(0, 1004);
+    roU32(4, 1005);
+    roU8(1, 1006);
+    roU32(2, 1007);
+    roU8(0, 1008);
+    roU32(3, 1009);
+    roU8(0, 1010);
+    roU32(4, 1011);
+    roU8(d.drawProfilesOnly ? 1 : 0);
+    roU8(0, 7010);
+    this.u32(0);
+    roRgba(DEFAULT_FACE_FRONT_COLOR, 2002);
+    roRgba(DEFAULT_FACE_BACK_COLOR, 2003);
+    this.f64(d.inactiveFade);
+    this.f64(d.instanceFade);
+    roU8(d.inactiveHidden ? 1 : 0);
+    roU8(d.instanceHidden ? 1 : 0);
+    roU8(d.displayFog ? 1 : 0);
+    roRgba(d.fogColor);
+    roU8(d.fogUseBkColor ? 1 : 0);
+    this.f64(d.fogStartDist);
+    this.f64(d.fogEndDist);
+    this.u32(1);
+    roU32(0, 1001);
+    roU8(1, 7008);
+    roU8(d.displayText ? 1 : 0);
+    roU8(d.displayDims ? 1 : 0);
+    roU8(0, 7012);
+    roRgba(DEFAULT_SKY_COLOR, 4001);
+    roRgba(DEFAULT_HORIZON_COLOR, 4007);
+    roRgba(DEFAULT_GROUND_COLOR, 4003);
+    roU8(0, 4002);
+    roU8(0, 4004);
+    roU8(1, 4006);
+    roU32(50, 4005);
+    roRgba(DEFAULT_SECTION_ACTIVE_COLOR, 7003);
+    roRgba(DEFAULT_SECTION_INACTIVE_COLOR, 7004);
+    roRgba(DEFAULT_SECTION_CUT_COLOR, 7005);
+    roU32(3, 7014);
+    this.u32(styleU322(3, 7013));
+    roU32(0, 2006);
+    this.u8(styleU8(1, 1016));
+    this.f64(d.creaseAngleRad);
+    roU8(d.showViewName ? 1 : 0);
+    roRgba(DEFAULT_LOCKED_COLOR, 7001);
+    roU8(0, 5e3);
+    this.f64(styleF64(0.5, 2008));
+    roU8(0, 1015);
+    this.u8(styleU8(1, 8e3));
+    this.f64(styleF64(1, 8001));
+    this.u8(styleU8(0, 8002));
+    this.f64(styleF64(0.5, 8003));
+    const roLen = this.len - roStart;
+    fields.sort((a, b) => a[0] - b[0]);
+    return [roStart, roLen, fields];
+  }
+  writeComponentAndMaterialManager() {
+    this.u32(0);
+    this.u32(1);
+    if (this.d.modelAttributeDicts.length > 0) {
+      this.newObject("CAttributeContainer", 0);
+      this.entityPreamble(0);
+      for (const [dname, dentries] of this.d.modelAttributeDicts) {
+        this.writeTypedAttrDict(dname, dentries);
+      }
+      this.nullRef();
+      this.encodePid(0);
+    } else if (this.d.geoReferenceEntries.length > 0) {
+      this.newObject("CAttributeContainer", 0);
+      this.entityPreamble(0);
+      this.newObject("CAttributeNamed", 1);
+      this.entityPreamble(0);
+      this.u32(0);
+      this.str("GeoReference");
+      for (const [k, tag, val] of this.d.geoReferenceEntries) {
+        this.writeAttrEntry(k, tag, val);
+      }
+      this.str("");
+      this.u32(0);
+      this.nullRef();
+      this.encodePid(0);
+    } else {
+      this.entityPreamble(0);
+    }
+    this.zeros(3);
+    this.u8(1);
+    this.u8(1);
+    this.entityPreamble(0);
+    this.zeros(5);
+    const materialCountPos = this.len;
+    this.u32(0);
+    const materialInsertPos = this.len;
+    const materialBaseSlot = this.nextSlot;
+    return [materialCountPos, materialInsertPos, materialBaseSlot];
+  }
+  writeLayerManager() {
+    this.nullRef();
+    this.entityPreamble(0);
+    const layerCountPos = this.len;
+    const origLayerCount = 1;
+    this.u32(origLayerCount);
+    const layer0Slot = this.newObject("CLayer", 3);
+    const middleClassSlot = { CLayer: this.classSlot.CLayer };
+    if (this.d.layer0AttributeDicts.length > 0) {
+      this.newObject("CAttributeContainer", 0);
+      this.entityPreamble(0);
+      for (const [dname, dentries] of this.d.layer0AttributeDicts) {
+        this.writeTypedAttrDict(dname, dentries);
+      }
+      this.nullRef();
+      this.encodePid(LAYER0_PID);
+    } else {
+      this.entityPreamble(LAYER0_PID);
+    }
+    this.str("Layer0");
+    this.u8(this.d.layer0Hidden ? 1 : 0);
+    this.u16(0);
+    this.encodePid(LAYER0_MATERIAL_PID);
+    this.str("Layer_Layer0");
+    this.u16(256);
+    this.rgba(...this.d.layer0Color);
+    this.str("");
+    this.u32(0);
+    this.u32(0);
+    this.f64(0.5);
+    this.u8(0);
+    this.u32(0);
+    const layerInsertPos = this.len;
+    const layerWriterBaseSlot = this.nextSlot;
+    const activeLayerRefPos = this.len;
+    this.backref(layer0Slot);
+    return [
+      layerCountPos,
+      origLayerCount,
+      layerInsertPos,
+      layerWriterBaseSlot,
+      activeLayerRefPos,
+      middleClassSlot
+    ];
+  }
+  writeDefinitionAndRootLists() {
+    const defCountPos = this.len;
+    const origDefCount = 0;
+    this.u32(origDefCount);
+    const rootCountPos = this.len;
+    const origRootCount = 0;
+    this.u32(origRootCount);
+    const tailPos = this.len;
+    const scaffoldNextSlot = this.nextSlot;
+    return [defCountPos, origDefCount, rootCountPos, origRootCount, tailPos, scaffoldNextSlot];
+  }
+  writeShadowInfo(tailPos) {
+    const d = this.d;
+    this.u32(0);
+    this.u16(0);
+    this.entityPreamble(0);
+    const shadowStart = this.len;
+    this.u32(d.shadowTime);
+    this.u8(d.daylightSavings ? 1 : 0);
+    this.str(d.city);
+    this.str(d.country);
+    this.f64(d.longitude);
+    this.f64(d.latitude);
+    this.f64(d.tzOffset);
+    this.f64(d.northAngle);
+    this.f64(d.northDirX);
+    this.f64(d.northDirY);
+    this.u8(d.displayNorth ? 1 : 0);
+    this.u8(d.displayOnAllFaces ? 1 : 0);
+    this.u8(d.displayOnGroundPlane ? 1 : 0);
+    this.u8(d.edgesCastShadows ? 1 : 0);
+    this.u32(d.shadowLight);
+    this.u32(d.shadowDark);
+    const shadowLen = this.len - shadowStart;
+    const pageListTailRel = this.len - tailPos;
+    this.u8(d.useSunForAllShading ? 1 : 0);
+    return [shadowStart - tailPos, shadowLen, pageListTailRel];
+  }
+  writePageList() {
+    this.entityPreamble(0);
+    this.u32(0);
+    this.nullRef();
+  }
+  writeModelAxes() {
+    this.zeros(3);
+    this.entityPreamble(0);
+    this.u8(1);
+    this.u8(1);
+    this.zeros(5);
+    this.f64(0);
+    this.f64(0);
+    this.f64(0);
+    this.f64(1);
+    this.f64(0);
+    this.f64(0);
+    this.f64(0);
+    this.f64(1);
+    this.f64(0);
+    this.f64(0);
+    this.f64(0);
+    this.f64(1);
+    this.zeros(68);
+  }
+  writeSkFont(faceName, pointSize, pid, flags = 0, useWorldSize = false, worldSize = 1) {
+    const slot = this.newObject("CSkFont", 1);
+    this.entityPreamble(pid);
+    this.str(faceName);
+    this.u16(flags);
+    this.u32(pointSize);
+    this.u8(useWorldSize ? 1 : 0);
+    this.f64(worldSize);
+    return slot;
+  }
+  writeDimensionStyle() {
+    const d = this.d;
+    this.entityPreamble(0);
+    const dimFontSlot = this.writeSkFont(
+      d.dimFontName,
+      d.dimFontPointSize,
+      DIM_STYLE_FONT_PID,
+      d.dimFontFlags,
+      d.dimFontUseWorldSize,
+      d.dimFontWorldSize
+    );
+    this.u8(0);
+    this.u8(1);
+    this.u32(4);
+    this.u32(8);
+    this.u32(1);
+    this.u32(3);
+    this.u32(8);
+    this.u8(0);
+    this.rgba(...DEFAULT_LOCKED_COLOR);
+    this.u8(1);
+    this.u8(0);
+    this.f64(0.5);
+    this.u8(0);
+    this.f64(8);
+    this.rgba(48, 48, 48, 255);
+    this.u8(0);
+    this.zeros(3);
+    this.u8(1);
+    this.zeros(3);
+    return dimFontSlot;
+  }
+  writeTextStyleAndFontManager(tailPos, dimFontSlot) {
+    const d = this.d;
+    const fontRefs = [];
+    this.entityPreamble(0);
+    fontRefs.push(this.len - tailPos);
+    const textFontSlot = this.writeSkFont(
+      d.textFontName,
+      d.textFontPointSize,
+      TEXT_STYLE_FONT_PID,
+      d.textFontFlags,
+      d.textFontUseWorldSize,
+      d.textFontWorldSize
+    );
+    this.u32(2);
+    this.u32(1);
+    this.u8(0);
+    this.u32(3);
+    this.u8(1);
+    this.rgba(32, 32, 32, 255);
+    this.rgba(32, 32, 32, 255);
+    fontRefs.push(this.len - tailPos);
+    this.backref(textFontSlot);
+    this.entityPreamble(0);
+    this.u32(2);
+    fontRefs.push(this.len - tailPos);
+    this.backref(dimFontSlot);
+    fontRefs.push(this.len - tailPos);
+    this.backref(textFontSlot);
+    this.u16(0);
+    return fontRefs;
+  }
+  writeStyleProperties(properties, overrides) {
+    this.u32(properties.length);
+    const itemsStart = this.len;
+    for (const [keyId, kind, defaultVal] of properties) {
+      this.u32(keyId);
+      if (kind === null) {
+        this.u32(0);
+        continue;
+      }
+      const value = overrides.has(keyId) ? overrides.get(keyId) : defaultVal;
+      this.u32(1);
+      this.u32(kind);
+      if (kind === STYLE_BOOL) {
+        this.u8(value !== 0 ? 1 : 0);
+      } else if (kind === STYLE_UINT32) {
+        this.u32(Math.trunc(value) >>> 0);
+      } else if (kind === STYLE_FLOAT32) {
+        this.f32(value);
+      } else if (kind === STYLE_FLOAT64) {
+        this.f64(value);
+      } else {
+        throw new Error(`unsupported style property kind ${kind}`);
+      }
+    }
+    return itemsStart;
+  }
+  writeSkpStyle(name, description, guid, pid, overrides) {
+    const slot = this.newObject("CSkpStyle", 2);
+    this.entityPreamble(pid);
+    const guidOffset = this.len;
+    this.uuid(guid);
+    this.str("");
+    this.u32(3);
+    this.str(name);
+    this.str(description);
+    const itemsOffset = this.writeStyleProperties(DEFAULT_STYLE_PROPERTIES, overrides);
+    return [slot, guidOffset, itemsOffset];
+  }
+  writeStyleManager(tailPos) {
+    const d = this.d;
+    this.entityPreamble(0);
+    this.u32(1);
+    const styleObjectTailRel = this.len - tailPos;
+    const [savedSlot, savedGuidOff, savedItemsOff] = this.writeSkpStyle(
+      d.savedStyleName,
+      d.savedStyleDescription,
+      d.savedStyleGuid,
+      SAVED_STYLE_PID,
+      d.savedStyleItems
+    );
+    const selectedRefTailRel = this.len - tailPos;
+    this.backref(savedSlot);
+    const workingRefTailRel = this.len - tailPos;
+    const [, workingGuidOff, workingItemsOff] = this.writeSkpStyle(
+      d.workingStyleName,
+      d.workingStyleDescription,
+      d.workingStyleGuid,
+      0,
+      d.workingStyleItems
+    );
+    this.u8(d.activeStyleChanged ? 1 : 0);
+    return [
+      styleObjectTailRel,
+      [selectedRefTailRel, workingRefTailRel],
+      savedGuidOff - tailPos,
+      workingGuidOff - tailPos,
+      savedItemsOff - tailPos,
+      workingItemsOff - tailPos,
+      DEFAULT_STYLE_PROPERTIES.length
+    ];
+  }
+  writeWatermarkManagerAndTrailer() {
+    const displayWm = (this.d.workingStyleItems.get(5e3) ?? 0) !== 0;
+    this.entityPreamble(0);
+    this.u32(0);
+    this.u32(0);
+    this.u8(displayWm ? 1 : 0);
+    this.u32(0);
+  }
+};
+function buildBlankV17(defaults) {
+  const d = defaults ? { ...defaultClassicDefaults(), ...defaults } : defaultClassicDefaults();
+  const b = new BlankArchiveBuilder(d);
+  const modelGuidOffset = b.writeFileHeader();
+  b.writeVersionMap();
+  const [pidCounterOffset, noScaleMaskOffset] = b.writeModelPreamble();
+  const unitOptionOffsets = b.writeOptionsProviders();
+  b.writeModelProperties();
+  const [cameraBodyOffset, cameraBodyLen] = b.writeModelCamera();
+  const [roOffset, roLen, roFields] = b.writeRenderingOptions();
+  const [matCountPos, matInsertPos, matBaseSlot] = b.writeComponentAndMaterialManager();
+  const [
+    layerCountPos,
+    origLayerCount,
+    layerInsertPos,
+    layerWriterBaseSlot,
+    activeLayerRefPos,
+    scaffoldClassSlot
+  ] = b.writeLayerManager();
+  const [
+    defCountPos,
+    origDefCount,
+    rootCountPos,
+    origRootCount,
+    tailPos,
+    scaffoldNextSlot
+  ] = b.writeDefinitionAndRootLists();
+  const [shadowTailRel, shadowLen, pageListTailRel] = b.writeShadowInfo(tailPos);
+  b.writePageList();
+  b.writeModelAxes();
+  const dimFontSlot = b.writeDimensionStyle();
+  const fontTailRefs = b.writeTextStyleAndFontManager(tailPos, dimFontSlot);
+  const [
+    styleObjectTailRel,
+    styleTailRefs,
+    savedGuidTailRel,
+    workingGuidTailRel,
+    savedItemsTailRel,
+    workingItemsTailRel,
+    styleItemCount
+  ] = b.writeStyleManager(tailPos);
+  b.writeWatermarkManagerAndTrailer();
+  return {
+    data: b.toUint8Array(),
+    modelGuidOffset,
+    pidCounterOffset,
+    nextPid: INITIAL_NEXT_PERSISTENT_ID,
+    noScaleMaskOffset,
+    unitOptionOffsets,
+    attrContainerSlot: b.classSlot.CAttributeContainer,
+    attributeNamedSlot: b.classSlot.CAttributeNamed,
+    ccameraSlot: b.classSlot.CCamera,
+    cameraBodyOffset,
+    cameraBodyLen,
+    renderingOptionsOffset: roOffset,
+    renderingOptionsLen: roLen,
+    renderingOptionFields: roFields,
+    materialCountPos: matCountPos,
+    materialInsertPos: matInsertPos,
+    materialBaseSlot: matBaseSlot,
+    layerCountPos,
+    origLayerCount,
+    layerInsertPos,
+    layerWriterBaseSlot,
+    activeLayerRefPos,
+    defCountPos,
+    origDefCount,
+    rootCountPos,
+    origRootCount,
+    tailPos,
+    scaffoldNextSlot,
+    scaffoldClassSlot,
+    shadowInfoTailRel: shadowTailRel,
+    shadowInfoLen: shadowLen,
+    pageListTailRel,
+    fontTailRefs,
+    styleObjectTailRel,
+    styleTailRefs,
+    tailRefPositions: [...fontTailRefs, ...styleTailRefs],
+    savedStyleGuidTailRel: savedGuidTailRel,
+    workingStyleGuidTailRel: workingGuidTailRel,
+    savedStyleItemsTailRel: savedItemsTailRel,
+    workingStyleItemsTailRel: workingItemsTailRel,
+    styleItemCount,
+    dimFontName: d.dimFontName,
+    dimFontFlags: d.dimFontFlags,
+    dimFontPointSize: d.dimFontPointSize,
+    dimFontUseWorldSize: d.dimFontUseWorldSize,
+    dimFontWorldSize: d.dimFontWorldSize
+  };
+}
+function findSubarray(haystack, needle, start = 0, end = haystack.length) {
+  const nLen = needle.length;
+  if (nLen === 0 || end - start < nLen) return -1;
+  const limit = end - nLen;
+  for (let i = start; i <= limit; i++) {
+    let ok = true;
+    for (let j = 0; j < nLen; j++) {
+      if (haystack[i + j] !== needle[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+function findClassDecl(raw, className, minSchema, maxSchema) {
+  const nameLen = className.length;
+  const limit = raw.length - (6 + nameLen);
+  for (let i = 0; i <= limit; i++) {
+    if (raw[i] !== 255 || raw[i + 1] !== 255) continue;
+    const schema = raw[i + 2] | raw[i + 3] << 8;
+    if (schema < minSchema || schema > maxSchema) continue;
+    const nlen = raw[i + 4] | raw[i + 5] << 8;
+    if (nlen !== nameLen) continue;
+    let match = true;
+    for (let k = 0; k < nameLen; k++) {
+      if (raw[i + 6 + k] !== className.charCodeAt(k)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return i;
+  }
+  return -1;
+}
+function readUtf16At(data, dv, pos) {
+  if (pos + 4 > data.length || data[pos] !== 255 || data[pos + 1] !== 254 || data[pos + 2] !== 255) {
+    return null;
+  }
+  let count = data[pos + 3];
+  let p = pos + 4;
+  if (count === 255) {
+    if (p + 2 > data.length) return null;
+    count = dv.getUint16(p, true);
+    p += 2;
+    if (count === 65535) {
+      if (p + 4 > data.length) return null;
+      count = dv.getUint32(p, true);
+      p += 4;
+    }
+  }
+  const end = p + 2 * count;
+  if (end > data.length || count > 16384) return null;
+  let text = "";
+  for (let i = 0; i < count; i++) {
+    text += String.fromCharCode(dv.getUint16(p + i * 2, true));
+  }
+  return [text, end];
+}
+function skipPidAt(data, pos, hasPid) {
+  if (!hasPid) return pos;
+  if (pos >= data.length) return null;
+  let mask = data[pos];
+  let p = pos + 1;
+  while (mask !== 0) {
+    p += mask & 1;
+    mask >>>= 1;
+  }
+  return p <= data.length ? p : null;
+}
+function parseSkFontBodyAt(data, dv, pos, hasPid, hasPreamble = true) {
+  let p0;
+  if (hasPreamble) {
+    if (pos + 2 > data.length || dv.getUint16(pos, true) !== 0) return null;
+    p0 = skipPidAt(data, pos + 2, hasPid);
+    if (p0 === null) return null;
+  } else {
+    p0 = pos;
+  }
+  const faceRes = readUtf16At(data, dv, p0);
+  if (faceRes === null) return null;
+  const [faceName, p] = faceRes;
+  if (faceName.length < 1 || faceName.length > 128) return null;
+  for (let i = 0; i < faceName.length; i++) {
+    if (faceName.charCodeAt(i) < 32) return null;
+  }
+  if (p + 15 > data.length) return null;
+  const flags = dv.getUint16(p, true);
+  const pointSize = dv.getUint32(p + 2, true);
+  const useWorldU8 = data[p + 6];
+  const worldSize = dv.getFloat64(p + 7, true);
+  if (flags > 15 || pointSize < 1 || pointSize > 512 || useWorldU8 > 1) return null;
+  if (!Number.isFinite(worldSize) || worldSize <= 0 || worldSize > 1e6) return null;
+  return [faceName, flags, pointSize, useWorldU8 !== 0, worldSize, p + 15];
+}
+function parseRenderingOptionsAt(raw, dv, pos, ver, roSchema, hasPid, defaults, seedPreStyleDefaults) {
+  let rp;
+  if (ver >= 6) {
+    if (pos + 2 > raw.length || dv.getUint16(pos, true) !== 0) return false;
+    const skipped = skipPidAt(raw, pos + 2, hasPid);
+    if (skipped === null) return false;
+    rp = skipped;
+  } else {
+    rp = pos;
+  }
+  const need = (n) => rp + n <= raw.length;
+  if (!need(45)) return false;
+  const styleOut = /* @__PURE__ */ new Map();
+  if (seedPreStyleDefaults) {
+    styleOut.set(1008, 0);
+    styleOut.set(1009, 4);
+    styleOut.set(1010, 0);
+    styleOut.set(1011, 5);
+    styleOut.set(1001, 0);
+    styleOut.set(7008, 1);
+    styleOut.set(7012, 0);
+    styleOut.set(4007, packAbgr(0, 0, 0, 0));
+    styleOut.set(7001, packAbgr(255, 0, 0, 255));
+    styleOut.set(5e3, 1);
+    styleOut.set(2008, 0.5);
+    styleOut.set(1015, 0);
+  }
+  const renderMode = dv.getUint32(rp, true);
+  rp += 4;
+  if (renderMode > 6) return false;
+  styleOut.set(2001, renderMode);
+  const modelTransp = raw[rp];
+  const matTransp = raw[rp + 1];
+  rp += 2;
+  if (modelTransp > 1 || matTransp > 1) return false;
+  styleOut.set(2004, modelTransp !== 0 ? 1 : 0);
+  styleOut.set(2005, matTransp !== 0 ? 1 : 0);
+  if (!need(1)) return false;
+  const jitter = raw[rp++];
+  if (jitter > 1) return false;
+  styleOut.set(1012, jitter !== 0 ? 1 : 0);
+  if (roSchema >= 38) {
+    if (!need(1) || raw[rp] > 1) return false;
+    rp += 1;
+  }
+  if (!need(24)) return false;
+  const edgeDisp = dv.getUint32(rp, true);
+  rp += 4;
+  if (edgeDisp > 4) return false;
+  styleOut.set(1e3, edgeDisp);
+  for (const sid of [4e3, 1014, 7e3, 7002]) {
+    styleOut.set(sid, packAbgr(raw[rp], raw[rp + 1], raw[rp + 2], raw[rp + 3]));
+    rp += 4;
+  }
+  if (!need(18)) return false;
+  const dispShadows = raw[rp];
+  const dispInstAxes = raw[rp + 1];
+  const cbt = raw[rp + 2];
+  const texFlag = raw[rp + 3];
+  rp += 4;
+  if (Math.max(dispShadows, dispInstAxes, cbt, texFlag) > 1) return false;
+  const edgeColorMode = dv.getUint32(rp, true);
+  rp += 4;
+  const extendLines = raw[rp++];
+  const lineExt = dv.getUint32(rp, true);
+  rp += 4;
+  const drawSil = raw[rp++];
+  const silWidth = dv.getUint32(rp, true);
+  rp += 4;
+  if (extendLines > 1 || drawSil > 1 || edgeColorMode > 4) return false;
+  styleOut.set(7011, cbt !== 0 ? 1 : 0);
+  styleOut.set(2007, texFlag !== 0 ? 1 : 0);
+  styleOut.set(1002, edgeColorMode);
+  styleOut.set(1004, extendLines !== 0 ? 1 : 0);
+  styleOut.set(1005, lineExt);
+  styleOut.set(1006, drawSil !== 0 ? 1 : 0);
+  styleOut.set(1007, silWidth);
+  let drawProfilesOnly = 0;
+  if (roSchema >= 28) {
+    if (!need(11)) return false;
+    const dq = raw[rp];
+    const dqW = dv.getUint32(rp + 1, true);
+    const le = raw[rp + 5];
+    const leW = dv.getUint32(rp + 6, true);
+    drawProfilesOnly = raw[rp + 10];
+    rp += 11;
+    if (Math.max(dq, le, drawProfilesOnly) > 1) return false;
+    styleOut.set(1008, dq !== 0 ? 1 : 0);
+    styleOut.set(1009, dqW);
+    styleOut.set(1010, le !== 0 ? 1 : 0);
+    styleOut.set(1011, leW);
+  }
+  if (!need(1)) return false;
+  const drawHidden = raw[rp++];
+  if (drawHidden > 1) return false;
+  let drawHiddenObj = drawHidden;
+  if (roSchema >= 39) {
+    if (!need(1) || raw[rp] > 1) return false;
+    drawHiddenObj = raw[rp++];
+  }
+  styleOut.set(7010, drawHidden !== 0 || drawHiddenObj !== 0 ? 1 : 0);
+  styleOut.set(7017, drawHidden !== 0 ? 1 : 0);
+  styleOut.set(7018, drawHiddenObj !== 0 ? 1 : 0);
+  if (!need(30)) return false;
+  rp += 4;
+  styleOut.set(2002, packAbgr(raw[rp], raw[rp + 1], raw[rp + 2], raw[rp + 3]));
+  rp += 4;
+  styleOut.set(2003, packAbgr(raw[rp], raw[rp + 1], raw[rp + 2], raw[rp + 3]));
+  rp += 4;
+  const inactiveFade = dv.getFloat64(rp, true);
+  const instanceFade = dv.getFloat64(rp + 8, true);
+  rp += 16;
+  const inactiveHidden = raw[rp];
+  const instanceHidden = raw[rp + 1];
+  rp += 2;
+  if (!Number.isFinite(inactiveFade) || !Number.isFinite(instanceFade)) return false;
+  if (inactiveHidden > 1 || instanceHidden > 1) return false;
+  let displayFog = 0;
+  let fogColor = defaults.fogColor;
+  let fogUseBk = 1;
+  let fogStart = -1;
+  let fogEnd = -1;
+  let displayText = 1;
+  let displayDims = 1;
+  if (roSchema >= 32) {
+    if (!need(34)) return false;
+    displayFog = raw[rp];
+    fogColor = [raw[rp + 1], raw[rp + 2], raw[rp + 3], raw[rp + 4]];
+    fogUseBk = raw[rp + 5];
+    fogStart = dv.getFloat64(rp + 6, true);
+    fogEnd = dv.getFloat64(rp + 14, true);
+    const edgeType = dv.getUint32(rp + 26, true);
+    const dispAxes = raw[rp + 30];
+    displayText = raw[rp + 31];
+    displayDims = raw[rp + 32];
+    const hideCgeom = raw[rp + 33];
+    rp += 34;
+    if (!Number.isFinite(fogStart) || !Number.isFinite(fogEnd)) return false;
+    if (Math.max(displayFog, fogUseBk, dispAxes, displayText, displayDims, hideCgeom) > 1) return false;
+    styleOut.set(1001, edgeType);
+    styleOut.set(7008, dispAxes !== 0 ? 1 : 0);
+    styleOut.set(7012, hideCgeom !== 0 ? 1 : 0);
+  }
+  if (!need(4)) return false;
+  styleOut.set(4001, packAbgr(raw[rp], raw[rp + 1], raw[rp + 2], raw[rp + 3]));
+  rp += 4;
+  if (roSchema >= 25) {
+    if (!need(4)) return false;
+    styleOut.set(4007, packAbgr(raw[rp], raw[rp + 1], raw[rp + 2], raw[rp + 3]));
+    rp += 4;
+  }
+  if (!need(31)) return false;
+  styleOut.set(4003, packAbgr(raw[rp], raw[rp + 1], raw[rp + 2], raw[rp + 3]));
+  rp += 4;
+  const drawHorizon = raw[rp];
+  const drawGround = raw[rp + 1];
+  const drawUnder = raw[rp + 2];
+  rp += 3;
+  if (Math.max(drawHorizon, drawGround, drawUnder) > 1) return false;
+  const groundTransp = dv.getUint32(rp, true);
+  rp += 4;
+  styleOut.set(4002, drawHorizon !== 0 ? 1 : 0);
+  styleOut.set(4004, drawGround !== 0 ? 1 : 0);
+  styleOut.set(4006, drawUnder !== 0 ? 1 : 0);
+  styleOut.set(4005, groundTransp);
+  for (const sid of [7003, 7004, 7005]) {
+    styleOut.set(sid, packAbgr(raw[rp], raw[rp + 1], raw[rp + 2], raw[rp + 3]));
+    rp += 4;
+  }
+  const secCutW = dv.getUint32(rp, true);
+  const secDispMode = dv.getUint32(rp + 4, true);
+  rp += 8;
+  styleOut.set(7014, secCutW);
+  styleOut.set(7013, secDispMode);
+  if (roSchema >= 37) {
+    if (!need(5)) return false;
+    styleOut.set(7016, packAbgr(raw[rp], raw[rp + 1], raw[rp + 2], raw[rp + 3]));
+    const secFilled = raw[rp + 4];
+    rp += 5;
+    if (secFilled > 1) return false;
+    styleOut.set(7015, secFilled !== 0 ? 1 : 0);
+  }
+  if (!need(14)) return false;
+  const transpSort = dv.getUint32(rp, true);
+  const edgeHalo = raw[rp + 4];
+  const creaseAngle = dv.getFloat64(rp + 5, true);
+  const showViewName = raw[rp + 13];
+  rp += 14;
+  if (edgeHalo > 1 || showViewName > 1 || !Number.isFinite(creaseAngle)) return false;
+  styleOut.set(2006, transpSort);
+  styleOut.set(1016, edgeHalo !== 0 ? 1 : 0);
+  if (roSchema >= 28) {
+    if (!need(4)) return false;
+    styleOut.set(7001, packAbgr(raw[rp], raw[rp + 1], raw[rp + 2], raw[rp + 3]));
+    rp += 4;
+  }
+  if (roSchema >= 32) {
+    if (!need(1) || raw[rp] > 1) return false;
+    styleOut.set(5e3, raw[rp++] !== 0 ? 1 : 0);
+  }
+  if (roSchema >= 35) {
+    if (!need(8)) return false;
+    const tfac = dv.getFloat64(rp, true);
+    rp += 8;
+    if (!Number.isFinite(tfac)) return false;
+    styleOut.set(2008, tfac);
+  }
+  if (roSchema >= 36) {
+    if (!need(19)) return false;
+    const dbe = raw[rp];
+    const mpBg = raw[rp + 1];
+    const mpBgOp = dv.getFloat64(rp + 2, true);
+    const mpFg = raw[rp + 10];
+    const mpFgOp = dv.getFloat64(rp + 11, true);
+    rp += 19;
+    if (Math.max(dbe, mpBg, mpFg) > 1 || !Number.isFinite(mpBgOp) || !Number.isFinite(mpFgOp)) return false;
+    styleOut.set(1015, dbe !== 0 ? 1 : 0);
+    styleOut.set(8e3, mpBg !== 0 ? 1 : 0);
+    styleOut.set(8001, mpBgOp);
+    styleOut.set(8002, mpFg !== 0 ? 1 : 0);
+    styleOut.set(8003, mpFgOp);
+  }
+  defaults.displayShadows = dispShadows !== 0;
+  defaults.displayInstanceAxes = dispInstAxes !== 0;
+  defaults.drawProfilesOnly = drawProfilesOnly !== 0;
+  defaults.inactiveFade = inactiveFade;
+  defaults.instanceFade = instanceFade;
+  defaults.inactiveHidden = inactiveHidden !== 0;
+  defaults.instanceHidden = instanceHidden !== 0;
+  defaults.displayFog = displayFog !== 0;
+  defaults.fogColor = fogColor;
+  defaults.fogUseBkColor = fogUseBk !== 0;
+  defaults.fogStartDist = fogStart;
+  defaults.fogEndDist = fogEnd;
+  defaults.displayText = displayText !== 0;
+  defaults.displayDims = displayDims !== 0;
+  defaults.creaseAngleRad = creaseAngle;
+  defaults.showViewName = showViewName !== 0;
+  for (const [sid, sval] of styleOut) {
+    defaults.workingStyleItems.set(sid, sval);
+    if (!defaults.savedStyleItems.has(sid)) defaults.savedStyleItems.set(sid, sval);
+  }
+  return true;
+}
+function findStyleFmtMarker(raw, start) {
+  for (let i = start; i + 7 <= raw.length; i++) {
+    const v = raw[i];
+    if (v >= 1 && v <= 5 && raw[i + 1] === 0 && raw[i + 2] === 0 && raw[i + 3] === 0 && raw[i + 4] === 255 && raw[i + 5] === 254 && raw[i + 6] === 255) {
+      return i;
+    }
+  }
+  return -1;
+}
+function readTypedAttrValueAt(raw, dv, pos, limit, depth = 0) {
+  if (depth > 64 || pos >= limit) return null;
+  const tag = raw[pos++];
+  if (tag === ATTR_NULL) return [attrNull(), pos];
+  if (tag === ATTR_BYTE) {
+    if (pos + 1 > limit) return null;
+    return [attrByte(raw[pos]), pos + 1];
+  }
+  if (tag === ATTR_SHORT) {
+    if (pos + 2 > limit) return null;
+    return [attrShort(dv.getInt16(pos, true)), pos + 2];
+  }
+  if (tag === ATTR_INT32) {
+    if (pos + 4 > limit) return null;
+    return [attrInt32(dv.getInt32(pos, true)), pos + 4];
+  }
+  if (tag === ATTR_FLOAT) {
+    if (pos + 4 > limit) return null;
+    const fv = dv.getFloat32(pos, true);
+    if (!Number.isFinite(fv)) return null;
+    return [attrFloat(fv), pos + 4];
+  }
+  if (tag === ATTR_DOUBLE) {
+    if (pos + 8 > limit) return null;
+    const dv64 = dv.getFloat64(pos, true);
+    if (!Number.isFinite(dv64)) return null;
+    return [attrDouble(dv64), pos + 8];
+  }
+  if (tag === ATTR_BOOL) {
+    if (pos + 1 > limit) return null;
+    return [attrBool(raw[pos] !== 0), pos + 1];
+  }
+  if (tag === ATTR_COLOR) {
+    if (pos + 4 > limit) return null;
+    return [attrColor(raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]), pos + 4];
+  }
+  if (tag === ATTR_TIME) {
+    if (pos + 4 > limit) return null;
+    return [attrTime(dv.getUint32(pos, true)), pos + 4];
+  }
+  if (tag === ATTR_STRING) {
+    const sr = readUtf16At(raw, dv, pos);
+    if (sr === null || sr[1] > limit) return null;
+    return [attrString(sr[0]), sr[1]];
+  }
+  if (tag === ATTR_ARRAY) {
+    if (pos + 4 > limit) return null;
+    const count = dv.getUint32(pos, true);
+    if (count > 1e5) return null;
+    let p = pos + 4;
+    const items = [];
+    for (let i = 0; i < count; i++) {
+      if (p >= limit) return null;
+      const elem = readTypedAttrValueAt(raw, dv, p, limit, depth + 1);
+      if (elem === null) return null;
+      items.push(elem[0]);
+      p = elem[1];
+    }
+    return [attrArray(items), p];
+  }
+  if (tag === ATTR_LENGTH) {
+    if (pos + 8 > limit) return null;
+    const lv = dv.getFloat64(pos, true);
+    if (!Number.isFinite(lv)) return null;
+    return [attrLength(lv), pos + 8];
+  }
+  if (tag === ATTR_POINT3D || tag === ATTR_VECTOR3D) {
+    if (pos + 24 > limit) return null;
+    const x = dv.getFloat64(pos, true);
+    const y = dv.getFloat64(pos + 8, true);
+    const z = dv.getFloat64(pos + 16, true);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    return [tag === ATTR_POINT3D ? attrPoint3d(x, y, z) : attrVector3d(x, y, z), pos + 24];
+  }
+  return null;
+}
+function extractPremodelAttrDicts(raw, dv, entitySecEnd, ver, hasPid) {
+  const sub = raw.subarray(0, entitySecEnd);
+  const cls = findClassDecl(sub, "CAttributeContainer", 0, 65535);
+  if (cls < 0) return [];
+  const gap = hasPid ? 5 : 4;
+  const counts = /* @__PURE__ */ new Map();
+  for (let i = cls; i + 4 + gap + 3 <= entitySecEnd; i++) {
+    const ok = raw[i] !== 0 && (raw[i + 1] & 128) !== 0 && !(raw[i] === 255 && raw[i + 1] === 255) && raw[i + 2] === 0 && raw[i + 3] === 0 && (!hasPid || raw[i + 4] === 0) && raw[i + 4 + gap] === 255 && raw[i + 4 + gap + 1] === 254 && raw[i + 4 + gap + 2] === 255;
+    if (ok) {
+      const tag = (raw[i] | raw[i + 1] << 8) & 32767;
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  let namedGuess = 3;
+  let bestCount = 0;
+  for (const [t, c] of counts.entries()) {
+    if (c > bestCount) {
+      bestCount = c;
+      namedGuess = t;
+    }
+  }
+  let nextSlot = Math.max(namedGuess - 2, 1);
+  let cslot = null;
+  let nslot = null;
+  const parseAttrNamedBody = (pos) => {
+    if (pos + 2 > entitySecEnd || dv.getUint16(pos, true) !== 0) return null;
+    let p = skipPidAt(raw, pos + 2, hasPid);
+    if (p === null || p + 4 > entitySecEnd) return null;
+    p += 4;
+    const nr = readUtf16At(raw, dv, p);
+    if (nr === null || nr[1] > entitySecEnd) return null;
+    const dictName = nr[0];
+    p = nr[1];
+    const entries = [];
+    while (p < entitySecEnd) {
+      const kr = readUtf16At(raw, dv, p);
+      if (kr === null) return null;
+      const [key, nextP] = kr;
+      p = nextP;
+      if (key === "") {
+        if (ver >= 7) {
+          if (p + 4 > entitySecEnd) return null;
+          p += 4;
+        }
+        return [dictName, entries, p];
+      }
+      const vr = readTypedAttrValueAt(raw, dv, p, entitySecEnd);
+      if (vr === null) return null;
+      entries.push([key, vr[0]]);
+      p = vr[1];
+    }
+    return null;
+  };
+  const parseContainerAt = (startPos, isDecl) => {
+    let p = startPos;
+    if (isDecl) {
+      if (p + 25 > entitySecEnd) return null;
+      p += 25;
+      cslot = nextSlot++;
+      nextSlot++;
+    } else {
+      if (p + 2 > entitySecEnd) return null;
+      p += 2;
+      nextSlot++;
+    }
+    if (p + 2 > entitySecEnd || dv.getUint16(p, true) !== 0) return null;
+    const pAfterPid = skipPidAt(raw, p + 2, hasPid);
+    if (pAfterPid === null) return null;
+    p = pAfterPid;
+    const dicts = [];
+    while (p + 2 <= entitySecEnd) {
+      const tag = dv.getUint16(p, true);
+      if (tag === 0) {
+        return [dicts, p + 2];
+      }
+      if (tag === 65535) {
+        if (p + 21 > entitySecEnd) return null;
+        const nlen = dv.getUint16(p + 4, true);
+        if (nlen !== 15) return null;
+        for (let k = 0; k < 15; k++) {
+          if (raw[p + 6 + k] !== "CAttributeNamed".charCodeAt(k)) return null;
+        }
+        nslot = nextSlot++;
+        nextSlot++;
+        const nb = parseAttrNamedBody(p + 21);
+        if (nb === null) return null;
+        dicts.push([nb[0], nb[1]]);
+        p = nb[2];
+      } else if ((tag & 32768) !== 0) {
+        const refSlot = tag & 32767;
+        if (nslot !== null && refSlot !== nslot) return null;
+        if (nslot === null) nslot = refSlot;
+        nextSlot++;
+        const nb = parseAttrNamedBody(p + 2);
+        if (nb === null) return null;
+        dicts.push([nb[0], nb[1]]);
+        p = nb[2];
+      } else {
+        return null;
+      }
+    }
+    return null;
+  };
+  const allDicts = [];
+  const savedSlot0 = nextSlot;
+  const firstRes = parseContainerAt(cls, true);
+  if (firstRes === null) {
+    nextSlot = savedSlot0;
+    return [];
+  }
+  allDicts.push(...firstRes[0]);
+  const scanPos = firstRes[1];
+  if (firstRes[0].length === 0) {
+    const ndRel = findClassDecl(raw.subarray(scanPos, entitySecEnd), "CAttributeNamed", 0, 65535);
+    if (ndRel >= 0) {
+      const ndAbs = scanPos + ndRel;
+      const back = hasPid ? 5 : 4;
+      if (ndAbs >= back) {
+        const candRef = dv.getUint16(ndAbs - back, true);
+        if ((candRef & 32768) !== 0 && candRef !== 65535) {
+          cslot = candRef & 32767;
+          if (counts.size > 0) nextSlot = Math.max(namedGuess - 1, cslot + 1);
+        }
+      }
+    }
+  }
+  if (cslot !== null && (32768 | cslot) < 65535) {
+    const tagVal = 32768 | cslot;
+    const tagNeedle = [tagVal & 255, tagVal >>> 8 & 255];
+    let pos = scanPos;
+    while (pos + 2 <= entitySecEnd) {
+      const at = findSubarray(raw, tagNeedle, pos, entitySecEnd);
+      if (at < 0) break;
+      const savedSlot = nextSlot;
+      const savedNslot = nslot;
+      const subRes = parseContainerAt(at, false);
+      if (subRes !== null) {
+        allDicts.push(...subRes[0]);
+        pos = Math.max(subRes[1], at + 1);
+      } else {
+        nextSlot = savedSlot;
+        nslot = savedNslot;
+        pos = at + 1;
+      }
+    }
+  }
+  const mergedIndex = /* @__PURE__ */ new Map();
+  const merged = [];
+  for (const [dname, dentries] of allDicts) {
+    if (dname === "ModelProperties") continue;
+    let idx = mergedIndex.get(dname);
+    if (idx === void 0) {
+      idx = merged.length;
+      mergedIndex.set(dname, idx);
+      merged.push([dname, /* @__PURE__ */ new Map()]);
+    }
+    const map = merged[idx][1];
+    for (const [k, v] of dentries) map.set(k, v);
+  }
+  return merged.map(([dname, map]) => [dname, Array.from(map.entries())]);
+}
+function extractClassicDefaults(raw, model) {
+  const defaults = defaultClassicDefaults();
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const s0 = readUtf16At(raw, dv, 0);
+  if (s0 === null || s0[0] !== FILE_MAGIC_TEXT) return defaults;
+  const s1 = readUtf16At(raw, dv, s0[1]);
+  if (s1 === null) return defaults;
+  const [verStr, p] = s1;
+  const mVer = /^\{(\d+)\./.exec(verStr);
+  const ver = mVer ? parseInt(mVer[1], 10) : 0;
+  const hasPid = ver >= 17;
+  const vmapDecl = [255, 255, 0, 0, 11, 0, ...Array.from("CVersionMap").map((c) => c.charCodeAt(0))];
+  if (p + 20 <= raw.length) {
+    const sNote = readUtf16At(raw, dv, p + 16);
+    if (sNote !== null && sNote[1] + 4 + vmapDecl.length <= raw.length) {
+      const afterTs = sNote[1] + 4;
+      if (findSubarray(raw, vmapDecl, afterTs, afterTs + vmapDecl.length) === afterTs) {
+        defaults.modelGuid = bytesLeToUuid(raw, p);
+        defaults.hasModelGuid = true;
+        defaults.saveTimestamp = dv.getUint32(sNote[1], true);
+      }
+    }
+  }
+  const vmap = /* @__PURE__ */ new Map();
+  let vmapEnd = null;
+  const vmapDeclPos = findSubarray(raw, vmapDecl, p, raw.length);
+  if (vmapDeclPos >= 0) {
+    let vp = vmapDeclPos + vmapDecl.length;
+    while (vp < raw.length) {
+      const sr = readUtf16At(raw, dv, vp);
+      if (sr === null) break;
+      const [cname, nextVp] = sr;
+      vp = nextVp;
+      if (cname === VERSION_MAP_SENTINEL) {
+        vmapEnd = vp;
+        break;
+      }
+      if (vp + 4 > raw.length) break;
+      vmap.set(cname, dv.getUint32(vp, true));
+      vp += 4;
+    }
+  }
+  const camDeclPos = findClassDecl(raw, "CCamera", 1, 5);
+  let camEnd = null;
+  if (camDeclPos >= 0) {
+    const camSchema = dv.getUint16(camDeclPos + 2, true);
+    const cp = camDeclPos + 13;
+    if (cp + 139 <= raw.length) {
+      const eye = [dv.getFloat64(cp, true), dv.getFloat64(cp + 8, true), dv.getFloat64(cp + 16, true)];
+      const target = [dv.getFloat64(cp + 24, true), dv.getFloat64(cp + 32, true), dv.getFloat64(cp + 40, true)];
+      const up = [dv.getFloat64(cp + 48, true), dv.getFloat64(cp + 56, true), dv.getFloat64(cp + 64, true)];
+      const clipNear = dv.getFloat64(cp + 72, true);
+      const clipFar = dv.getFloat64(cp + 80, true);
+      const perspective = raw[cp + 88] !== 0;
+      const fov = dv.getFloat64(cp + 89, true);
+      const orthoHeight = dv.getFloat64(cp + 97, true);
+      const wp = [dv.getFloat64(cp + 105, true), dv.getFloat64(cp + 113, true), dv.getFloat64(cp + 121, true)];
+      const aspectRatio = dv.getFloat64(cp + 129, true);
+      const fovIsHeight = raw[cp + 137] !== 0;
+      const cameraFlag = raw[cp + 138];
+      const descRes = readUtf16At(raw, dv, cp + 139);
+      const nums = [...eye, ...target, ...up, clipNear, clipFar, fov, orthoHeight, ...wp, aspectRatio];
+      if (descRes !== null && nums.every(Number.isFinite) && fov > 0 && orthoHeight >= 0) {
+        defaults.cameraEye = eye;
+        defaults.cameraTarget = target;
+        defaults.cameraUp = up;
+        defaults.cameraClipNear = clipNear;
+        defaults.cameraClipFar = clipFar;
+        defaults.cameraPerspective = perspective;
+        defaults.cameraFov = fov;
+        defaults.cameraOrthoHeight = orthoHeight;
+        defaults.cameraWindowParams = wp;
+        defaults.cameraAspectRatio = aspectRatio;
+        defaults.cameraFovIsHeight = fovIsHeight;
+        defaults.cameraFlag = cameraFlag;
+        defaults.cameraDescription = descRes[0];
+        const cp2 = descRes[1];
+        const tailCamBytes = ver >= 6 ? 33 : 10;
+        if (cp2 + tailCamBytes <= raw.length) {
+          camEnd = cp2 + tailCamBytes;
+          if (camSchema >= 3 && ver >= 6) {
+            const iw = dv.getFloat64(cp2, true);
+            const is2d = raw[cp2 + 8] !== 0;
+            const s2d = dv.getFloat64(cp2 + 9, true);
+            const cx2d = dv.getFloat64(cp2 + 17, true);
+            const cy2d = dv.getFloat64(cp2 + 25, true);
+            if ([iw, s2d, cx2d, cy2d].every(Number.isFinite)) {
+              defaults.cameraImageWidth = iw;
+              defaults.cameraIs2d = is2d;
+              defaults.cameraScale2d = s2d;
+              defaults.cameraCenter2d = [cx2d, cy2d];
+            }
+          }
+        }
+      }
+    }
+  } else if (ver === 3 && vmapEnd !== null && vmapEnd + 21 <= raw.length) {
+    let sp3 = vmapEnd + 12;
+    const prevRef = dv.getUint16(sp3, true);
+    sp3 += 2;
+    if (prevRef === 65535 && sp3 + 12 <= raw.length) {
+      const cnameLen = dv.getUint16(sp3 + 2, true);
+      sp3 += 4 + cnameLen;
+      if (sp3 + 8 <= raw.length) {
+        const dibLen = dv.getUint32(sp3 + 4, true);
+        sp3 += 8 + dibLen;
+      }
+    }
+    if (sp3 + 7 <= raw.length) {
+      sp3 += 7;
+      const desc3 = readUtf16At(raw, dv, sp3);
+      if (desc3 !== null && desc3[1] + 129 <= raw.length) {
+        defaults.modelDescription = desc3[0];
+        const cp3 = desc3[1];
+        const eye = [dv.getFloat64(cp3, true), dv.getFloat64(cp3 + 8, true), dv.getFloat64(cp3 + 16, true)];
+        const dir = [dv.getFloat64(cp3 + 24, true), dv.getFloat64(cp3 + 32, true), dv.getFloat64(cp3 + 40, true)];
+        const up = [dv.getFloat64(cp3 + 48, true), dv.getFloat64(cp3 + 56, true), dv.getFloat64(cp3 + 64, true)];
+        const clipNear = dv.getFloat64(cp3 + 72, true);
+        const clipFar = dv.getFloat64(cp3 + 80, true);
+        const perspective = raw[cp3 + 88] !== 0;
+        const fov = dv.getFloat64(cp3 + 89, true);
+        const orthoHeight = dv.getFloat64(cp3 + 97, true);
+        const wp = [dv.getFloat64(cp3 + 105, true), dv.getFloat64(cp3 + 113, true), dv.getFloat64(cp3 + 121, true)];
+        const nums3 = [...eye, ...dir, ...up, clipNear, clipFar, fov, orthoHeight, ...wp];
+        const dlen3 = Math.hypot(dir[0], dir[1], dir[2]);
+        if (nums3.every(Number.isFinite) && dlen3 > 1e-12 && fov > 0 && orthoHeight >= 0) {
+          defaults.cameraEye = eye;
+          defaults.cameraTarget = [
+            eye[0] + dir[0] / dlen3,
+            eye[1] + dir[1] / dlen3,
+            eye[2] + dir[2] / dlen3
+          ];
+          defaults.cameraUp = up;
+          defaults.cameraClipNear = clipNear;
+          defaults.cameraClipFar = clipFar;
+          defaults.cameraPerspective = perspective;
+          defaults.cameraFov = fov;
+          defaults.cameraOrthoHeight = orthoHeight;
+          defaults.cameraWindowParams = wp;
+          camEnd = cp3 + 129;
+        }
+      }
+    }
+  }
+  const prefixEnd = camDeclPos >= 0 ? camDeclPos : camEnd !== null ? camEnd : Math.min(raw.length, 65536);
+  const readProvider = (pname) => {
+    const out = /* @__PURE__ */ new Map();
+    const marker = encodeUtf16Str(pname);
+    let idx = findSubarray(raw, marker, 0, prefixEnd);
+    let limit = prefixEnd;
+    if (idx < 0) {
+      idx = findSubarray(raw, marker, 0, raw.length);
+      limit = raw.length;
+    }
+    if (idx < 0) return out;
+    let op = idx + marker.length;
+    while (op < limit) {
+      const kr = readUtf16At(raw, dv, op);
+      if (kr === null) return /* @__PURE__ */ new Map();
+      const [key, nextOp] = kr;
+      op = nextOp;
+      if (key === "") return out;
+      if (op >= limit) return /* @__PURE__ */ new Map();
+      const tag = raw[op++];
+      if (tag === ATTR_BOOL && op + 1 <= limit) {
+        out.set(key, raw[op++] !== 0);
+      } else if (tag === ATTR_INT32 && op + 4 <= limit) {
+        out.set(key, dv.getInt32(op, true));
+        op += 4;
+      } else if (tag === ATTR_DOUBLE && op + 8 <= limit) {
+        out.set(key, dv.getFloat64(op, true));
+        op += 8;
+      } else {
+        return /* @__PURE__ */ new Map();
+      }
+    }
+    return /* @__PURE__ */ new Map();
+  };
+  const pageOpts = readProvider("PageOptions");
+  if (pageOpts.has("ShowTransition")) defaults.showTransition = Boolean(pageOpts.get("ShowTransition"));
+  if (pageOpts.has("TransitionTime")) defaults.transitionTime = Number(pageOpts.get("TransitionTime"));
+  const slideOpts = readProvider("SlideshowOptions");
+  if (slideOpts.has("LoopSlideshow")) defaults.loopSlideshow = Boolean(slideOpts.get("LoopSlideshow"));
+  if (slideOpts.has("SlideTime")) defaults.slideTime = Number(slideOpts.get("SlideTime"));
+  const unitOpts = readProvider("UnitsOptions");
+  if (unitOpts.has("LengthPrecision")) defaults.lengthPrecision = Number(unitOpts.get("LengthPrecision"));
+  if (unitOpts.has("LengthFormat")) defaults.lengthFormat = Number(unitOpts.get("LengthFormat"));
+  if (unitOpts.has("LengthUnit")) defaults.lengthUnit = Number(unitOpts.get("LengthUnit"));
+  if (unitOpts.has("LengthSnapEnabled")) defaults.lengthSnapEnabled = Boolean(unitOpts.get("LengthSnapEnabled"));
+  if (unitOpts.has("LengthSnapLength")) defaults.lengthSnapLength = Number(unitOpts.get("LengthSnapLength"));
+  if (unitOpts.has("AnglePrecision")) defaults.anglePrecision = Number(unitOpts.get("AnglePrecision"));
+  if (unitOpts.has("AngleSnapEnabled")) defaults.angleSnapEnabled = Boolean(unitOpts.get("AngleSnapEnabled"));
+  if (unitOpts.has("SnapAngle")) defaults.snapAngle = Number(unitOpts.get("SnapAngle"));
+  if (unitOpts.has("SuppressUnitsDisplay")) defaults.suppressUnitsDisplay = Boolean(unitOpts.get("SuppressUnitsDisplay"));
+  if (unitOpts.has("ForceInchDisplay")) defaults.forceInchDisplay = Boolean(unitOpts.get("ForceInchDisplay"));
+  if (unitOpts.size > 0) {
+    defaults.areaUnit = unitOpts.has("AreaUnit") ? Number(unitOpts.get("AreaUnit")) : defaults.lengthUnit;
+    defaults.volumeUnit = unitOpts.has("VolumeUnit") ? Number(unitOpts.get("VolumeUnit")) : defaults.lengthUnit;
+    defaults.areaPrecision = unitOpts.has("AreaPrecision") ? Number(unitOpts.get("AreaPrecision")) : 2;
+    defaults.volumePrecision = unitOpts.has("VolumePrecision") ? Number(unitOpts.get("VolumePrecision")) : 2;
+  }
+  if (model !== void 0) {
+    if (typeof model.root?.noScaleMask === "number") {
+      defaults.noScaleMask = model.root.noScaleMask >>> 0;
+    }
+    for (const lay of model.layers ?? []) {
+      if (lay.name === "Layer0") {
+        defaults.layer0Color = [lay.color.r & 255, lay.color.g & 255, lay.color.b & 255, 255];
+        defaults.layer0Hidden = Boolean(lay.hidden);
+        if (lay.typedAttributeDictionaries && lay.typedAttributeDictionaries.length > 0) {
+          defaults.layer0AttributeDicts = encodeClassicAttrDicts(lay.typedAttributeDictionaries);
+        } else if (lay.attributeDictionaries && Object.keys(lay.attributeDictionaries).length > 0) {
+          defaults.layer0AttributeDicts = encodeClassicAttrDicts(Object.entries(lay.attributeDictionaries));
+        }
+        break;
+      }
+    }
+  }
+  const styleDeclPos = findClassDecl(raw, "CSkpStyle", 1, 2);
+  if (styleDeclPos >= 0) {
+    const styleSchema = dv.getUint16(styleDeclPos + 2, true);
+    const parseStyleBody = (startPos) => {
+      if (startPos + 2 > raw.length || dv.getUint16(startPos, true) !== 0) return null;
+      let sp = skipPidAt(raw, startPos + 2, hasPid);
+      if (sp === null) return null;
+      let sguid = null;
+      if (styleSchema >= 2 || ver >= 6) {
+        if (sp + 16 > raw.length) return null;
+        sguid = bytesLeToUuid(raw, sp);
+        sp += 16;
+      }
+      const rPath = readUtf16At(raw, dv, sp);
+      if (rPath === null || rPath[1] + 4 > raw.length) return null;
+      sp = rPath[1];
+      const fmtVer = dv.getUint32(sp, true);
+      if (fmtVer > 10) return null;
+      sp += 4;
+      const rName = readUtf16At(raw, dv, sp);
+      if (rName === null) return null;
+      const rDesc = readUtf16At(raw, dv, rName[1]);
+      if (rDesc === null || rDesc[1] + 4 > raw.length) return null;
+      sp = rDesc[1];
+      const nprops = dv.getUint32(sp, true);
+      if (nprops > 256) return null;
+      sp += 4;
+      const items = /* @__PURE__ */ new Map();
+      for (let i = 0; i < nprops; i++) {
+        if (sp + 8 > raw.length) return null;
+        const propId = dv.getUint32(sp, true);
+        const valid = dv.getUint32(sp + 4, true);
+        sp += 8;
+        if (valid === 0) continue;
+        if (sp + 4 > raw.length) return null;
+        const kind = dv.getUint32(sp, true);
+        sp += 4;
+        if (kind === STYLE_BOOL && sp + 1 <= raw.length) {
+          items.set(propId, raw[sp++] !== 0 ? 1 : 0);
+        } else if (kind === STYLE_INT32 && sp + 4 <= raw.length) {
+          items.set(propId, dv.getInt32(sp, true));
+          sp += 4;
+        } else if ((kind === STYLE_UINT32 || kind === STYLE_COLOR) && sp + 4 <= raw.length) {
+          items.set(propId, dv.getUint32(sp, true));
+          sp += 4;
+        } else if (kind === STYLE_FLOAT32 && sp + 4 <= raw.length) {
+          items.set(propId, dv.getFloat32(sp, true));
+          sp += 4;
+        } else if (kind === STYLE_FLOAT64 && sp + 8 <= raw.length) {
+          items.set(propId, dv.getFloat64(sp, true));
+          sp += 8;
+        } else {
+          return null;
+        }
+      }
+      return [sguid, rName[0], rDesc[0], items, sp];
+    };
+    const parsedStyles = [];
+    const firstSt = parseStyleBody(styleDeclPos + 15);
+    if (firstSt !== null) {
+      parsedStyles.push(firstSt);
+      let scanPos = firstSt[4];
+      while (scanPos + 20 < raw.length) {
+        const idx3 = findStyleFmtMarker(raw, scanPos);
+        if (idx3 < 0) break;
+        let foundNext = false;
+        const lo = Math.max(firstSt[4], idx3 - 96);
+        for (let cand = lo; cand < idx3 - 18; cand++) {
+          const stNext = parseStyleBody(cand);
+          if (stNext !== null && stNext[4] > idx3) {
+            parsedStyles.push(stNext);
+            scanPos = stNext[4];
+            foundNext = true;
+            break;
+          }
+        }
+        if (!foundNext) scanPos = idx3 + 4;
+      }
+    }
+    if (parsedStyles.length > 0) {
+      const saved = parsedStyles[0];
+      const working = parsedStyles[parsedStyles.length - 1];
+      if (saved[0]) defaults.savedStyleGuid = saved[0];
+      defaults.savedStyleName = saved[1];
+      defaults.savedStyleDescription = saved[2];
+      defaults.savedStyleItems = new Map(saved[3]);
+      if (working[0]) defaults.workingStyleGuid = working[0];
+      else if (saved[0]) defaults.workingStyleGuid = saved[0];
+      defaults.workingStyleName = working[1];
+      defaults.workingStyleDescription = working[2];
+      defaults.workingStyleItems = new Map(working[3]);
+      if (working[4] < raw.length && raw[working[4]] <= 1) {
+        defaults.activeStyleChanged = raw[working[4]] !== 0;
+      }
+    }
+  } else if (ver > 0 && ver <= 5) {
+    defaults.savedStyleName = "Style";
+    defaults.savedStyleDescription = "";
+    defaults.workingStyleName = "Style";
+    defaults.workingStyleDescription = "";
+  }
+  const defaultRoSchemaByVer = { 3: 22, 4: 25, 5: 28, 6: 32, 7: 35, 18: 37, 19: 38, 20: 39 };
+  const roSchema = vmap.get("CRenderingOptions") ?? defaultRoSchemaByVer[ver] ?? 36;
+  let roOk = false;
+  if (camEnd !== null && ver >= 3) {
+    roOk = parseRenderingOptionsAt(raw, dv, camEnd, ver, roSchema, hasPid, defaults, styleDeclPos < 0 && ver <= 5);
+  }
+  if (!roOk && model !== void 0) {
+    if (model.faceFrontColor && model.faceFrontColor.length >= 3) {
+      const fc = packAbgr(model.faceFrontColor[0], model.faceFrontColor[1], model.faceFrontColor[2], 255);
+      defaults.workingStyleItems.set(2002, fc);
+      if (!defaults.savedStyleItems.has(2002)) defaults.savedStyleItems.set(2002, fc);
+    }
+    if (model.faceBackColor && model.faceBackColor.length >= 3) {
+      const bc = packAbgr(model.faceBackColor[0], model.faceBackColor[1], model.faceBackColor[2], 255);
+      defaults.workingStyleItems.set(2003, bc);
+      if (!defaults.savedStyleItems.has(2003)) defaults.savedStyleItems.set(2003, bc);
+    }
+    if (typeof model.colorByTag === "boolean") {
+      const cbt = model.colorByTag ? 1 : 0;
+      defaults.workingStyleItems.set(7011, cbt);
+      if (!defaults.savedStyleItems.has(7011)) defaults.savedStyleItems.set(7011, cbt);
+    }
+  }
+  let pos = camEnd !== null ? camEnd : prefixEnd;
+  while (pos < raw.length) {
+    const idx = findSubarray(raw, UTF16_STRING_MARKER, pos, raw.length);
+    if (idx < 5 || idx + 70 > raw.length) break;
+    const dst = raw[idx - 1];
+    if (dst <= 1) {
+      const rCity = readUtf16At(raw, dv, idx);
+      if (rCity !== null && rCity[0].length <= 128) {
+        const rCountry = readUtf16At(raw, dv, rCity[1]);
+        if (rCountry !== null && rCountry[0].length <= 128 && rCountry[1] + 63 <= raw.length) {
+          const ep = rCountry[1];
+          const lon = dv.getFloat64(ep, true);
+          const lat = dv.getFloat64(ep + 8, true);
+          const tz = dv.getFloat64(ep + 16, true);
+          const na = dv.getFloat64(ep + 24, true);
+          const nx = dv.getFloat64(ep + 32, true);
+          const ny = dv.getFloat64(ep + 40, true);
+          const f0 = raw[ep + 48];
+          const f1 = raw[ep + 49];
+          const f2 = raw[ep + 50];
+          const f3 = raw[ep + 51];
+          const light = dv.getUint32(ep + 52, true);
+          const dark = dv.getUint32(ep + 56, true);
+          const useSun = raw[ep + 60];
+          const nextU16 = dv.getUint16(ep + 61, true);
+          const norm = Math.hypot(nx, ny);
+          if ([lon, lat, tz, na, nx, ny].every(Number.isFinite) && lon >= -180.5 && lon <= 180.5 && lat >= -90.5 && lat <= 90.5 && tz >= -24.5 && tz <= 24.5 && norm >= 0.99 && norm <= 1.01 && Math.max(f0, f1, f2, f3, useSun) <= 1 && light <= 100 && dark <= 100 && nextU16 === 0) {
+            defaults.shadowTime = dv.getUint32(idx - 5, true);
+            defaults.daylightSavings = dst !== 0;
+            defaults.city = rCity[0];
+            defaults.country = rCountry[0];
+            defaults.longitude = lon;
+            defaults.latitude = lat;
+            defaults.tzOffset = tz;
+            defaults.northAngle = na;
+            defaults.northDirX = nx;
+            defaults.northDirY = ny;
+            defaults.displayNorth = f0 !== 0;
+            defaults.displayOnAllFaces = f1 !== 0;
+            defaults.displayOnGroundPlane = f2 !== 0;
+            defaults.edgesCastShadows = f3 !== 0;
+            defaults.shadowLight = light;
+            defaults.shadowDark = dark;
+            defaults.useSunForAllShading = useSun !== 0;
+            break;
+          }
+        }
+      }
+    }
+    pos = idx + 3;
+  }
+  let entitySecEnd = raw.length;
+  for (const clsName of ["CMaterial", "CLayer", "CComponentDefinition"]) {
+    const cpos = findClassDecl(raw, clsName, 0, 65535);
+    if (cpos >= 0 && cpos < entitySecEnd) entitySecEnd = cpos;
+  }
+  defaults.modelAttributeDicts = extractPremodelAttrDicts(raw, dv, entitySecEnd, ver, hasPid);
+  const georefStr = encodeUtf16Str("GeoReference");
+  const georefMarker = new Uint8Array(4 + georefStr.length);
+  georefMarker.set(georefStr, 4);
+  const georefIdx = findSubarray(raw, georefMarker, 0, entitySecEnd);
+  if (georefIdx >= 0) {
+    let gp = georefIdx + georefMarker.length;
+    const geoEntries = [];
+    while (gp < entitySecEnd) {
+      const kr = readUtf16At(raw, dv, gp);
+      if (kr === null) break;
+      const [gkey, nextGp] = kr;
+      gp = nextGp;
+      if (gkey === "") {
+        defaults.geoReferenceEntries = geoEntries;
+        break;
+      }
+      if (gp >= entitySecEnd) break;
+      const gtag = raw[gp++];
+      if (gtag === ATTR_BOOL && gp + 1 <= entitySecEnd) {
+        geoEntries.push([gkey, gtag, raw[gp++] !== 0]);
+      } else if (gtag === ATTR_INT32 && gp + 4 <= entitySecEnd) {
+        geoEntries.push([gkey, gtag, dv.getInt32(gp, true)]);
+        gp += 4;
+      } else if (gtag === ATTR_TIME && gp + 4 <= entitySecEnd) {
+        geoEntries.push([gkey, gtag, dv.getUint32(gp, true)]);
+        gp += 4;
+      } else if (gtag === ATTR_DOUBLE && gp + 8 <= entitySecEnd) {
+        const gval = dv.getFloat64(gp, true);
+        if (!Number.isFinite(gval)) break;
+        geoEntries.push([gkey, gtag, gval]);
+        gp += 8;
+      } else if (gtag === ATTR_STRING) {
+        const sr = readUtf16At(raw, dv, gp);
+        if (sr === null || sr[1] > entitySecEnd) break;
+        geoEntries.push([gkey, gtag, sr[0]]);
+        gp = sr[1];
+      } else {
+        break;
+      }
+    }
+  }
+  const fontSearchEnd = styleDeclPos >= 0 ? styleDeclPos : raw.length;
+  const fontSearchStart = Math.max(prefixEnd, fontSearchEnd - 1024);
+  const foundFonts = [];
+  let fpos = fontSearchStart;
+  const hasFontPreamble = ver >= 4;
+  while (fpos + 20 <= fontSearchEnd) {
+    const fIdx = findSubarray(raw, UTF16_STRING_MARKER, fpos, fontSearchEnd);
+    if (fIdx < 0) break;
+    let parsedFont = null;
+    const minBack = hasFontPreamble ? 2 : 0;
+    const maxBack = hasFontPreamble ? hasPid ? 10 : 2 : 0;
+    for (let back = minBack; back <= maxBack; back++) {
+      const cand = fIdx - back;
+      if (cand < fontSearchStart) continue;
+      const pf = parseSkFontBodyAt(raw, dv, cand, hasPid, hasFontPreamble);
+      if (pf !== null && pf[5] > fIdx) {
+        parsedFont = pf;
+        break;
+      }
+    }
+    if (parsedFont !== null) {
+      foundFonts.push([parsedFont[0], parsedFont[1], parsedFont[2], parsedFont[3], parsedFont[4]]);
+      fpos = parsedFont[5];
+    } else {
+      fpos = fIdx + 3;
+    }
+  }
+  if (foundFonts.length >= 2) {
+    const df = foundFonts[foundFonts.length - 2];
+    const tf = foundFonts[foundFonts.length - 1];
+    defaults.dimFontName = df[0];
+    defaults.dimFontFlags = df[1];
+    defaults.dimFontPointSize = df[2];
+    defaults.dimFontUseWorldSize = df[3];
+    defaults.dimFontWorldSize = df[4];
+    defaults.textFontName = tf[0];
+    defaults.textFontFlags = tf[1];
+    defaults.textFontPointSize = tf[2];
+    defaults.textFontUseWorldSize = tf[3];
+    defaults.textFontWorldSize = tf[4];
+  } else if (foundFonts.length === 1) {
+    const df = foundFonts[0];
+    defaults.dimFontName = df[0];
+    defaults.dimFontFlags = df[1];
+    defaults.dimFontPointSize = df[2];
+    defaults.dimFontUseWorldSize = df[3];
+    defaults.dimFontWorldSize = df[4];
+    defaults.textFontName = df[0];
+    defaults.textFontFlags = df[1];
+    defaults.textFontPointSize = df[2];
+    defaults.textFontUseWorldSize = df[3];
+    defaults.textFontWorldSize = df[4];
+  }
+  return defaults;
 }
 
 // src/legacy.ts
@@ -2569,7 +7680,8 @@ var LegacyParseError = class extends Error {
 };
 var STR_MARKER = new Uint8Array([255, 254, 255]);
 var MAX_V20_FILLER_PAD = 29;
-function bytesEqual(a, b) {
+var MAX_LEGACY_DEPTH = 64;
+function bytesEqual2(a, b) {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
@@ -2690,6 +7802,11 @@ var R = class {
     this.pos += 2;
     return v;
   }
+  i16() {
+    const v = this.view.getInt16(this.pos, true);
+    this.pos += 2;
+    return v;
+  }
   u32() {
     const v = this.view.getUint32(this.pos, true);
     this.pos += 4;
@@ -2697,6 +7814,11 @@ var R = class {
   }
   i32() {
     const v = this.view.getInt32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+  f32() {
+    const v = this.view.getFloat32(this.pos, true);
     this.pos += 4;
     return v;
   }
@@ -2722,7 +7844,7 @@ var R = class {
     return this.view.getUint16(this.pos, true);
   }
   utf16() {
-    if (!bytesEqual(this.peek(3), STR_MARKER)) {
+    if (!bytesEqual2(this.peek(3), STR_MARKER)) {
       throw new LegacyParseError(`expected a string record ${this.ctx()}`);
     }
     this.pos += 3;
@@ -2747,15 +7869,18 @@ var Archive = class {
   constructor(data, ver) {
     this.slots = /* @__PURE__ */ new Map();
     this.classSlot = /* @__PURE__ */ new Map();
-    this.seenLineStyle = false;
+    this.firstClassSlot = /* @__PURE__ */ new Map();
     this.classSchema = /* @__PURE__ */ new Map();
     this.currentClass = null;
     this.currentObjSlot = null;
+    this.pids = /* @__PURE__ */ new Map();
     this.nextSlot = 0;
     this.walkBase = 0;
+    this.walkStart = 0;
     this.readers = {};
     this.currentLoop = null;
     this.inEntityList = false;
+    this.seenLineStyle = false;
     // Burned store-map indices (see readEdgeUse): the writer maps an
     // annotation's connection points into the store map WITHOUT writing
     // bytes, so file back-references beyond each burn run ahead of the
@@ -2770,6 +7895,10 @@ var Archive = class {
     this.annotWatermark = null;
     this.burnStack = [];
     // per-entity-list burned-item credits
+    // Set when the root list stopped at a record it couldn't read, and how many
+    // of its declared entities that left out (see SkpModel.unreadRootEntities).
+    this.rootStoppedEarly = false;
+    this.unreadRootEntities = 0;
     // per-entity-list instances an annotation's path wrote in full (see
     // pathRef) that the list has not listed yet, in order
     this.inlineStack = [];
@@ -2782,6 +7911,7 @@ var Archive = class {
     // [first, end) slot range of each built definition's own records.
     this.releasedSpans = [];
     this.clineTail = null;
+    this.depth = 0;
     this.data = data;
     this.ver = ver;
     this.hasPid = ver >= 17;
@@ -2815,7 +7945,9 @@ var Archive = class {
       const name = new TextDecoder("utf-8").decode(nameBytes);
       this.alloc(["class", name, schema]);
       this.classSlot.set(name, this.nextSlot - 1);
-      if (name === "CLayer") this.firstLayerClass ?? (this.firstLayerClass = this.nextSlot - 1);
+      if (!this.firstClassSlot.has(name)) {
+        this.firstClassSlot.set(name, this.nextSlot - 1);
+      }
       this.classSchema.set(name, schema);
       return this.newObj(r, name);
     }
@@ -2841,6 +7973,12 @@ var Archive = class {
     return this.newObj(r, ent[1]);
   }
   newObj(r, name) {
+    if (this.depth >= MAX_LEGACY_DEPTH) {
+      throw new SkpParseError(
+        `legacy archive object nesting exceeds maximum depth (${MAX_LEGACY_DEPTH})`,
+        { stage: "legacy_walk", offset: r.pos }
+      );
+    }
     this.inEntityList = false;
     const slot = this.alloc(["obj", name, null]);
     const reader = this.readers[name];
@@ -2851,10 +7989,12 @@ var Archive = class {
     const prevSlot = this.currentObjSlot;
     this.currentClass = name;
     this.currentObjSlot = slot;
+    this.depth += 1;
     let value;
     try {
       value = reader(this, r);
     } finally {
+      this.depth -= 1;
       this.currentClass = prevClass;
       this.currentObjSlot = prevSlot;
     }
@@ -2880,6 +8020,46 @@ var Archive = class {
     const layCs = this.classSlot.get("CLayer");
     if (layCs !== void 0 && isClassRef(this.data, at, layCs)) return true;
     return unmatchedClassRef && (tag & 32768) !== 0 && tag !== 65535;
+  }
+  // A tag may point at a line style right after its 21-byte tail: nothing
+  // (u16 0) for a plain tag, the style written in full on first use (a new
+  // CCustomLineStyle class record, or a class-ref once the class is known),
+  // or a back-ref to the style object a previous tag already wrote. Only
+  // these forms are consumed; everything else is left for the callers below.
+  //
+  // The slot-base probe (single- and no-material files) numbers from 1<<20,
+  // so the file's own class-refs and back-refs cannot be looked up there:
+  // a class-ref is matched through its distance from the CLayer class-ref
+  // (the same in both numberings), and once a style has been read, any
+  // other plain object ref at this position is the style's back-ref.
+  readClayerLineStyle(r) {
+    if (r.pos + 2 > this.data.length) return "";
+    const tag = r.peekU16();
+    const cls = "CCustomLineStyle";
+    const probing = this.walkBase >= 1 << 20;
+    if (tag === 65535) {
+      const at = r.pos + 4;
+      if (at + 2 + cls.length > this.data.length || (this.data[at] | this.data[at + 1] << 8) !== cls.length || !matchesAscii(this.data, at + 2, cls)) {
+        return "";
+      }
+    } else if (tag & 32768) {
+      let cs = this.classSlot.get(cls);
+      const lay = this.classSlot.get("CLayer");
+      const lay0 = this.firstClassSlot.get("CLayer");
+      if (cs !== void 0 && lay !== void 0 && lay0 !== void 0) {
+        cs += lay - lay0;
+      }
+      if (cs !== (tag & 32767)) return "";
+    } else if (tag === 0 || tag === 32767) {
+      return "";
+    } else if (probing) {
+      if (!this.seenLineStyle) return "";
+    } else {
+      const ent = this.slots.get(tag);
+      if (ent === void 0 || ent[0] !== "obj" || ent[1] !== cls) return "";
+    }
+    const [, , val] = this.readObject(r, cls);
+    return val && typeof val.name === "string" ? val.name : "";
   }
   // Colour CLayer ends in a 21-byte tail. Some v18 zero-material files
   // (custom tag listed first, then Layer0) write 12 zero bytes + u32 after
@@ -2908,6 +8088,9 @@ var Archive = class {
     if (ea === void 0 || eb === void 0) return;
     if (ea[0] === "class" || eb[0] === "class") return;
     if (ea[1] !== "CLayer" || eb[1] !== "CLayer") return;
+    if (this.r.pos + 6 < this.data.length && definitionStartsAt(this, this.data, this.r.pos + 6)) {
+      return;
+    }
     this.r.pos += 2;
   }
   // Extra CLayer records past declared layerCount (v18: count=1 custom
@@ -2939,6 +8122,14 @@ var Archive = class {
       offset += width;
     }
     return slot - offset;
+  }
+  resolveEntityPid(fileSlot) {
+    const walker = this.burns.length > 0 && fileSlot >= this.burns[0][0] ? this.translateRef(fileSlot) : fileSlot;
+    if (walker === null) return null;
+    const ent = this.slots.get(walker);
+    if (ent === void 0 || ent[0] !== "obj") return null;
+    const pid = this.pids.get(walker) ?? 0;
+    return pid !== 0 ? pid : null;
   }
   /** The walker slot of the back-reference at the cursor, without moving
    * it; `null` when the next tag is anything else. */
@@ -2989,15 +8180,19 @@ function preamble(ar, r) {
     const mask = r.u8();
     for (let bit = 0; bit < 8; bit++) {
       if (mask & 1 << bit) {
-        pid |= r.u8() << 8 * bit;
+        pid += r.u8() * 2 ** (8 * bit);
       }
     }
+  }
+  if (pid !== 0 && ar.currentObjSlot !== null && !ar.pids.has(ar.currentObjSlot)) {
+    ar.pids.set(ar.currentObjSlot, pid);
   }
   return { attrs, pid, attrsSlot };
 }
 var FIRST_V4 = 4;
 var FIRST_DIB_OBJECT = 6;
 var FIRST_NAMED_INSTANCE = 5;
+var FIRST_SINGLE_PREAMBLE_LINE_STYLE = 20;
 function earlyPreamble(ar, r) {
   if (ar.ver < FIRST_V4) return { attrs: null, pid: 0, attrsSlot: null };
   return preamble(ar, r);
@@ -3039,22 +8234,38 @@ function readVertex(ar, r) {
 function readEdge(ar, r) {
   preamble(ar, r);
   const db = drawbase(ar, r);
-  const [s1] = ar.readObject(r, "CVertex");
-  const [s2] = ar.readObject(r, "CVertex");
+  const [s1, n1] = ar.readObject(r, "CVertex");
+  if (n1 !== "CVertex") {
+    throw new LegacyParseError(`edge vertex pointer resolved to ${n1} ${r.ctx()}`);
+  }
+  const [s2, n2] = ar.readObject(r, "CVertex");
+  if (n2 !== "CVertex") {
+    throw new LegacyParseError(`edge vertex pointer resolved to ${n2} ${r.ctx()}`);
+  }
   const [cs, cn, cv] = ar.readObject(r);
   if (cn !== null && cn !== "CCurve" && cn !== "CArcCurve") {
     throw new LegacyParseError(`edge curve pointer resolved to ${cn} ${r.ctx()}`);
   }
   return { k: "edge", db, curve: cs, curve_value: cv, v1: s1, v2: s2 };
 }
+function readCurveV3Edges(ar, r) {
+  for (let i = 0; i < 2; i++) {
+    const [, en] = ar.readObject(r, "CEdge");
+    if (en !== null && en !== "CEdge") {
+      throw new LegacyParseError(`curve edge pointer resolved to ${en} ${r.ctx()}`);
+    }
+  }
+}
 function readCurve(ar, r) {
-  preamble(ar, r);
+  earlyPreamble(ar, r);
+  if (ar.ver < FIRST_V4) readCurveV3Edges(ar, r);
   r.u8();
   const n = r.u32();
   return { k: "curve", n };
 }
 function readArcCurve(ar, r) {
-  preamble(ar, r);
+  earlyPreamble(ar, r);
+  if (ar.ver < FIRST_V4) readCurveV3Edges(ar, r);
   r.raw(5);
   const v = r.f64s(14);
   return {
@@ -3163,35 +8374,89 @@ function readAttrNamed(ar, r) {
   preamble(ar, r);
   r.raw(4);
   const dictname = r.utf16();
-  function readTyped(t) {
-    if (t === 0) return null;
-    if (t === 4) return r.i32();
-    if (t === 6) return r.f64();
-    if (t === 7) return r.u8();
-    if (t === 9) return r.u32();
-    if (t === 10) return r.utf16();
-    if (t === 12) return r.f64();
+  function readTyped(t, depth = 0) {
+    if (t === 0) return [null, attrNull()];
+    if (t === 2) {
+      const v = r.u8();
+      return [v, attrByte(v)];
+    }
+    if (t === 3) {
+      const v = r.i16();
+      return [v, attrShort(v)];
+    }
+    if (t === 4) {
+      const v = r.i32();
+      return [v, attrInt32(v)];
+    }
+    if (t === 5) {
+      const v = r.f32();
+      return [v, attrFloat(v)];
+    }
+    if (t === 6) {
+      const v = r.f64();
+      return [v, attrDouble(v)];
+    }
+    if (t === 7) {
+      const v = r.u8();
+      return [v, attrBool(v !== 0)];
+    }
+    if (t === 8) {
+      const c = r.raw(4);
+      return [[c[0], c[1], c[2], c[3]], attrColor(c[0], c[1], c[2], c[3])];
+    }
+    if (t === 9) {
+      const v = r.u32();
+      return [v, attrTime(v)];
+    }
+    if (t === 10) {
+      const v = r.utf16();
+      return [v, attrString(v)];
+    }
+    if (t === 12) {
+      const v = r.f64();
+      return [v, attrLength(v)];
+    }
     if (t === 11) {
+      if (depth >= MAX_LEGACY_DEPTH) {
+        throw new SkpParseError(
+          `legacy attribute array nesting exceeds maximum depth (${MAX_LEGACY_DEPTH})`,
+          { stage: "legacy_walk", offset: r.pos }
+        );
+      }
       const n = r.u32();
       if (n > 1e5) {
         throw new LegacyParseError(`implausible attr array count ${r.ctx()}`);
       }
       const arr = [];
-      for (let i = 0; i < n; i++) arr.push(readTyped(r.u8()));
-      return arr;
+      const typedArr = [];
+      for (let i = 0; i < n; i++) {
+        const [pv, tv] = readTyped(r.u8(), depth + 1);
+        arr.push(pv);
+        typedArr.push(tv);
+      }
+      return [arr, attrArray(typedArr)];
     }
-    if (t === 17) return r.f64s(3);
-    if (t === 18) return r.f64s(3);
+    if (t === 17) {
+      const p = r.f64s(3);
+      return [p, attrPoint3d(p[0], p[1], p[2])];
+    }
+    if (t === 18) {
+      const p = r.f64s(3);
+      return [p, attrVector3d(p[0], p[1], p[2])];
+    }
     throw new LegacyParseError(`unknown attribute value type 0x${t.toString(16)} ${r.ctx()}`);
   }
   const entries = {};
+  const typedEntries = [];
   while (true) {
     const key = r.utf16();
     if (key === "") break;
-    entries[key] = readTyped(r.u8());
+    const [plainVal, typedVal] = readTyped(r.u8());
+    entries[key] = plainVal;
+    typedEntries.push([key, typedVal]);
   }
   if (ar.ver >= 7) r.u32();
-  return { k: "dict", name: dictname, entries };
+  return { k: "dict", name: dictname, entries, typedEntries };
 }
 var DYNAMIC_ATTRIBUTES_DICT_NAME = "dynamic_attributes";
 function stringifyAttrValue(value) {
@@ -3213,43 +8478,41 @@ function extractLegacyDynamicProperties(attrs) {
   }
   return {};
 }
-function readLayerLineStyle(ar, r) {
-  if (ar.ver < 19 || r.pos + 2 > r.data.length) return;
-  const name = "CCustomLineStyle";
-  const tag = r.peekU16();
-  if (tag === 65535) {
-    const at = r.pos + 4;
-    if (at + 2 + name.length > r.data.length || (r.data[at] | r.data[at + 1] << 8) !== name.length || !matchesAscii(r.data, at + 2, name)) return;
-  } else if (tag & 32768) {
-    const style = ar.classSlot.get(name);
-    const layer = ar.classSlot.get("CLayer");
-    const firstLayer = ar.firstLayerClass;
-    if (style === void 0 || layer === void 0 || firstLayer === void 0 || style + layer - firstLayer !== (tag & 32767)) return;
-  } else {
-    if (tag === 0 || tag === 32767) return;
-    if (ar.walkBase >= 1 << 20) {
-      if (!ar.seenLineStyle) return;
-    } else {
-      const entry = ar.slots.get(tag);
-      if (entry?.[0] !== "obj" || entry[1] !== name) return;
+function extractLegacyAttributeDictionaries(attrs) {
+  const out = {};
+  if (!attrs || typeof attrs !== "object") return out;
+  for (const [, value] of attrs.children || []) {
+    if (!value || typeof value !== "object") continue;
+    const name = value.name;
+    if (typeof name !== "string") continue;
+    out[name] = { ...out[name] || {}, ...value.entries || {} };
+  }
+  return out;
+}
+function extractLegacyTypedAttributeDictionaries(attrs) {
+  const out = [];
+  const byName = /* @__PURE__ */ new Map();
+  if (!attrs || typeof attrs !== "object") return out;
+  for (const [, value] of attrs.children || []) {
+    if (!value || typeof value !== "object" || typeof value.name !== "string") continue;
+    let idx = byName.get(value.name);
+    if (idx === void 0) {
+      idx = out.length;
+      byName.set(value.name, idx);
+      out.push([value.name, {}]);
+    }
+    const target = out[idx][1];
+    for (const [k, tv] of value.typedEntries || []) {
+      target[k] = tv;
     }
   }
-  ar.readObject(r, name);
-}
-function readCustomLineStyle(ar, r) {
-  earlyPreamble(ar, r);
-  if (ar.ver < 20) earlyPreamble(ar, r);
-  r.utf16();
-  r.utf16();
-  r.raw(24);
-  ar.seenLineStyle = true;
-  return { k: "linestyle" };
+  return out;
 }
 function readLayer(ar, r) {
-  earlyPreamble(ar, r);
+  const pre = earlyPreamble(ar, r);
   const name = r.utf16();
   const mid = [];
-  while (mid.length < 8 && !bytesEqual(r.peek(3), STR_MARKER)) {
+  while (mid.length < 8 && !bytesEqual2(r.peek(3), STR_MARKER)) {
     mid.push(r.raw(1)[0]);
   }
   r.utf16();
@@ -3257,15 +8520,28 @@ function readLayer(ar, r) {
   if (flags & 255) {
     const tex = textureBlock(ar, r);
     r.raw(4);
-    return { k: "layer", name, hidden: mid.length ? mid[0] : 0, rgba: tex.rgba };
+    const lineStyle2 = ar.readClayerLineStyle(r);
+    ar.skipClayerParentRef(ar.currentObjSlot);
+    return { k: "layer", name, hidden: mid.length ? mid[0] : 0, rgba: tex.rgba, lineStyle: lineStyle2, attrs: pre.attrs };
   }
   const rgba = r.raw(4);
   r.utf16();
   r.raw(ar.ver < FIRST_V4 ? 17 : 21);
-  readLayerLineStyle(ar, r);
+  const lineStyle = ar.readClayerLineStyle(r);
   ar.skipClayerColourExt();
   ar.skipClayerParentRef(ar.currentObjSlot);
-  return { k: "layer", name, hidden: mid.length ? mid[0] : 0, rgba: Array.from(rgba) };
+  return { k: "layer", name, hidden: mid.length ? mid[0] : 0, rgba: Array.from(rgba), lineStyle, attrs: pre.attrs };
+}
+function readCustomLineStyle(ar, r) {
+  earlyPreamble(ar, r);
+  if (ar.ver < FIRST_SINGLE_PREAMBLE_LINE_STYLE) {
+    earlyPreamble(ar, r);
+  }
+  const name = r.utf16();
+  const pattern = r.utf16();
+  const values = [r.f64(), r.f64(), r.f64()];
+  ar.seenLineStyle = true;
+  return { k: "linestyle", name, pattern, values };
 }
 function textureBlock(ar, r) {
   let s;
@@ -3310,10 +8586,10 @@ function textureBlock(ar, r) {
   };
 }
 function readMaterial(ar, r) {
-  earlyPreamble(ar, r);
+  const pre = earlyPreamble(ar, r);
   const name = r.utf16();
   const texflag = r.u16();
-  const out = { k: "material", name };
+  const out = { k: "material", name, attrs: pre.attrs };
   if (texflag === 0) {
     const rgba = r.raw(4);
     r.utf16();
@@ -3397,7 +8673,7 @@ function readImage(ar, r) {
   r.f64();
   r.utf16();
   const guid = r.raw(16);
-  return { k: "image", db, def: ds, xform, guid: toHex(guid) };
+  return { k: "image", db, def: ds, xform, guid: guidFromWindowsBytes(guid) };
 }
 function entityRef(ar, r) {
   const tag = r.u16();
@@ -3414,21 +8690,32 @@ function entityRef(ar, r) {
   }
   return tag;
 }
-function connectionPaths(ar, r) {
+function connectionPathsFull(ar, r) {
   const extra = entityRef(ar, r);
-  const lists = [];
-  for (let k = 0; k < 2; k++) {
-    const count = r.u32();
-    if (count > 1e3) {
-      throw new LegacyParseError(`implausible dimension path length ${r.ctx()}`);
-    }
-    const refs = [];
-    for (let i = 0; i < count; i++) refs.push(pathRef(ar, r, i === 0));
-    lists.push(refs);
+  const count1 = r.u32();
+  if (count1 > 1e3) {
+    throw new LegacyParseError(`implausible dimension path length ${r.ctx()}`);
   }
-  return [extra, lists[0], lists[1]];
+  const first = [];
+  const firstNew = [];
+  for (let i = 0; i < count1; i++) {
+    const [s, isNew] = pathRefFull(ar, r, i === 0);
+    first.push(s);
+    firstNew.push(isNew);
+  }
+  const count2 = r.u32();
+  if (count2 > 1e3) {
+    throw new LegacyParseError(`implausible dimension path length ${r.ctx()}`);
+  }
+  const second = [];
+  for (let i = 0; i < count2; i++) second.push(pathRef(ar, r, i === 0));
+  return [extra, first, second, firstNew];
 }
-function pathRef(ar, r, member = false) {
+function connectionPaths(ar, r) {
+  const [extra, first, second] = connectionPathsFull(ar, r);
+  return [extra, first, second];
+}
+function pathRefFull(ar, r, member = false) {
   const tag = r.peekU16();
   let isNew = tag === 65535 || tag !== 32767 && (tag & 32768) !== 0;
   if (tag === 32767) {
@@ -3441,9 +8728,12 @@ function pathRef(ar, r, member = false) {
     if (member && inline && inline.length > 0) {
       inline[inline.length - 1].add(slot);
     }
-    return slot;
+    return [slot, true];
   }
-  return entityRef(ar, r);
+  return [entityRef(ar, r), false];
+}
+function pathRef(ar, r, member = false) {
+  return pathRefFull(ar, r, member)[0];
 }
 function readRelationship(ar, r) {
   preamble(ar, r);
@@ -3465,22 +8755,46 @@ function strictNextTag(ar, data, at, allowNull = true) {
 }
 function readConstructionLine(ar, r) {
   preamble(ar, r);
-  drawbase(ar, r);
+  const db = drawbase(ar, r);
   const point = r.f64s(3);
   const direction = r.f64s(3);
+  if (ar.ver < FIRST_V4) {
+    return {
+      k: "cline",
+      db,
+      point: [point[0], point[1], point[2]],
+      direction: [direction[0], direction[1], direction[2]],
+      start: null,
+      end: null
+    };
+  }
   const [startParam, endParam] = r.f64s(2);
   let k = ar.clineTail;
   if (k === null) {
     const dflt = ar.ver === 17 ? 7 : 4;
     const order = [dflt, ...[0, 4, 7].filter((c) => c !== dflt)];
-    k = order.find((size) => strictNextTag(ar, r.data, r.pos + size, false)) ?? [4, 0, 7].find((size) => strictNextTag(ar, r.data, r.pos + size, true)) ?? 4;
+    for (const cand of order) {
+      if (strictNextTag(ar, r.data, r.pos + cand, false)) {
+        k = cand;
+        break;
+      }
+    }
+    if (k === null) {
+      for (const cand of [4, 0, 7]) {
+        if (strictNextTag(ar, r.data, r.pos + cand, true)) {
+          k = cand;
+          break;
+        }
+      }
+    }
+    if (k === null) k = 4;
     ar.clineTail = k;
   }
   r.raw(k);
   const huge = 1e20;
   const start = Math.abs(startParam) >= huge ? null : [point[0] + direction[0] * startParam, point[1] + direction[1] * startParam, point[2] + direction[2] * startParam];
   const end = Math.abs(endParam) >= huge ? null : [point[0] + direction[0] * endParam, point[1] + direction[1] * endParam, point[2] + direction[2] * endParam];
-  return { k: "cline", point: [point[0], point[1], point[2]], direction: [direction[0], direction[1], direction[2]], start, end };
+  return { k: "cline", db, point: [point[0], point[1], point[2]], direction: [direction[0], direction[1], direction[2]], start, end };
 }
 function readConstructionPoint(ar, r) {
   preamble(ar, r);
@@ -3501,22 +8815,24 @@ function readSectionPlane(ar, r) {
   const plane = r.f64s(4);
   let name = "";
   let label = "";
-  if (bytesEqual(r.peek(3), STR_MARKER)) {
+  if (bytesEqual2(r.peek(3), STR_MARKER)) {
     name = r.utf16();
     label = r.utf16();
   }
   return { k: "sectionplane", plane, name, label, db };
 }
 function readSkFont(ar, r) {
-  ar.readObject(r, "CAttributeContainer");
-  if (ar.hasPid) {
-    const mask = r.u8();
-    let n = 0;
-    for (let bit = 0; bit < 8; bit++) if (mask & 1 << bit) n++;
-    r.raw(n);
+  if (ar.ver >= FIRST_V4) {
+    ar.readObject(r, "CAttributeContainer");
+    if (ar.hasPid) {
+      const mask = r.u8();
+      let n = 0;
+      for (let bit = 0; bit < 8; bit++) if (mask & 1 << bit) n++;
+      r.raw(n);
+    }
   }
   r.utf16();
-  r.raw(15);
+  r.raw(ar.ver < FIRST_V4 ? 6 : 15);
   return { k: "font" };
 }
 function readDimLinear(ar, r) {
@@ -3524,25 +8840,76 @@ function readDimLinear(ar, r) {
   const db = drawbase(ar, r);
   const text = r.utf16();
   if (ar.ver >= 6) ar.readObject(r, "CSkFont");
-  r.raw(ar.ver >= 6 ? 37 : 32);
-  const c1 = pathRef(ar, r);
-  const path1 = connectionPaths(ar, r);
-  r.raw(32);
-  const c2 = pathRef(ar, r);
-  const path2 = connectionPaths(ar, r);
-  r.raw(ar.ver >= 6 ? 72 : 68);
-  return { k: "dimension", db, text, connect: [c1, c2], paths: [path1, path2] };
+  if (ar.ver >= 6) r.raw(5);
+  function readConnection() {
+    const block = r.raw(32);
+    const dv = new DataView(block.buffer, block.byteOffset, block.byteLength);
+    let pt = dv.getUint32(0, true) === 1 ? [dv.getFloat64(8, true), dv.getFloat64(16, true), dv.getFloat64(24, true)] : null;
+    let ref = pathRef(ar, r);
+    const path = connectionPaths(ar, r);
+    if (path[0] !== null || path[1].length > 0 || path[2].length > 0) {
+      pt = null;
+      ref = null;
+    }
+    return [pt, ref, path];
+  }
+  const [a, c1, path1] = readConnection();
+  const [b, c2, path2] = readConnection();
+  const placement = r.raw(ar.ver >= 6 ? 72 : 68);
+  const pdv = new DataView(placement.buffer, placement.byteOffset, placement.byteLength);
+  const normal = [
+    pdv.getFloat64(0, true),
+    pdv.getFloat64(8, true),
+    pdv.getFloat64(16, true)
+  ];
+  const planeX = [
+    pdv.getFloat64(24, true),
+    pdv.getFloat64(32, true),
+    pdv.getFloat64(40, true)
+  ];
+  const axis = pdv.getUint32(48, true);
+  const offset = pdv.getFloat64(52, true);
+  let offsetVector = null;
+  if (axis === 1) {
+    offsetVector = [
+      (normal[1] * planeX[2] - normal[2] * planeX[1]) * offset + 0,
+      (normal[2] * planeX[0] - normal[0] * planeX[2]) * offset + 0,
+      (normal[0] * planeX[1] - normal[1] * planeX[0]) * offset + 0
+    ];
+  } else if (axis === 2) {
+    offsetVector = [
+      -planeX[0] * offset + 0,
+      -planeX[1] * offset + 0,
+      -planeX[2] * offset + 0
+    ];
+  }
+  return {
+    k: "dimension",
+    db,
+    text,
+    a,
+    b,
+    offset,
+    planeX,
+    normal,
+    offsetVector,
+    connect: [c1, c2],
+    paths: [path1, path2]
+  };
 }
 function textDelimiter(r) {
-  let p = r.pos;
+  const start = r.pos;
+  let p = start;
   while (true) {
-    const idx = findBytes(r.data, STR_MARKER, p, r.pos + 512);
+    const idx = findBytes(r.data, STR_MARKER, p, start + 512);
     if (idx < 0) {
       throw new LegacyParseError(`text delimiter not found ${r.ctx()}`);
     }
-    const blk = r.data.subarray(idx - 11, idx);
-    if (blk[0] === 1 && blk[1] === 0 && blk[2] === 0 && blk[3] === 0 && blk[6] <= 8 && blk[7] === 0 && blk[8] === 0 && blk[9] === 0 && blk[10] <= 1) {
-      return idx;
+    if (idx >= start + 11) {
+      const blk = r.data.subarray(idx - 11, idx);
+      if (blk[0] === 1 && blk[1] === 0 && blk[2] === 0 && blk[3] === 0 && blk[6] <= 8 && blk[7] === 0 && blk[8] === 0 && blk[9] === 0 && blk[10] <= 1) {
+        return idx;
+      }
     }
     p = idx + 3;
   }
@@ -3558,14 +8925,76 @@ function readText(ar, r) {
   preamble(ar, r);
   const db = drawbase(ar, r);
   ar.readObject(r, "CSkFont");
+  const fontEnd = r.pos;
+  const view = new DataView(r.data.buffer, r.data.byteOffset, r.data.byteLength);
+  let point = null;
+  let labelPoint = null;
+  let screenPosition = null;
+  let vertex = null;
+  let vertexPath = [];
+  let faceAnchor = null;
   let connect = null;
   let paths = null;
-  if (anchoredConnection(r.data, r.pos)) {
+  const anchored = anchoredConnection(r.data, r.pos);
+  if (anchored) {
+    screenPosition = [view.getFloat64(fontEnd, true), view.getFloat64(fontEnd + 8, true)];
+    const connKind = view.getUint32(fontEnd + 16, true);
+    const connParams = [
+      view.getFloat64(fontEnd + 24, true),
+      view.getFloat64(fontEnd + 32, true),
+      view.getFloat64(fontEnd + 40, true)
+    ];
     r.raw(16 + 32);
     connect = entityRef(ar, r);
-    paths = connectionPaths(ar, r);
+    const [extra, first, second, firstNew] = connectionPathsFull(ar, r);
+    paths = [extra, first, second];
+    if (connKind === 2 && extra === null && first.length === 0 && second.length === 0) {
+      vertex = connect;
+    } else if (connKind === 2 && connect !== null && extra === null && second.length === 0 && first.every((p) => p !== null)) {
+      vertex = connect;
+      vertexPath = first.map((s, i) => ({ slot: s, walker: firstNew[i] }));
+    } else if (connKind === 7 && connect !== null && extra === null && second.length === 0 && first.every((p) => p !== null)) {
+      faceAnchor = { face: connect, path: [...first], params: connParams };
+    }
   }
   const idx = textDelimiter(r);
+  const displayLeader = r.data[idx - 1] !== 0;
+  let leaderType = 2;
+  let arrowType = 3;
+  if (idx >= r.pos + 63) {
+    leaderType = view.getUint32(idx - 15, true);
+    arrowType = view.getUint32(idx - 5, true);
+    labelPoint = [
+      view.getFloat64(idx - 63, true),
+      view.getFloat64(idx - 55, true),
+      view.getFloat64(idx - 47, true)
+    ];
+    if (!anchored) {
+      for (let q = r.pos; q + 32 <= idx - 63; q++) {
+        const ctype = view.getUint32(q, true);
+        if (ctype > 2 || view.getUint32(q + 4, true) !== 4) continue;
+        if (q >= r.pos + 16) {
+          screenPosition = [view.getFloat64(q - 16, true), view.getFloat64(q - 8, true)];
+        }
+        if (ctype === 0 || ctype === 1) {
+          point = [
+            view.getFloat64(q + 8, true),
+            view.getFloat64(q + 16, true),
+            view.getFloat64(q + 24, true)
+          ];
+        } else if (q + 34 <= idx - 63) {
+          const ref = view.getUint16(q + 32, true);
+          if (ref > 0 && ref < 32767) {
+            vertex = ref;
+          } else if (ref === 32767 && q + 38 <= idx - 63) {
+            const large = view.getUint32(q + 34, true);
+            if (!(large & 2147483648)) vertex = large;
+          }
+        }
+        break;
+      }
+    }
+  }
   r.raw(idx - r.pos);
   const text = r.utf16();
   r.raw(5);
@@ -3581,10 +9010,30 @@ function readText(ar, r) {
     r.raw(6);
     attach.push(val);
   }
-  return { k: "text", text, db, attach, connect, paths };
+  return {
+    k: "text",
+    text,
+    db,
+    attach,
+    point,
+    labelPoint,
+    screenPosition,
+    leaderType,
+    arrowType,
+    displayLeader,
+    vertex,
+    vertexPath,
+    faceAnchor,
+    connect,
+    paths
+  };
 }
 function readEntityList(ar, r, count, owner) {
   const ents = [];
+  if (owner === "root") {
+    ar.rootStoppedEarly = false;
+    ar.unreadRootEntities = 0;
+  }
   ar.burnStack.push(0);
   ar.inlineStack.push(/* @__PURE__ */ new Set());
   try {
@@ -3593,6 +9042,11 @@ function readEntityList(ar, r, count, owner) {
       if (ents.length >= count) break;
       const ent = ar.slots.get(slot);
       ents.push([slot, ent ? ent[1] : null, ent ? ent[2] : null]);
+    }
+    if (owner === "root" && ar.rootStoppedEarly) {
+      const phantoms = Math.max(0, ar.burnStack[ar.burnStack.length - 1]);
+      const missing = Math.max(0, count - ents.length);
+      ar.unreadRootEntities = Math.max(0, missing - phantoms);
     }
     return ents;
   } finally {
@@ -3612,7 +9066,7 @@ function readEntityListInner(ar, r, count, owner, ents) {
       }
     }
     const hasBurnCredit = owner === "def" && ar.burnStack.length > 0 && ar.burnStack[ar.burnStack.length - 1] > 0;
-    if (hasBurnCredit && p + 25 <= r.data.length && view.getUint32(p, true) === 0 && bytesEqual(r.data.subarray(p + 22, p + 25), STR_MARKER)) {
+    if (hasBurnCredit && p + 25 <= r.data.length && view.getUint32(p, true) === 0 && bytesEqual2(r.data.subarray(p + 22, p + 25), STR_MARKER)) {
       break;
     }
     const prevFlag = ar.inEntityList;
@@ -3620,8 +9074,8 @@ function readEntityListInner(ar, r, count, owner, ents) {
     try {
       const [s, n, v] = ar.readObject(r);
       ar.inEntityList = prevFlag;
-      inline?.delete(s);
-      ents.push([s, n, v]);
+      if (s !== null) inline?.delete(s);
+      ents.push([s ?? 0, n, v]);
     } catch (e) {
       ar.inEntityList = prevFlag;
       if (!(e instanceof LegacyParseError)) {
@@ -3629,6 +9083,7 @@ function readEntityListInner(ar, r, count, owner, ents) {
       }
       if (owner === "root") {
         r.pos = p;
+        ar.rootStoppedEarly = true;
         break;
       }
       if (hasBurnCredit) {
@@ -3641,7 +9096,7 @@ function readEntityListInner(ar, r, count, owner, ents) {
   return ents;
 }
 function readDefinition(ar, r) {
-  preamble(ar, r);
+  const pre = preamble(ar, r);
   r.raw(ar.ver >= 17 ? 22 : ar.ver >= 5 ? 20 : ar.ver >= FIRST_V4 ? 19 : 13);
   const nlayers = r.u32();
   if (nlayers > 1e4) {
@@ -3691,10 +9146,10 @@ function readDefinition(ar, r) {
     ar.readObject(r, "CRelationship");
   }
   r.u16();
-  if (!bytesEqual(r.peek(19).subarray(16, 19), STR_MARKER)) {
+  if (!bytesEqual2(r.peek(19).subarray(16, 19), STR_MARKER)) {
     for (let skip = 1; skip <= 4; skip++) {
       const at = r.pos + skip;
-      if (bytesEqual(r.data.subarray(at + 16, at + 19), STR_MARKER)) {
+      if (bytesEqual2(r.data.subarray(at + 16, at + 19), STR_MARKER)) {
         r.pos = at;
         break;
       }
@@ -3728,8 +9183,9 @@ function readDefinition(ar, r) {
   return {
     k: "definition",
     name,
-    guid: toHex(guid),
+    guid: guidFromWindowsBytes(guid),
     ents,
+    attrs: pre.attrs,
     faces_camera: Boolean(behavior & 1),
     shadows_face_sun: Boolean(behavior & 2),
     is_group: isGroup
@@ -3738,14 +9194,27 @@ function readDefinition(ar, r) {
 function readInstance(ar, r) {
   const pre = preamble(ar, r);
   const db = drawbase(ar, r);
+  let attrs = pre.attrs;
+  if (ar.ver < FIRST_V4 && attrs && typeof attrs === "object" && attrs.k === "material") {
+    db.mat = pre.attrsSlot;
+    attrs = null;
+  }
   const [ds, dn] = ar.readObject(r, "CComponentDefinition");
   if (dn !== "CComponentDefinition") {
     throw new LegacyParseError(`instance definition ref is ${dn} ${r.ctx()}`);
   }
   const xf = r.f64s(13);
-  const name = ar.ver >= FIRST_NAMED_INSTANCE || bytesEqual(r.peek(3), STR_MARKER) ? r.utf16() : "";
+  const name = ar.ver >= FIRST_NAMED_INSTANCE || bytesEqual2(r.peek(3), STR_MARKER) ? r.utf16() : "";
   const guid = ar.ver >= 14 ? r.raw(16) : new Uint8Array(0);
-  return { k: "instance", db, def: ds, xf, name, guid: toHex(guid), attrs: pre.attrs };
+  return {
+    k: "instance",
+    db,
+    def: ds,
+    xf,
+    name,
+    guid: guid.length === 16 ? guidFromWindowsBytes(guid) : "",
+    attrs
+  };
 }
 var READERS = {
   CVertex: readVertex,
@@ -3756,7 +9225,6 @@ var READERS = {
   CLoop: readLoop,
   CFace: readFace,
   CLayer: readLayer,
-  CCustomLineStyle: readCustomLineStyle,
   CMaterial: readMaterial,
   CDib: readDib,
   CAttributeContainer: readAttrContainer,
@@ -3767,14 +9235,15 @@ var READERS = {
   CComponentDefinition: readDefinition,
   CImage: readImage,
   CComponentInstance: readInstance,
-  CGroup: readInstance,
+  CGroup: (ar, r) => ({ ...readInstance(ar, r), is_group: true }),
   CFaceTextureCoords: readFtc,
   CConstructionLine: readConstructionLine,
   CConstructionPoint: readConstructionPoint,
   CSectionPlane: readSectionPlane,
   CSkFont: readSkFont,
   CDimensionLinear: readDimLinear,
-  CText: readText
+  CText: readText,
+  CCustomLineStyle: readCustomLineStyle
 };
 function isLegacy(data) {
   if (!(data.length >= 4 && data[0] === 255 && data[1] === 254 && data[2] === 255 && data[3] === 14)) {
@@ -3853,7 +9322,7 @@ function probeLayerAnchorBases(data, ver, start, matCount) {
   const layerSlots = [];
   for (let i = 0; i < layerCount; i++) {
     const [s2] = boot.readObject(boot.r, "CLayer");
-    layerSlots.push(s2);
+    if (s2 !== null) layerSlots.push(s2);
   }
   boot.collectTrailingLayers(layerSlots, null, true);
   const [s, n] = boot.readObject(boot.r);
@@ -3883,7 +9352,7 @@ function walk(data) {
       throw new LegacyParseError("no CMaterial or CLayer class record found");
     }
     matCount = 0;
-    start = layerHdr - (ver >= 17 ? 9 : 8);
+    start = layerHdr - (ver >= 17 ? 9 : ver < FIRST_V4 ? 4 : 8);
   }
   const bases = matCount >= 2 ? [bootstrapTwoMaterials(data, ver, start)] : probeLayerAnchorBases(data, ver, start, matCount);
   let bestExc = null;
@@ -3910,7 +9379,7 @@ var RELEASED_ENTITIES = new Map(
 function buildAndReleaseDefinition(ar, slot, def) {
   const builder = new LegacyBuilder();
   try {
-    fillBuilder(builder, def.ents, ar.slots);
+    fillBuilder(builder, def.ents, ar.slots, ar.pids, ar.prebuilt, ar);
   } catch (e) {
     throw new SkpParseError(`Failed while building component definitions: ${e.message}`, {
       stage: "legacy_defs",
@@ -3929,7 +9398,7 @@ function buildAndReleaseDefinition(ar, slot, def) {
   }
 }
 function definitionStartsAt(ar, data, at) {
-  if (data[at] === 255 && data[at + 1] === 255 && matchesAscii(data.subarray(at, at + 26), 6, "CComponentDefinition")) {
+  if (at + 26 <= data.length && data[at] === 255 && data[at + 1] === 255 && matchesAscii(data.subarray(at, at + 26), 6, "CComponentDefinition")) {
     return true;
   }
   const defCls = ar.classSlot.get("CComponentDefinition");
@@ -3940,6 +9409,7 @@ function walkModel(data, ver, start, matCount, base) {
   Object.assign(ar.readers, READERS);
   ar.nextSlot = base;
   ar.walkBase = base;
+  ar.walkStart = start;
   ar.onDefinitionDone = (slot, def) => buildAndReleaseDefinition(ar, slot, def);
   const r = ar.r;
   r.pos = start;
@@ -4021,10 +9491,12 @@ function walkModel(data, ver, start, matCount, base) {
 }
 var PAGE_DECL_RE = [255, 255, null, 0, 9, 0, 67, 86, 105, 101, 119, 80, 97, 103, 101];
 var PAGE_KNOWN_FLAGS = 511;
+var PAGE_ALLOWED_FLAGS = [3072, 3104];
+var PAGE_HIDDEN_LAYERS_BIT = 32;
 var RENDERING_OPTIONS_LEN = { 14: 206, 15: 206, 16: 206, 17: 206, 18: 211, 19: 212, 20: 213 };
-var PAGE_AXES_LEN = 110;
+var PAGE_AXES_LEN = 108;
 var PAGE_TRAILER_LEN = 22;
-var SHADOW_INFO_FIXED_LEN = 60;
+var SHADOW_INFO_FIXED_LEN = 62;
 var STYLE_VALUE_SIZES = { 1: 1, 3: 2, 4: 4, 5: 4, 6: 4, 7: 8 };
 function findPageDecl(data, from) {
   const n = PAGE_DECL_RE.length;
@@ -4067,6 +9539,8 @@ function skipPid(r) {
 }
 var PageClasses = class {
   constructor() {
+    // How many archive numbers the list has used so far: one per class declaration and one per object.
+    this.used = 0;
     // CCamera and CDib are declared in the document prefix; the scene records only refer to them, at
     // the schemas every v6+ file uses.
     this.schema = /* @__PURE__ */ new Map([
@@ -4078,6 +9552,7 @@ var PageClasses = class {
   /** After a 'decl' or 'class' tag: the declaration's header (if any); returns the schema the
    * object was written with. */
   object(r, kind, slot, name) {
+    this.used += kind === "decl" ? 2 : 1;
     if (kind === "decl") {
       const schema2 = r.u16();
       const n = r.u16();
@@ -4110,9 +9585,9 @@ function readPageCamera(r) {
   r.raw(33);
   return { eye, target, up, fov, parallel: perspective === 0, orthoHeight };
 }
-function skipPageStyle(r, schema) {
+function skipPageStyle(r, schema, hasPid) {
   if (r.u16() !== 0) throw new LegacyParseError(`style with attributes ${r.ctx()}`);
-  if (schema >= 2) skipPid(r);
+  if (schema >= 2 && hasPid) skipPid(r);
   r.raw(16);
   r.utf16();
   r.u32();
@@ -4141,12 +9616,14 @@ function readPageRefs(r, n) {
   }
   return refs;
 }
-function readPageRecord(ar, r, classes) {
+function readPageRecord(ar, r, classes, forced = null) {
   let [kind, slot] = readTag(r);
   if (kind !== "decl" && kind !== "class") throw new LegacyParseError(`expected a CViewPage record ${r.ctx()}`);
   const schema = classes.object(r, kind, slot, "CViewPage");
   if (r.u16() !== 0) throw new LegacyParseError(`scene with attributes ${r.ctx()}`);
-  if (schema >= 13) skipPid(r);
+  const layout = forced ?? { pid: schema >= 13 && ar.ver >= 17, compact: schema >= 15 };
+  const hasPid = layout.pid;
+  if (hasPid) skipPid(r);
   const page = {
     name: r.utf16(),
     eye: null,
@@ -4155,10 +9632,14 @@ function readPageRecord(ar, r, classes) {
     fov: 35,
     parallel: false,
     orthoHeight: 0,
-    hiddenLayerIds: []
+    hiddenLayerIds: [],
+    hiddenEntityIds: [],
+    selected: false,
+    captureFlags: null
   };
   r.utf16();
   const flags = r.u32();
+  page.captureFlags = flags;
   if (flags & ~PAGE_KNOWN_FLAGS) throw new LegacyParseError(`scene capture flags 0x${flags.toString(16)} ${r.ctx()}`);
   const takeCamera = () => {
     [kind, slot] = readTag(r);
@@ -4173,7 +9654,7 @@ function readPageRecord(ar, r, classes) {
       page.orthoHeight = c.orthoHeight;
     }
   };
-  if (schema >= 15) {
+  if (layout.compact) {
     if (flags & 1) {
       [kind, slot] = readTag(r);
       if (kind !== "decl" && kind !== "class") throw new LegacyParseError(`expected a camera ${r.ctx()}`);
@@ -4198,26 +9679,23 @@ function readPageRecord(ar, r, classes) {
   if (flags & 2) {
     const base = RENDERING_OPTIONS_LEN[ar.ver];
     if (base === void 0) throw new LegacyParseError(`rendering options of a v${ar.ver} scene`);
-    r.raw(base + (schema >= 15 ? 3 : 0));
+    r.raw(base + (layout.compact ? hasPid ? 3 : 2 : 0));
     [kind, slot] = readTag(r);
-    if (kind === "decl" || kind === "class") skipPageStyle(r, classes.object(r, kind, slot, "CSkpStyle"));
+    if (kind === "decl" || kind === "class") skipPageStyle(r, classes.object(r, kind, slot, "CSkpStyle"), hasPid);
   }
   if (flags & 4) {
-    r.raw(schema >= 13 ? 3 : 2);
+    r.raw(hasPid ? 3 : 2);
     r.u32();
     r.u8();
     r.utf16();
     r.utf16();
     r.raw(SHADOW_INFO_FIXED_LEN);
   }
-  if (flags & 8) r.raw(PAGE_AXES_LEN + (schema >= 13 ? 1 : 0));
-  if (flags & 16) {
-    r.u8();
-    readPageRefs(r, r.u32());
-  }
+  if (flags & 8) r.raw(PAGE_AXES_LEN + 1 + (hasPid ? 1 : 0));
+  if (flags & 16) page.hiddenEntityIds = readPageRefs(r, r.u32());
   if (flags & 32) page.hiddenLayerIds = readPageRefs(r, r.u32());
   if (flags & 64) readPageRefs(r, r.u32());
-  if (schema >= 15) {
+  if (layout.compact) {
     r.raw(PAGE_TRAILER_LEN - 1);
     return page;
   }
@@ -4232,29 +9710,287 @@ function readPageList(data, ar) {
   if (start < 0) {
     return findBytes(data, new TextEncoder().encode("CViewPage"), ar.r.pos, data.length) >= 0 ? null : [];
   }
-  try {
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const count = view.getUint32(start - 4, true);
-    if (count < 1 || count > 1e4) throw new LegacyParseError(`implausible scene count ${count}`);
-    const r = new R(data, start);
-    const classes = new PageClasses();
-    const pages = [];
-    for (let i = 0; i < count; i++) pages.push(readPageRecord(ar, r, classes));
-    const [kind] = readTag(r);
-    if (kind !== "obj" && kind !== "null") {
-      throw new LegacyParseError(`no selected-scene ref after the scenes ${r.ctx()}`);
+  if (start < 4) return null;
+  const layouts = [
+    null,
+    { pid: true, compact: true },
+    { pid: true, compact: false },
+    { pid: false, compact: true },
+    { pid: false, compact: false }
+  ];
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  for (const layout of layouts) {
+    try {
+      const count = view.getUint32(start - 4, true);
+      if (count < 1 || count > 1e4) throw new LegacyParseError(`implausible scene count ${count}`);
+      const r = new R(data, start);
+      const classes = new PageClasses();
+      const pages = [];
+      const numbers = [];
+      for (let i = 0; i < count; i++) {
+        numbers.push(classes.used + (i === 0 ? 1 : 0));
+        pages.push(readPageRecord(ar, r, classes, layout));
+      }
+      const [kind, selV] = readTag(r);
+      if (kind !== "obj" && kind !== "null") {
+        throw new LegacyParseError(`no selected-scene ref after the scenes ${r.ctx()}`);
+      }
+      for (const page of pages) {
+        const kept = page.hiddenLayerIds.filter((id) => {
+          const ent = ar.slots.get(id);
+          return ent !== void 0 && ent[0] === "obj" && ent[1] === "CLayer";
+        });
+        if (layout !== null && kept.length !== page.hiddenLayerIds.length) {
+          throw new LegacyParseError("hidden layer that is no layer");
+        }
+        page.hiddenLayerIds = kept;
+        const pids = [];
+        for (const id of page.hiddenEntityIds) {
+          const pid = ar.resolveEntityPid(id);
+          if (pid !== null) pids.push(pid);
+        }
+        page.hiddenEntityIds = pids;
+      }
+      if (kind === "obj") {
+        if (count === 1) {
+          pages[0].selected = true;
+        } else {
+          const declared = classes.slot.get("CViewPage");
+          if (declared !== void 0) {
+            for (let i = 0; i < count; i++) {
+              pages[i].selected = declared + numbers[i] === selV;
+            }
+          }
+        }
+      }
+      return pages;
+    } catch (e) {
+      if (e instanceof LegacyParseError || e instanceof RangeError) continue;
+      throw e;
     }
-    for (const page of pages) {
-      page.hiddenLayerIds = page.hiddenLayerIds.filter((id) => {
-        const ent = ar.slots.get(id);
-        return ent !== void 0 && ent[0] === "obj" && ent[1] === "CLayer";
-      });
-    }
-    return pages;
-  } catch (e) {
-    if (e instanceof LegacyParseError || e instanceof RangeError) return null;
-    throw e;
   }
+  return null;
+}
+function skipTypedRef(ar, r, clsName, readerFn) {
+  const tag = r.peekU16();
+  if (tag === 0) {
+    r.u16();
+    return;
+  }
+  if (tag === 65535) {
+    r.u16();
+    const schema = r.u16();
+    const namelen = r.u16();
+    if (namelen > 40) throw new LegacyParseError("implausible class name length");
+    const rawName = r.raw(namelen);
+    let name = "";
+    for (let i = 0; i < rawName.length; i++) {
+      if (rawName[i] >= 128) throw new LegacyParseError("non-ASCII class name");
+      name += String.fromCharCode(rawName[i]);
+    }
+    if (name !== clsName) throw new LegacyParseError(`expected ${clsName} decl, got ${name}`);
+    if (!ar.classSlot.has(clsName)) {
+      ar.classSlot.set(clsName, ar.alloc(["class", clsName, schema]));
+    }
+    readerFn(ar, r);
+    return;
+  }
+  if (tag & 32768) {
+    const cslot = tag & 32767;
+    let ent = ar.slots.get(cslot);
+    if (ent === void 0) {
+      ent = ["class", clsName, null];
+      ar.slots.set(cslot, ent);
+    }
+    if (!(ent[0] === "class" && ent[1] === clsName)) {
+      throw new LegacyParseError(`unexpected ${clsName} class-ref`);
+    }
+    r.u16();
+    readerFn(ar, r);
+    return;
+  }
+  r.u16();
+}
+function scanPages(data, ar) {
+  const pages = [];
+  let pos = ar.r.pos;
+  const n = data.length;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const utf16Decoder = new TextDecoder("utf-16le");
+  while (true) {
+    const idx = findBytes(data, STR_MARKER, pos, n);
+    if (idx === -1) break;
+    pos = idx + 1;
+    const nlenPos = idx + 3;
+    if (nlenPos >= n) break;
+    const nlen = data[nlenPos];
+    if (nlen === 0 || nlen > 40) continue;
+    const nameStart = nlenPos + 1;
+    const nameEnd = nameStart + 2 * nlen;
+    if (nameEnd + 7 > n) continue;
+    if (!bytesEqual2(data.subarray(nameEnd, nameEnd + 3), STR_MARKER) || data[nameEnd + 3] !== 0) {
+      continue;
+    }
+    const flagsPos = nameEnd + 4;
+    const flags = view.getUint32(flagsPos, true);
+    if (!PAGE_ALLOWED_FLAGS.includes(flags)) continue;
+    const name = utf16Decoder.decode(data.subarray(nameStart, nameEnd));
+    const hiddenIds = [];
+    try {
+      const r = new R(data, flagsPos + 4);
+      skipTypedRef(ar, r, "CCamera", readCamera);
+      skipTypedRef(ar, r, "CDib", readDib);
+      if (flags & PAGE_HIDDEN_LAYERS_BIT) {
+        while (true) {
+          const save = r.pos;
+          const v = r.u16();
+          const ent = ar.slots.get(v);
+          if (ent !== void 0 && ent[0] === "obj" && ent[1] === "CLayer") {
+            hiddenIds.push(v);
+          } else {
+            r.pos = save;
+            break;
+          }
+        }
+        if (r.u32() !== 1) throw new LegacyParseError("unexpected hidden-layers marker");
+      }
+    } catch (e) {
+      if (e instanceof LegacyParseError || e instanceof RangeError) continue;
+      throw e;
+    }
+    pages.push({
+      name,
+      eye: null,
+      target: null,
+      up: null,
+      fov: 35,
+      parallel: false,
+      orthoHeight: 0,
+      hiddenLayerIds: hiddenIds,
+      hiddenEntityIds: [],
+      captureFlags: flags & ~PAGE_KNOWN_FLAGS ? null : flags
+    });
+  }
+  return pages;
+}
+function faceColorsDistanceAfterCamera(ver) {
+  if (ver === 4) return 50;
+  if (ver === 5) return 61;
+  if (ver >= 6 && ver <= 16) return 63;
+  if (ver === 17 || ver === 18) return 64;
+  if (ver === 19) return 65;
+  if (ver === 20) return 66;
+  return null;
+}
+function colorByTagDistanceAfterCamera(ver) {
+  if (ver === 4 || ver === 5) return 29;
+  if (ver >= 6 && ver <= 16) return 31;
+  if (ver === 17 || ver === 18) return 32;
+  if (ver === 19 || ver === 20) return 33;
+  return null;
+}
+function readModelCamera(data, end) {
+  const bodyLen = 105;
+  const limit = Math.min(end, data.length);
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  for (let i = 0; i + 13 + bodyLen <= limit; i++) {
+    if (data[i] !== 255 || data[i + 1] !== 255 || data[i + 3] !== 0 || data[i + 4] !== 7 || data[i + 5] !== 0 || data[i + 6] !== 67 || // 'C'
+    data[i + 7] !== 67 || // 'C'
+    data[i + 8] !== 97 || // 'a'
+    data[i + 9] !== 109 || // 'm'
+    data[i + 10] !== 101 || // 'e'
+    data[i + 11] !== 114 || // 'r'
+    data[i + 12] !== 97) {
+      continue;
+    }
+    const at = i + 13;
+    const vec = (off) => [
+      view.getFloat64(at + off, true),
+      view.getFloat64(at + off + 8, true),
+      view.getFloat64(at + off + 16, true)
+    ];
+    const eye = vec(0);
+    const target = vec(24);
+    const up = vec(48);
+    const parallel = data[at + 88] === 0;
+    const fov = view.getFloat64(at + 89, true);
+    const orthoHeight = view.getFloat64(at + 97, true);
+    let sight = 0;
+    let upSq = 0;
+    let finite = Number.isFinite(fov) && Number.isFinite(orthoHeight);
+    for (let axis = 0; axis < 3; axis++) {
+      finite = finite && Number.isFinite(eye[axis]) && Number.isFinite(target[axis]) && Number.isFinite(up[axis]);
+      sight += (target[axis] - eye[axis]) * (target[axis] - eye[axis]);
+      upSq += up[axis] * up[axis];
+    }
+    if (!finite || !(sight > 0) || !(upSq > 0) || !(fov > 0) || !(fov < 180) || parallel && !(orthoHeight > 0)) {
+      return null;
+    }
+    return { eye, target, up, fov, parallel, orthoHeight };
+  }
+  return null;
+}
+function cameraEndOffset(data, ver) {
+  let camEnd = -1;
+  for (let i = 0; i + 13 <= data.length; i++) {
+    if (data[i] === 255 && data[i + 1] === 255 && data[i + 4] === 7 && data[i + 5] === 0 && data[i + 6] === 67 && // 'C'
+    data[i + 7] === 67 && // 'C'
+    data[i + 8] === 97 && // 'a'
+    data[i + 9] === 109 && // 'm'
+    data[i + 10] === 101 && // 'e'
+    data[i + 11] === 114 && // 'r'
+    data[i + 12] === 97) {
+      camEnd = i + 13;
+      break;
+    }
+  }
+  if (camEnd < 0) return null;
+  let p = camEnd;
+  if (p + 139 > data.length) return null;
+  p += 139;
+  if (p + 4 > data.length || data[p] !== 255 || data[p + 1] !== 254 || data[p + 2] !== 255) {
+    return null;
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let n = data[p + 3];
+  p += 4;
+  if (n === 255) {
+    if (p + 2 > data.length) return null;
+    n = view.getUint16(p, true);
+    p += 2;
+    if (n === 65535) {
+      if (p + 4 > data.length) return null;
+      n = view.getUint32(p, true);
+      p += 4;
+    }
+  }
+  if (n > Math.floor((data.length - p) / 2)) return null;
+  p += 2 * n;
+  const tail = ver >= 6 ? 33 : 10;
+  if (tail > data.length - p) return null;
+  return p + tail;
+}
+function modelFaceColors(data, ver) {
+  const distance = faceColorsDistanceAfterCamera(ver);
+  if (distance === null) return null;
+  const camEnd = cameraEndOffset(data, ver);
+  if (camEnd === null || distance > data.length - camEnd) return null;
+  const at = camEnd + distance;
+  if (8 > data.length - at || data[at + 3] !== 255 || data[at + 7] !== 255) {
+    return null;
+  }
+  return [
+    [data[at], data[at + 1], data[at + 2]],
+    [data[at + 4], data[at + 5], data[at + 6]]
+  ];
+}
+function modelColorByTag(data, ver) {
+  const distance = colorByTagDistanceAfterCamera(ver);
+  if (distance === null) return false;
+  const camEnd = cameraEndOffset(data, ver);
+  if (camEnd === null || distance >= data.length - camEnd) return false;
+  const val = data[camEnd + distance];
+  return val <= 1 && val === 1;
 }
 var LegacyBuilder = class {
   constructor() {
@@ -4268,27 +10004,45 @@ var LegacyBuilder = class {
     this.dimensions = [];
     this.constructionLines = [];
     this.constructionPoints = [];
+    this.edgeLayers = /* @__PURE__ */ new Map();
     this.edgeCurves = /* @__PURE__ */ new Map();
+    this.edgePids = /* @__PURE__ */ new Map();
     this.arcCurves = /* @__PURE__ */ new Map();
+    this.pendingTexts = [];
   }
 };
-function addEdge(builder, slot, e, slots) {
+function addEdge(builder, slot, e, slots, pids) {
   if (builder.edges.has(slot)) return;
   const v1 = e.v1;
   const v2 = e.v2;
   for (const vs of [v1, v2]) {
-    if (vs === null || vs === void 0) continue;
+    if (vs === null || vs === void 0) {
+      throw new LegacyParseError(`edge ${slot} vertex pointer is null`);
+    }
     const ent = slots.get(vs);
-    if (ent !== void 0 && ent[2] !== null && !builder.vertices.has(vs)) {
+    if (ent === void 0 || ent[0] !== "obj" || ent[1] !== "CVertex") {
+      throw new LegacyParseError(`edge ${slot} vertex pointer ${vs} resolved to ${ent ? ent[1] : null}`);
+    }
+    if (ent[2] !== null && !builder.vertices.has(vs)) {
       const xyz = ent[2].xyz;
+      if (!Array.isArray(xyz) || xyz.length < 3) {
+        throw new LegacyParseError(`edge ${slot} vertex ${vs} missing xyz`);
+      }
       builder.vertices.set(vs, [xyz[0], xyz[1], xyz[2]]);
     }
   }
   builder.edges.set(slot, [v1, v2]);
+  const pid = pids?.get(slot);
+  if (pid !== void 0) {
+    builder.edgePids.set(slot, pid);
+  }
   const db = e.db || {};
   const flags = (db.soft ? 8 : 0) | (db.smooth ? 16 : 0) | (db.hidden ? 1 : 0);
   if (flags) {
     builder.edgeFlags.set(slot, flags);
+  }
+  if (db.layer) {
+    builder.edgeLayers.set(slot, db.layer);
   }
   if (e.curve !== null && e.curve !== void 0) {
     builder.edgeCurves.set(slot, e.curve);
@@ -4298,12 +10052,167 @@ function addEdge(builder, slot, e, slots) {
     }
   }
 }
-function fillBuilder(builder, ents, slots) {
+function faceUvPointFromPts(normal, pts, c0, c1, c2) {
+  if (pts.length < 3) return null;
+  const [nx, ny, nz] = normal;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) return null;
+  const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (!Number.isFinite(nLen) || nLen < 1e-12) return null;
+  const nhx = nx / nLen;
+  const nhy = ny / nLen;
+  const nhz = nz / nLen;
+  const [p0x, p0y, p0z] = pts[0];
+  let uhx = 0;
+  let uhy = 0;
+  let uhz = 0;
+  let foundU = false;
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i][0] - p0x;
+    const dy = pts[i][1] - p0y;
+    const dz = pts[i][2] - p0z;
+    const uLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (Number.isFinite(uLen) && uLen >= 1e-12) {
+      uhx = dx / uLen;
+      uhy = dy / uLen;
+      uhz = dz / uLen;
+      foundU = true;
+      break;
+    }
+  }
+  if (!foundU) return null;
+  const vhx = nhy * uhz - nhz * uhy;
+  const vhy = nhz * uhx - nhx * uhz;
+  const vhz = nhx * uhy - nhy * uhx;
+  let uMin = 0;
+  let uMax = 0;
+  let vMin = 0;
+  let vMax = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i][0] - p0x;
+    const dy = pts[i][1] - p0y;
+    const dz = pts[i][2] - p0z;
+    const du = dx * uhx + dy * uhy + dz * uhz;
+    const dv = dx * vhx + dy * vhy + dz * vhz;
+    if (du < uMin) uMin = du;
+    if (du > uMax) uMax = du;
+    if (dv < vMin) vMin = dv;
+    if (dv > vMax) vMax = dv;
+  }
+  const su = c0 * (uMax - uMin);
+  const sv = c1 * (vMax - vMin);
+  const pt = [
+    p0x + su * uhx + sv * vhx + c2 * nhx,
+    p0y + su * uhy + sv * vhy + c2 * nhy,
+    p0z + su * uhz + sv * vhz + c2 * nhz
+  ];
+  if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) return null;
+  return pt;
+}
+function resolveLegacyFaceAnchor(faceAnchor, slots, prebuilt) {
+  const [c0, c1, c2] = faceAnchor.params;
+  if (!Number.isFinite(c0) || !Number.isFinite(c1) || !Number.isFinite(c2)) return null;
+  const fent = slots.get(faceAnchor.face);
+  if (!fent || fent[0] !== "obj") return null;
+  let pt = null;
+  if (fent[2] && fent[2].k === "face") {
+    const fval = fent[2];
+    const plane = fval.plane;
+    const loops = fval.loops;
+    if (!plane || plane.length < 3 || !loops || loops.length === 0 || !loops[0].uses || loops[0].uses.length < 3) {
+      return null;
+    }
+    const pts = [];
+    for (const u of loops[0].uses) {
+      if (u.edge === null || u.edge === void 0) return null;
+      const eent = slots.get(u.edge);
+      if (!eent || eent[0] !== "obj" || !eent[2] || eent[2].k !== "edge") return null;
+      const eval_ = eent[2];
+      const vs = u.sense ? eval_.v2 : eval_.v1;
+      if (vs === null || vs === void 0) return null;
+      const vent = slots.get(vs);
+      if (!vent || vent[0] !== "obj" || vent[1] !== "CVertex" || !vent[2] || !Array.isArray(vent[2].xyz) || vent[2].xyz.length < 3) {
+        return null;
+      }
+      const px = vent[2].xyz[0];
+      const py = vent[2].xyz[1];
+      const pz = vent[2].xyz[2];
+      if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return null;
+      pts.push([px, py, pz]);
+    }
+    pt = faceUvPointFromPts([plane[0], plane[1], plane[2]], pts, c0, c1, c2);
+  } else if (fent[1] === "CFace" && fent[2] === null && prebuilt && faceAnchor.path.length > 0) {
+    const leafInstEnt = slots.get(faceAnchor.path[faceAnchor.path.length - 1]);
+    if (!leafInstEnt || leafInstEnt[0] !== "obj" || !leafInstEnt[2] || leafInstEnt[2].k !== "instance") {
+      return null;
+    }
+    const leafBuilder = prebuilt.get(leafInstEnt[2].def);
+    const bface = leafBuilder?.faces.get(faceAnchor.face);
+    if (!leafBuilder || !bface || bface.loops.length === 0 || bface.loops[0].length < 3) {
+      return null;
+    }
+    const pts = [];
+    for (const co of bface.loops[0]) {
+      const vid = co.orientation >= 0 ? leafBuilder.edges.v1(co.edgeId) : leafBuilder.edges.v2(co.edgeId);
+      if (vid === null || vid === void 0) return null;
+      const vpt = leafBuilder.vertices.get(vid);
+      if (!vpt || !Number.isFinite(vpt[0]) || !Number.isFinite(vpt[1]) || !Number.isFinite(vpt[2])) {
+        return null;
+      }
+      pts.push(vpt);
+    }
+    pt = faceUvPointFromPts(bface.normal, pts, c0, c1, c2);
+  }
+  if (pt === null) return null;
+  for (let i = faceAnchor.path.length - 1; i >= 0; i--) {
+    const ient = slots.get(faceAnchor.path[i]);
+    if (!ient || ient[0] !== "obj" || !ient[2] || ient[2].k !== "instance") return null;
+    const xf = ient[2].xf;
+    if (!xf || xf.length < 13) return null;
+    pt = transformPoint(xf, pt);
+    if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) return null;
+  }
+  return pt;
+}
+function attachedTextPoint(v, slots, prebuilt, ar) {
+  if (v.vertex === null || v.vertex === void 0) return null;
+  const vent = slots.get(v.vertex);
+  if (!vent || vent[0] !== "obj" || vent[1] !== "CVertex") return null;
+  const path = v.vertexPath || [];
+  let pt = null;
+  if (vent[2] && Array.isArray(vent[2].xyz) && vent[2].xyz.length >= 3) {
+    pt = [vent[2].xyz[0], vent[2].xyz[1], vent[2].xyz[2]];
+  } else if (vent[2] === null && prebuilt && path.length > 0) {
+    const last = path[path.length - 1];
+    const leafSlot = last.walker || !ar ? last.slot : ar.translateRef(last.slot);
+    if (leafSlot === null) return null;
+    const leafInst = slots.get(leafSlot);
+    if (!leafInst || leafInst[0] !== "obj" || !leafInst[2] || leafInst[2].k !== "instance") {
+      return null;
+    }
+    const leafBuilder = prebuilt.get(leafInst[2].def);
+    const vpt = leafBuilder?.vertices.get(v.vertex);
+    if (!vpt) return null;
+    pt = [vpt[0], vpt[1], vpt[2]];
+  }
+  if (pt === null) return null;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const entry = path[i];
+    const instSlot = entry.walker || !ar ? entry.slot : ar.translateRef(entry.slot);
+    if (instSlot === null) return null;
+    const ient = slots.get(instSlot);
+    if (!ient || ient[0] !== "obj" || !ient[2] || ient[2].k !== "instance") return null;
+    const xf = ient[2].xf;
+    if (!xf || xf.length < 13) return null;
+    pt = transformPoint(xf, pt);
+  }
+  return pt;
+}
+function fillBuilder(builder, ents, slots, pids, prebuilt, ar) {
   for (const [s, , v] of ents) {
     if (v === null || typeof v !== "object") continue;
     const k = v.k;
     if (k === "edge") {
-      addEdge(builder, s, v, slots);
+      addEdge(builder, s, v, slots, pids);
     } else if (k === "arccurve") {
       builder.arcCurves.set(s, v.params);
     } else if (k === "face") {
@@ -4314,7 +10223,7 @@ function fillBuilder(builder, ents, slots) {
           const es = u.edge;
           const ent = slots.get(es);
           if (ent === void 0 || ent[2] === null) continue;
-          addEdge(builder, es, ent[2], slots);
+          addEdge(builder, es, ent[2], slots, pids);
           loop.push({ edgeId: es, orientation: u.sense ? -1 : 1 });
         }
         loops.push(loop);
@@ -4328,9 +10237,13 @@ function fillBuilder(builder, ents, slots) {
         uvTransformBack: null,
         uvProjected: false,
         uvProjectedBack: false,
-        hidden: Boolean(v.db.hidden)
+        hidden: Boolean(v.db.hidden),
+        persistentId: pids?.get(s) ?? 0,
+        layerId: v.db.layer || null
       };
       const attrs = v.attrs;
+      face.attributeDicts = extractLegacyAttributeDictionaries(attrs);
+      face.typedAttributeDicts = extractLegacyTypedAttributeDictionaries(attrs);
       if (attrs && typeof attrs === "object") {
         for (const [, cv] of attrs.children || []) {
           if (cv && typeof cv === "object" && cv.k === "ftc") {
@@ -4345,6 +10258,7 @@ function fillBuilder(builder, ents, slots) {
     } else if (k === "instance") {
       builder.instances.push({
         offset: 0,
+        id: pids?.get(s) ?? null,
         name: v.name,
         refIdx: v.def,
         refGuid: "",
@@ -4352,12 +10266,16 @@ function fillBuilder(builder, ents, slots) {
         materialId: v.db.mat || null,
         layerId: v.db.layer || null,
         hidden: Boolean(v.db.hidden),
+        isGroup: Boolean(v.is_group),
         children: [],
-        properties: extractLegacyDynamicProperties(v.attrs)
+        properties: extractLegacyDynamicProperties(v.attrs),
+        attributeDicts: extractLegacyAttributeDictionaries(v.attrs),
+        typedAttributeDicts: extractLegacyTypedAttributeDictionaries(v.attrs)
       });
     } else if (k === "image") {
       builder.instances.push({
         offset: 0,
+        id: pids?.get(s) ?? null,
         name: "",
         refIdx: v.def,
         refGuid: v.guid || "",
@@ -4373,31 +10291,216 @@ function fillBuilder(builder, ents, slots) {
         plane: v.plane || [0, 0, 1, 0],
         name: v.name || "",
         label: v.label || "",
-        hidden: Boolean(v.db && v.db.hidden)
+        hidden: Boolean(v.db && v.db.hidden),
+        layerId: v.db && v.db.layer || null
       });
     } else if (k === "text") {
+      let pt = v.point ?? null;
+      if (pt === null && v.vertex != null) {
+        pt = attachedTextPoint(v, slots, prebuilt, ar);
+      }
+      if (pt === null && v.faceAnchor != null) {
+        pt = resolveLegacyFaceAnchor(v.faceAnchor, slots, prebuilt);
+      }
+      const idx = builder.texts.length;
+      if (pt === null && (v.vertex != null || v.faceAnchor != null)) {
+        builder.pendingTexts.push({ idx, v });
+      }
       builder.texts.push({
         text: v.text || "",
-        hidden: Boolean(v.db && v.db.hidden)
+        hidden: Boolean(v.db && v.db.hidden),
+        layerId: v.db && v.db.layer ? v.db.layer : null,
+        materialId: v.db && v.db.mat ? v.db.mat : null,
+        point: pt,
+        labelPoint: v.labelPoint ?? null,
+        leader: v.labelPoint ? [v.labelPoint[0], v.labelPoint[1], v.labelPoint[2]] : null,
+        screenPosition: v.screenPosition ?? null,
+        leaderType: v.leaderType ?? 2,
+        arrowType: v.arrowType ?? 3,
+        displayLeader: v.displayLeader ?? true
       });
     } else if (k === "dimension") {
+      const resolveEndpoint = (pt, cs) => {
+        if (pt !== null && pt !== void 0) return pt;
+        if (cs === null || cs === void 0) return null;
+        const ent = slots.get(cs);
+        const val = ent !== void 0 && ent[0] === "obj" ? ent[2] : null;
+        if (val && typeof val === "object" && Array.isArray(val.xyz) && val.xyz.length >= 3) {
+          return [val.xyz[0], val.xyz[1], val.xyz[2]];
+        }
+        return null;
+      };
+      const connect = v.connect || [null, null];
       builder.dimensions.push({
         text: v.text || "",
-        hidden: Boolean(v.db && v.db.hidden)
+        hidden: Boolean(v.db && v.db.hidden),
+        layerId: v.db && v.db.layer ? v.db.layer : null,
+        materialId: v.db && v.db.mat ? v.db.mat : null,
+        a: resolveEndpoint(v.a, connect[0]),
+        b: resolveEndpoint(v.b, connect[1]),
+        offset: typeof v.offset === "number" ? v.offset : 0,
+        planeX: v.planeX ?? null,
+        normal: v.normal ?? null,
+        offsetVector: v.offsetVector ?? null
       });
     } else if (k === "cline") {
       builder.constructionLines.push({
         point: v.point,
         direction: v.direction,
         start: v.start,
-        end: v.end
+        end: v.end,
+        layerId: v.db && v.db.layer || null,
+        hidden: Boolean(v.db && v.db.hidden)
       });
     } else if (k === "cpoint") {
       builder.constructionPoints.push({
-        position: [v.pos[0], v.pos[1], v.pos[2]]
+        position: [v.pos[0], v.pos[1], v.pos[2]],
+        layerId: v.db && v.db.layer || null,
+        hidden: Boolean(v.db && v.db.hidden)
       });
     }
   }
+}
+function findBytesRange(hay, needle, from, to) {
+  const limit = Math.min(to, hay.length);
+  if (from >= limit || needle.length === 0 || needle.length > limit - from) return -1;
+  outer: for (let i = from; i + needle.length <= limit; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (hay[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+function premodelAttributeDictionaries(data, ver) {
+  const out = {};
+  const typedOut = [];
+  let end = data.length;
+  for (const clsName of ["CMaterial", "CLayer", "CComponentDefinition"]) {
+    const tail = new Uint8Array(2 + clsName.length);
+    tail[0] = clsName.length & 255;
+    tail[1] = clsName.length >> 8 & 255;
+    for (let i = 0; i < clsName.length; i++) tail[2 + i] = clsName.charCodeAt(i);
+    let from = 0;
+    while (true) {
+      const at = findBytesRange(data, tail, from + 4, end);
+      if (at < 0) break;
+      if (data[at - 4] === 255 && data[at - 3] === 255) {
+        if (at - 4 < end) end = at - 4;
+        break;
+      }
+      from = at - 3;
+    }
+  }
+  const containerTail = new Uint8Array(2 + 19);
+  containerTail[0] = 19;
+  containerTail[1] = 0;
+  for (let i = 0; i < 19; i++) containerTail[2 + i] = "CAttributeContainer".charCodeAt(i);
+  const newClassTag = new Uint8Array([255, 255]);
+  let cls = findBytesRange(data, newClassTag, 0, end);
+  while (cls >= 0) {
+    if (cls + 4 + containerTail.length <= end && bytesEqual2(data.subarray(cls + 4, cls + 4 + containerTail.length), containerTail)) {
+      break;
+    }
+    cls = findBytesRange(data, newClassTag, cls + 1, end);
+  }
+  if (cls < 0) return [out, typedOut];
+  const gap = ver >= 17 ? 5 : 4;
+  const counts = /* @__PURE__ */ new Map();
+  for (let i = cls; i + 2 + 2 + gap + 3 <= end; i++) {
+    const ok = data[i] !== 0 && (data[i + 1] & 128) !== 0 && !(data[i] === 255 && data[i + 1] === 255) && data[i + 2] === 0 && data[i + 3] === 0 && (ver < 17 || data[i + 4] === 0) && data[i + 4 + gap] === 255 && data[i + 4 + gap + 1] === 254 && data[i + 4 + gap + 2] === 255;
+    if (ok) {
+      const tag = (data[i] | data[i + 1] << 8) & 32767;
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  let named = 3;
+  let bestCount = 0;
+  for (const [tag, count] of counts.entries()) {
+    if (count > bestCount) {
+      bestCount = count;
+      named = tag;
+    }
+  }
+  const base = Math.max(named - 2, 1);
+  const ar = new Archive(data, ver);
+  Object.assign(ar.readers, READERS);
+  ar.nextSlot = base;
+  ar.walkBase = base;
+  const containers = [];
+  ar.r.pos = cls;
+  try {
+    const [, cname, val] = ar.readObject(ar.r);
+    if (cname === "CAttributeContainer" && val) containers.push(val);
+  } catch {
+    return [out, typedOut];
+  }
+  let cslot = ar.classSlot.get("CAttributeContainer");
+  if (!(containers.length > 0 && Array.isArray(containers[0].children) && containers[0].children.length > 0)) {
+    const namedTail = new Uint8Array(2 + 15);
+    namedTail[0] = 15;
+    namedTail[1] = 0;
+    for (let i = 0; i < 15; i++) namedTail[2 + i] = "CAttributeNamed".charCodeAt(i);
+    let ndFrom = ar.r.pos;
+    while (true) {
+      const ndAt = findBytesRange(data, namedTail, ndFrom + 4, end);
+      if (ndAt < 0) break;
+      if (data[ndAt - 4] === 255 && data[ndAt - 3] === 255) {
+        const ndAbs = ndAt - 4;
+        const back = ver >= 17 ? 5 : 4;
+        if (ndAbs >= back) {
+          const candRef = data[ndAbs - back] | data[ndAbs - back + 1] << 8;
+          if ((candRef & 32768) !== 0 && candRef !== 65535) {
+            cslot = candRef & 32767;
+            ar.classSlot.set("CAttributeContainer", cslot);
+            ar.slots.set(cslot, ["class", "CAttributeContainer", 0]);
+            if (counts.size > 0) ar.nextSlot = Math.max(named - 1, cslot + 1);
+          }
+        }
+        break;
+      }
+      ndFrom = ndAt - 3;
+    }
+  }
+  if (cslot !== void 0 && (32768 | cslot) <= 65535) {
+    const tagVal = 32768 | cslot;
+    const tagBytes = new Uint8Array([tagVal & 255, tagVal >> 8 & 255]);
+    let pos = ar.r.pos;
+    while (true) {
+      const at = findBytesRange(data, tagBytes, pos, end);
+      if (at < 0) break;
+      const saved = ar.nextSlot;
+      ar.r.pos = at;
+      try {
+        const [, cname, val] = ar.readObject(ar.r);
+        if (cname === "CAttributeContainer" && val) containers.push(val);
+        pos = Math.max(ar.r.pos, at + 1);
+      } catch {
+        ar.nextSlot = saved;
+        pos = at + 1;
+      }
+    }
+  }
+  const typedByName = /* @__PURE__ */ new Map();
+  for (const c of containers) {
+    const dicts = extractLegacyAttributeDictionaries(c);
+    for (const dictName of Object.keys(dicts)) {
+      if (!out[dictName]) out[dictName] = {};
+      Object.assign(out[dictName], dicts[dictName]);
+    }
+    for (const [dictName, tEntries] of extractLegacyTypedAttributeDictionaries(c)) {
+      if (dictName === "ModelProperties") continue;
+      let idx = typedByName.get(dictName);
+      if (idx === void 0) {
+        idx = typedOut.length;
+        typedByName.set(dictName, idx);
+        typedOut.push([dictName, {}]);
+      }
+      Object.assign(typedOut[idx][1], tEntries);
+    }
+  }
+  delete out["ModelProperties"];
+  return [out, typedOut];
 }
 function parseLegacyToRaw(data, options) {
   const t0 = Date.now();
@@ -4418,17 +10521,23 @@ function parseLegacyToRaw(data, options) {
   try {
     walkResult = walk(data);
   } catch (e) {
-    if (e instanceof LegacyParseError || e instanceof RangeError) {
-      throw new SkpParseError(`legacy .skp parse failed: ${e.message}`, {
-        stage: "legacy_walk",
-        cause: e
-      });
-    }
-    throw e;
+    if (e instanceof SkpParseError) throw e;
+    if (e instanceof RangeError && /call stack/i.test(String(e.message))) throw e;
+    throw new SkpParseError(`legacy .skp parse failed: ${e?.message ?? String(e)}`, {
+      stage: "legacy_walk",
+      cause: e
+    });
   }
   const { ar, root, layers, materials } = walkResult;
   const slots = ar.slots;
   emitLog(options, "debug", `Legacy walk complete: ${materials.length} materials, ${layers.length} layers`);
+  if (ar.unreadRootEntities > 0) {
+    emitLog(
+      options,
+      "warn",
+      `Classic .skp root entity list stopped early after ${root.length} entities (${ar.unreadRootEntities} unread): this file was read only in part`
+    );
+  }
   const imageDefIds = /* @__PURE__ */ new Set();
   for (const ent of slots.values()) {
     if (ent[0] === "obj" && ent[1] === "CImage" && ent[2]) {
@@ -4451,7 +10560,8 @@ function parseLegacyToRaw(data, options) {
       const dib = v.tex_dib !== null ? slots.get(v.tex_dib) : void 0;
       const texData = dib && dib[2] ? dib[2].data : v.tex_data ?? null;
       const isPng = texData && texData.length >= 4 && texData[0] === 137 && texData[1] === 80 && texData[2] === 78 && texData[3] === 71;
-      const ext = isPng ? ".png" : ".jpg";
+      const isTiff = texData && texData.length >= 4 && (texData[0] === 73 && texData[1] === 73 && texData[2] === 42 && texData[3] === 0 || texData[0] === 77 && texData[1] === 77 && texData[2] === 0 && texData[3] === 42);
+      const ext = isPng ? ".png" : isTiff ? ".tif" : ".jpg";
       const fname = v.tex_file || `${v.name}${ext}`;
       texture = { filename: fname, width: v.tex_w, height: v.tex_h, data: texData };
     }
@@ -4462,18 +10572,30 @@ function parseLegacyToRaw(data, options) {
       id: null,
       texture,
       colorized,
-      colorizeType: v.colorize_type ?? 0
+      colorizeType: v.colorize_type ?? 0,
+      attributeDictionaries: extractLegacyAttributeDictionaries(v.attrs),
+      typedAttributeDictionaries: extractLegacyTypedAttributeDictionaries(v.attrs)
     };
     materialsMap.set(v.name, matObj);
     materialIdToName.set(s, v.name);
   }
   const layerColors = /* @__PURE__ */ new Map();
   const layerHidden = /* @__PURE__ */ new Map();
+  const layerLineStyles = /* @__PURE__ */ new Map();
+  const layerAttributeDictionaries = /* @__PURE__ */ new Map();
+  const layerTypedAttributeDictionaries = /* @__PURE__ */ new Map();
   const layerIdToName = /* @__PURE__ */ new Map();
   for (const [s, v] of layers) {
     const rgba = v.rgba || [136, 136, 136, 255];
     layerColors.set(v.name, [rgba[0], rgba[1], rgba[2]]);
     layerHidden.set(v.name, Boolean(v.hidden));
+    if (v.lineStyle) {
+      layerLineStyles.set(v.name, v.lineStyle);
+    }
+    const ldicts = extractLegacyAttributeDictionaries(v.attrs);
+    if (Object.keys(ldicts).length > 0) layerAttributeDictionaries.set(v.name, ldicts);
+    const ltdicts = extractLegacyTypedAttributeDictionaries(v.attrs);
+    if (ltdicts.length > 0) layerTypedAttributeDictionaries.set(v.name, ltdicts);
     layerIdToName.set(s, v.name);
   }
   if (!layerColors.has("Layer0")) {
@@ -4493,7 +10615,16 @@ function parseLegacyToRaw(data, options) {
         let b = ar.prebuilt.get(s);
         if (b === void 0) {
           b = new LegacyBuilder();
-          fillBuilder(b, d.ents, slots);
+          fillBuilder(b, d.ents, slots, ar.pids, ar.prebuilt, ar);
+        } else if (b.pendingTexts.length > 0) {
+          for (const pending of b.pendingTexts) {
+            let pt = attachedTextPoint(pending.v, slots, ar.prebuilt, ar);
+            if (pt === null && pending.v.faceAnchor != null) {
+              pt = resolveLegacyFaceAnchor(pending.v.faceAnchor, slots, ar.prebuilt);
+            }
+            if (pt !== null) b.texts[pending.idx].point = pt;
+          }
+          b.pendingTexts = [];
         }
         defsDict.set(s, {
           guid: d.guid,
@@ -4502,6 +10633,8 @@ function parseLegacyToRaw(data, options) {
           isGroup: d.is_group || false,
           alwaysFacesCamera: d.faces_camera || false,
           shadowsFaceSun: d.shadows_face_sun || false,
+          attributeDictionaries: extractLegacyAttributeDictionaries(d.attrs),
+          typedAttributeDictionaries: extractLegacyTypedAttributeDictionaries(d.attrs),
           builder: b
         });
         processed++;
@@ -4519,7 +10652,23 @@ function parseLegacyToRaw(data, options) {
     });
   }
   const rootBuilder = new LegacyBuilder();
-  fillBuilder(rootBuilder, root, slots);
+  try {
+    fillBuilder(rootBuilder, root, slots, ar.pids, ar.prebuilt, ar);
+  } catch (e) {
+    throw new SkpParseError(`Failed while building root entities: ${e.message}`, {
+      stage: "legacy_defs",
+      definitionId: "ROOT",
+      cause: e
+    });
+  }
+  let modelAttributeDictionaries;
+  let modelTypedAttributeDictionaries;
+  try {
+    [modelAttributeDictionaries, modelTypedAttributeDictionaries] = premodelAttributeDictionaries(data, ar.ver);
+  } catch {
+    modelAttributeDictionaries = {};
+    modelTypedAttributeDictionaries = [];
+  }
   defsDict.set("ROOT", {
     guid: "ROOT",
     name: "ROOT_MODEL",
@@ -4527,9 +10676,36 @@ function parseLegacyToRaw(data, options) {
     isGroup: false,
     alwaysFacesCamera: false,
     shadowsFaceSun: false,
+    attributeDictionaries: modelAttributeDictionaries,
+    typedAttributeDictionaries: modelTypedAttributeDictionaries,
     builder: rootBuilder
   });
-  const pages = readPageList(data, ar) ?? [];
+  let camera;
+  try {
+    camera = readModelCamera(data, ar.walkStart);
+  } catch {
+    camera = null;
+  }
+  const tail = ar.r.pos;
+  let pages;
+  try {
+    pages = readPageList(data, ar) ?? scanPages(data, ar);
+  } catch {
+    pages = [];
+  }
+  const styles = readModelStyles(data, tail);
+  let faceColors;
+  try {
+    faceColors = modelFaceColors(data, ar.ver);
+  } catch {
+    faceColors = null;
+  }
+  let colorByTag;
+  try {
+    colorByTag = modelColorByTag(data, ar.ver);
+  } catch {
+    colorByTag = false;
+  }
   emitLog(
     options,
     "info",
@@ -4543,19 +10719,251 @@ function parseLegacyToRaw(data, options) {
     units: null,
     layerColors,
     layerHidden,
+    layerLineStyles,
+    layerAttributeDictionaries,
+    layerTypedAttributeDictionaries,
     layerIdToName,
     // Scenes come from the scene list in the document tail (see readPageList).
     // Classic files carry no model-level linear dimensions - they surface as
     // text-only dimensions per definition, via each entity list's own
     // CDimensionLinear reads.
     pages,
+    camera,
     dimensions: [],
     materialIdToName,
     materialsMap,
     materialsByFolder: /* @__PURE__ */ new Map(),
-    styles: [],
-    defsDict
+    styles,
+    faceColors,
+    colorByTag,
+    modelAttributeDictionaries,
+    modelTypedAttributeDictionaries,
+    defsDict,
+    unreadRootEntities: ar.unreadRootEntities
   };
+}
+function spellRyuGeneral(rawDigits, exp10, neg) {
+  const digits = rawDigits.replace(/0+$/, "") || "0";
+  const sciMant = digits.length === 1 ? digits : `${digits[0]}.${digits.slice(1)}`;
+  const expSign = exp10 >= 0 ? "+" : "-";
+  const expDigits = String(Math.abs(exp10)).padStart(2, "0");
+  const sci = `${sciMant}e${expSign}${expDigits}`;
+  let chosen = sci;
+  if (exp10 >= -10 && exp10 <= 30) {
+    const dlen = digits.length;
+    let fixed;
+    if (exp10 >= dlen - 1) {
+      fixed = digits + "0".repeat(exp10 - dlen + 1);
+    } else if (exp10 >= 0) {
+      const split = exp10 + 1;
+      fixed = `${digits.slice(0, split)}.${digits.slice(split)}`;
+    } else {
+      fixed = `0.${"0".repeat(-exp10 - 1)}${digits}`;
+    }
+    if (fixed.length <= sci.length) chosen = fixed;
+  }
+  return neg ? `-${chosen}` : chosen;
+}
+function spellF32(bits, val) {
+  const neg = bits >>> 31 !== 0;
+  if (Number.isNaN(val)) return "nan";
+  if (!Number.isFinite(val)) return neg ? "-inf" : "inf";
+  const aval = Math.abs(val);
+  if (aval === 0) return neg ? "-0" : "0";
+  for (let prec = 1; prec <= 9; prec++) {
+    const cand = aval.toExponential(prec - 1);
+    if (Math.fround(Number(cand)) === aval) {
+      const [mant2, expStr2] = cand.split("e");
+      return spellRyuGeneral(mant2.replace(".", ""), parseInt(expStr2, 10), neg);
+    }
+  }
+  const [mant, expStr] = aval.toExponential(8).split("e");
+  return spellRyuGeneral(mant.replace(".", ""), parseInt(expStr, 10), neg);
+}
+function spellF64(val) {
+  if (Number.isNaN(val)) return "nan";
+  const neg = val < 0 || Object.is(val, -0);
+  if (!Number.isFinite(val)) return neg ? "-inf" : "inf";
+  const aval = Math.abs(val);
+  if (aval === 0) return neg ? "-0" : "0";
+  const s = aval.toString();
+  if (s.includes("e")) {
+    const [mant, expStr] = s.split("e");
+    return spellRyuGeneral(mant.replace(".", ""), parseInt(expStr, 10), neg);
+  }
+  const dotIdx = s.indexOf(".");
+  const intPart = dotIdx < 0 ? s : s.slice(0, dotIdx);
+  const fracPart = dotIdx < 0 ? "" : s.slice(dotIdx + 1);
+  if (intPart !== "0") {
+    return spellRyuGeneral(intPart + fracPart, intPart.length - 1, neg);
+  }
+  const stripped = fracPart.replace(/^0+/, "");
+  return spellRyuGeneral(stripped, -(fracPart.length - stripped.length + 1), neg);
+}
+function readStyleValue(r, type) {
+  switch (type) {
+    case 1:
+      if (r.pos + 1 > r.data.length) return null;
+      return r.u8() !== 0 ? "1" : "0";
+    case 3:
+      if (r.pos + 2 > r.data.length) return null;
+      return String(r.i16());
+    case 4:
+    case 5:
+      if (r.pos + 4 > r.data.length) return null;
+      return String(r.i32());
+    case 6: {
+      if (r.pos + 4 > r.data.length) return null;
+      const view = new DataView(r.data.buffer, r.data.byteOffset + r.pos, 4);
+      const bits = view.getUint32(0, true);
+      const val = view.getFloat32(0, true);
+      r.pos += 4;
+      return spellF32(bits, val);
+    }
+    case 7:
+      if (r.pos + 8 > r.data.length) return null;
+      return spellF64(r.f64());
+    default:
+      return null;
+  }
+}
+function styleHeadPrecedes(data, at) {
+  const kClass = "CSkpStyle";
+  const kGuidLen = 16;
+  const tagEndsAt = (q) => {
+    if (q < 2) return false;
+    if ((data[q - 1] & 128) !== 0) return data[q - 1] !== 255 || data[q - 2] !== 255;
+    return q >= kClass.length && matchesAscii(data, q - kClass.length, kClass);
+  };
+  const nullAttrsEndAt = (q) => q >= 2 && data[q - 1] === 0 && data[q - 2] === 0 && tagEndsAt(q - 2);
+  if (at < kGuidLen) return false;
+  const guid = at - kGuidLen;
+  if (nullAttrsEndAt(guid)) return true;
+  for (let k = 0; k <= 8 && guid >= k + 1; k++) {
+    if (popcount8(data[guid - k - 1]) === k && nullAttrsEndAt(guid - k - 1)) return true;
+  }
+  return false;
+}
+function readStyleString(r) {
+  const p = r.pos;
+  const d = r.data;
+  if (p + 4 > d.length || d[p] !== 255 || d[p + 1] !== 254 || d[p + 2] !== 255) return null;
+  let chars = d[p + 3];
+  let hdr = 4;
+  if (chars === 255) {
+    if (p + 6 > d.length) return null;
+    chars = d[p + 4] | d[p + 5] << 8;
+    hdr = 6;
+  }
+  if (chars > 4096 || p + hdr + chars * 2 > d.length) return null;
+  return r.utf16();
+}
+function readModelStyle(data, at) {
+  if (!styleHeadPrecedes(data, at)) return null;
+  try {
+    const r = new R(data, at);
+    if (readStyleString(r) === null) return null;
+    if (r.pos + 4 > data.length) return null;
+    r.u32();
+    const name = readStyleString(r);
+    if (name === null) return null;
+    const description = readStyleString(r);
+    if (description === null) return null;
+    if (r.pos + 4 > data.length) return null;
+    const count = r.u32();
+    if (count < 8 || count > 512) return null;
+    const items = {};
+    let frontColor = null;
+    let backColor = null;
+    let lastId = 0;
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    for (let i = 0; i < count; i++) {
+      if (r.pos + 8 > data.length) return null;
+      const id = r.u32();
+      const values = r.u32();
+      if (id < 1e3 || id > 65535 || id <= lastId || values > 4) return null;
+      lastId = id;
+      for (let j = 0; j < values; j++) {
+        if (r.pos + 4 > data.length) return null;
+        const type = r.u32();
+        const valueAt = r.pos;
+        const value = readStyleValue(r, type);
+        if (value === null) return null;
+        if (j > 0) continue;
+        if ((id === 2002 || id === 2003) && (type === 4 || type === 5)) {
+          const n = view.getUint32(valueAt, true);
+          const c = [n & 255, n >>> 8 & 255, n >>> 16 & 255];
+          if (id === 2002) frontColor = c;
+          else backColor = c;
+        }
+        items[id] = { type, value };
+      }
+    }
+    return {
+      style: {
+        name,
+        description,
+        frontColor,
+        backColor,
+        items,
+        folder: "",
+        active: false,
+        workingCopy: false,
+        modified: false
+      },
+      end: r.pos
+    };
+  } catch {
+    return null;
+  }
+}
+function styleItemsEqual(a, b) {
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    const numK = Number(k);
+    const va = a[numK];
+    const vb = b[numK];
+    if (!vb || va.type !== vb.type || va.value !== vb.value) return false;
+  }
+  return true;
+}
+function readModelStyles(data, tail) {
+  const kGuidLen = 16;
+  const styles = [];
+  const guids = [];
+  for (let i = Math.max(tail, kGuidLen); i + 3 <= data.length; ) {
+    let hit = null;
+    if (data[i] === 255 && data[i + 1] === 254 && data[i + 2] === 255) {
+      hit = readModelStyle(data, i);
+    }
+    if (!hit) {
+      i++;
+      continue;
+    }
+    guids.push(data.subarray(i - kGuidLen, i));
+    styles.push(hit.style);
+    i = hit.end;
+  }
+  if (styles.length < 2) {
+    if (styles.length > 0) styles[0].active = true;
+    return styles;
+  }
+  const copy = styles.length - 1;
+  styles[copy].workingCopy = true;
+  let current = copy;
+  for (let i = 0; i < copy && current === copy; i++) {
+    if (bytesEqual2(guids[i], guids[copy])) current = i;
+  }
+  for (let i = 0; i < copy && current === copy; i++) {
+    if (styles[i].name === styles[copy].name) current = i;
+  }
+  if (current === copy && copy === 1) current = 0;
+  if (current === copy) return styles;
+  styles[current].active = true;
+  styles[current].modified = !styleItemsEqual(styles[current].items, styles[copy].items);
+  return styles;
 }
 
 // src/pages-dimensions.ts
@@ -4596,17 +11004,6 @@ function stripDe05(p) {
   }
   return p;
 }
-function findBytes2(data, needle, start = 0) {
-  const nlen = needle.length;
-  const limit = data.length - nlen;
-  outer: for (let i = start; i <= limit; i++) {
-    for (let j = 0; j < nlen; j++) {
-      if (data[i + j] !== needle[j]) continue outer;
-    }
-    return i;
-  }
-  return -1;
-}
 function scanVertexPositions(top, id2pos) {
   function walk2(nodes) {
     for (const el of nodes) {
@@ -4627,99 +11024,686 @@ function scanVertexPositions(top, id2pos) {
   }
   walk2([top]);
 }
-function scanInstanceTransforms(top, world) {
-  function walk2(nodes, parent) {
-    for (const el of nodes) {
-      if (el.tag === "6419") {
-        const d007 = findChildTag(el.children, "D007");
-        const dc05 = d007 ? findChildTag(d007.children, "DC05") : null;
-        const iid = dc05 ? toHex2(stripDe05(dc05.payload)) : null;
-        const m = findChildTag(el.children, "6619");
-        let mat = null;
-        if (m && m.payload.length === 104) {
-          mat = [];
-          for (let i = 0; i < 13; i++) mat.push(readF64(m.payload, i * 8));
-        }
-        const here = mat !== null ? multiplyMatrices(parent, mat) : parent;
-        if (iid !== null) world.set(iid, here);
-        walk2(el.children, here);
-      } else if (el.children.length > 0) {
-        walk2(el.children, parent);
+function lengthPrefixedIds(payload) {
+  const ids = [];
+  let off = 0;
+  while (off < payload.length) {
+    const ln = payload[off];
+    if (ln === 0 || off + 1 + ln > payload.length) break;
+    ids.push(toHex2(payload.subarray(off + 1, off + 1 + ln)));
+    off += 1 + ln;
+  }
+  return ids;
+}
+var MAX_EXPANDED_INSTANCES = 5e7;
+function vffFaceUvPoint(builder, faceId, c0, c1, c2) {
+  if (builder === null) return null;
+  if (!Number.isFinite(c0) || !Number.isFinite(c1) || !Number.isFinite(c2)) return null;
+  const face = builder.faces.get(faceId);
+  if (face === void 0 || face.loops.length === 0 || face.loops[0].length < 3) return null;
+  const [nx, ny, nz] = face.normal;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) return null;
+  const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (!Number.isFinite(nLen) || nLen < 1e-12) return null;
+  const nhx = nx / nLen;
+  const nhy = ny / nLen;
+  const nhz = nz / nLen;
+  const pts = [];
+  for (const co of face.loops[0]) {
+    const vid = co.orientation >= 0 ? builder.edges.v1(co.edgeId) : builder.edges.v2(co.edgeId);
+    if (vid === null || vid === void 0) return null;
+    const vpt = builder.vertices.get(vid);
+    if (vpt === void 0) return null;
+    if (!Number.isFinite(vpt[0]) || !Number.isFinite(vpt[1]) || !Number.isFinite(vpt[2])) return null;
+    pts.push(vpt);
+  }
+  if (pts.length < 3) return null;
+  const [p0x, p0y, p0z] = pts[0];
+  let uhx = 0;
+  let uhy = 0;
+  let uhz = 0;
+  let foundU = false;
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i][0] - p0x;
+    const dy = pts[i][1] - p0y;
+    const dz = pts[i][2] - p0z;
+    const uLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (Number.isFinite(uLen) && uLen >= 1e-12) {
+      uhx = dx / uLen;
+      uhy = dy / uLen;
+      uhz = dz / uLen;
+      foundU = true;
+      break;
+    }
+  }
+  if (!foundU) return null;
+  const vhx = nhy * uhz - nhz * uhy;
+  const vhy = nhz * uhx - nhx * uhz;
+  const vhz = nhx * uhy - nhy * uhx;
+  let uMin = 0;
+  let uMax = 0;
+  let vMin = 0;
+  let vMax = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i][0] - p0x;
+    const dy = pts[i][1] - p0y;
+    const dz = pts[i][2] - p0z;
+    const du = dx * uhx + dy * uhy + dz * uhz;
+    const dv = dx * vhx + dy * vhy + dz * vhz;
+    if (du < uMin) uMin = du;
+    if (du > uMax) uMax = du;
+    if (dv < vMin) vMin = dv;
+    if (dv > vMax) vMax = dv;
+  }
+  const su = c0 * (uMax - uMin);
+  const sv = c1 * (vMax - vMin);
+  const rx = p0x + su * uhx + sv * vhx + c2 * nhx;
+  const ry = p0y + su * uhy + sv * vhy + c2 * nhy;
+  const rz = p0z + su * uhz + sv * vhz + c2 * nhz;
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) return null;
+  return [rx, ry, rz];
+}
+function dimensionConnectionPoint(blockPayload, id2pos, resolvePath, resolveFace) {
+  if (blockPayload === null) return null;
+  const blk = tlvFindInt(tlvItemsInt(blockPayload), 21e3);
+  if (blk === null) return null;
+  const sub = tlvItemsInt(blk);
+  const typB = tlvFindInt(sub, 21001);
+  const typ = typB !== null && typB.length === 4 ? readU32(typB, 0) : null;
+  if (typ === 1) {
+    const pos = tlvFindInt(sub, 21002);
+    if (pos === null || pos.length !== 24) return null;
+    return [readF64(pos, 0), readF64(pos, 8), readF64(pos, 16)];
+  }
+  const refB = tlvFindInt(sub, 21003);
+  const f53fc = refB !== null ? tlvFindInt(tlvItemsInt(refB), 21500) : null;
+  const fi = f53fc !== null ? tlvItemsInt(f53fc) : null;
+  const vid = tlvFindInt(fi, 21501);
+  const iid = tlvFindInt(fi, 21502);
+  if (vid === null) return null;
+  if (typ === 7 && resolveFace !== void 0) {
+    const pos = tlvFindInt(sub, 21002);
+    if (pos === null || pos.length !== 24 || vid.length === 0 || vid.length > 8) return null;
+    const faceId = parseVarInt(vid, 0, vid.length);
+    const c0 = readF64(pos, 0);
+    const c1 = readF64(pos, 8);
+    const c2 = readF64(pos, 16);
+    const path = [];
+    if (iid !== null && iid.length > 0) {
+      path.push(...lengthPrefixedIds(iid));
+      if (path.length === 0) path.push(toHex2(iid));
+    }
+    return resolveFace(faceId, c0, c1, c2, path);
+  }
+  const local = id2pos.get(toHex2(vid));
+  if (local === void 0) return null;
+  if (iid !== null && iid.length > 0) {
+    const path = lengthPrefixedIds(iid);
+    if (path.length === 0) path.push(toHex2(iid));
+    const w = resolvePath(path);
+    if (w && w.length > 0) {
+      return transformPoint(w, local);
+    }
+  }
+  return local;
+}
+function flatTlvHasFields(buf, begin, end, first = 23501, second = 23502) {
+  let hasFirst = false;
+  let hasSecond = false;
+  let off = begin;
+  while (off < end) {
+    if (off + 6 > end) return false;
+    const tag = buf[off] | buf[off + 1] << 8;
+    const ln = readU32(buf, off + 2);
+    if (tag === 0 || ln > end - off - 6) return false;
+    if (tag === first) hasFirst = true;
+    if (tag === second) hasSecond = true;
+    off += 6 + ln;
+  }
+  return hasFirst && hasSecond;
+}
+function drawingMaterial(props) {
+  const matB = tlvFindInt(props, 2001);
+  if (matB === null || matB.length === 0 || matB.length > 8) return null;
+  const id = parseVarInt(matB, 0, matB.length);
+  return id !== 0 ? id : null;
+}
+function parseOne5Bcc(modelData, j, id2pos, resolvePath) {
+  const n = modelData.length;
+  if (j + 6 > n) return null;
+  const ln = readU32(modelData, j + 2);
+  if (ln < 40 || j + 6 + ln > n) return null;
+  if (!flatTlvHasFields(modelData, j + 6, j + 6 + ln, 23501, 23502)) return null;
+  const body = tlvItemsInt(modelData.subarray(j + 6, j + 6 + ln));
+  if (body === null || body.length === 0) return null;
+  let has5Bcd = false;
+  let has5Bce = false;
+  for (const it of body) {
+    if (it.tag === 23501) has5Bcd = true;
+    if (it.tag === 23502) has5Bce = true;
+  }
+  if (!has5Bcd || !has5Bce) return null;
+  const a = dimensionConnectionPoint(tlvFindInt(body, 23501), id2pos, resolvePath);
+  const b = dimensionConnectionPoint(tlvFindInt(body, 23502), id2pos, resolvePath);
+  if (a === null || b === null) return null;
+  let layer = "";
+  let materialId = null;
+  let hidden = false;
+  let textStr = "";
+  const baseB = tlvFindInt(body, 23e3);
+  if (baseB !== null) {
+    const baseItems = tlvItemsInt(baseB);
+    const textB = tlvFindInt(baseItems, 23001);
+    if (textB !== null && textB.length > 0) {
+      textStr = new TextDecoder("utf-8").decode(textB);
+    }
+    const drawB = tlvFindInt(baseItems, 2e3);
+    if (drawB !== null) {
+      const props = tlvItemsInt(drawB);
+      materialId = drawingMaterial(props);
+      const layerB = tlvFindInt(props, 2002);
+      if (layerB !== null && layerB.length > 0) {
+        layer = String(parseVarInt(layerB, 0, layerB.length));
+      }
+      const flagsB = tlvFindInt(props, 2003);
+      if (flagsB !== null && flagsB.length > 0) {
+        hidden = (flagsB[0] & 1) !== 0;
       }
     }
   }
-  walk2([top], null);
-}
-function parseDimensions(modelData, id2pos, instWorld) {
-  const dims = [];
-  const needle = new Uint8Array([204, 91]);
-  let i = 0;
-  const n = modelData.length;
-  function point(blockPayload) {
-    if (blockPayload === null) return null;
-    const blk = tlvFindInt(tlvItemsInt(blockPayload), 21e3);
-    if (blk === null) return null;
-    const sub = tlvItemsInt(blk);
-    const typB = tlvFindInt(sub, 21001);
-    const typ = typB !== null && typB.length === 4 ? readU32(typB, 0) : null;
-    if (typ === 1) {
-      const pos = tlvFindInt(sub, 21002);
-      if (pos === null || pos.length !== 24) return null;
-      return [readF64(pos, 0), readF64(pos, 8), readF64(pos, 16)];
+  const xaxisB = tlvFindInt(body, 23503);
+  const normalB = tlvFindInt(body, 23504);
+  const axisB = tlvFindInt(body, 23505);
+  const offB = tlvFindInt(body, 23506);
+  const planeX = xaxisB !== null && xaxisB.length === 24 ? [readF64(xaxisB, 0), readF64(xaxisB, 8), readF64(xaxisB, 16)] : null;
+  const normal = normalB !== null && normalB.length === 24 ? [readF64(normalB, 0), readF64(normalB, 8), readF64(normalB, 16)] : null;
+  const offset = offB !== null && offB.length === 8 ? readF64(offB, 0) : 0;
+  let offsetVector = null;
+  if (axisB !== null && axisB.length === 4 && planeX !== null && normal !== null) {
+    const axis = readU32(axisB, 0);
+    const pNorm = planeX;
+    const x = normal;
+    if (axis === 1) {
+      offsetVector = [
+        (pNorm[1] * x[2] - pNorm[2] * x[1]) * offset + 0,
+        (pNorm[2] * x[0] - pNorm[0] * x[2]) * offset + 0,
+        (pNorm[0] * x[1] - pNorm[1] * x[0]) * offset + 0
+      ];
+    } else if (axis === 2) {
+      offsetVector = [
+        -x[0] * offset + 0,
+        -x[1] * offset + 0,
+        -x[2] * offset + 0
+      ];
     }
-    const refB = tlvFindInt(sub, 21003);
-    const f53fc = refB !== null ? tlvFindInt(tlvItemsInt(refB), 21500) : null;
-    const fi = f53fc !== null ? tlvItemsInt(f53fc) : null;
-    const vid = tlvFindInt(fi, 21501);
-    const iid = tlvFindInt(fi, 21502);
-    if (vid === null) return null;
-    const local = id2pos.get(toHex2(vid));
-    if (local === void 0) return null;
-    if (iid !== null && iid.length >= 1 && iid[0] > 0 && 1 + iid[0] <= iid.length) {
-      const idBytes = iid.subarray(1, 1 + iid[0]);
-      const w = instWorld.get(toHex2(idBytes));
-      if (w) {
-        return transformPoint(w, local);
+  }
+  return {
+    a,
+    b,
+    planeX,
+    normal,
+    offset,
+    offsetVector,
+    layer,
+    materialId,
+    hidden,
+    text: textStr
+  };
+}
+function parseVffText(modelData, j, id2pos, resolvePath, resolveFace) {
+  const size = readU32(modelData, j + 2);
+  const fields = tlvItemsInt(modelData.subarray(j + 6, j + 6 + size));
+  if (fields === null) return null;
+  const valueB = tlvFindInt(fields, 22001);
+  const connB = tlvFindInt(fields, 22004);
+  if (valueB === null || connB === null) return null;
+  const decoder = new TextDecoder("utf-8");
+  const textStr = decoder.decode(valueB);
+  const point = dimensionConnectionPoint(connB, id2pos, resolvePath, resolveFace);
+  const lpB = tlvFindInt(fields, 22005);
+  const labelPoint = lpB !== null && lpB.length === 24 ? [readF64(lpB, 0), readF64(lpB, 8), readF64(lpB, 16)] : null;
+  const xB = tlvFindInt(fields, 22002);
+  const yB = tlvFindInt(fields, 22003);
+  const screenPosition = xB !== null && yB !== null && xB.length === 8 && yB.length === 8 ? [readF64(xB, 0), readF64(yB, 0)] : null;
+  const ltB = tlvFindInt(fields, 22013);
+  const leaderType = ltB !== null && ltB.length === 4 ? readU32(ltB, 0) : 2;
+  const atB = tlvFindInt(fields, 22010);
+  const arrowType = atB !== null && atB.length === 4 ? readU32(atB, 0) : 3;
+  const dlB = tlvFindInt(fields, 22012);
+  const displayLeader = dlB !== null && dlB.length === 1 ? dlB[0] !== 0 : true;
+  let layer = "";
+  let materialId = null;
+  let hidden = false;
+  const drawB = tlvFindInt(fields, 2e3);
+  if (drawB !== null) {
+    const props = tlvItemsInt(drawB);
+    materialId = drawingMaterial(props);
+    const layerB = tlvFindInt(props, 2002);
+    if (layerB !== null && layerB.length > 0) {
+      layer = String(parseVarInt(layerB, 0, layerB.length));
+    }
+    const flagsB = tlvFindInt(props, 2003);
+    if (flagsB !== null && flagsB.length > 0) {
+      hidden = (flagsB[0] & 1) !== 0;
+    }
+  }
+  return {
+    text: textStr,
+    hidden,
+    layer,
+    materialId,
+    point,
+    labelPoint,
+    leader: labelPoint ? [labelPoint[0], labelPoint[1], labelPoint[2]] : null,
+    screenPosition,
+    leaderType,
+    arrowType,
+    displayLeader
+  };
+}
+function tlvHeadersRange(md, start, end) {
+  const out = [];
+  for (let p = start; p + 6 <= end; ) {
+    const n = readU32(md, p + 2);
+    if (n > end - p - 6) break;
+    out.push({ offset: p, size: n });
+    p += 6 + n;
+  }
+  return out;
+}
+function tagHexAt2(md, off) {
+  const a = md[off].toString(16).toUpperCase().padStart(2, "0");
+  const b = md[off + 1].toString(16).toUpperCase().padStart(2, "0");
+  return a + b;
+}
+var DEF_ID_CONTAINERS = /* @__PURE__ */ new Set(["8813", "D007", "8913", "8A13", "8B13", "8C13", "8D13"]);
+function entityIdFromTlvSpan(md, rec, recEnd, depth = 0) {
+  if (depth > 24 || rec + 6 > recEnd) return null;
+  const kids = tlvHeadersRange(md, rec + 6, recEnd);
+  for (const k of kids) {
+    const t = tagHexAt2(md, k.offset);
+    try {
+      if (t === "DE05" && k.size > 0 && k.size <= 8) {
+        return parseVarInt(md, k.offset + 6, k.size);
       }
+      if (t === "DC05" && k.size >= 6 && md[k.offset + 6] === 222 && md[k.offset + 7] === 5) {
+        const z = readU32(md, k.offset + 8);
+        if (z > 0 && z <= 8 && z <= k.size - 6) {
+          return parseVarInt(md, k.offset + 12, z);
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+  for (const k of kids) {
+    const t = tagHexAt2(md, k.offset);
+    if (!DEF_ID_CONTAINERS.has(t)) continue;
+    const id = entityIdFromTlvSpan(md, k.offset, k.offset + 6 + k.size, depth + 1);
+    if (id !== null) return id;
+  }
+  return null;
+}
+function scanDefinitionSpans(md, defs) {
+  const spans = [];
+  if (md.length < 6) return spans;
+  let hs = tlvHeadersRange(md, 0, md.length);
+  if (hs.length === 1 && md[hs[0].offset] === 244 && md[hs[0].offset + 1] === 1) {
+    hs = tlvHeadersRange(md, hs[0].offset + 6, hs[0].offset + 6 + hs[0].size);
+  }
+  for (const h of hs) {
+    if (tagHexAt2(md, h.offset) !== "F901") continue;
+    let level = tlvHeadersRange(md, h.offset + 6, h.offset + 6 + h.size);
+    let ok = true;
+    for (const expected of ["7017", "7117"]) {
+      const match = level.find((rec) => tagHexAt2(md, rec.offset) === expected);
+      if (!match) {
+        ok = false;
+        break;
+      }
+      level = tlvHeadersRange(md, match.offset + 6, match.offset + 6 + match.size);
+    }
+    if (!ok) continue;
+    for (const rec of level) {
+      if (tagHexAt2(md, rec.offset) !== "7C15") continue;
+      const id = entityIdFromTlvSpan(md, rec.offset, rec.offset + 6 + rec.size);
+      if (id === null || !defs.has(id)) continue;
+      spans.push({ begin: rec.offset, end: rec.offset + 6 + rec.size, id });
+    }
+  }
+  return spans;
+}
+function owningDefinition(spans, off) {
+  let best = null;
+  let bestLen = Infinity;
+  for (const s of spans) {
+    if (off < s.begin || off >= s.end) continue;
+    const len = s.end - s.begin;
+    if (len < bestLen) {
+      bestLen = len;
+      best = s.id;
+    }
+  }
+  return best;
+}
+function tlvHasNonEmptyTag(buf, begin, end, tag, depth = 0) {
+  if (depth > 64) return false;
+  let off = begin;
+  while (off < end) {
+    if (off + 6 > end) return false;
+    const t = buf[off] | buf[off + 1] << 8;
+    const ln = readU32(buf, off + 2);
+    if (t === 0 || ln > end - off - 6) return false;
+    off += 6 + ln;
+  }
+  for (off = begin; off < end; ) {
+    const t = buf[off] | buf[off + 1] << 8;
+    const ln = readU32(buf, off + 2);
+    if (t === tag && ln > 0 || tlvHasNonEmptyTag(buf, off + 6, off + 6 + ln, tag, depth + 1)) return true;
+    off += 6 + ln;
+  }
+  return false;
+}
+var InstancePathResolver = class {
+  constructor(rootBuilder, defsDict, maxVisits) {
+    this.rootBuilder = rootBuilder;
+    this.defsDict = defsDict;
+    this.maxVisits = maxVisits;
+    this.visits = 0;
+    this.byPid = /* @__PURE__ */ new Map();
+    this.resolved = /* @__PURE__ */ new Map();
+    this.indexed = false;
+    this.holdersOfPid = /* @__PURE__ */ new Map();
+    this.parentsOfDef = /* @__PURE__ */ new Map();
+  }
+  builderFor(owner) {
+    if (owner === null) return this.rootBuilder;
+    const d = this.defsDict.get(owner);
+    return d ? d.builder : null;
+  }
+  pidMap(owner, builder) {
+    const key = owner === null ? "ROOT" : owner;
+    let map = this.byPid.get(key);
+    if (map !== void 0) return map;
+    map = /* @__PURE__ */ new Map();
+    for (const inst of builder.instances) {
+      if (inst.persistentId) {
+        map.set(inst.persistentId.toLowerCase(), inst);
+      }
+    }
+    this.byPid.set(key, map);
+    return map;
+  }
+  ensureIndex() {
+    if (this.indexed) return;
+    this.indexed = true;
+    const owners = [null];
+    for (const k of this.defsDict.keys()) {
+      if (typeof k === "number") owners.push(k);
+    }
+    for (const defOwner of owners) {
+      const builder = this.builderFor(defOwner);
+      if (builder === null) continue;
+      const seenPids = /* @__PURE__ */ new Set();
+      const seenRefs = /* @__PURE__ */ new Set();
+      for (const inst of builder.instances) {
+        if (inst.persistentId) {
+          const normPid = inst.persistentId.toLowerCase();
+          if (!seenPids.has(normPid)) {
+            seenPids.add(normPid);
+            let list = this.holdersOfPid.get(normPid);
+            if (list === void 0) {
+              list = [];
+              this.holdersOfPid.set(normPid, list);
+            }
+            list.push(defOwner);
+          }
+        }
+        if (inst.refIdx != null && inst.refIdx >= 0 && this.defsDict.has(inst.refIdx) && !seenRefs.has(inst.refIdx)) {
+          seenRefs.add(inst.refIdx);
+          let parents = this.parentsOfDef.get(inst.refIdx);
+          if (parents === void 0) {
+            parents = [];
+            this.parentsOfDef.set(inst.refIdx, parents);
+          }
+          parents.push(defOwner);
+        }
+      }
+    }
+  }
+  walkExact(owner, builder, path, idx, parentXf, depth, queryState) {
+    if (depth > 64 || builder === null || queryState.visits >= this.maxVisits) {
+      return { matched: false, xf: null, leafDef: null };
+    }
+    const inst = this.pidMap(owner, builder).get(path[idx]);
+    if (inst === void 0) return { matched: false, xf: null, leafDef: null };
+    this.visits++;
+    queryState.visits++;
+    const here = inst.matrix && inst.matrix.length > 0 ? multiplyMatrices(parentXf, inst.matrix) : parentXf;
+    if (idx + 1 === path.length) {
+      return {
+        matched: true,
+        xf: here,
+        leafDef: inst.refIdx != null && inst.refIdx >= 0 ? inst.refIdx : null
+      };
+    }
+    if (inst.refIdx == null || inst.refIdx < 0) return { matched: false, xf: null, leafDef: null };
+    const childBuilder = this.builderFor(inst.refIdx);
+    if (childBuilder === null) return { matched: false, xf: null, leafDef: null };
+    return this.walkExact(inst.refIdx, childBuilder, path, idx + 1, here, depth + 1, queryState);
+  }
+  resolvePathWithLeaf(owner, rawPath, fallbackOwner = null) {
+    if (rawPath.length === 0) return { matched: false, xf: null, leafDef: null };
+    const norm = rawPath.map((p) => p.toLowerCase());
+    const cacheKey = `${owner === null ? "ROOT" : owner}:${fallbackOwner === null ? "NONE" : fallbackOwner}:${norm.join("/")}`;
+    const cached = this.resolved.get(cacheKey);
+    if (cached !== void 0) {
+      return cached;
+    }
+    const queryState = { visits: 0 };
+    const startBuilder = this.builderFor(owner);
+    let res = this.walkExact(owner, startBuilder, norm, 0, null, 0, queryState);
+    if (res.matched) {
+      this.resolved.set(cacheKey, res);
+      return res;
+    }
+    if (queryState.visits >= this.maxVisits) {
+      return { matched: false, xf: null, leafDef: null };
+    }
+    this.ensureIndex();
+    const validHolders = /* @__PURE__ */ new Set();
+    let fbResult = null;
+    const holders = this.holdersOfPid.get(norm[0]) ?? [];
+    for (const holder of holders) {
+      if (holder === owner) continue;
+      if (queryState.visits >= this.maxVisits) break;
+      const hRes = this.walkExact(holder, this.builderFor(holder), norm, 0, null, 0, queryState);
+      if (hRes.matched) {
+        validHolders.add(holder);
+        if (fallbackOwner !== null && holder === fallbackOwner) {
+          fbResult = hRes;
+        }
+      }
+    }
+    if (validHolders.size > 0 && queryState.visits < this.maxVisits) {
+      const canReach = new Set(validHolders);
+      const queue = [];
+      for (const h of validHolders) {
+        if (h !== null) queue.push(h);
+      }
+      for (let qi = 0; qi < queue.length; qi++) {
+        const cur = queue[qi];
+        const parents = this.parentsOfDef.get(cur) ?? [];
+        for (const parentOwner of parents) {
+          if (!canReach.has(parentOwner)) {
+            canReach.add(parentOwner);
+            if (parentOwner !== null) queue.push(parentOwner);
+          }
+        }
+      }
+      if (canReach.has(owner)) {
+        const activeDefs = /* @__PURE__ */ new Set();
+        if (owner !== null) activeDefs.add(owner);
+        const failedMinDepth = /* @__PURE__ */ new Map();
+        const walkToHolder = (curOwner, curBuilder, parentXf, depth) => {
+          if (depth > 64 || curBuilder === null || queryState.visits >= this.maxVisits) {
+            return { matched: false, xf: null, leafDef: null };
+          }
+          if (depth > 0 && validHolders.has(curOwner) && depth + norm.length <= 65) {
+            const tail = this.walkExact(curOwner, curBuilder, norm, 0, parentXf, depth, queryState);
+            if (tail.matched || queryState.visits >= this.maxVisits) return tail;
+          }
+          for (const inst of curBuilder.instances) {
+            if (queryState.visits >= this.maxVisits) return { matched: false, xf: null, leafDef: null };
+            const refIdx = inst.refIdx;
+            if (refIdx == null || refIdx < 0 || !canReach.has(refIdx) || activeDefs.has(refIdx)) {
+              continue;
+            }
+            const prevFail = failedMinDepth.get(refIdx);
+            if (prevFail !== void 0 && depth + 1 >= prevFail) continue;
+            const childBuilder = this.builderFor(refIdx);
+            if (childBuilder === null) continue;
+            this.visits++;
+            queryState.visits++;
+            const here = inst.matrix && inst.matrix.length > 0 ? multiplyMatrices(parentXf, inst.matrix) : parentXf;
+            activeDefs.add(refIdx);
+            const found = walkToHolder(refIdx, childBuilder, here, depth + 1);
+            activeDefs.delete(refIdx);
+            if (found.matched) return found;
+            if (queryState.visits >= this.maxVisits) return { matched: false, xf: null, leafDef: null };
+          }
+          if (curOwner !== null) {
+            const prev = failedMinDepth.get(curOwner);
+            if (prev === void 0 || depth < prev) {
+              failedMinDepth.set(curOwner, depth);
+            }
+          }
+          return { matched: false, xf: null, leafDef: null };
+        };
+        res = walkToHolder(owner, startBuilder, null, 0);
+      }
+    }
+    if (!res.matched && fallbackOwner !== null && fallbackOwner !== owner) {
+      if (fbResult !== null) {
+        res = fbResult;
+      } else if (queryState.visits < this.maxVisits && validHolders.has(fallbackOwner)) {
+        res = this.walkExact(fallbackOwner, this.builderFor(fallbackOwner), norm, 0, null, 0, queryState);
+      }
+    }
+    if (queryState.visits < this.maxVisits) {
+      this.resolved.set(cacheKey, res);
+    }
+    return res;
+  }
+  resolvePath(owner, rawPath, fallbackOwner = null) {
+    const res = this.resolvePathWithLeaf(owner, rawPath, fallbackOwner);
+    return res.matched ? res.xf : null;
+  }
+  resolveFacePoint(owner, faceId, c0, c1, c2, rawPath) {
+    if (rawPath.length === 0) {
+      return vffFaceUvPoint(this.builderFor(owner), faceId, c0, c1, c2);
+    }
+    const res = this.resolvePathWithLeaf(owner, rawPath);
+    if (!res.matched || res.leafDef === null) return null;
+    const local = vffFaceUvPoint(this.builderFor(res.leafDef), faceId, c0, c1, c2);
+    if (local === null) return null;
+    if (res.xf && res.xf.length > 0) {
+      const pt = transformPoint(res.xf, local);
+      if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) return null;
+      return pt;
     }
     return local;
   }
-  while (true) {
-    const j = findBytes2(modelData, needle, i);
-    if (j < 0) break;
-    i = j + 1;
-    if (j + 6 > n) continue;
+};
+function assignVffAnnotations(modelData, id2pos, rootBuilder, defsDict, worldDimensions, maxVisits = MAX_EXPANDED_INSTANCES) {
+  let spans = null;
+  const resolver = new InstancePathResolver(rootBuilder, defsDict, maxVisits);
+  const n = modelData.length;
+  for (let j = 0; j + 6 <= n; j++) {
+    const b0 = modelData[j];
+    const b1 = modelData[j + 1];
+    if (!(b0 === 204 && b1 === 91 || b0 === 240 && b1 === 85)) continue;
     const ln = readU32(modelData, j + 2);
     if (ln < 40 || j + 6 + ln > n) continue;
-    const bodyBytes = modelData.subarray(j + 6, j + 6 + ln);
-    const body = tlvItemsInt(bodyBytes);
-    if (body === null) continue;
-    let has5Bcd = false;
-    let has5Bce = false;
-    for (const it of body) {
-      if (it.tag === 23501) has5Bcd = true;
-      if (it.tag === 23502) has5Bce = true;
+    const isText = b0 === 240;
+    if (!flatTlvHasFields(modelData, j + 6, j + 6 + ln, isText ? 22001 : 23501, isText ? 22004 : 23502)) {
+      continue;
     }
-    if (!has5Bcd || !has5Bce) continue;
-    const a = point(tlvFindInt(body, 23501));
-    const b = point(tlvFindInt(body, 23502));
-    if (a === null || b === null) continue;
-    const xaxisB = tlvFindInt(body, 23503);
-    const normalB = tlvFindInt(body, 23504);
-    const offB = tlvFindInt(body, 23506);
-    dims.push({
-      a,
-      b,
-      planeX: xaxisB !== null && xaxisB.length === 24 ? [readF64(xaxisB, 0), readF64(xaxisB, 8), readF64(xaxisB, 16)] : null,
-      normal: normalB !== null && normalB.length === 24 ? [readF64(normalB, 0), readF64(normalB, 8), readF64(normalB, 16)] : null,
-      offset: offB !== null && offB.length === 8 ? readF64(offB, 0) : 0,
-      text: ""
-    });
+    if (spans === null) {
+      spans = scanDefinitionSpans(modelData, defsDict);
+    }
+    const owner = owningDefinition(spans, j);
+    const ownerResolver = (path) => resolver.resolvePath(owner, path);
+    const targetBuilder = owner !== null ? defsDict.get(owner).builder : rootBuilder;
+    if (isText) {
+      const ownerFaceResolver = (faceId, c0, c1, c2, path) => resolver.resolveFacePoint(owner, faceId, c0, c1, c2, path);
+      const txt = parseVffText(modelData, j, id2pos, ownerResolver, ownerFaceResolver);
+      if (txt !== null) targetBuilder.texts.push(txt);
+      continue;
+    }
+    const dim = parseOne5Bcc(modelData, j, id2pos, ownerResolver);
+    if (dim !== null) {
+      targetBuilder.dimensions.push({
+        text: dim.text,
+        hidden: dim.hidden ?? false,
+        layer: dim.layer ?? "",
+        materialId: dim.materialId ?? null,
+        a: dim.a,
+        b: dim.b,
+        offset: dim.offset,
+        planeX: dim.planeX,
+        normal: dim.normal,
+        offsetVector: dim.offsetVector ?? null
+      });
+    }
+    if (worldDimensions !== void 0) {
+      if (owner === null || !tlvHasNonEmptyTag(modelData, j + 6, j + 6 + ln, 21502)) {
+        if (dim !== null) {
+          worldDimensions.push({ ...dim });
+        }
+      } else {
+        const wdim = parseOne5Bcc(modelData, j, id2pos, (path) => resolver.resolvePath(null, path, owner));
+        if (wdim !== null) {
+          worldDimensions.push(wdim);
+        }
+      }
+    }
   }
-  return dims;
+  return resolver.visits;
 }
 function findPageNode(top) {
   return findChildTag([top], "0702");
+}
+function parseViewCamera(fa01Payload) {
+  let off = 0;
+  while (off + 6 <= fa01Payload.length) {
+    const tag = fa01Payload[off] | fa01Payload[off + 1] << 8;
+    const ln = readU32(fa01Payload, off + 2);
+    if (ln > fa01Payload.length - off - 6) break;
+    if (tag === 13500) {
+      const cam = tlvItemsInt(fa01Payload.subarray(off + 6, off + 6 + ln));
+      if (cam !== null) {
+        const eyeB = tlvFindInt(cam, 13501);
+        const tgtB = tlvFindInt(cam, 13502);
+        if (eyeB !== null && eyeB.length === 24 && tgtB !== null && tgtB.length === 24) {
+          const upB = tlvFindInt(cam, 13503);
+          const fovB = tlvFindInt(cam, 13508);
+          const flagB = tlvFindInt(cam, 13506);
+          const heightB = tlvFindInt(cam, 13507);
+          return {
+            eye: [readF64(eyeB, 0), readF64(eyeB, 8), readF64(eyeB, 16)],
+            target: [readF64(tgtB, 0), readF64(tgtB, 8), readF64(tgtB, 16)],
+            up: upB !== null && upB.length === 24 ? [readF64(upB, 0), readF64(upB, 8), readF64(upB, 16)] : [0, 0, 1],
+            fov: fovB !== null && fovB.length === 8 ? readF64(fovB, 0) : 35,
+            parallel: flagB !== null && flagB.length > 0 && flagB[0] === 0,
+            orthoHeight: heightB !== null && heightB.length === 8 ? readF64(heightB, 0) : 0
+          };
+        }
+      }
+    }
+    off += 6 + ln;
+  }
+  return null;
 }
 function parsePages(node) {
   const pages = [];
@@ -4727,12 +11711,24 @@ function parsePages(node) {
   function vec3(p) {
     return p !== null && p.length === 24 ? [readF64(p, 0), readF64(p, 8), readF64(p, 16)] : null;
   }
+  function parseIdRuns(runs) {
+    const ids = [];
+    let off = 0;
+    while (runs !== null && off + 1 <= runs.length) {
+      const ln = runs[off];
+      if (ln === 0 || off + 1 + ln > runs.length) break;
+      ids.push(parseVarInt(runs, off + 1, ln));
+      off += 1 + ln;
+    }
+    return ids;
+  }
   const t60Items = tlvItemsInt(node.payload);
   if (t60Items === null) return pages;
   for (const it60 of t60Items) {
     if (it60.tag !== 28e3) continue;
     const t61Items = tlvItemsInt(it60.payload);
     if (t61Items === null) continue;
+    const selectedId = tlvFindInt(t61Items, 28002);
     for (const it61 of t61Items) {
       if (it61.tag !== 28001) continue;
       const t48Items = tlvItemsInt(it61.payload);
@@ -4749,12 +11745,24 @@ function parsePages(node) {
           fov: 35,
           parallel: false,
           orthoHeight: 0,
-          hiddenLayerIds: []
+          hiddenLayerIds: [],
+          hiddenEntityIds: [],
+          selected: false,
+          captureFlags: null
         };
+        const flags = tlvFindInt(items, 29001);
+        if (flags !== null && flags.length === 4) {
+          page.captureFlags = readU32(flags, 0);
+        }
         const head = tlvItemsInt(tlvFindInt(items, 28500));
         const name = tlvFindInt(head, 28501);
         if (name !== null && name.length > 0) {
           page.name = new TextDecoder("utf-8").decode(name);
+        }
+        if (selectedId !== null) {
+          const ids = tlvFindInt(head, 1500);
+          const idBytes = ids !== null ? tlvFindInt(tlvItemsInt(ids), 1502) : null;
+          page.selected = idBytes !== null && idBytes.length === selectedId.length && idBytes.every((b, idx) => b === selectedId[idx]);
         }
         const camWrap = tlvItemsInt(tlvFindInt(items, 29002));
         const cam = camWrap !== null ? tlvItemsInt(tlvFindInt(camWrap, 13500)) : null;
@@ -4769,14 +11777,8 @@ function parsePages(node) {
           const height = tlvFindInt(cam, 13507);
           if (height !== null && height.length === 8) page.orthoHeight = readF64(height, 0);
         }
-        const hidden = tlvFindInt(items, 29008);
-        let off = 0;
-        while (hidden !== null && off + 1 <= hidden.length) {
-          const ln = hidden[off];
-          if (ln === 0 || off + 1 + ln > hidden.length) break;
-          page.hiddenLayerIds.push(parseVarInt(hidden, off + 1, ln));
-          off += 1 + ln;
-        }
+        page.hiddenLayerIds = parseIdRuns(tlvFindInt(items, 29008));
+        page.hiddenEntityIds = parseIdRuns(tlvFindInt(items, 29003));
         pages.push(page);
       }
     }
@@ -4809,6 +11811,256 @@ function encodeIndices(indices) {
   };
 }
 
+// src/instanced-glb.ts
+function createGlb(json, binaryBuffer) {
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(json));
+  const jsonBuffer = new Uint8Array(jsonBytes.length + 3 & ~3).fill(32);
+  jsonBuffer.set(jsonBytes);
+  let paddedBinaryBuffer = binaryBuffer;
+  const binaryRemainder = binaryBuffer.length % 4;
+  if (binaryRemainder !== 0) {
+    const padLength = 4 - binaryRemainder;
+    paddedBinaryBuffer = new Uint8Array(binaryBuffer.length + padLength);
+    paddedBinaryBuffer.set(binaryBuffer);
+  }
+  const totalLength = 12 + 8 + jsonBuffer.length + 8 + paddedBinaryBuffer.length;
+  const glb = new Uint8Array(totalLength);
+  const view = new DataView(glb.buffer);
+  view.setUint32(0, 1179937895, true);
+  view.setUint32(4, 2, true);
+  view.setUint32(8, totalLength, true);
+  view.setUint32(12, jsonBuffer.length, true);
+  view.setUint32(16, 1313821514, true);
+  glb.set(jsonBuffer, 20);
+  const binHeaderOffset = 20 + jsonBuffer.length;
+  view.setUint32(binHeaderOffset, paddedBinaryBuffer.length, true);
+  view.setUint32(binHeaderOffset + 4, 5130562, true);
+  glb.set(paddedBinaryBuffer, binHeaderOffset + 8);
+  return glb;
+}
+function toInstancedGLB(scene, options) {
+  const resources = scene.meshResources || [];
+  const rawMaterials = scene.gltfMaterials || [];
+  const { textures: sceneTextures, materials } = resolveGltfTextures(
+    scene.textures || [],
+    rawMaterials,
+    Boolean(options?.textures),
+    options?.onLog,
+    options?.imageCodec
+  );
+  const encodedIndices = /* @__PURE__ */ new Map();
+  const encodedKey = (resId, primIdx) => `${resId}:${primIdx}`;
+  let totalBinaryLength = 0;
+  for (const res of resources) {
+    for (let i = 0; i < res.primitives.length; i++) {
+      const prim = res.primitives[i];
+      const encoded = encodeIndices(prim.indices);
+      encodedIndices.set(encodedKey(res.id, i), encoded);
+      totalBinaryLength += prim.positions.byteLength;
+      totalBinaryLength += prim.normals.byteLength;
+      totalBinaryLength += prim.uvs.byteLength;
+      totalBinaryLength += encoded.data.byteLength;
+      totalBinaryLength += (4 - totalBinaryLength % 4) % 4;
+    }
+  }
+  const imagePlacements = [];
+  for (const tex of sceneTextures) {
+    totalBinaryLength += (4 - totalBinaryLength % 4) % 4;
+    imagePlacements.push({ offset: totalBinaryLength, length: tex.data.length });
+    totalBinaryLength += tex.data.length;
+  }
+  const binaryBuffer = new Uint8Array(totalBinaryLength);
+  const bufferViews = [];
+  const accessors = [];
+  const gltfMeshes = [];
+  const meshIndexById = /* @__PURE__ */ new Map();
+  let byteOffset = 0;
+  for (const res of resources) {
+    const gltfPrimitives = [];
+    for (let primIdx = 0; primIdx < res.primitives.length; primIdx++) {
+      const prim = res.primitives[primIdx];
+      const encoded = encodedIndices.get(encodedKey(res.id, primIdx));
+      const posByteOffset = byteOffset;
+      binaryBuffer.set(
+        new Uint8Array(prim.positions.buffer, prim.positions.byteOffset, prim.positions.byteLength),
+        posByteOffset
+      );
+      byteOffset += prim.positions.byteLength;
+      const normByteOffset = byteOffset;
+      binaryBuffer.set(
+        new Uint8Array(prim.normals.buffer, prim.normals.byteOffset, prim.normals.byteLength),
+        normByteOffset
+      );
+      byteOffset += prim.normals.byteLength;
+      const uvByteOffset = byteOffset;
+      binaryBuffer.set(
+        new Uint8Array(prim.uvs.buffer, prim.uvs.byteOffset, prim.uvs.byteLength),
+        uvByteOffset
+      );
+      byteOffset += prim.uvs.byteLength;
+      const indByteOffset = byteOffset;
+      binaryBuffer.set(
+        new Uint8Array(encoded.data.buffer, encoded.data.byteOffset, encoded.data.byteLength),
+        indByteOffset
+      );
+      byteOffset += encoded.data.byteLength;
+      byteOffset += (4 - byteOffset % 4) % 4;
+      const posBufferViewIdx = bufferViews.length;
+      bufferViews.push({
+        buffer: 0,
+        byteOffset: posByteOffset,
+        byteLength: prim.positions.byteLength,
+        target: 34962
+        // ARRAY_BUFFER
+      });
+      const normBufferViewIdx = bufferViews.length;
+      bufferViews.push({
+        buffer: 0,
+        byteOffset: normByteOffset,
+        byteLength: prim.normals.byteLength,
+        target: 34962
+      });
+      const uvBufferViewIdx = bufferViews.length;
+      bufferViews.push({
+        buffer: 0,
+        byteOffset: uvByteOffset,
+        byteLength: prim.uvs.byteLength,
+        target: 34962
+      });
+      const indBufferViewIdx = bufferViews.length;
+      bufferViews.push({
+        buffer: 0,
+        byteOffset: indByteOffset,
+        byteLength: encoded.data.byteLength,
+        target: 34963
+        // ELEMENT_ARRAY_BUFFER
+      });
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let i = 0; i < prim.positions.length; i += 3) {
+        const x = prim.positions[i];
+        const y = prim.positions[i + 1];
+        const z = prim.positions[i + 2];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      if (minX === Infinity) {
+        minX = minY = minZ = 0;
+        maxX = maxY = maxZ = 0;
+      }
+      const posAccessorIdx = accessors.length;
+      accessors.push({
+        bufferView: posBufferViewIdx,
+        byteOffset: 0,
+        componentType: 5126,
+        // FLOAT
+        count: prim.positions.length / 3,
+        type: "VEC3",
+        min: [minX, minY, minZ],
+        max: [maxX, maxY, maxZ]
+      });
+      const normAccessorIdx = accessors.length;
+      accessors.push({
+        bufferView: normBufferViewIdx,
+        byteOffset: 0,
+        componentType: 5126,
+        count: prim.normals.length / 3,
+        type: "VEC3"
+      });
+      const uvAccessorIdx = accessors.length;
+      accessors.push({
+        bufferView: uvBufferViewIdx,
+        byteOffset: 0,
+        componentType: 5126,
+        count: prim.uvs.length / 2,
+        type: "VEC2"
+      });
+      const indAccessorIdx = accessors.length;
+      accessors.push({
+        bufferView: indBufferViewIdx,
+        byteOffset: 0,
+        componentType: encoded.componentType,
+        count: prim.indices.length,
+        type: "SCALAR"
+      });
+      gltfPrimitives.push({
+        attributes: {
+          POSITION: posAccessorIdx,
+          NORMAL: normAccessorIdx,
+          TEXCOORD_0: uvAccessorIdx
+        },
+        indices: indAccessorIdx,
+        material: prim.materialIndex
+      });
+    }
+    if (gltfPrimitives.length === 0) continue;
+    meshIndexById.set(res.id, gltfMeshes.length);
+    gltfMeshes.push({
+      name: res.definitionName || res.id,
+      primitives: gltfPrimitives
+    });
+  }
+  const gltfNodes = [];
+  const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const isIdentity = (m) => m.length === 16 && m.every((v, i) => Math.abs(v - IDENTITY[i]) < 1e-12);
+  function emitNode(node) {
+    const idx = gltfNodes.length;
+    const gltfNode = {};
+    if (node.name) gltfNode.name = node.name;
+    else if (node.definitionName) gltfNode.name = node.definitionName;
+    if (!isIdentity(node.matrix)) {
+      gltfNode.matrix = node.matrix;
+    }
+    const meshIdx = node.meshResourceId !== void 0 ? meshIndexById.get(node.meshResourceId) : void 0;
+    if (meshIdx !== void 0) {
+      gltfNode.mesh = meshIdx;
+    }
+    gltfNodes.push(gltfNode);
+    if (node.children.length > 0) {
+      const childIndices = node.children.map(emitNode);
+      gltfNodes[idx].children = childIndices;
+    }
+    return idx;
+  }
+  const rootIdx = emitNode(scene.sceneHierarchy);
+  const gltfImages = [];
+  const gltfTextures = [];
+  for (let i = 0; i < sceneTextures.length; i++) {
+    const tex = sceneTextures[i];
+    const place = imagePlacements[i];
+    binaryBuffer.set(tex.data, place.offset);
+    const viewIdx = bufferViews.length;
+    bufferViews.push({ buffer: 0, byteOffset: place.offset, byteLength: place.length });
+    gltfImages.push({ bufferView: viewIdx, mimeType: tex.mimeType });
+    gltfTextures.push({ sampler: 0, source: gltfImages.length - 1 });
+  }
+  const gltfJson = {
+    asset: {
+      version: "2.0",
+      generator: "OpenSKP TypeScript Instanced Exporter"
+    },
+    scene: 0,
+    scenes: [{ nodes: [rootIdx] }],
+    nodes: gltfNodes,
+    meshes: gltfMeshes,
+    materials,
+    buffers: [{ byteLength: totalBinaryLength }],
+    bufferViews,
+    accessors,
+    ...gltfImages.length > 0 ? {
+      images: gltfImages,
+      textures: gltfTextures,
+      samplers: [{ wrapS: 10497, wrapT: 10497 }]
+      // REPEAT / REPEAT
+    } : {}
+  };
+  return createGlb(gltfJson, binaryBuffer);
+}
+
 // src/instanced.ts
 function buildInstancedSceneFromParsed(parsed, options) {
   const t0 = Date.now();
@@ -4819,25 +12071,18 @@ function buildInstancedSceneFromParsed(parsed, options) {
     const c = layerColors.get(name) || [136, 136, 136];
     return { r: c[0], g: c[1], b: c[2] };
   };
+  const styleColors = unpaintedStyleColors(parsed.faceColors, options?.unpaintedFaces);
   const textures = [];
-  const textureIndexByKey = /* @__PURE__ */ new Map();
-  function textureIndexFor(tex) {
-    if (!tex || !tex.data || tex.data.length === 0) return null;
-    const mimeType = sniffImageMime(tex.data);
-    if (mimeType === null) return null;
-    const head = Array.from(tex.data.subarray(0, 16)).join(",");
-    const key = `${tex.data.length}:${head}`;
-    const hit = textureIndexByKey.get(key);
-    if (hit !== void 0) return hit;
-    const idx = textures.length;
-    textures.push({ data: tex.data, mimeType, filename: tex.filename });
-    textureIndexByKey.set(key, idx);
-    return idx;
-  }
+  const textureIndexFor = createTextureIndexFor(textures, options);
+  const byteContentKey = createByteContentKeyer();
   const colorToMaterialIndex = /* @__PURE__ */ new Map();
   const gltfMaterials = [];
-  function getMaterialIndex(color, doubleSided, textureIndex, transparency = 1) {
-    const key = `${color.r},${color.g},${color.b},${doubleSided},${textureIndex ?? -1},${transparency}`;
+  function getMaterialIndex(color, doubleSided, textureIndex, transparency = 1, colorized = false, colorizeType = 0, materialName, avgRgb) {
+    const effectiveColorized = colorized && textureIndex !== null;
+    const effectiveColorizeType = effectiveColorized ? colorizeType : 0;
+    const effectiveAvg = effectiveColorized && avgRgb ? avgRgb : null;
+    const avgKey = effectiveAvg ? `${effectiveAvg[0]},${effectiveAvg[1]},${effectiveAvg[2]}` : "";
+    const key = `${color.r},${color.g},${color.b},${doubleSided},${textureIndex ?? -1},${transparency},${effectiveColorized ? 1 : 0},${effectiveColorizeType},${avgKey}\0${materialName ?? ""}`;
     if (colorToMaterialIndex.has(key)) {
       return colorToMaterialIndex.get(key);
     }
@@ -4851,6 +12096,17 @@ function buildInstancedSceneFromParsed(parsed, options) {
       pbr.baseColorTexture = { index: textureIndex };
     }
     const material = { pbrMetallicRoughness: pbr };
+    if (materialName) material.name = materialName;
+    if (effectiveColorized) {
+      const skpExtras = {
+        colorized: true,
+        colorize_type: effectiveColorizeType
+      };
+      if (effectiveAvg) {
+        skpExtras.avg_color = [effectiveAvg[0], effectiveAvg[1], effectiveAvg[2]];
+      }
+      material.extras = { sketchup: skpExtras };
+    }
     if (doubleSided) material.doubleSided = true;
     if (transparency < 1) {
       material.alphaMode = "BLEND";
@@ -4863,26 +12119,113 @@ function buildInstancedSceneFromParsed(parsed, options) {
   }
   const meshResources = [];
   const resourceIdByKey = /* @__PURE__ */ new Map();
-  function resourceVariantKey(defId, inheritedMaterial, layer) {
+  const curveResources = [];
+  const curveResourceIdByKey = /* @__PURE__ */ new Map();
+  const preparedCurvesCache = /* @__PURE__ */ new Map();
+  const includeCurveSets = options?.includeCurveSets !== false;
+  const respectEdgeVis = options?.respectEdgeVisibility === true;
+  const resolveFaceTagColor = (layerId) => {
+    const fname = layerId ? layerIdToName.get(layerId) ?? "" : "";
+    return fname && fname !== "Layer0" ? getLayerColor(fname) : null;
+  };
+  function resourceVariantKey(defId, inheritedMaterial, layer, summary) {
     const tex = inheritedMaterial?.texture;
-    const texKey = tex && tex.data && tex.data.length > 0 ? `${tex.data.length}:${Array.from(tex.data.subarray(0, 16)).join(",")}:${tex.width}x${tex.height}` : "-";
-    const matKey = inheritedMaterial ? `${inheritedMaterial.name}|${inheritedMaterial.color.r},${inheritedMaterial.color.g},${inheritedMaterial.color.b}|${texKey}` : "-";
-    const lc = getLayerColor(layer);
-    return `${String(defId)}|${matKey}|${lc.r},${lc.g},${lc.b}`;
+    const tileW = tex && tex.width > 1e-9 ? tex.width : 1;
+    const tileH = tex && tex.height > 1e-9 ? tex.height : 1;
+    const texDataKey = tex && tex.data && tex.data.length > 0 ? String(byteContentKey(tex.data)) : "-";
+    const rawAvg = tex?.avgColor;
+    const avgPart = rawAvg && rawAvg.length >= 3 ? `${rawAvg[0]},${rawAvg[1]},${rawAvg[2]}` : "-";
+    const texKey = tex ? `${texDataKey}:${tileW}x${tileH}:${avgPart}` : "-";
+    const matOpacity = inheritedMaterial ? (inheritedMaterial.color.a ?? 255) / 255 * (inheritedMaterial.transparency ?? 1) : 1;
+    const matKey = inheritedMaterial ? `${inheritedMaterial.name}|${inheritedMaterial.color.r},${inheritedMaterial.color.g},${inheritedMaterial.color.b}|${matOpacity}|${inheritedMaterial.colorized ? 1 : 0}:${inheritedMaterial.colorizeType}|${texKey}` : "-";
+    if (!inheritedMaterial && !styleColors && !summary.hasUntaggedFace && summary.uniformLayer === null) {
+      return `${String(defId)}|${matKey}|tags`;
+    }
+    const colorLayer = summary.uniformLayer ?? layer;
+    const fallbackColor = inheritedMaterial ? inheritedMaterial.color : styleColors ? styleColors[0] : getLayerColor(colorLayer);
+    const fallbackBackColor = inheritedMaterial ? inheritedMaterial.color : styleColors ? styleColors[1] : getLayerColor(colorLayer);
+    const backPart = fallbackBackColor.r !== fallbackColor.r || fallbackBackColor.g !== fallbackColor.g || fallbackBackColor.b !== fallbackColor.b ? `/${fallbackBackColor.r},${fallbackBackColor.g},${fallbackBackColor.b}` : "";
+    return `${String(defId)}|${matKey}|${fallbackColor.r},${fallbackColor.g},${fallbackColor.b}${backPart}`;
+  }
+  const faceLayerCache = /* @__PURE__ */ new Map();
+  function getFaceLayerSummary(defId) {
+    let hit = faceLayerCache.get(defId);
+    if (hit !== void 0) return hit;
+    const d = defsDict.get(defId);
+    hit = d ? summarizeFaceLayers(d.builder, layerIdToName) : { uniformLayer: null, hasUntaggedFace: false };
+    faceLayerCache.set(defId, hit);
+    return hit;
+  }
+  function curveResourceFor(defId, layer) {
+    if (!includeCurveSets) return void 0;
+    const d = defsDict.get(defId);
+    if (!d) return void 0;
+    const effectiveLayer = layer === "Layer0" ? getFaceLayerSummary(defId).uniformLayer ?? layer : layer;
+    const key = `${String(defId)}|${effectiveLayer}`;
+    if (curveResourceIdByKey.has(key)) return curveResourceIdByKey.get(key);
+    let prepared = preparedCurvesCache.get(defId);
+    if (prepared === void 0) {
+      prepared = prepareDefinitionCurves(d.builder, layerIdToName, respectEdgeVis);
+      preparedCurvesCache.set(defId, prepared);
+    }
+    if (prepared.runs.length === 0) {
+      curveResourceIdByKey.set(key, void 0);
+      return void 0;
+    }
+    const curves = [];
+    for (const run of prepared.runs) {
+      const pts = new Array(run.localVerts.length);
+      for (let i = 0; i < run.localVerts.length; i++) {
+        const v = run.localVerts[i];
+        pts[i] = [
+          round6(v[0] * INCHES_TO_M),
+          round6(v[2] * INCHES_TO_M),
+          round6(-v[1] * INCHES_TO_M)
+        ];
+      }
+      const runLayer = run.explicitLayer ?? effectiveLayer;
+      curves.push({
+        pointsM: pts,
+        closed: run.closed,
+        layer: runLayer,
+        arc: solveRunArc(d.builder, run.edgeIds, null, pts, run.closed, prepared.curveEdgeCounts)
+      });
+    }
+    if (curves.length === 0) {
+      curveResourceIdByKey.set(key, void 0);
+      return void 0;
+    }
+    const id = `curve_${curveResources.length}`;
+    curveResources.push({
+      id,
+      definitionId: defId,
+      definitionName: d.name || "",
+      curves
+    });
+    curveResourceIdByKey.set(key, id);
+    return id;
   }
   function meshResourceFor(defId, inheritedMaterial, layer) {
     const d = defsDict.get(defId);
     if (!d || d.builder.faces.size === 0) return void 0;
-    const key = resourceVariantKey(defId, inheritedMaterial, layer);
+    const summary = getFaceLayerSummary(defId);
+    const colorLayer = !inheritedMaterial && !styleColors ? summary.uniformLayer ?? layer : layer;
+    const key = resourceVariantKey(defId, inheritedMaterial, layer, summary);
     const hit = resourceIdByKey.get(key);
     if (hit !== void 0) return hit;
+    const [fallbackColor, fallbackBackColor] = styleColors ?? [
+      getLayerColor(colorLayer),
+      getLayerColor(colorLayer)
+    ];
     const faceGroups = buildLocalFaceGroups(d.builder, {
       resolveMaterial: (matId) => resolveMaterialFromMaps(matId, materialIdToName, materialsMap, materialsByFolder),
       textureIndexFor,
       inheritedMaterial,
-      fallbackLayerColor: getLayerColor(layer),
+      fallbackLayerColor: fallbackColor,
+      fallbackBackColor,
+      faceTagColor: !inheritedMaterial && !styleColors ? resolveFaceTagColor : void 0,
       definitionId: defId,
-      respectVisibility: options?.respectEdgeVisibility,
+      includeHidden: options?.includeHidden === true,
       frontSideOnly: options?.frontSideOnly
     });
     const primitives = [];
@@ -4917,7 +12260,18 @@ function buildInstancedSceneFromParsed(parsed, options) {
         normals,
         uvs,
         indices,
-        materialIndex: getMaterialIndex(group.color, group.doubleSided, group.textureIndex, group.transparency)
+        backTriangles: new Uint32Array(group.backTriangles),
+        materialIndex: getMaterialIndex(
+          group.color,
+          group.doubleSided,
+          group.textureIndex,
+          group.transparency,
+          group.colorized,
+          group.colorizeType,
+          group.materialName,
+          group.avgRgb
+        ),
+        unpaintedBack: group.unpaintedBack
       });
     }
     if (primitives.length === 0) return void 0;
@@ -4980,20 +12334,28 @@ function buildInstancedSceneFromParsed(parsed, options) {
       }
       if (inst.materialId !== null && inst.materialId !== void 0) {
         const matName = materialIdToName.get(inst.materialId);
-        if (matName) {
-          const mat = materialsMap.get(matName) || materialsByFolder.get(matName);
+        if (matName !== void 0) {
+          const mat = materialsMap.get(matName) ?? materialsByFolder.get(matName);
           if (mat) {
             instMaterial = mat;
           }
         }
       }
       const d007 = inst.children.find((c) => c.tag === "D007");
-      let attributeDicts = null;
+      let attributeDicts = inst.attributeDicts ?? null;
       if (d007) {
         try {
-          properties = extractDynamicProperties(d007, options);
           attributeDicts = extractAttributeDictionaries(d007, options);
+          const dynamic = attributeDicts["dynamic_attributes"];
+          properties = {};
+          if (dynamic) {
+            for (const key of Object.keys(dynamic)) {
+              properties[key] = stringifyVffAttrValue(dynamic[key]);
+            }
+          }
         } catch (e) {
+          properties = {};
+          attributeDicts = null;
           emitLog(
             options,
             "debug",
@@ -5035,11 +12397,12 @@ function buildInstancedSceneFromParsed(parsed, options) {
           attributeDictionaries[dictName] = stringified;
         }
       }
+      const nodeLayer = lName === "Layer0" && children.length === 0 && defsDict.has(refIdx) ? getFaceLayerSummary(refIdx).uniformLayer ?? lName : lName;
       nodes.push({
         name: displayName,
         nameIsGenerated,
         definitionName: childDefName,
-        layer: lName,
+        layer: nodeLayer,
         ...ownLayer ? { ownLayer } : {},
         matrix: toGltfMatrix(inst.matrix),
         positionMm: [
@@ -5050,7 +12413,12 @@ function buildInstancedSceneFromParsed(parsed, options) {
         properties,
         attributeDictionaries,
         guid: inst.refGuid || "",
+        hidden: inst.hidden ?? false,
         meshResourceId: meshResourceFor(refIdx, instMaterial, lName),
+        ...(() => {
+          const cid = curveResourceFor(refIdx, lName);
+          return cid !== void 0 ? { curveResourceId: cid } : {};
+        })(),
         children
       });
     }
@@ -5059,6 +12427,7 @@ function buildInstancedSceneFromParsed(parsed, options) {
   const identityMat = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
   const rootChildren = walk2("ROOT", identityMat, "Layer0", void 0);
   const rootMeshResourceId = meshResourceFor("ROOT", void 0, "Layer0");
+  const rootCurveResourceId = curveResourceFor("ROOT", "Layer0");
   const sceneHierarchy = {
     name: "ROOT",
     nameIsGenerated: false,
@@ -5069,7 +12438,9 @@ function buildInstancedSceneFromParsed(parsed, options) {
     properties: {},
     attributeDictionaries: {},
     guid: "",
+    hidden: false,
     meshResourceId: rootMeshResourceId,
+    ...rootCurveResourceId !== void 0 ? { curveResourceId: rootCurveResourceId } : {},
     children: rootChildren
   };
   const bMin = [Infinity, Infinity, Infinity];
@@ -5139,12 +12510,29 @@ function buildInstancedSceneFromParsed(parsed, options) {
     size: [bMax[0] - bMin[0], bMax[1] - bMin[1], bMax[2] - bMin[2]],
     center: [(bMin[0] + bMax[0]) / 2, (bMin[1] + bMax[1]) / 2, (bMin[2] + bMax[2]) / 2]
   } : null;
+  const bakedSceneTextures = bakeSceneTextures(
+    textures,
+    gltfMaterials,
+    options?.onLog,
+    options?.imageCodec
+  );
   emitLog(
     options,
     "info",
     `Instanced scene build complete: ${instanceCounter.count} instances, ${meshResources.length} mesh resources (${((Date.now() - t0) / 1e3).toFixed(2)}s)`
   );
-  return { sceneHierarchy, meshResources, gltfMaterials, textures, bounds, layerHidden: Object.fromEntries(layerHidden), layerColors: Object.fromEntries(layerColors) };
+  return {
+    sceneHierarchy,
+    meshResources,
+    curveResources,
+    gltfMaterials: bakedSceneTextures.materials,
+    textures: bakedSceneTextures.textures,
+    bounds,
+    layerHidden: Object.fromEntries(layerHidden),
+    layerColors: Object.fromEntries(layerColors),
+    unreadRootEntities: parsed.unreadRootEntities ?? 0,
+    pages: buildPagesFromRaw(parsed)
+  };
 }
 
 // src/thumbnail.ts
@@ -5161,7 +12549,7 @@ function readPngSize(data) {
   return { width, height };
 }
 function extractThumbnail(buffer, options) {
-  const data = new Uint8Array(buffer);
+  const data = toUint8ArrayView(buffer);
   if (!(data.length >= 4 && data[0] === 255 && data[1] === 254 && data[2] === 255 && data[3] === 14)) {
     throw new SkpParseError("Not a valid SketchUp file (bad header magic)", { stage: "header" });
   }
@@ -7498,6 +14886,7 @@ function toFragments(scene, options = {}) {
       const trs = decomposeTrs(world);
       for (let primIdx = 0; primIdx < res.primitives.length; primIdx++) {
         const prim = res.primitives[primIdx];
+        if (prim.unpaintedBack) continue;
         const materialIndex = getMaterialIndex(prim.materialIndex);
         for (const shellIndex of getOrBakeShell(resourceId, primIdx, prim, trs.scale, trs.mirrored)) {
           sampleMaterial.push(materialIndex);
@@ -7724,12 +15113,13 @@ function extractNameAttribute(attribute) {
   }
   return "";
 }
-function fromFragments(data) {
+function fromFragments(data, options) {
+  const inputBytes = toUint8ArrayView(data);
   let rawBytes;
   try {
-    rawBytes = fflate.unzlibSync(data);
+    rawBytes = fflate.unzlibSync(inputBytes);
   } catch {
-    rawBytes = data;
+    rawBytes = inputBytes.byteOffset % 8 === 0 ? inputBytes : inputBytes.slice();
   }
   const bb = new flatbuffers15.ByteBuffer(rawBytes);
   const model = Model.getRootAsModel(bb);
@@ -7835,7 +15225,9 @@ function fromFragments(data) {
       const repClass = representation !== null ? representation.representationClass() : 1 /* SHELL */;
       if (!SUPPORTED_REPRESENTATION_CLASSES.has(repClass)) {
         if (!warnedUnsupported) {
-          console.warn(
+          emitLog(
+            options,
+            "warn",
             `openskp fromFragments: skipping a sample with unsupported RepresentationClass=${repClass} (only SHELL is read today).`
           );
           warnedUnsupported = true;
@@ -7940,272 +15332,18 @@ function fromFragments(data) {
     meshResources,
     gltfMaterials,
     textures: [],
-    layerHidden
+    layerHidden,
+    unreadRootEntities: 0,
+    pages: []
   };
 }
 
-// src/instanced-glb.ts
-function stripTextureRefs(materials) {
-  let needsCopy = false;
-  for (const mat of materials) {
-    if (mat?.pbrMetallicRoughness?.baseColorTexture) {
-      needsCopy = true;
-      break;
-    }
-  }
-  if (!needsCopy) return materials;
-  return materials.map((mat) => {
-    const pbr = mat?.pbrMetallicRoughness;
-    if (!pbr?.baseColorTexture) return mat;
-    const restPbr = { ...pbr };
-    delete restPbr.baseColorTexture;
-    return { ...mat, pbrMetallicRoughness: restPbr };
-  });
+// src/node-builtins.ts
+function nodeFs() {
+  return process.getBuiltinModule ? process.getBuiltinModule("fs") : require("fs");
 }
-function createGlb(json, binaryBuffer) {
-  let jsonString = JSON.stringify(json);
-  const jsonRemainder = jsonString.length % 4;
-  if (jsonRemainder !== 0) {
-    jsonString += " ".repeat(4 - jsonRemainder);
-  }
-  const jsonBuffer = new TextEncoder().encode(jsonString);
-  let paddedBinaryBuffer = binaryBuffer;
-  const binaryRemainder = binaryBuffer.length % 4;
-  if (binaryRemainder !== 0) {
-    const padLength = 4 - binaryRemainder;
-    paddedBinaryBuffer = new Uint8Array(binaryBuffer.length + padLength);
-    paddedBinaryBuffer.set(binaryBuffer);
-  }
-  const totalLength = 12 + 8 + jsonBuffer.length + 8 + paddedBinaryBuffer.length;
-  const glb = new Uint8Array(totalLength);
-  const view = new DataView(glb.buffer);
-  view.setUint32(0, 1179937895, true);
-  view.setUint32(4, 2, true);
-  view.setUint32(8, totalLength, true);
-  view.setUint32(12, jsonBuffer.length, true);
-  view.setUint32(16, 1313821514, true);
-  glb.set(jsonBuffer, 20);
-  const binHeaderOffset = 20 + jsonBuffer.length;
-  view.setUint32(binHeaderOffset, paddedBinaryBuffer.length, true);
-  view.setUint32(binHeaderOffset + 4, 5130562, true);
-  glb.set(paddedBinaryBuffer, binHeaderOffset + 8);
-  return glb;
-}
-function toInstancedGLB(scene, options) {
-  const resources = scene.meshResources || [];
-  const gltfMaterials = scene.gltfMaterials || [];
-  const sceneTextures = options?.textures ? scene.textures || [] : [];
-  const encodedIndices = /* @__PURE__ */ new Map();
-  const encodedKey = (resId, primIdx) => `${resId}:${primIdx}`;
-  let totalBinaryLength = 0;
-  for (const res of resources) {
-    for (let i = 0; i < res.primitives.length; i++) {
-      const prim = res.primitives[i];
-      const encoded = encodeIndices(prim.indices);
-      encodedIndices.set(encodedKey(res.id, i), encoded);
-      totalBinaryLength += prim.positions.byteLength;
-      totalBinaryLength += prim.normals.byteLength;
-      totalBinaryLength += prim.uvs.byteLength;
-      totalBinaryLength += encoded.data.byteLength;
-      totalBinaryLength += (4 - totalBinaryLength % 4) % 4;
-    }
-  }
-  const imagePlacements = [];
-  for (const tex of sceneTextures) {
-    totalBinaryLength += (4 - totalBinaryLength % 4) % 4;
-    imagePlacements.push({ offset: totalBinaryLength, length: tex.data.length });
-    totalBinaryLength += tex.data.length;
-  }
-  const binaryBuffer = new Uint8Array(totalBinaryLength);
-  const bufferViews = [];
-  const accessors = [];
-  const gltfMeshes = [];
-  const meshIndexById = /* @__PURE__ */ new Map();
-  let byteOffset = 0;
-  for (const res of resources) {
-    const gltfPrimitives = [];
-    for (let primIdx = 0; primIdx < res.primitives.length; primIdx++) {
-      const prim = res.primitives[primIdx];
-      const encoded = encodedIndices.get(encodedKey(res.id, primIdx));
-      const posByteOffset = byteOffset;
-      binaryBuffer.set(
-        new Uint8Array(prim.positions.buffer, prim.positions.byteOffset, prim.positions.byteLength),
-        posByteOffset
-      );
-      byteOffset += prim.positions.byteLength;
-      const normByteOffset = byteOffset;
-      binaryBuffer.set(
-        new Uint8Array(prim.normals.buffer, prim.normals.byteOffset, prim.normals.byteLength),
-        normByteOffset
-      );
-      byteOffset += prim.normals.byteLength;
-      const uvByteOffset = byteOffset;
-      binaryBuffer.set(
-        new Uint8Array(prim.uvs.buffer, prim.uvs.byteOffset, prim.uvs.byteLength),
-        uvByteOffset
-      );
-      byteOffset += prim.uvs.byteLength;
-      const indByteOffset = byteOffset;
-      binaryBuffer.set(
-        new Uint8Array(encoded.data.buffer, encoded.data.byteOffset, encoded.data.byteLength),
-        indByteOffset
-      );
-      byteOffset += encoded.data.byteLength;
-      byteOffset += (4 - byteOffset % 4) % 4;
-      const posBufferViewIdx = bufferViews.length;
-      bufferViews.push({
-        buffer: 0,
-        byteOffset: posByteOffset,
-        byteLength: prim.positions.byteLength,
-        target: 34962
-        // ARRAY_BUFFER
-      });
-      const normBufferViewIdx = bufferViews.length;
-      bufferViews.push({
-        buffer: 0,
-        byteOffset: normByteOffset,
-        byteLength: prim.normals.byteLength,
-        target: 34962
-      });
-      const uvBufferViewIdx = bufferViews.length;
-      bufferViews.push({
-        buffer: 0,
-        byteOffset: uvByteOffset,
-        byteLength: prim.uvs.byteLength,
-        target: 34962
-      });
-      const indBufferViewIdx = bufferViews.length;
-      bufferViews.push({
-        buffer: 0,
-        byteOffset: indByteOffset,
-        byteLength: encoded.data.byteLength,
-        target: 34963
-        // ELEMENT_ARRAY_BUFFER
-      });
-      let minX = Infinity, minY = Infinity, minZ = Infinity;
-      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-      for (let i = 0; i < prim.positions.length; i += 3) {
-        const x = prim.positions[i];
-        const y = prim.positions[i + 1];
-        const z = prim.positions[i + 2];
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-        if (z < minZ) minZ = z;
-        if (z > maxZ) maxZ = z;
-      }
-      if (minX === Infinity) {
-        minX = minY = minZ = 0;
-        maxX = maxY = maxZ = 0;
-      }
-      const posAccessorIdx = accessors.length;
-      accessors.push({
-        bufferView: posBufferViewIdx,
-        byteOffset: 0,
-        componentType: 5126,
-        // FLOAT
-        count: prim.positions.length / 3,
-        type: "VEC3",
-        min: [minX, minY, minZ],
-        max: [maxX, maxY, maxZ]
-      });
-      const normAccessorIdx = accessors.length;
-      accessors.push({
-        bufferView: normBufferViewIdx,
-        byteOffset: 0,
-        componentType: 5126,
-        count: prim.normals.length / 3,
-        type: "VEC3"
-      });
-      const uvAccessorIdx = accessors.length;
-      accessors.push({
-        bufferView: uvBufferViewIdx,
-        byteOffset: 0,
-        componentType: 5126,
-        count: prim.uvs.length / 2,
-        type: "VEC2"
-      });
-      const indAccessorIdx = accessors.length;
-      accessors.push({
-        bufferView: indBufferViewIdx,
-        byteOffset: 0,
-        componentType: encoded.componentType,
-        count: prim.indices.length,
-        type: "SCALAR"
-      });
-      gltfPrimitives.push({
-        attributes: {
-          POSITION: posAccessorIdx,
-          NORMAL: normAccessorIdx,
-          TEXCOORD_0: uvAccessorIdx
-        },
-        indices: indAccessorIdx,
-        material: prim.materialIndex
-      });
-    }
-    if (gltfPrimitives.length === 0) continue;
-    meshIndexById.set(res.id, gltfMeshes.length);
-    gltfMeshes.push({
-      name: res.definitionName || res.id,
-      primitives: gltfPrimitives
-    });
-  }
-  const gltfNodes = [];
-  const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-  const isIdentity = (m) => m.length === 16 && m.every((v, i) => Math.abs(v - IDENTITY[i]) < 1e-12);
-  function emitNode(node) {
-    const idx = gltfNodes.length;
-    const gltfNode = {};
-    if (node.name) gltfNode.name = node.name;
-    else if (node.definitionName) gltfNode.name = node.definitionName;
-    if (!isIdentity(node.matrix)) {
-      gltfNode.matrix = node.matrix;
-    }
-    const meshIdx = node.meshResourceId !== void 0 ? meshIndexById.get(node.meshResourceId) : void 0;
-    if (meshIdx !== void 0) {
-      gltfNode.mesh = meshIdx;
-    }
-    gltfNodes.push(gltfNode);
-    if (node.children.length > 0) {
-      const childIndices = node.children.map(emitNode);
-      gltfNodes[idx].children = childIndices;
-    }
-    return idx;
-  }
-  const rootIdx = emitNode(scene.sceneHierarchy);
-  const gltfImages = [];
-  const gltfTextures = [];
-  for (let i = 0; i < sceneTextures.length; i++) {
-    const tex = sceneTextures[i];
-    const place = imagePlacements[i];
-    binaryBuffer.set(tex.data, place.offset);
-    const viewIdx = bufferViews.length;
-    bufferViews.push({ buffer: 0, byteOffset: place.offset, byteLength: place.length });
-    gltfImages.push({ bufferView: viewIdx, mimeType: tex.mimeType });
-    gltfTextures.push({ sampler: 0, source: gltfImages.length - 1 });
-  }
-  const gltfJson = {
-    asset: {
-      version: "2.0",
-      generator: "OpenSKP TypeScript Instanced Exporter"
-    },
-    scene: 0,
-    scenes: [{ nodes: [rootIdx] }],
-    nodes: gltfNodes,
-    meshes: gltfMeshes,
-    materials: sceneTextures.length > 0 ? gltfMaterials : stripTextureRefs(gltfMaterials),
-    buffers: [{ byteLength: totalBinaryLength }],
-    bufferViews,
-    accessors,
-    ...gltfImages.length > 0 ? {
-      images: gltfImages,
-      textures: gltfTextures,
-      samplers: [{ wrapS: 10497, wrapT: 10497 }]
-      // REPEAT / REPEAT
-    } : {}
-  };
-  return createGlb(gltfJson, binaryBuffer);
+function nodePath() {
+  return process.getBuiltinModule ? process.getBuiltinModule("path") : require("path");
 }
 
 // src/obj.ts
@@ -8268,9 +15406,10 @@ function toMTL(scene) {
   return lines.join("\n");
 }
 function toOBJ(scene, mtlFilename) {
+  const prims = getSurfacePrimitives(scene);
   const lines = [
     "# OpenSKP OBJ Export",
-    `# Primitives: ${scene.glbPrimitives.length}`
+    `# Primitives: ${prims.length}`
   ];
   if (mtlFilename) {
     lines.push(`mtllib ${mtlFilename}`);
@@ -8280,7 +15419,7 @@ function toOBJ(scene, mtlFilename) {
   let vertOffset = 1;
   let uvOffset = 1;
   let normOffset = 1;
-  for (const prim of scene.glbPrimitives) {
+  for (const prim of prims) {
     lines.push(`o ${prim.geomName}`);
     const vertCount = Math.floor(prim.positions.length / 3);
     for (let i = 0; i < vertCount; i++) {
@@ -8347,8 +15486,8 @@ function toOBJ(scene, mtlFilename) {
 }
 function exportOBJ(scene, outputPath, exportMtl = true) {
   if (typeof process !== "undefined" && process.versions && process.versions.node) {
-    const fs = require("fs");
-    const path = require("path");
+    const fs = nodeFs();
+    const path = nodePath();
     const mtlName = exportMtl ? `${path.basename(outputPath, path.extname(outputPath))}.mtl` : void 0;
     const text = toOBJ(scene, mtlName);
     const dir = path.dirname(outputPath);
@@ -8387,9 +15526,11 @@ function toSTLAscii(scene, scale = 1) {
     throw new Error("toSTLAscii requires a valid SkpScene instance");
   }
   const lines = ["solid OpenSKP_Model"];
-  for (const prim of scene.glbPrimitives) {
+  for (const prim of getSurfacePrimitives(scene)) {
     const triCount = Math.floor(prim.indices.length / 3);
+    const backTriangles = prim.backTriangles && prim.backTriangles.length > 0 ? new Set(prim.backTriangles) : null;
     for (let i = 0; i < triCount; i++) {
+      if (backTriangles?.has(i)) continue;
       const i0 = prim.indices[i * 3];
       const i1 = prim.indices[i * 3 + 1];
       const i2 = prim.indices[i * 3 + 2];
@@ -8433,9 +15574,21 @@ function toSTLBinary(scene, scale = 1) {
   if (!scene || !scene.glbPrimitives) {
     throw new Error("toSTLBinary requires a valid SkpScene instance");
   }
+  const prims = getSurfacePrimitives(scene);
+  const backSets = prims.map(
+    (prim) => prim.backTriangles && prim.backTriangles.length > 0 ? new Set(prim.backTriangles) : null
+  );
   let totalTriangles = 0;
-  for (const prim of scene.glbPrimitives) {
-    totalTriangles += Math.floor(prim.indices.length / 3);
+  for (let pIdx = 0; pIdx < prims.length; pIdx++) {
+    const triCount = Math.floor(prims[pIdx].indices.length / 3);
+    const backSet = backSets[pIdx];
+    if (!backSet) {
+      totalTriangles += triCount;
+    } else {
+      for (let i = 0; i < triCount; i++) {
+        if (!backSet.has(i)) totalTriangles++;
+      }
+    }
   }
   const bufferSize = 80 + 4 + totalTriangles * 50;
   const buffer = new ArrayBuffer(bufferSize);
@@ -8447,9 +15600,12 @@ function toSTLBinary(scene, scale = 1) {
   }
   view.setUint32(80, totalTriangles, true);
   let offset = 84;
-  for (const prim of scene.glbPrimitives) {
+  for (let pIdx = 0; pIdx < prims.length; pIdx++) {
+    const prim = prims[pIdx];
+    const backSet = backSets[pIdx];
     const triCount = Math.floor(prim.indices.length / 3);
     for (let i = 0; i < triCount; i++) {
+      if (backSet?.has(i)) continue;
       const i0 = prim.indices[i * 3];
       const i1 = prim.indices[i * 3 + 1];
       const i2 = prim.indices[i * 3 + 2];
@@ -8489,8 +15645,8 @@ function toSTLBinary(scene, scale = 1) {
 }
 function exportSTL(scene, outputPath, options) {
   if (typeof process !== "undefined" && process.versions && process.versions.node) {
-    const fs = require("fs");
-    const path = require("path");
+    const fs = nodeFs();
+    const path = nodePath();
     const binary = options?.binary ?? false;
     const scale = options?.scale ?? 1;
     const dir = path.dirname(outputPath);
@@ -8528,9 +15684,10 @@ function toPLYAscii(scene) {
   if (!scene || !scene.glbPrimitives) {
     throw new Error("toPLYAscii requires a valid SkpScene instance");
   }
+  const prims = getSurfacePrimitives(scene);
   let totalVertices = 0;
   let totalFaces = 0;
-  for (const prim of scene.glbPrimitives) {
+  for (const prim of prims) {
     totalVertices += Math.floor(prim.positions.length / 3);
     totalFaces += Math.floor(prim.indices.length / 3);
   }
@@ -8555,7 +15712,7 @@ function toPLYAscii(scene) {
     "property list uchar int vertex_indices",
     "end_header"
   ];
-  for (const prim of scene.glbPrimitives) {
+  for (const prim of prims) {
     const [r, g, b, a] = getMaterialRGBA(scene, prim.materialIndex);
     const vertCount = Math.floor(prim.positions.length / 3);
     for (let i = 0; i < vertCount; i++) {
@@ -8571,7 +15728,7 @@ function toPLYAscii(scene) {
     }
   }
   let vertOffset = 0;
-  for (const prim of scene.glbPrimitives) {
+  for (const prim of prims) {
     const triCount = Math.floor(prim.indices.length / 3);
     for (let i = 0; i < triCount; i++) {
       const i0 = prim.indices[i * 3] + vertOffset;
@@ -8587,9 +15744,10 @@ function toPLYBinary(scene) {
   if (!scene || !scene.glbPrimitives) {
     throw new Error("toPLYBinary requires a valid SkpScene instance");
   }
+  const prims = getSurfacePrimitives(scene);
   let totalVertices = 0;
   let totalFaces = 0;
-  for (const prim of scene.glbPrimitives) {
+  for (const prim of prims) {
     totalVertices += Math.floor(prim.positions.length / 3);
     totalFaces += Math.floor(prim.indices.length / 3);
   }
@@ -8622,7 +15780,7 @@ end_header
   const uint8View = new Uint8Array(buffer);
   uint8View.set(headerBytes, 0);
   let offset = headerBytes.length;
-  for (const prim of scene.glbPrimitives) {
+  for (const prim of prims) {
     const [r, g, b, a] = getMaterialRGBA(scene, prim.materialIndex);
     const vertCount = Math.floor(prim.positions.length / 3);
     for (let i = 0; i < vertCount; i++) {
@@ -8650,7 +15808,7 @@ end_header
     }
   }
   let vertOffset = 0;
-  for (const prim of scene.glbPrimitives) {
+  for (const prim of prims) {
     const triCount = Math.floor(prim.indices.length / 3);
     for (let i = 0; i < triCount; i++) {
       const i0 = prim.indices[i * 3] + vertOffset;
@@ -8668,8 +15826,8 @@ end_header
 }
 function exportPLY(scene, outputPath, options) {
   if (typeof process !== "undefined" && process.versions && process.versions.node) {
-    const fs = require("fs");
-    const path = require("path");
+    const fs = nodeFs();
+    const path = nodePath();
     const binary = options?.binary ?? false;
     const dir = path.dirname(outputPath);
     if (dir && !fs.existsSync(dir)) {
@@ -8689,20 +15847,145 @@ function exportPLY(scene, outputPath, options) {
 
 // src/dxf.ts
 var METRES_TO_INCHES = 39.37007874015748;
-function sanitizeLayerName(name) {
-  if (!name) return "0";
-  const illegal = /[<>/\\"~:;?*=`|]/g;
-  const clean = name.replace(illegal, "_").trim() || "0";
-  const maxLen = 255;
-  if (clean.length > maxLen) {
-    let hash = 0;
-    for (let i = 0; i < clean.length; i++) {
-      hash = Math.imul(31, hash) + clean.charCodeAt(i) | 0;
+var ILLEGAL_LAYER_UNITS = new Set(
+  Array.from('<>/\\"~:;?*=`|').map((c) => c.charCodeAt(0))
+);
+var MAX_LAYER_NAME_LEN = 255;
+function isTrimUnit(c) {
+  return c === 32 || c === 9 || c === 13 || c === 10;
+}
+function nameToRawBytes(name) {
+  if (name instanceof Uint8Array) return name;
+  const out = [];
+  for (let i = 0; i < name.length; i++) {
+    const u = name.charCodeAt(i);
+    if (u >= 55296 && u <= 56319 && i + 1 < name.length) {
+      const low = name.charCodeAt(i + 1);
+      if (low >= 56320 && low <= 57343) {
+        const cp = 65536 + (u - 55296 << 10) + (low - 56320);
+        out.push(
+          240 | cp >> 18,
+          128 | cp >> 12 & 63,
+          128 | cp >> 6 & 63,
+          128 | cp & 63
+        );
+        i++;
+        continue;
+      }
     }
-    const suffix = (hash >>> 0).toString(16).padStart(8, "0");
-    return clean.slice(0, maxLen - suffix.length - 1) + "_" + suffix;
+    if (u >= 56448 && u <= 56575) {
+      out.push(u & 255);
+    } else if (u < 128) {
+      out.push(u);
+    } else if (u < 2048) {
+      out.push(192 | u >> 6, 128 | u & 63);
+    } else {
+      out.push(224 | u >> 12, 128 | u >> 6 & 63, 128 | u & 63);
+    }
   }
-  return clean;
+  return new Uint8Array(out);
+}
+function layerNameUtf16(raw) {
+  const result = [];
+  for (let i = 0; i < raw.length; ) {
+    const lead = raw[i++];
+    let cp = lead;
+    let extra = 0;
+    let minimum = 0;
+    if (lead >= 194 && lead <= 223) {
+      cp = lead & 31;
+      extra = 1;
+      minimum = 128;
+    } else if (lead >= 224 && lead <= 239) {
+      cp = lead & 15;
+      extra = 2;
+      minimum = 2048;
+    } else if (lead >= 240 && lead <= 244) {
+      cp = lead & 7;
+      extra = 3;
+      minimum = 65536;
+    } else if (lead >= 128) {
+      result.push(95);
+      continue;
+    }
+    let valid = true;
+    for (let j = 0; j < extra; j++) {
+      if (i === raw.length || (raw[i] & 192) !== 128) {
+        valid = false;
+        break;
+      }
+      cp = cp << 6 | raw[i++] & 63;
+    }
+    if (!valid || cp < minimum || cp > 1114111 || cp >= 55296 && cp <= 57343) {
+      result.push(95);
+      continue;
+    }
+    if (cp > 65535) {
+      cp -= 65536;
+      result.push(55296 + (cp >> 10), 56320 + (cp & 1023));
+    } else {
+      result.push(cp);
+    }
+  }
+  return result;
+}
+function layerNameHash(raw) {
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    hash = Math.imul(hash ^ raw[i], 16777619) >>> 0;
+  }
+  return (hash >>> 0).toString(16).toUpperCase().padStart(8, "0");
+}
+function sanitizeLayerName(name, suffix = "") {
+  const raw = nameToRawBytes(name);
+  const units = layerNameUtf16(raw);
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < units.length; i++) {
+    if (!isTrimUnit(units[i])) {
+      if (first === -1) first = i;
+      last = i;
+    }
+  }
+  const clean = first === -1 ? [48] : units.slice(first, last + 1);
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean[i];
+    if (c < 32 || c >= 127 && c <= 159 || ILLEGAL_LAYER_UNITS.has(c)) {
+      clean[i] = 95;
+    }
+  }
+  let effSuffix = suffix;
+  if (clean.length > MAX_LAYER_NAME_LEN && effSuffix.length === 0) {
+    effSuffix = "_" + layerNameHash(raw);
+  }
+  if (clean.length + effSuffix.length > MAX_LAYER_NAME_LEN) {
+    let end = MAX_LAYER_NAME_LEN - effSuffix.length;
+    if (end > 0 && clean[end - 1] >= 55296 && clean[end - 1] <= 56319) {
+      end--;
+    }
+    clean.length = end;
+  }
+  for (let i = 0; i < effSuffix.length; i++) {
+    clean.push(effSuffix.charCodeAt(i));
+  }
+  let out = "";
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean[i];
+    if (c < 128) {
+      out += String.fromCharCode(c);
+    } else {
+      out += "\\U+" + c.toString(16).toUpperCase().padStart(4, "0");
+    }
+  }
+  return out;
+}
+function layerNameKey(name) {
+  let out = "";
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    out += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : name[i];
+  }
+  return out;
 }
 var HEADER_STATIC_A = [
   "  0",
@@ -11539,15 +18822,43 @@ function toDXF(scene, scale = METRES_TO_INCHES, mode = "polyface") {
   if (!scene || !scene.glbPrimitives) {
     throw new Error("toDXF requires a valid SkpScene instance");
   }
+  if (!Number.isFinite(scale)) {
+    throw new Error("DXF scale must be finite");
+  }
+  const prims = getSurfacePrimitives(scene);
   const layerColors = /* @__PURE__ */ new Map();
-  for (const prim of scene.glbPrimitives) {
-    const layerName = sanitizeLayerName(prim.geomName || "0");
+  const layerNames = /* @__PURE__ */ new Map();
+  const usedNames = /* @__PURE__ */ new Set(["0", "defpoints"]);
+  for (const prim of prims) {
+    if (prim.indices.length === 0) continue;
+    if (prim.positions.length % 3 !== 0 || prim.indices.length % 3 !== 0) {
+      throw new Error("DXF mesh has incomplete coordinates or triangles");
+    }
+    const vertCount = prim.positions.length / 3;
+    for (let i = 0; i < prim.indices.length; i++) {
+      const idx = prim.indices[i];
+      if (idx < 0 || idx >= vertCount) {
+        throw new Error("DXF mesh index is outside the vertex array");
+      }
+    }
+    for (let i = 0; i < prim.positions.length; i++) {
+      if (!Number.isFinite(prim.positions[i] * scale)) {
+        throw new Error("DXF mesh coordinates must be finite");
+      }
+    }
+    const rawName = prim.geomName == null ? "" : prim.geomName;
+    if (layerNames.has(rawName)) continue;
+    const rawBytes = nameToRawBytes(rawName);
+    let layerName = sanitizeLayerName(rawBytes);
+    for (let attempt = 0; usedNames.has(layerNameKey(layerName)); attempt++) {
+      const suffix = "_" + layerNameHash(rawBytes) + (attempt === 0 ? "" : `_${attempt}`);
+      layerName = sanitizeLayerName(rawBytes, suffix);
+    }
+    usedNames.add(layerNameKey(layerName));
+    layerNames.set(rawName, layerName);
     if (!layerColors.has(layerName)) {
       layerColors.set(layerName, getPrimRgb(scene, prim));
     }
-  }
-  if (layerColors.size === 0) {
-    layerColors.set("0", [200, 200, 200]);
   }
   const sortedLayers = Array.from(layerColors.keys()).sort();
   let handleId = 1681;
@@ -11556,10 +18867,6 @@ function toDXF(scene, scale = METRES_TO_INCHES, mode = "polyface") {
     handleId++;
     return h;
   };
-  const layerHandles = {};
-  for (const lName of sortedLayers) {
-    layerHandles[lName] = nextHandle();
-  }
   const lines = [...HEADER_STATIC_A];
   lines.push((sortedLayers.length + 2).toString());
   lines.push(...HEADER_STATIC_B);
@@ -11570,7 +18877,7 @@ function toDXF(scene, scale = METRES_TO_INCHES, mode = "polyface") {
       "  0",
       "LAYER",
       "  5",
-      layerHandles[lName],
+      nextHandle(),
       "330",
       "1",
       "100",
@@ -11593,14 +18900,16 @@ function toDXF(scene, scale = METRES_TO_INCHES, mode = "polyface") {
   }
   lines.push(...HEADER_STATIC_C);
   lines.push("  0", "SECTION", "  2", "ENTITIES");
-  for (const prim of scene.glbPrimitives) {
-    const layerName = sanitizeLayerName(prim.geomName || "0");
+  const fmt6 = (v) => Object.is(v, -0) ? "-0.000000" : v.toFixed(6);
+  for (const prim of prims) {
     const triCount = Math.floor(prim.indices.length / 3);
     if (triCount === 0) continue;
+    const rawName = prim.geomName == null ? "" : prim.geomName;
+    const layerName = layerNames.get(rawName);
     const [pr, pg, pb] = getPrimRgb(scene, prim);
     const aci = rgbToAci(pr, pg, pb);
-    if (mode === "polyface") {
-      const vCount = Math.floor(prim.positions.length / 3);
+    const vCount = Math.floor(prim.positions.length / 3);
+    if (mode === "polyface" && vCount <= 32767 && triCount <= 32767) {
       const polylineHandle = nextHandle();
       lines.push(
         "  0",
@@ -11633,9 +18942,9 @@ function toDXF(scene, scale = METRES_TO_INCHES, mode = "polyface") {
         triCount.toString()
       );
       for (let i = 0; i < vCount; i++) {
-        const vx = (prim.positions[i * 3] * scale).toFixed(6);
-        const vy = (prim.positions[i * 3 + 1] * scale).toFixed(6);
-        const vz = (prim.positions[i * 3 + 2] * scale).toFixed(6);
+        const vx = fmt6(prim.positions[i * 3] * scale);
+        const vy = fmt6(prim.positions[i * 3 + 1] * scale);
+        const vz = fmt6(prim.positions[i * 3 + 2] * scale);
         lines.push(
           "  0",
           "VERTEX",
@@ -11702,15 +19011,15 @@ function toDXF(scene, scale = METRES_TO_INCHES, mode = "polyface") {
         const idx0 = prim.indices[i * 3];
         const idx1 = prim.indices[i * 3 + 1];
         const idx2 = prim.indices[i * 3 + 2];
-        const v0x = (prim.positions[idx0 * 3] * scale).toFixed(6);
-        const v0y = (prim.positions[idx0 * 3 + 1] * scale).toFixed(6);
-        const v0z = (prim.positions[idx0 * 3 + 2] * scale).toFixed(6);
-        const v1x = (prim.positions[idx1 * 3] * scale).toFixed(6);
-        const v1y = (prim.positions[idx1 * 3 + 1] * scale).toFixed(6);
-        const v1z = (prim.positions[idx1 * 3 + 2] * scale).toFixed(6);
-        const v2x = (prim.positions[idx2 * 3] * scale).toFixed(6);
-        const v2y = (prim.positions[idx2 * 3 + 1] * scale).toFixed(6);
-        const v2z = (prim.positions[idx2 * 3 + 2] * scale).toFixed(6);
+        const v0x = fmt6(prim.positions[idx0 * 3] * scale);
+        const v0y = fmt6(prim.positions[idx0 * 3 + 1] * scale);
+        const v0z = fmt6(prim.positions[idx0 * 3 + 2] * scale);
+        const v1x = fmt6(prim.positions[idx1 * 3] * scale);
+        const v1y = fmt6(prim.positions[idx1 * 3 + 1] * scale);
+        const v1z = fmt6(prim.positions[idx1 * 3 + 2] * scale);
+        const v2x = fmt6(prim.positions[idx2 * 3] * scale);
+        const v2y = fmt6(prim.positions[idx2 * 3 + 1] * scale);
+        const v2z = fmt6(prim.positions[idx2 * 3 + 2] * scale);
         lines.push(
           "  0",
           "3DFACE",
@@ -11761,34 +19070,1522 @@ function toDXF(scene, scale = METRES_TO_INCHES, mode = "polyface") {
 }
 function exportDXF(scene, outputPath, scale = METRES_TO_INCHES, mode = "polyface") {
   if (typeof process !== "undefined" && process.versions && process.versions.node) {
-    const fs = require("fs");
-    const path = require("path");
+    const fs = nodeFs();
+    const path = nodePath();
+    const text = toDXF(scene, scale, mode);
     const dir = path.dirname(outputPath);
     if (dir && !fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    const text = toDXF(scene, scale, mode);
     fs.writeFileSync(outputPath, text, "utf-8");
   } else {
     throw new Error("exportDXF file writing is only supported in Node.js environment");
   }
 }
 
+// src/ifc-attr-counts.ts
+var IFC2X3_ATTR_COUNTS = {
+  IFC2DCOMPOSITECURVE: 2,
+  IFCACTIONREQUEST: 6,
+  IFCACTOR: 6,
+  IFCACTORROLE: 3,
+  IFCACTUATORTYPE: 10,
+  IFCADDRESS: 3,
+  IFCAIRTERMINALBOXTYPE: 10,
+  IFCAIRTERMINALTYPE: 10,
+  IFCAIRTOAIRHEATRECOVERYTYPE: 10,
+  IFCALARMTYPE: 10,
+  IFCANGULARDIMENSION: 1,
+  IFCANNOTATION: 7,
+  IFCANNOTATIONCURVEOCCURRENCE: 3,
+  IFCANNOTATIONFILLAREA: 2,
+  IFCANNOTATIONFILLAREAOCCURRENCE: 5,
+  IFCANNOTATIONOCCURRENCE: 3,
+  IFCANNOTATIONSURFACE: 2,
+  IFCANNOTATIONSURFACEOCCURRENCE: 3,
+  IFCANNOTATIONSYMBOLOCCURRENCE: 3,
+  IFCANNOTATIONTEXTOCCURRENCE: 3,
+  IFCAPPLICATION: 4,
+  IFCAPPLIEDVALUE: 6,
+  IFCAPPLIEDVALUERELATIONSHIP: 5,
+  IFCAPPROVAL: 7,
+  IFCAPPROVALACTORRELATIONSHIP: 3,
+  IFCAPPROVALPROPERTYRELATIONSHIP: 2,
+  IFCAPPROVALRELATIONSHIP: 4,
+  IFCARBITRARYCLOSEDPROFILEDEF: 3,
+  IFCARBITRARYOPENPROFILEDEF: 3,
+  IFCARBITRARYPROFILEDEFWITHVOIDS: 4,
+  IFCASSET: 14,
+  IFCASYMMETRICISHAPEPROFILEDEF: 12,
+  IFCAXIS1PLACEMENT: 2,
+  IFCAXIS2PLACEMENT2D: 2,
+  IFCAXIS2PLACEMENT3D: 3,
+  IFCBEAM: 8,
+  IFCBEAMTYPE: 10,
+  IFCBEZIERCURVE: 5,
+  IFCBLOBTEXTURE: 6,
+  IFCBLOCK: 4,
+  IFCBOILERTYPE: 10,
+  IFCBOOLEANCLIPPINGRESULT: 3,
+  IFCBOOLEANRESULT: 3,
+  IFCBOUNDARYCONDITION: 1,
+  IFCBOUNDARYEDGECONDITION: 7,
+  IFCBOUNDARYFACECONDITION: 4,
+  IFCBOUNDARYNODECONDITION: 7,
+  IFCBOUNDARYNODECONDITIONWARPING: 8,
+  IFCBOUNDEDCURVE: 0,
+  IFCBOUNDEDSURFACE: 0,
+  IFCBOUNDINGBOX: 4,
+  IFCBOXEDHALFSPACE: 3,
+  IFCBSPLINECURVE: 5,
+  IFCBUILDING: 12,
+  IFCBUILDINGELEMENT: 8,
+  IFCBUILDINGELEMENTCOMPONENT: 8,
+  IFCBUILDINGELEMENTPART: 8,
+  IFCBUILDINGELEMENTPROXY: 9,
+  IFCBUILDINGELEMENTPROXYTYPE: 10,
+  IFCBUILDINGELEMENTTYPE: 9,
+  IFCBUILDINGSTOREY: 10,
+  IFCCABLECARRIERFITTINGTYPE: 10,
+  IFCCABLECARRIERSEGMENTTYPE: 10,
+  IFCCABLESEGMENTTYPE: 10,
+  IFCCALENDARDATE: 3,
+  IFCCARTESIANPOINT: 1,
+  IFCCARTESIANTRANSFORMATIONOPERATOR: 4,
+  IFCCARTESIANTRANSFORMATIONOPERATOR2D: 4,
+  IFCCARTESIANTRANSFORMATIONOPERATOR2DNONUNIFORM: 5,
+  IFCCARTESIANTRANSFORMATIONOPERATOR3D: 5,
+  IFCCARTESIANTRANSFORMATIONOPERATOR3DNONUNIFORM: 7,
+  IFCCENTERLINEPROFILEDEF: 4,
+  IFCCHAMFEREDGEFEATURE: 11,
+  IFCCHILLERTYPE: 10,
+  IFCCIRCLE: 2,
+  IFCCIRCLEHOLLOWPROFILEDEF: 5,
+  IFCCIRCLEPROFILEDEF: 4,
+  IFCCLASSIFICATION: 4,
+  IFCCLASSIFICATIONITEM: 3,
+  IFCCLASSIFICATIONITEMRELATIONSHIP: 2,
+  IFCCLASSIFICATIONNOTATION: 1,
+  IFCCLASSIFICATIONNOTATIONFACET: 1,
+  IFCCLASSIFICATIONREFERENCE: 4,
+  IFCCLOSEDSHELL: 1,
+  IFCCOILTYPE: 10,
+  IFCCOLOURRGB: 4,
+  IFCCOLOURSPECIFICATION: 1,
+  IFCCOLUMN: 8,
+  IFCCOLUMNTYPE: 10,
+  IFCCOMPLEXPROPERTY: 4,
+  IFCCOMPOSITECURVE: 2,
+  IFCCOMPOSITECURVESEGMENT: 3,
+  IFCCOMPOSITEPROFILEDEF: 4,
+  IFCCOMPRESSORTYPE: 10,
+  IFCCONDENSERTYPE: 10,
+  IFCCONDITION: 5,
+  IFCCONDITIONCRITERION: 7,
+  IFCCONIC: 1,
+  IFCCONNECTEDFACESET: 1,
+  IFCCONNECTIONCURVEGEOMETRY: 2,
+  IFCCONNECTIONGEOMETRY: 0,
+  IFCCONNECTIONPOINTECCENTRICITY: 5,
+  IFCCONNECTIONPOINTGEOMETRY: 2,
+  IFCCONNECTIONPORTGEOMETRY: 3,
+  IFCCONNECTIONSURFACEGEOMETRY: 2,
+  IFCCONSTRAINT: 7,
+  IFCCONSTRAINTAGGREGATIONRELATIONSHIP: 5,
+  IFCCONSTRAINTCLASSIFICATIONRELATIONSHIP: 2,
+  IFCCONSTRAINTRELATIONSHIP: 4,
+  IFCCONSTRUCTIONEQUIPMENTRESOURCE: 9,
+  IFCCONSTRUCTIONMATERIALRESOURCE: 11,
+  IFCCONSTRUCTIONPRODUCTRESOURCE: 9,
+  IFCCONSTRUCTIONRESOURCE: 9,
+  IFCCONTEXTDEPENDENTUNIT: 3,
+  IFCCONTROL: 5,
+  IFCCONTROLLERTYPE: 10,
+  IFCCONVERSIONBASEDUNIT: 4,
+  IFCCOOLEDBEAMTYPE: 10,
+  IFCCOOLINGTOWERTYPE: 10,
+  IFCCOORDINATEDUNIVERSALTIMEOFFSET: 3,
+  IFCCOSTITEM: 5,
+  IFCCOSTSCHEDULE: 13,
+  IFCCOSTVALUE: 8,
+  IFCCOVERING: 9,
+  IFCCOVERINGTYPE: 10,
+  IFCCRANERAILASHAPEPROFILEDEF: 15,
+  IFCCRANERAILFSHAPEPROFILEDEF: 12,
+  IFCCREWRESOURCE: 9,
+  IFCCSGPRIMITIVE3D: 1,
+  IFCCSGSOLID: 1,
+  IFCCSHAPEPROFILEDEF: 9,
+  IFCCURRENCYRELATIONSHIP: 5,
+  IFCCURTAINWALL: 8,
+  IFCCURTAINWALLTYPE: 10,
+  IFCCURVE: 0,
+  IFCCURVEBOUNDEDPLANE: 3,
+  IFCCURVESTYLE: 4,
+  IFCCURVESTYLEFONT: 2,
+  IFCCURVESTYLEFONTANDSCALING: 3,
+  IFCCURVESTYLEFONTPATTERN: 2,
+  IFCDAMPERTYPE: 10,
+  IFCDATEANDTIME: 2,
+  IFCDEFINEDSYMBOL: 2,
+  IFCDERIVEDPROFILEDEF: 5,
+  IFCDERIVEDUNIT: 3,
+  IFCDERIVEDUNITELEMENT: 2,
+  IFCDIAMETERDIMENSION: 1,
+  IFCDIMENSIONALEXPONENTS: 7,
+  IFCDIMENSIONCALLOUTRELATIONSHIP: 4,
+  IFCDIMENSIONCURVE: 3,
+  IFCDIMENSIONCURVEDIRECTEDCALLOUT: 1,
+  IFCDIMENSIONCURVETERMINATOR: 5,
+  IFCDIMENSIONPAIR: 4,
+  IFCDIRECTION: 1,
+  IFCDISCRETEACCESSORY: 8,
+  IFCDISCRETEACCESSORYTYPE: 9,
+  IFCDISTRIBUTIONCHAMBERELEMENT: 8,
+  IFCDISTRIBUTIONCHAMBERELEMENTTYPE: 10,
+  IFCDISTRIBUTIONCONTROLELEMENT: 9,
+  IFCDISTRIBUTIONCONTROLELEMENTTYPE: 9,
+  IFCDISTRIBUTIONELEMENT: 8,
+  IFCDISTRIBUTIONELEMENTTYPE: 9,
+  IFCDISTRIBUTIONFLOWELEMENT: 8,
+  IFCDISTRIBUTIONFLOWELEMENTTYPE: 9,
+  IFCDISTRIBUTIONPORT: 8,
+  IFCDOCUMENTELECTRONICFORMAT: 3,
+  IFCDOCUMENTINFORMATION: 17,
+  IFCDOCUMENTINFORMATIONRELATIONSHIP: 3,
+  IFCDOCUMENTREFERENCE: 3,
+  IFCDOOR: 10,
+  IFCDOORLININGPROPERTIES: 15,
+  IFCDOORPANELPROPERTIES: 9,
+  IFCDOORSTYLE: 12,
+  IFCDRAUGHTINGCALLOUT: 1,
+  IFCDRAUGHTINGCALLOUTRELATIONSHIP: 4,
+  IFCDRAUGHTINGPREDEFINEDCOLOUR: 1,
+  IFCDRAUGHTINGPREDEFINEDCURVEFONT: 1,
+  IFCDRAUGHTINGPREDEFINEDTEXTFONT: 1,
+  IFCDUCTFITTINGTYPE: 10,
+  IFCDUCTSEGMENTTYPE: 10,
+  IFCDUCTSILENCERTYPE: 10,
+  IFCEDGE: 2,
+  IFCEDGECURVE: 4,
+  IFCEDGEFEATURE: 9,
+  IFCEDGELOOP: 1,
+  IFCELECTRICALBASEPROPERTIES: 14,
+  IFCELECTRICALCIRCUIT: 5,
+  IFCELECTRICALELEMENT: 8,
+  IFCELECTRICAPPLIANCETYPE: 10,
+  IFCELECTRICDISTRIBUTIONPOINT: 10,
+  IFCELECTRICFLOWSTORAGEDEVICETYPE: 10,
+  IFCELECTRICGENERATORTYPE: 10,
+  IFCELECTRICHEATERTYPE: 10,
+  IFCELECTRICMOTORTYPE: 10,
+  IFCELECTRICTIMECONTROLTYPE: 10,
+  IFCELEMENT: 8,
+  IFCELEMENTARYSURFACE: 1,
+  IFCELEMENTASSEMBLY: 10,
+  IFCELEMENTCOMPONENT: 8,
+  IFCELEMENTCOMPONENTTYPE: 9,
+  IFCELEMENTQUANTITY: 6,
+  IFCELEMENTTYPE: 9,
+  IFCELLIPSE: 3,
+  IFCELLIPSEPROFILEDEF: 5,
+  IFCENERGYCONVERSIONDEVICE: 8,
+  IFCENERGYCONVERSIONDEVICETYPE: 9,
+  IFCENERGYPROPERTIES: 6,
+  IFCENVIRONMENTALIMPACTVALUE: 9,
+  IFCEQUIPMENTELEMENT: 8,
+  IFCEQUIPMENTSTANDARD: 5,
+  IFCEVAPORATIVECOOLERTYPE: 10,
+  IFCEVAPORATORTYPE: 10,
+  IFCEXTENDEDMATERIALPROPERTIES: 4,
+  IFCEXTERNALLYDEFINEDHATCHSTYLE: 3,
+  IFCEXTERNALLYDEFINEDSURFACESTYLE: 3,
+  IFCEXTERNALLYDEFINEDSYMBOL: 3,
+  IFCEXTERNALLYDEFINEDTEXTFONT: 3,
+  IFCEXTERNALREFERENCE: 3,
+  IFCEXTRUDEDAREASOLID: 4,
+  IFCFACE: 1,
+  IFCFACEBASEDSURFACEMODEL: 1,
+  IFCFACEBOUND: 2,
+  IFCFACEOUTERBOUND: 2,
+  IFCFACESURFACE: 3,
+  IFCFACETEDBREP: 1,
+  IFCFACETEDBREPWITHVOIDS: 2,
+  IFCFAILURECONNECTIONCONDITION: 7,
+  IFCFANTYPE: 10,
+  IFCFASTENER: 8,
+  IFCFASTENERTYPE: 9,
+  IFCFEATUREELEMENT: 8,
+  IFCFEATUREELEMENTADDITION: 8,
+  IFCFEATUREELEMENTSUBTRACTION: 8,
+  IFCFILLAREASTYLE: 2,
+  IFCFILLAREASTYLEHATCHING: 5,
+  IFCFILLAREASTYLETILES: 3,
+  IFCFILLAREASTYLETILESYMBOLWITHSTYLE: 1,
+  IFCFILTERTYPE: 10,
+  IFCFIRESUPPRESSIONTERMINALTYPE: 10,
+  IFCFLOWCONTROLLER: 8,
+  IFCFLOWCONTROLLERTYPE: 9,
+  IFCFLOWFITTING: 8,
+  IFCFLOWFITTINGTYPE: 9,
+  IFCFLOWINSTRUMENTTYPE: 10,
+  IFCFLOWMETERTYPE: 10,
+  IFCFLOWMOVINGDEVICE: 8,
+  IFCFLOWMOVINGDEVICETYPE: 9,
+  IFCFLOWSEGMENT: 8,
+  IFCFLOWSEGMENTTYPE: 9,
+  IFCFLOWSTORAGEDEVICE: 8,
+  IFCFLOWSTORAGEDEVICETYPE: 9,
+  IFCFLOWTERMINAL: 8,
+  IFCFLOWTERMINALTYPE: 9,
+  IFCFLOWTREATMENTDEVICE: 8,
+  IFCFLOWTREATMENTDEVICETYPE: 9,
+  IFCFLUIDFLOWPROPERTIES: 19,
+  IFCFOOTING: 9,
+  IFCFUELPROPERTIES: 5,
+  IFCFURNISHINGELEMENT: 8,
+  IFCFURNISHINGELEMENTTYPE: 9,
+  IFCFURNITURESTANDARD: 5,
+  IFCFURNITURETYPE: 10,
+  IFCGASTERMINALTYPE: 10,
+  IFCGENERALMATERIALPROPERTIES: 4,
+  IFCGENERALPROFILEPROPERTIES: 7,
+  IFCGEOMETRICCURVESET: 1,
+  IFCGEOMETRICREPRESENTATIONCONTEXT: 6,
+  IFCGEOMETRICREPRESENTATIONITEM: 0,
+  IFCGEOMETRICREPRESENTATIONSUBCONTEXT: 10,
+  IFCGEOMETRICSET: 1,
+  IFCGRID: 10,
+  IFCGRIDAXIS: 3,
+  IFCGRIDPLACEMENT: 2,
+  IFCGROUP: 5,
+  IFCHALFSPACESOLID: 2,
+  IFCHEATEXCHANGERTYPE: 10,
+  IFCHUMIDIFIERTYPE: 10,
+  IFCHYGROSCOPICMATERIALPROPERTIES: 6,
+  IFCIMAGETEXTURE: 5,
+  IFCINVENTORY: 11,
+  IFCIRREGULARTIMESERIES: 9,
+  IFCIRREGULARTIMESERIESVALUE: 2,
+  IFCISHAPEPROFILEDEF: 8,
+  IFCJUNCTIONBOXTYPE: 10,
+  IFCLABORRESOURCE: 10,
+  IFCLAMPTYPE: 10,
+  IFCLIBRARYINFORMATION: 5,
+  IFCLIBRARYREFERENCE: 3,
+  IFCLIGHTDISTRIBUTIONDATA: 3,
+  IFCLIGHTFIXTURETYPE: 10,
+  IFCLIGHTINTENSITYDISTRIBUTION: 2,
+  IFCLIGHTSOURCE: 4,
+  IFCLIGHTSOURCEAMBIENT: 4,
+  IFCLIGHTSOURCEDIRECTIONAL: 5,
+  IFCLIGHTSOURCEGONIOMETRIC: 10,
+  IFCLIGHTSOURCEPOSITIONAL: 9,
+  IFCLIGHTSOURCESPOT: 13,
+  IFCLINE: 2,
+  IFCLINEARDIMENSION: 1,
+  IFCLOCALPLACEMENT: 2,
+  IFCLOCALTIME: 5,
+  IFCLOOP: 0,
+  IFCLSHAPEPROFILEDEF: 11,
+  IFCMANIFOLDSOLIDBREP: 1,
+  IFCMAPPEDITEM: 2,
+  IFCMATERIAL: 1,
+  IFCMATERIALCLASSIFICATIONRELATIONSHIP: 2,
+  IFCMATERIALDEFINITIONREPRESENTATION: 4,
+  IFCMATERIALLAYER: 3,
+  IFCMATERIALLAYERSET: 2,
+  IFCMATERIALLAYERSETUSAGE: 4,
+  IFCMATERIALLIST: 1,
+  IFCMATERIALPROPERTIES: 1,
+  IFCMEASUREWITHUNIT: 2,
+  IFCMECHANICALCONCRETEMATERIALPROPERTIES: 12,
+  IFCMECHANICALFASTENER: 10,
+  IFCMECHANICALFASTENERTYPE: 9,
+  IFCMECHANICALMATERIALPROPERTIES: 6,
+  IFCMECHANICALSTEELMATERIALPROPERTIES: 13,
+  IFCMEMBER: 8,
+  IFCMEMBERTYPE: 10,
+  IFCMETRIC: 10,
+  IFCMONETARYUNIT: 1,
+  IFCMOTORCONNECTIONTYPE: 10,
+  IFCMOVE: 13,
+  IFCNAMEDUNIT: 2,
+  IFCOBJECT: 5,
+  IFCOBJECTDEFINITION: 4,
+  IFCOBJECTIVE: 11,
+  IFCOBJECTPLACEMENT: 0,
+  IFCOCCUPANT: 7,
+  IFCOFFSETCURVE2D: 3,
+  IFCOFFSETCURVE3D: 4,
+  IFCONEDIRECTIONREPEATFACTOR: 1,
+  IFCOPENINGELEMENT: 8,
+  IFCOPENSHELL: 1,
+  IFCOPTICALMATERIALPROPERTIES: 10,
+  IFCORDERACTION: 11,
+  IFCORGANIZATION: 5,
+  IFCORGANIZATIONRELATIONSHIP: 4,
+  IFCORIENTEDEDGE: 4,
+  IFCOUTLETTYPE: 10,
+  IFCOWNERHISTORY: 8,
+  IFCPARAMETERIZEDPROFILEDEF: 3,
+  IFCPATH: 1,
+  IFCPERFORMANCEHISTORY: 6,
+  IFCPERMEABLECOVERINGPROPERTIES: 9,
+  IFCPERMIT: 6,
+  IFCPERSON: 8,
+  IFCPERSONANDORGANIZATION: 3,
+  IFCPHYSICALCOMPLEXQUANTITY: 6,
+  IFCPHYSICALQUANTITY: 2,
+  IFCPHYSICALSIMPLEQUANTITY: 3,
+  IFCPILE: 10,
+  IFCPIPEFITTINGTYPE: 10,
+  IFCPIPESEGMENTTYPE: 10,
+  IFCPIXELTEXTURE: 8,
+  IFCPLACEMENT: 1,
+  IFCPLANARBOX: 3,
+  IFCPLANAREXTENT: 2,
+  IFCPLANE: 1,
+  IFCPLATE: 8,
+  IFCPLATETYPE: 10,
+  IFCPOINT: 0,
+  IFCPOINTONCURVE: 2,
+  IFCPOINTONSURFACE: 3,
+  IFCPOLYGONALBOUNDEDHALFSPACE: 4,
+  IFCPOLYLINE: 1,
+  IFCPOLYLOOP: 1,
+  IFCPORT: 7,
+  IFCPOSTALADDRESS: 10,
+  IFCPREDEFINEDCOLOUR: 1,
+  IFCPREDEFINEDCURVEFONT: 1,
+  IFCPREDEFINEDDIMENSIONSYMBOL: 1,
+  IFCPREDEFINEDITEM: 1,
+  IFCPREDEFINEDPOINTMARKERSYMBOL: 1,
+  IFCPREDEFINEDSYMBOL: 1,
+  IFCPREDEFINEDTERMINATORSYMBOL: 1,
+  IFCPREDEFINEDTEXTFONT: 1,
+  IFCPRESENTATIONLAYERASSIGNMENT: 4,
+  IFCPRESENTATIONLAYERWITHSTYLE: 8,
+  IFCPRESENTATIONSTYLE: 1,
+  IFCPRESENTATIONSTYLEASSIGNMENT: 1,
+  IFCPROCEDURE: 8,
+  IFCPROCESS: 5,
+  IFCPRODUCT: 7,
+  IFCPRODUCTDEFINITIONSHAPE: 3,
+  IFCPRODUCTREPRESENTATION: 3,
+  IFCPRODUCTSOFCOMBUSTIONPROPERTIES: 5,
+  IFCPROFILEDEF: 2,
+  IFCPROFILEPROPERTIES: 2,
+  IFCPROJECT: 9,
+  IFCPROJECTIONCURVE: 3,
+  IFCPROJECTIONELEMENT: 8,
+  IFCPROJECTORDER: 8,
+  IFCPROJECTORDERRECORD: 7,
+  IFCPROPERTY: 2,
+  IFCPROPERTYBOUNDEDVALUE: 5,
+  IFCPROPERTYCONSTRAINTRELATIONSHIP: 4,
+  IFCPROPERTYDEFINITION: 4,
+  IFCPROPERTYDEPENDENCYRELATIONSHIP: 5,
+  IFCPROPERTYENUMERATEDVALUE: 4,
+  IFCPROPERTYENUMERATION: 3,
+  IFCPROPERTYLISTVALUE: 4,
+  IFCPROPERTYREFERENCEVALUE: 4,
+  IFCPROPERTYSET: 5,
+  IFCPROPERTYSETDEFINITION: 4,
+  IFCPROPERTYSINGLEVALUE: 4,
+  IFCPROPERTYTABLEVALUE: 7,
+  IFCPROTECTIVEDEVICETYPE: 10,
+  IFCPROXY: 9,
+  IFCPUMPTYPE: 10,
+  IFCQUANTITYAREA: 4,
+  IFCQUANTITYCOUNT: 4,
+  IFCQUANTITYLENGTH: 4,
+  IFCQUANTITYTIME: 4,
+  IFCQUANTITYVOLUME: 4,
+  IFCQUANTITYWEIGHT: 4,
+  IFCRADIUSDIMENSION: 1,
+  IFCRAILING: 9,
+  IFCRAILINGTYPE: 10,
+  IFCRAMP: 9,
+  IFCRAMPFLIGHT: 8,
+  IFCRAMPFLIGHTTYPE: 10,
+  IFCRATIONALBEZIERCURVE: 6,
+  IFCRECTANGLEHOLLOWPROFILEDEF: 8,
+  IFCRECTANGLEPROFILEDEF: 5,
+  IFCRECTANGULARPYRAMID: 4,
+  IFCRECTANGULARTRIMMEDSURFACE: 7,
+  IFCREFERENCESVALUEDOCUMENT: 4,
+  IFCREGULARTIMESERIES: 10,
+  IFCREINFORCEMENTBARPROPERTIES: 6,
+  IFCREINFORCEMENTDEFINITIONPROPERTIES: 6,
+  IFCREINFORCINGBAR: 14,
+  IFCREINFORCINGELEMENT: 9,
+  IFCREINFORCINGMESH: 17,
+  IFCRELAGGREGATES: 6,
+  IFCRELASSIGNS: 6,
+  IFCRELASSIGNSTASKS: 8,
+  IFCRELASSIGNSTOACTOR: 8,
+  IFCRELASSIGNSTOCONTROL: 7,
+  IFCRELASSIGNSTOGROUP: 7,
+  IFCRELASSIGNSTOPROCESS: 8,
+  IFCRELASSIGNSTOPRODUCT: 7,
+  IFCRELASSIGNSTOPROJECTORDER: 7,
+  IFCRELASSIGNSTORESOURCE: 7,
+  IFCRELASSOCIATES: 5,
+  IFCRELASSOCIATESAPPLIEDVALUE: 6,
+  IFCRELASSOCIATESAPPROVAL: 6,
+  IFCRELASSOCIATESCLASSIFICATION: 6,
+  IFCRELASSOCIATESCONSTRAINT: 7,
+  IFCRELASSOCIATESDOCUMENT: 6,
+  IFCRELASSOCIATESLIBRARY: 6,
+  IFCRELASSOCIATESMATERIAL: 6,
+  IFCRELASSOCIATESPROFILEPROPERTIES: 8,
+  IFCRELATIONSHIP: 4,
+  IFCRELAXATION: 2,
+  IFCRELCONNECTS: 4,
+  IFCRELCONNECTSELEMENTS: 7,
+  IFCRELCONNECTSPATHELEMENTS: 11,
+  IFCRELCONNECTSPORTS: 7,
+  IFCRELCONNECTSPORTTOELEMENT: 6,
+  IFCRELCONNECTSSTRUCTURALACTIVITY: 6,
+  IFCRELCONNECTSSTRUCTURALELEMENT: 6,
+  IFCRELCONNECTSSTRUCTURALMEMBER: 10,
+  IFCRELCONNECTSWITHECCENTRICITY: 11,
+  IFCRELCONNECTSWITHREALIZINGELEMENTS: 9,
+  IFCRELCONTAINEDINSPATIALSTRUCTURE: 6,
+  IFCRELCOVERSBLDGELEMENTS: 6,
+  IFCRELCOVERSSPACES: 6,
+  IFCRELDECOMPOSES: 6,
+  IFCRELDEFINES: 5,
+  IFCRELDEFINESBYPROPERTIES: 6,
+  IFCRELDEFINESBYTYPE: 6,
+  IFCRELFILLSELEMENT: 6,
+  IFCRELFLOWCONTROLELEMENTS: 6,
+  IFCRELINTERACTIONREQUIREMENTS: 9,
+  IFCRELNESTS: 6,
+  IFCRELOCCUPIESSPACES: 8,
+  IFCRELOVERRIDESPROPERTIES: 7,
+  IFCRELPROJECTSELEMENT: 6,
+  IFCRELREFERENCEDINSPATIALSTRUCTURE: 6,
+  IFCRELSCHEDULESCOSTITEMS: 7,
+  IFCRELSEQUENCE: 8,
+  IFCRELSERVICESBUILDINGS: 6,
+  IFCRELSPACEBOUNDARY: 9,
+  IFCRELVOIDSELEMENT: 6,
+  IFCREPRESENTATION: 4,
+  IFCREPRESENTATIONCONTEXT: 2,
+  IFCREPRESENTATIONITEM: 0,
+  IFCREPRESENTATIONMAP: 2,
+  IFCRESOURCE: 5,
+  IFCREVOLVEDAREASOLID: 4,
+  IFCRIBPLATEPROFILEPROPERTIES: 7,
+  IFCRIGHTCIRCULARCONE: 3,
+  IFCRIGHTCIRCULARCYLINDER: 3,
+  IFCROOF: 9,
+  IFCROOT: 4,
+  IFCROUNDEDEDGEFEATURE: 10,
+  IFCROUNDEDRECTANGLEPROFILEDEF: 6,
+  IFCSANITARYTERMINALTYPE: 10,
+  IFCSCHEDULETIMECONTROL: 23,
+  IFCSECTIONEDSPINE: 3,
+  IFCSECTIONPROPERTIES: 3,
+  IFCSECTIONREINFORCEMENTPROPERTIES: 6,
+  IFCSENSORTYPE: 10,
+  IFCSERVICELIFE: 7,
+  IFCSERVICELIFEFACTOR: 8,
+  IFCSHAPEASPECT: 5,
+  IFCSHAPEMODEL: 4,
+  IFCSHAPEREPRESENTATION: 4,
+  IFCSHELLBASEDSURFACEMODEL: 1,
+  IFCSIMPLEPROPERTY: 2,
+  IFCSITE: 14,
+  IFCSIUNIT: 4,
+  IFCSLAB: 9,
+  IFCSLABTYPE: 10,
+  IFCSLIPPAGECONNECTIONCONDITION: 4,
+  IFCSOLIDMODEL: 0,
+  IFCSOUNDPROPERTIES: 7,
+  IFCSOUNDVALUE: 7,
+  IFCSPACE: 11,
+  IFCSPACEHEATERTYPE: 10,
+  IFCSPACEPROGRAM: 10,
+  IFCSPACETHERMALLOADPROPERTIES: 14,
+  IFCSPACETYPE: 10,
+  IFCSPATIALSTRUCTUREELEMENT: 9,
+  IFCSPATIALSTRUCTUREELEMENTTYPE: 9,
+  IFCSPHERE: 2,
+  IFCSTACKTERMINALTYPE: 10,
+  IFCSTAIR: 9,
+  IFCSTAIRFLIGHT: 12,
+  IFCSTAIRFLIGHTTYPE: 10,
+  IFCSTRUCTURALACTION: 11,
+  IFCSTRUCTURALACTIVITY: 9,
+  IFCSTRUCTURALANALYSISMODEL: 9,
+  IFCSTRUCTURALCONNECTION: 8,
+  IFCSTRUCTURALCONNECTIONCONDITION: 1,
+  IFCSTRUCTURALCURVECONNECTION: 8,
+  IFCSTRUCTURALCURVEMEMBER: 8,
+  IFCSTRUCTURALCURVEMEMBERVARYING: 8,
+  IFCSTRUCTURALITEM: 7,
+  IFCSTRUCTURALLINEARACTION: 12,
+  IFCSTRUCTURALLINEARACTIONVARYING: 14,
+  IFCSTRUCTURALLOAD: 1,
+  IFCSTRUCTURALLOADGROUP: 10,
+  IFCSTRUCTURALLOADLINEARFORCE: 7,
+  IFCSTRUCTURALLOADPLANARFORCE: 4,
+  IFCSTRUCTURALLOADSINGLEDISPLACEMENT: 7,
+  IFCSTRUCTURALLOADSINGLEDISPLACEMENTDISTORTION: 8,
+  IFCSTRUCTURALLOADSINGLEFORCE: 7,
+  IFCSTRUCTURALLOADSINGLEFORCEWARPING: 8,
+  IFCSTRUCTURALLOADSTATIC: 1,
+  IFCSTRUCTURALLOADTEMPERATURE: 4,
+  IFCSTRUCTURALMEMBER: 7,
+  IFCSTRUCTURALPLANARACTION: 12,
+  IFCSTRUCTURALPLANARACTIONVARYING: 14,
+  IFCSTRUCTURALPOINTACTION: 11,
+  IFCSTRUCTURALPOINTCONNECTION: 8,
+  IFCSTRUCTURALPOINTREACTION: 9,
+  IFCSTRUCTURALPROFILEPROPERTIES: 23,
+  IFCSTRUCTURALREACTION: 9,
+  IFCSTRUCTURALRESULTGROUP: 8,
+  IFCSTRUCTURALSTEELPROFILEPROPERTIES: 27,
+  IFCSTRUCTURALSURFACECONNECTION: 8,
+  IFCSTRUCTURALSURFACEMEMBER: 9,
+  IFCSTRUCTURALSURFACEMEMBERVARYING: 11,
+  IFCSTRUCTUREDDIMENSIONCALLOUT: 1,
+  IFCSTYLEDITEM: 3,
+  IFCSTYLEDREPRESENTATION: 4,
+  IFCSTYLEMODEL: 4,
+  IFCSUBCONTRACTRESOURCE: 11,
+  IFCSUBEDGE: 3,
+  IFCSURFACE: 0,
+  IFCSURFACECURVESWEPTAREASOLID: 6,
+  IFCSURFACEOFLINEAREXTRUSION: 4,
+  IFCSURFACEOFREVOLUTION: 3,
+  IFCSURFACESTYLE: 3,
+  IFCSURFACESTYLELIGHTING: 4,
+  IFCSURFACESTYLEREFRACTION: 2,
+  IFCSURFACESTYLERENDERING: 9,
+  IFCSURFACESTYLESHADING: 1,
+  IFCSURFACESTYLEWITHTEXTURES: 1,
+  IFCSURFACETEXTURE: 4,
+  IFCSWEPTAREASOLID: 2,
+  IFCSWEPTDISKSOLID: 5,
+  IFCSWEPTSURFACE: 2,
+  IFCSWITCHINGDEVICETYPE: 10,
+  IFCSYMBOLSTYLE: 2,
+  IFCSYSTEM: 5,
+  IFCSYSTEMFURNITUREELEMENTTYPE: 9,
+  IFCTABLE: 2,
+  IFCTABLEROW: 2,
+  IFCTANKTYPE: 10,
+  IFCTASK: 10,
+  IFCTELECOMADDRESS: 8,
+  IFCTENDON: 17,
+  IFCTENDONANCHOR: 9,
+  IFCTERMINATORSYMBOL: 4,
+  IFCTEXTLITERAL: 3,
+  IFCTEXTLITERALWITHEXTENT: 5,
+  IFCTEXTSTYLE: 4,
+  IFCTEXTSTYLEFONTMODEL: 6,
+  IFCTEXTSTYLEFORDEFINEDFONT: 2,
+  IFCTEXTSTYLETEXTMODEL: 7,
+  IFCTEXTSTYLEWITHBOXCHARACTERISTICS: 5,
+  IFCTEXTURECOORDINATE: 0,
+  IFCTEXTURECOORDINATEGENERATOR: 2,
+  IFCTEXTUREMAP: 1,
+  IFCTEXTUREVERTEX: 1,
+  IFCTHERMALMATERIALPROPERTIES: 5,
+  IFCTIMESERIES: 8,
+  IFCTIMESERIESREFERENCERELATIONSHIP: 2,
+  IFCTIMESERIESSCHEDULE: 8,
+  IFCTIMESERIESVALUE: 1,
+  IFCTOPOLOGICALREPRESENTATIONITEM: 0,
+  IFCTOPOLOGYREPRESENTATION: 4,
+  IFCTRANSFORMERTYPE: 10,
+  IFCTRANSPORTELEMENT: 11,
+  IFCTRANSPORTELEMENTTYPE: 10,
+  IFCTRAPEZIUMPROFILEDEF: 7,
+  IFCTRIMMEDCURVE: 5,
+  IFCTSHAPEPROFILEDEF: 13,
+  IFCTUBEBUNDLETYPE: 10,
+  IFCTWODIRECTIONREPEATFACTOR: 2,
+  IFCTYPEOBJECT: 6,
+  IFCTYPEPRODUCT: 8,
+  IFCUNITARYEQUIPMENTTYPE: 10,
+  IFCUNITASSIGNMENT: 1,
+  IFCUSHAPEPROFILEDEF: 11,
+  IFCVALVETYPE: 10,
+  IFCVECTOR: 2,
+  IFCVERTEX: 0,
+  IFCVERTEXBASEDTEXTUREMAP: 2,
+  IFCVERTEXLOOP: 1,
+  IFCVERTEXPOINT: 1,
+  IFCVIBRATIONISOLATORTYPE: 10,
+  IFCVIRTUALELEMENT: 8,
+  IFCVIRTUALGRIDINTERSECTION: 2,
+  IFCWALL: 8,
+  IFCWALLSTANDARDCASE: 8,
+  IFCWALLTYPE: 10,
+  IFCWASTETERMINALTYPE: 10,
+  IFCWATERPROPERTIES: 8,
+  IFCWINDOW: 10,
+  IFCWINDOWLININGPROPERTIES: 13,
+  IFCWINDOWPANELPROPERTIES: 9,
+  IFCWINDOWSTYLE: 12,
+  IFCWORKCONTROL: 15,
+  IFCWORKPLAN: 15,
+  IFCWORKSCHEDULE: 15,
+  IFCZONE: 5,
+  IFCZSHAPEPROFILEDEF: 9
+};
+var IFC4_ATTR_COUNTS = {
+  IFCACTIONREQUEST: 9,
+  IFCACTOR: 6,
+  IFCACTORROLE: 3,
+  IFCACTUATOR: 9,
+  IFCACTUATORTYPE: 10,
+  IFCADDRESS: 3,
+  IFCADVANCEDBREP: 1,
+  IFCADVANCEDBREPWITHVOIDS: 2,
+  IFCADVANCEDFACE: 3,
+  IFCAIRTERMINAL: 9,
+  IFCAIRTERMINALBOX: 9,
+  IFCAIRTERMINALBOXTYPE: 10,
+  IFCAIRTERMINALTYPE: 10,
+  IFCAIRTOAIRHEATRECOVERY: 9,
+  IFCAIRTOAIRHEATRECOVERYTYPE: 10,
+  IFCALARM: 9,
+  IFCALARMTYPE: 10,
+  IFCANNOTATION: 7,
+  IFCANNOTATIONFILLAREA: 2,
+  IFCAPPLICATION: 4,
+  IFCAPPLIEDVALUE: 10,
+  IFCAPPROVAL: 9,
+  IFCAPPROVALRELATIONSHIP: 4,
+  IFCARBITRARYCLOSEDPROFILEDEF: 3,
+  IFCARBITRARYOPENPROFILEDEF: 3,
+  IFCARBITRARYPROFILEDEFWITHVOIDS: 4,
+  IFCASSET: 14,
+  IFCASYMMETRICISHAPEPROFILEDEF: 15,
+  IFCAUDIOVISUALAPPLIANCE: 9,
+  IFCAUDIOVISUALAPPLIANCETYPE: 10,
+  IFCAXIS1PLACEMENT: 2,
+  IFCAXIS2PLACEMENT2D: 2,
+  IFCAXIS2PLACEMENT3D: 3,
+  IFCBEAM: 9,
+  IFCBEAMSTANDARDCASE: 9,
+  IFCBEAMTYPE: 10,
+  IFCBLOBTEXTURE: 7,
+  IFCBLOCK: 4,
+  IFCBOILER: 9,
+  IFCBOILERTYPE: 10,
+  IFCBOOLEANCLIPPINGRESULT: 3,
+  IFCBOOLEANRESULT: 3,
+  IFCBOUNDARYCONDITION: 1,
+  IFCBOUNDARYCURVE: 2,
+  IFCBOUNDARYEDGECONDITION: 7,
+  IFCBOUNDARYFACECONDITION: 4,
+  IFCBOUNDARYNODECONDITION: 7,
+  IFCBOUNDARYNODECONDITIONWARPING: 8,
+  IFCBOUNDEDCURVE: 0,
+  IFCBOUNDEDSURFACE: 0,
+  IFCBOUNDINGBOX: 4,
+  IFCBOXEDHALFSPACE: 3,
+  IFCBSPLINECURVE: 5,
+  IFCBSPLINECURVEWITHKNOTS: 8,
+  IFCBSPLINESURFACE: 7,
+  IFCBSPLINESURFACEWITHKNOTS: 12,
+  IFCBUILDING: 12,
+  IFCBUILDINGELEMENT: 8,
+  IFCBUILDINGELEMENTPART: 9,
+  IFCBUILDINGELEMENTPARTTYPE: 10,
+  IFCBUILDINGELEMENTPROXY: 9,
+  IFCBUILDINGELEMENTPROXYTYPE: 10,
+  IFCBUILDINGELEMENTTYPE: 9,
+  IFCBUILDINGSTOREY: 10,
+  IFCBUILDINGSYSTEM: 7,
+  IFCBURNER: 9,
+  IFCBURNERTYPE: 10,
+  IFCCABLECARRIERFITTING: 9,
+  IFCCABLECARRIERFITTINGTYPE: 10,
+  IFCCABLECARRIERSEGMENT: 9,
+  IFCCABLECARRIERSEGMENTTYPE: 10,
+  IFCCABLEFITTING: 9,
+  IFCCABLEFITTINGTYPE: 10,
+  IFCCABLESEGMENT: 9,
+  IFCCABLESEGMENTTYPE: 10,
+  IFCCARTESIANPOINT: 1,
+  IFCCARTESIANPOINTLIST: 0,
+  IFCCARTESIANPOINTLIST2D: 1,
+  IFCCARTESIANPOINTLIST3D: 1,
+  IFCCARTESIANTRANSFORMATIONOPERATOR: 4,
+  IFCCARTESIANTRANSFORMATIONOPERATOR2D: 4,
+  IFCCARTESIANTRANSFORMATIONOPERATOR2DNONUNIFORM: 5,
+  IFCCARTESIANTRANSFORMATIONOPERATOR3D: 5,
+  IFCCARTESIANTRANSFORMATIONOPERATOR3DNONUNIFORM: 7,
+  IFCCENTERLINEPROFILEDEF: 4,
+  IFCCHILLER: 9,
+  IFCCHILLERTYPE: 10,
+  IFCCHIMNEY: 9,
+  IFCCHIMNEYTYPE: 10,
+  IFCCIRCLE: 2,
+  IFCCIRCLEHOLLOWPROFILEDEF: 5,
+  IFCCIRCLEPROFILEDEF: 4,
+  IFCCIVILELEMENT: 8,
+  IFCCIVILELEMENTTYPE: 9,
+  IFCCLASSIFICATION: 7,
+  IFCCLASSIFICATIONREFERENCE: 6,
+  IFCCLOSEDSHELL: 1,
+  IFCCOIL: 9,
+  IFCCOILTYPE: 10,
+  IFCCOLOURRGB: 4,
+  IFCCOLOURRGBLIST: 1,
+  IFCCOLOURSPECIFICATION: 1,
+  IFCCOLUMN: 9,
+  IFCCOLUMNSTANDARDCASE: 9,
+  IFCCOLUMNTYPE: 10,
+  IFCCOMMUNICATIONSAPPLIANCE: 9,
+  IFCCOMMUNICATIONSAPPLIANCETYPE: 10,
+  IFCCOMPLEXPROPERTY: 4,
+  IFCCOMPLEXPROPERTYTEMPLATE: 7,
+  IFCCOMPOSITECURVE: 2,
+  IFCCOMPOSITECURVEONSURFACE: 2,
+  IFCCOMPOSITECURVESEGMENT: 3,
+  IFCCOMPOSITEPROFILEDEF: 4,
+  IFCCOMPRESSOR: 9,
+  IFCCOMPRESSORTYPE: 10,
+  IFCCONDENSER: 9,
+  IFCCONDENSERTYPE: 10,
+  IFCCONIC: 1,
+  IFCCONNECTEDFACESET: 1,
+  IFCCONNECTIONCURVEGEOMETRY: 2,
+  IFCCONNECTIONGEOMETRY: 0,
+  IFCCONNECTIONPOINTECCENTRICITY: 5,
+  IFCCONNECTIONPOINTGEOMETRY: 2,
+  IFCCONNECTIONSURFACEGEOMETRY: 2,
+  IFCCONNECTIONVOLUMEGEOMETRY: 2,
+  IFCCONSTRAINT: 7,
+  IFCCONSTRUCTIONEQUIPMENTRESOURCE: 11,
+  IFCCONSTRUCTIONEQUIPMENTRESOURCETYPE: 12,
+  IFCCONSTRUCTIONMATERIALRESOURCE: 11,
+  IFCCONSTRUCTIONMATERIALRESOURCETYPE: 12,
+  IFCCONSTRUCTIONPRODUCTRESOURCE: 11,
+  IFCCONSTRUCTIONPRODUCTRESOURCETYPE: 12,
+  IFCCONSTRUCTIONRESOURCE: 10,
+  IFCCONSTRUCTIONRESOURCETYPE: 11,
+  IFCCONTEXT: 9,
+  IFCCONTEXTDEPENDENTUNIT: 3,
+  IFCCONTROL: 6,
+  IFCCONTROLLER: 9,
+  IFCCONTROLLERTYPE: 10,
+  IFCCONVERSIONBASEDUNIT: 4,
+  IFCCONVERSIONBASEDUNITWITHOFFSET: 5,
+  IFCCOOLEDBEAM: 9,
+  IFCCOOLEDBEAMTYPE: 10,
+  IFCCOOLINGTOWER: 9,
+  IFCCOOLINGTOWERTYPE: 10,
+  IFCCOORDINATEOPERATION: 2,
+  IFCCOORDINATEREFERENCESYSTEM: 4,
+  IFCCOSTITEM: 9,
+  IFCCOSTSCHEDULE: 10,
+  IFCCOSTVALUE: 10,
+  IFCCOVERING: 9,
+  IFCCOVERINGTYPE: 10,
+  IFCCREWRESOURCE: 11,
+  IFCCREWRESOURCETYPE: 12,
+  IFCCSGPRIMITIVE3D: 1,
+  IFCCSGSOLID: 1,
+  IFCCSHAPEPROFILEDEF: 8,
+  IFCCURRENCYRELATIONSHIP: 7,
+  IFCCURTAINWALL: 9,
+  IFCCURTAINWALLTYPE: 10,
+  IFCCURVE: 0,
+  IFCCURVEBOUNDEDPLANE: 3,
+  IFCCURVEBOUNDEDSURFACE: 3,
+  IFCCURVESTYLE: 5,
+  IFCCURVESTYLEFONT: 2,
+  IFCCURVESTYLEFONTANDSCALING: 3,
+  IFCCURVESTYLEFONTPATTERN: 2,
+  IFCCYLINDRICALSURFACE: 2,
+  IFCDAMPER: 9,
+  IFCDAMPERTYPE: 10,
+  IFCDERIVEDPROFILEDEF: 5,
+  IFCDERIVEDUNIT: 3,
+  IFCDERIVEDUNITELEMENT: 2,
+  IFCDIMENSIONALEXPONENTS: 7,
+  IFCDIRECTION: 1,
+  IFCDISCRETEACCESSORY: 9,
+  IFCDISCRETEACCESSORYTYPE: 10,
+  IFCDISTRIBUTIONCHAMBERELEMENT: 9,
+  IFCDISTRIBUTIONCHAMBERELEMENTTYPE: 10,
+  IFCDISTRIBUTIONCIRCUIT: 7,
+  IFCDISTRIBUTIONCONTROLELEMENT: 8,
+  IFCDISTRIBUTIONCONTROLELEMENTTYPE: 9,
+  IFCDISTRIBUTIONELEMENT: 8,
+  IFCDISTRIBUTIONELEMENTTYPE: 9,
+  IFCDISTRIBUTIONFLOWELEMENT: 8,
+  IFCDISTRIBUTIONFLOWELEMENTTYPE: 9,
+  IFCDISTRIBUTIONPORT: 10,
+  IFCDISTRIBUTIONSYSTEM: 7,
+  IFCDOCUMENTINFORMATION: 17,
+  IFCDOCUMENTINFORMATIONRELATIONSHIP: 5,
+  IFCDOCUMENTREFERENCE: 5,
+  IFCDOOR: 13,
+  IFCDOORLININGPROPERTIES: 17,
+  IFCDOORPANELPROPERTIES: 9,
+  IFCDOORSTANDARDCASE: 13,
+  IFCDOORSTYLE: 12,
+  IFCDOORTYPE: 13,
+  IFCDRAUGHTINGPREDEFINEDCOLOUR: 1,
+  IFCDRAUGHTINGPREDEFINEDCURVEFONT: 1,
+  IFCDUCTFITTING: 9,
+  IFCDUCTFITTINGTYPE: 10,
+  IFCDUCTSEGMENT: 9,
+  IFCDUCTSEGMENTTYPE: 10,
+  IFCDUCTSILENCER: 9,
+  IFCDUCTSILENCERTYPE: 10,
+  IFCEDGE: 2,
+  IFCEDGECURVE: 4,
+  IFCEDGELOOP: 1,
+  IFCELECTRICAPPLIANCE: 9,
+  IFCELECTRICAPPLIANCETYPE: 10,
+  IFCELECTRICDISTRIBUTIONBOARD: 9,
+  IFCELECTRICDISTRIBUTIONBOARDTYPE: 10,
+  IFCELECTRICFLOWSTORAGEDEVICE: 9,
+  IFCELECTRICFLOWSTORAGEDEVICETYPE: 10,
+  IFCELECTRICGENERATOR: 9,
+  IFCELECTRICGENERATORTYPE: 10,
+  IFCELECTRICMOTOR: 9,
+  IFCELECTRICMOTORTYPE: 10,
+  IFCELECTRICTIMECONTROL: 9,
+  IFCELECTRICTIMECONTROLTYPE: 10,
+  IFCELEMENT: 8,
+  IFCELEMENTARYSURFACE: 1,
+  IFCELEMENTASSEMBLY: 10,
+  IFCELEMENTASSEMBLYTYPE: 10,
+  IFCELEMENTCOMPONENT: 8,
+  IFCELEMENTCOMPONENTTYPE: 9,
+  IFCELEMENTQUANTITY: 6,
+  IFCELEMENTTYPE: 9,
+  IFCELLIPSE: 3,
+  IFCELLIPSEPROFILEDEF: 5,
+  IFCENERGYCONVERSIONDEVICE: 8,
+  IFCENERGYCONVERSIONDEVICETYPE: 9,
+  IFCENGINE: 9,
+  IFCENGINETYPE: 10,
+  IFCEVAPORATIVECOOLER: 9,
+  IFCEVAPORATIVECOOLERTYPE: 10,
+  IFCEVAPORATOR: 9,
+  IFCEVAPORATORTYPE: 10,
+  IFCEVENT: 11,
+  IFCEVENTTIME: 7,
+  IFCEVENTTYPE: 12,
+  IFCEXTENDEDPROPERTIES: 3,
+  IFCEXTERNALINFORMATION: 0,
+  IFCEXTERNALLYDEFINEDHATCHSTYLE: 3,
+  IFCEXTERNALLYDEFINEDSURFACESTYLE: 3,
+  IFCEXTERNALLYDEFINEDTEXTFONT: 3,
+  IFCEXTERNALREFERENCE: 3,
+  IFCEXTERNALREFERENCERELATIONSHIP: 4,
+  IFCEXTERNALSPATIALELEMENT: 9,
+  IFCEXTERNALSPATIALSTRUCTUREELEMENT: 8,
+  IFCEXTRUDEDAREASOLID: 4,
+  IFCEXTRUDEDAREASOLIDTAPERED: 5,
+  IFCFACE: 1,
+  IFCFACEBASEDSURFACEMODEL: 1,
+  IFCFACEBOUND: 2,
+  IFCFACEOUTERBOUND: 2,
+  IFCFACESURFACE: 3,
+  IFCFACETEDBREP: 1,
+  IFCFACETEDBREPWITHVOIDS: 2,
+  IFCFAILURECONNECTIONCONDITION: 7,
+  IFCFAN: 9,
+  IFCFANTYPE: 10,
+  IFCFASTENER: 9,
+  IFCFASTENERTYPE: 10,
+  IFCFEATUREELEMENT: 8,
+  IFCFEATUREELEMENTADDITION: 8,
+  IFCFEATUREELEMENTSUBTRACTION: 8,
+  IFCFILLAREASTYLE: 3,
+  IFCFILLAREASTYLEHATCHING: 5,
+  IFCFILLAREASTYLETILES: 3,
+  IFCFILTER: 9,
+  IFCFILTERTYPE: 10,
+  IFCFIRESUPPRESSIONTERMINAL: 9,
+  IFCFIRESUPPRESSIONTERMINALTYPE: 10,
+  IFCFIXEDREFERENCESWEPTAREASOLID: 6,
+  IFCFLOWCONTROLLER: 8,
+  IFCFLOWCONTROLLERTYPE: 9,
+  IFCFLOWFITTING: 8,
+  IFCFLOWFITTINGTYPE: 9,
+  IFCFLOWINSTRUMENT: 9,
+  IFCFLOWINSTRUMENTTYPE: 10,
+  IFCFLOWMETER: 9,
+  IFCFLOWMETERTYPE: 10,
+  IFCFLOWMOVINGDEVICE: 8,
+  IFCFLOWMOVINGDEVICETYPE: 9,
+  IFCFLOWSEGMENT: 8,
+  IFCFLOWSEGMENTTYPE: 9,
+  IFCFLOWSTORAGEDEVICE: 8,
+  IFCFLOWSTORAGEDEVICETYPE: 9,
+  IFCFLOWTERMINAL: 8,
+  IFCFLOWTERMINALTYPE: 9,
+  IFCFLOWTREATMENTDEVICE: 8,
+  IFCFLOWTREATMENTDEVICETYPE: 9,
+  IFCFOOTING: 9,
+  IFCFOOTINGTYPE: 10,
+  IFCFURNISHINGELEMENT: 8,
+  IFCFURNISHINGELEMENTTYPE: 9,
+  IFCFURNITURE: 9,
+  IFCFURNITURETYPE: 11,
+  IFCGEOGRAPHICELEMENT: 9,
+  IFCGEOGRAPHICELEMENTTYPE: 10,
+  IFCGEOMETRICCURVESET: 1,
+  IFCGEOMETRICREPRESENTATIONCONTEXT: 6,
+  IFCGEOMETRICREPRESENTATIONITEM: 0,
+  IFCGEOMETRICREPRESENTATIONSUBCONTEXT: 10,
+  IFCGEOMETRICSET: 1,
+  IFCGRID: 11,
+  IFCGRIDAXIS: 3,
+  IFCGRIDPLACEMENT: 2,
+  IFCGROUP: 5,
+  IFCHALFSPACESOLID: 2,
+  IFCHEATEXCHANGER: 9,
+  IFCHEATEXCHANGERTYPE: 10,
+  IFCHUMIDIFIER: 9,
+  IFCHUMIDIFIERTYPE: 10,
+  IFCIMAGETEXTURE: 6,
+  IFCINDEXEDCOLOURMAP: 4,
+  IFCINDEXEDPOLYCURVE: 3,
+  IFCINDEXEDPOLYGONALFACE: 1,
+  IFCINDEXEDPOLYGONALFACEWITHVOIDS: 2,
+  IFCINDEXEDTEXTUREMAP: 3,
+  IFCINDEXEDTRIANGLETEXTUREMAP: 4,
+  IFCINTERCEPTOR: 9,
+  IFCINTERCEPTORTYPE: 10,
+  IFCINTERSECTIONCURVE: 3,
+  IFCINVENTORY: 11,
+  IFCIRREGULARTIMESERIES: 9,
+  IFCIRREGULARTIMESERIESVALUE: 2,
+  IFCISHAPEPROFILEDEF: 10,
+  IFCJUNCTIONBOX: 9,
+  IFCJUNCTIONBOXTYPE: 10,
+  IFCLABORRESOURCE: 11,
+  IFCLABORRESOURCETYPE: 12,
+  IFCLAGTIME: 5,
+  IFCLAMP: 9,
+  IFCLAMPTYPE: 10,
+  IFCLIBRARYINFORMATION: 6,
+  IFCLIBRARYREFERENCE: 6,
+  IFCLIGHTDISTRIBUTIONDATA: 3,
+  IFCLIGHTFIXTURE: 9,
+  IFCLIGHTFIXTURETYPE: 10,
+  IFCLIGHTINTENSITYDISTRIBUTION: 2,
+  IFCLIGHTSOURCE: 4,
+  IFCLIGHTSOURCEAMBIENT: 4,
+  IFCLIGHTSOURCEDIRECTIONAL: 5,
+  IFCLIGHTSOURCEGONIOMETRIC: 10,
+  IFCLIGHTSOURCEPOSITIONAL: 9,
+  IFCLIGHTSOURCESPOT: 13,
+  IFCLINE: 2,
+  IFCLOCALPLACEMENT: 2,
+  IFCLOOP: 0,
+  IFCLSHAPEPROFILEDEF: 9,
+  IFCMANIFOLDSOLIDBREP: 1,
+  IFCMAPCONVERSION: 8,
+  IFCMAPPEDITEM: 2,
+  IFCMATERIAL: 3,
+  IFCMATERIALCLASSIFICATIONRELATIONSHIP: 2,
+  IFCMATERIALCONSTITUENT: 5,
+  IFCMATERIALCONSTITUENTSET: 3,
+  IFCMATERIALDEFINITION: 0,
+  IFCMATERIALDEFINITIONREPRESENTATION: 4,
+  IFCMATERIALLAYER: 7,
+  IFCMATERIALLAYERSET: 3,
+  IFCMATERIALLAYERSETUSAGE: 5,
+  IFCMATERIALLAYERWITHOFFSETS: 9,
+  IFCMATERIALLIST: 1,
+  IFCMATERIALPROFILE: 6,
+  IFCMATERIALPROFILESET: 4,
+  IFCMATERIALPROFILESETUSAGE: 3,
+  IFCMATERIALPROFILESETUSAGETAPERING: 5,
+  IFCMATERIALPROFILEWITHOFFSETS: 7,
+  IFCMATERIALPROPERTIES: 4,
+  IFCMATERIALRELATIONSHIP: 5,
+  IFCMATERIALUSAGEDEFINITION: 0,
+  IFCMEASUREWITHUNIT: 2,
+  IFCMECHANICALFASTENER: 11,
+  IFCMECHANICALFASTENERTYPE: 12,
+  IFCMEDICALDEVICE: 9,
+  IFCMEDICALDEVICETYPE: 10,
+  IFCMEMBER: 9,
+  IFCMEMBERSTANDARDCASE: 9,
+  IFCMEMBERTYPE: 10,
+  IFCMETRIC: 11,
+  IFCMIRROREDPROFILEDEF: 5,
+  IFCMONETARYUNIT: 1,
+  IFCMOTORCONNECTION: 9,
+  IFCMOTORCONNECTIONTYPE: 10,
+  IFCNAMEDUNIT: 2,
+  IFCOBJECT: 5,
+  IFCOBJECTDEFINITION: 4,
+  IFCOBJECTIVE: 11,
+  IFCOBJECTPLACEMENT: 0,
+  IFCOCCUPANT: 7,
+  IFCOFFSETCURVE2D: 3,
+  IFCOFFSETCURVE3D: 4,
+  IFCOPENINGELEMENT: 9,
+  IFCOPENINGSTANDARDCASE: 9,
+  IFCOPENSHELL: 1,
+  IFCORGANIZATION: 5,
+  IFCORGANIZATIONRELATIONSHIP: 4,
+  IFCORIENTEDEDGE: 4,
+  IFCOUTERBOUNDARYCURVE: 2,
+  IFCOUTLET: 9,
+  IFCOUTLETTYPE: 10,
+  IFCOWNERHISTORY: 8,
+  IFCPARAMETERIZEDPROFILEDEF: 3,
+  IFCPATH: 1,
+  IFCPCURVE: 2,
+  IFCPERFORMANCEHISTORY: 8,
+  IFCPERMEABLECOVERINGPROPERTIES: 9,
+  IFCPERMIT: 9,
+  IFCPERSON: 8,
+  IFCPERSONANDORGANIZATION: 3,
+  IFCPHYSICALCOMPLEXQUANTITY: 6,
+  IFCPHYSICALQUANTITY: 2,
+  IFCPHYSICALSIMPLEQUANTITY: 3,
+  IFCPILE: 10,
+  IFCPILETYPE: 10,
+  IFCPIPEFITTING: 9,
+  IFCPIPEFITTINGTYPE: 10,
+  IFCPIPESEGMENT: 9,
+  IFCPIPESEGMENTTYPE: 10,
+  IFCPIXELTEXTURE: 9,
+  IFCPLACEMENT: 1,
+  IFCPLANARBOX: 3,
+  IFCPLANAREXTENT: 2,
+  IFCPLANE: 1,
+  IFCPLATE: 9,
+  IFCPLATESTANDARDCASE: 9,
+  IFCPLATETYPE: 10,
+  IFCPOINT: 0,
+  IFCPOINTONCURVE: 2,
+  IFCPOINTONSURFACE: 3,
+  IFCPOLYGONALBOUNDEDHALFSPACE: 4,
+  IFCPOLYGONALFACESET: 4,
+  IFCPOLYLINE: 1,
+  IFCPOLYLOOP: 1,
+  IFCPORT: 7,
+  IFCPOSTALADDRESS: 10,
+  IFCPREDEFINEDCOLOUR: 1,
+  IFCPREDEFINEDCURVEFONT: 1,
+  IFCPREDEFINEDITEM: 1,
+  IFCPREDEFINEDPROPERTIES: 0,
+  IFCPREDEFINEDPROPERTYSET: 4,
+  IFCPREDEFINEDTEXTFONT: 1,
+  IFCPRESENTATIONITEM: 0,
+  IFCPRESENTATIONLAYERASSIGNMENT: 4,
+  IFCPRESENTATIONLAYERWITHSTYLE: 8,
+  IFCPRESENTATIONSTYLE: 1,
+  IFCPRESENTATIONSTYLEASSIGNMENT: 1,
+  IFCPROCEDURE: 8,
+  IFCPROCEDURETYPE: 10,
+  IFCPROCESS: 7,
+  IFCPRODUCT: 7,
+  IFCPRODUCTDEFINITIONSHAPE: 3,
+  IFCPRODUCTREPRESENTATION: 3,
+  IFCPROFILEDEF: 2,
+  IFCPROFILEPROPERTIES: 4,
+  IFCPROJECT: 9,
+  IFCPROJECTEDCRS: 7,
+  IFCPROJECTIONELEMENT: 9,
+  IFCPROJECTLIBRARY: 9,
+  IFCPROJECTORDER: 9,
+  IFCPROPERTY: 2,
+  IFCPROPERTYABSTRACTION: 0,
+  IFCPROPERTYBOUNDEDVALUE: 6,
+  IFCPROPERTYDEFINITION: 4,
+  IFCPROPERTYDEPENDENCYRELATIONSHIP: 5,
+  IFCPROPERTYENUMERATEDVALUE: 4,
+  IFCPROPERTYENUMERATION: 3,
+  IFCPROPERTYLISTVALUE: 4,
+  IFCPROPERTYREFERENCEVALUE: 4,
+  IFCPROPERTYSET: 5,
+  IFCPROPERTYSETDEFINITION: 4,
+  IFCPROPERTYSETTEMPLATE: 7,
+  IFCPROPERTYSINGLEVALUE: 4,
+  IFCPROPERTYTABLEVALUE: 8,
+  IFCPROPERTYTEMPLATE: 4,
+  IFCPROPERTYTEMPLATEDEFINITION: 4,
+  IFCPROTECTIVEDEVICE: 9,
+  IFCPROTECTIVEDEVICETRIPPINGUNIT: 9,
+  IFCPROTECTIVEDEVICETRIPPINGUNITTYPE: 10,
+  IFCPROTECTIVEDEVICETYPE: 10,
+  IFCPROXY: 9,
+  IFCPUMP: 9,
+  IFCPUMPTYPE: 10,
+  IFCQUANTITYAREA: 5,
+  IFCQUANTITYCOUNT: 5,
+  IFCQUANTITYLENGTH: 5,
+  IFCQUANTITYSET: 4,
+  IFCQUANTITYTIME: 5,
+  IFCQUANTITYVOLUME: 5,
+  IFCQUANTITYWEIGHT: 5,
+  IFCRAILING: 9,
+  IFCRAILINGTYPE: 10,
+  IFCRAMP: 9,
+  IFCRAMPFLIGHT: 9,
+  IFCRAMPFLIGHTTYPE: 10,
+  IFCRAMPTYPE: 10,
+  IFCRATIONALBSPLINECURVEWITHKNOTS: 9,
+  IFCRATIONALBSPLINESURFACEWITHKNOTS: 13,
+  IFCRECTANGLEHOLLOWPROFILEDEF: 8,
+  IFCRECTANGLEPROFILEDEF: 5,
+  IFCRECTANGULARPYRAMID: 4,
+  IFCRECTANGULARTRIMMEDSURFACE: 7,
+  IFCRECURRENCEPATTERN: 8,
+  IFCREFERENCE: 5,
+  IFCREGULARTIMESERIES: 10,
+  IFCREINFORCEMENTBARPROPERTIES: 6,
+  IFCREINFORCEMENTDEFINITIONPROPERTIES: 6,
+  IFCREINFORCINGBAR: 14,
+  IFCREINFORCINGBARTYPE: 16,
+  IFCREINFORCINGELEMENT: 9,
+  IFCREINFORCINGELEMENTTYPE: 9,
+  IFCREINFORCINGMESH: 18,
+  IFCREINFORCINGMESHTYPE: 20,
+  IFCRELAGGREGATES: 6,
+  IFCRELASSIGNS: 6,
+  IFCRELASSIGNSTOACTOR: 8,
+  IFCRELASSIGNSTOCONTROL: 7,
+  IFCRELASSIGNSTOGROUP: 7,
+  IFCRELASSIGNSTOGROUPBYFACTOR: 8,
+  IFCRELASSIGNSTOPROCESS: 8,
+  IFCRELASSIGNSTOPRODUCT: 7,
+  IFCRELASSIGNSTORESOURCE: 7,
+  IFCRELASSOCIATES: 5,
+  IFCRELASSOCIATESAPPROVAL: 6,
+  IFCRELASSOCIATESCLASSIFICATION: 6,
+  IFCRELASSOCIATESCONSTRAINT: 7,
+  IFCRELASSOCIATESDOCUMENT: 6,
+  IFCRELASSOCIATESLIBRARY: 6,
+  IFCRELASSOCIATESMATERIAL: 6,
+  IFCRELATIONSHIP: 4,
+  IFCRELCONNECTS: 4,
+  IFCRELCONNECTSELEMENTS: 7,
+  IFCRELCONNECTSPATHELEMENTS: 11,
+  IFCRELCONNECTSPORTS: 7,
+  IFCRELCONNECTSPORTTOELEMENT: 6,
+  IFCRELCONNECTSSTRUCTURALACTIVITY: 6,
+  IFCRELCONNECTSSTRUCTURALMEMBER: 10,
+  IFCRELCONNECTSWITHECCENTRICITY: 11,
+  IFCRELCONNECTSWITHREALIZINGELEMENTS: 9,
+  IFCRELCONTAINEDINSPATIALSTRUCTURE: 6,
+  IFCRELCOVERSBLDGELEMENTS: 6,
+  IFCRELCOVERSSPACES: 6,
+  IFCRELDECLARES: 6,
+  IFCRELDECOMPOSES: 4,
+  IFCRELDEFINES: 4,
+  IFCRELDEFINESBYOBJECT: 6,
+  IFCRELDEFINESBYPROPERTIES: 6,
+  IFCRELDEFINESBYTEMPLATE: 6,
+  IFCRELDEFINESBYTYPE: 6,
+  IFCRELFILLSELEMENT: 6,
+  IFCRELFLOWCONTROLELEMENTS: 6,
+  IFCRELINTERFERESELEMENTS: 9,
+  IFCRELNESTS: 6,
+  IFCRELPROJECTSELEMENT: 6,
+  IFCRELREFERENCEDINSPATIALSTRUCTURE: 6,
+  IFCRELSEQUENCE: 9,
+  IFCRELSERVICESBUILDINGS: 6,
+  IFCRELSPACEBOUNDARY: 9,
+  IFCRELSPACEBOUNDARY1STLEVEL: 10,
+  IFCRELSPACEBOUNDARY2NDLEVEL: 11,
+  IFCRELVOIDSELEMENT: 6,
+  IFCREPARAMETRISEDCOMPOSITECURVESEGMENT: 4,
+  IFCREPRESENTATION: 4,
+  IFCREPRESENTATIONCONTEXT: 2,
+  IFCREPRESENTATIONITEM: 0,
+  IFCREPRESENTATIONMAP: 2,
+  IFCRESOURCE: 7,
+  IFCRESOURCEAPPROVALRELATIONSHIP: 4,
+  IFCRESOURCECONSTRAINTRELATIONSHIP: 4,
+  IFCRESOURCELEVELRELATIONSHIP: 2,
+  IFCRESOURCETIME: 18,
+  IFCREVOLVEDAREASOLID: 4,
+  IFCREVOLVEDAREASOLIDTAPERED: 5,
+  IFCRIGHTCIRCULARCONE: 3,
+  IFCRIGHTCIRCULARCYLINDER: 3,
+  IFCROOF: 9,
+  IFCROOFTYPE: 10,
+  IFCROOT: 4,
+  IFCROUNDEDRECTANGLEPROFILEDEF: 6,
+  IFCSANITARYTERMINAL: 9,
+  IFCSANITARYTERMINALTYPE: 10,
+  IFCSCHEDULINGTIME: 3,
+  IFCSEAMCURVE: 3,
+  IFCSECTIONEDSPINE: 3,
+  IFCSECTIONPROPERTIES: 3,
+  IFCSECTIONREINFORCEMENTPROPERTIES: 6,
+  IFCSENSOR: 9,
+  IFCSENSORTYPE: 10,
+  IFCSHADINGDEVICE: 9,
+  IFCSHADINGDEVICETYPE: 10,
+  IFCSHAPEASPECT: 5,
+  IFCSHAPEMODEL: 4,
+  IFCSHAPEREPRESENTATION: 4,
+  IFCSHELLBASEDSURFACEMODEL: 1,
+  IFCSIMPLEPROPERTY: 2,
+  IFCSIMPLEPROPERTYTEMPLATE: 12,
+  IFCSITE: 14,
+  IFCSIUNIT: 4,
+  IFCSLAB: 9,
+  IFCSLABELEMENTEDCASE: 9,
+  IFCSLABSTANDARDCASE: 9,
+  IFCSLABTYPE: 10,
+  IFCSLIPPAGECONNECTIONCONDITION: 4,
+  IFCSOLARDEVICE: 9,
+  IFCSOLARDEVICETYPE: 10,
+  IFCSOLIDMODEL: 0,
+  IFCSPACE: 11,
+  IFCSPACEHEATER: 9,
+  IFCSPACEHEATERTYPE: 10,
+  IFCSPACETYPE: 11,
+  IFCSPATIALELEMENT: 8,
+  IFCSPATIALELEMENTTYPE: 9,
+  IFCSPATIALSTRUCTUREELEMENT: 9,
+  IFCSPATIALSTRUCTUREELEMENTTYPE: 9,
+  IFCSPATIALZONE: 9,
+  IFCSPATIALZONETYPE: 11,
+  IFCSPHERE: 2,
+  IFCSPHERICALSURFACE: 2,
+  IFCSTACKTERMINAL: 9,
+  IFCSTACKTERMINALTYPE: 10,
+  IFCSTAIR: 9,
+  IFCSTAIRFLIGHT: 13,
+  IFCSTAIRFLIGHTTYPE: 10,
+  IFCSTAIRTYPE: 10,
+  IFCSTRUCTURALACTION: 10,
+  IFCSTRUCTURALACTIVITY: 9,
+  IFCSTRUCTURALANALYSISMODEL: 10,
+  IFCSTRUCTURALCONNECTION: 8,
+  IFCSTRUCTURALCONNECTIONCONDITION: 1,
+  IFCSTRUCTURALCURVEACTION: 12,
+  IFCSTRUCTURALCURVECONNECTION: 9,
+  IFCSTRUCTURALCURVEMEMBER: 9,
+  IFCSTRUCTURALCURVEMEMBERVARYING: 9,
+  IFCSTRUCTURALCURVEREACTION: 10,
+  IFCSTRUCTURALITEM: 7,
+  IFCSTRUCTURALLINEARACTION: 12,
+  IFCSTRUCTURALLOAD: 1,
+  IFCSTRUCTURALLOADCASE: 11,
+  IFCSTRUCTURALLOADCONFIGURATION: 3,
+  IFCSTRUCTURALLOADGROUP: 10,
+  IFCSTRUCTURALLOADLINEARFORCE: 7,
+  IFCSTRUCTURALLOADORRESULT: 1,
+  IFCSTRUCTURALLOADPLANARFORCE: 4,
+  IFCSTRUCTURALLOADSINGLEDISPLACEMENT: 7,
+  IFCSTRUCTURALLOADSINGLEDISPLACEMENTDISTORTION: 8,
+  IFCSTRUCTURALLOADSINGLEFORCE: 7,
+  IFCSTRUCTURALLOADSINGLEFORCEWARPING: 8,
+  IFCSTRUCTURALLOADSTATIC: 1,
+  IFCSTRUCTURALLOADTEMPERATURE: 4,
+  IFCSTRUCTURALMEMBER: 7,
+  IFCSTRUCTURALPLANARACTION: 12,
+  IFCSTRUCTURALPOINTACTION: 10,
+  IFCSTRUCTURALPOINTCONNECTION: 9,
+  IFCSTRUCTURALPOINTREACTION: 9,
+  IFCSTRUCTURALREACTION: 9,
+  IFCSTRUCTURALRESULTGROUP: 8,
+  IFCSTRUCTURALSURFACEACTION: 12,
+  IFCSTRUCTURALSURFACECONNECTION: 8,
+  IFCSTRUCTURALSURFACEMEMBER: 9,
+  IFCSTRUCTURALSURFACEMEMBERVARYING: 9,
+  IFCSTRUCTURALSURFACEREACTION: 10,
+  IFCSTYLEDITEM: 3,
+  IFCSTYLEDREPRESENTATION: 4,
+  IFCSTYLEMODEL: 4,
+  IFCSUBCONTRACTRESOURCE: 11,
+  IFCSUBCONTRACTRESOURCETYPE: 12,
+  IFCSUBEDGE: 3,
+  IFCSURFACE: 0,
+  IFCSURFACECURVE: 3,
+  IFCSURFACECURVESWEPTAREASOLID: 6,
+  IFCSURFACEFEATURE: 9,
+  IFCSURFACEOFLINEAREXTRUSION: 4,
+  IFCSURFACEOFREVOLUTION: 3,
+  IFCSURFACEREINFORCEMENTAREA: 4,
+  IFCSURFACESTYLE: 3,
+  IFCSURFACESTYLELIGHTING: 4,
+  IFCSURFACESTYLEREFRACTION: 2,
+  IFCSURFACESTYLERENDERING: 9,
+  IFCSURFACESTYLESHADING: 2,
+  IFCSURFACESTYLEWITHTEXTURES: 1,
+  IFCSURFACETEXTURE: 5,
+  IFCSWEPTAREASOLID: 2,
+  IFCSWEPTDISKSOLID: 5,
+  IFCSWEPTDISKSOLIDPOLYGONAL: 6,
+  IFCSWEPTSURFACE: 2,
+  IFCSWITCHINGDEVICE: 9,
+  IFCSWITCHINGDEVICETYPE: 10,
+  IFCSYSTEM: 5,
+  IFCSYSTEMFURNITUREELEMENT: 9,
+  IFCSYSTEMFURNITUREELEMENTTYPE: 10,
+  IFCTABLE: 3,
+  IFCTABLECOLUMN: 5,
+  IFCTABLEROW: 2,
+  IFCTANK: 9,
+  IFCTANKTYPE: 10,
+  IFCTASK: 13,
+  IFCTASKTIME: 20,
+  IFCTASKTIMERECURRING: 21,
+  IFCTASKTYPE: 11,
+  IFCTELECOMADDRESS: 9,
+  IFCTENDON: 17,
+  IFCTENDONANCHOR: 10,
+  IFCTENDONANCHORTYPE: 10,
+  IFCTENDONTYPE: 13,
+  IFCTESSELLATEDFACESET: 1,
+  IFCTESSELLATEDITEM: 0,
+  IFCTEXTLITERAL: 3,
+  IFCTEXTLITERALWITHEXTENT: 5,
+  IFCTEXTSTYLE: 5,
+  IFCTEXTSTYLEFONTMODEL: 6,
+  IFCTEXTSTYLEFORDEFINEDFONT: 2,
+  IFCTEXTSTYLETEXTMODEL: 7,
+  IFCTEXTURECOORDINATE: 1,
+  IFCTEXTURECOORDINATEGENERATOR: 3,
+  IFCTEXTUREMAP: 3,
+  IFCTEXTUREVERTEX: 1,
+  IFCTEXTUREVERTEXLIST: 1,
+  IFCTIMEPERIOD: 2,
+  IFCTIMESERIES: 8,
+  IFCTIMESERIESVALUE: 1,
+  IFCTOPOLOGICALREPRESENTATIONITEM: 0,
+  IFCTOPOLOGYREPRESENTATION: 4,
+  IFCTOROIDALSURFACE: 3,
+  IFCTRANSFORMER: 9,
+  IFCTRANSFORMERTYPE: 10,
+  IFCTRANSPORTELEMENT: 9,
+  IFCTRANSPORTELEMENTTYPE: 10,
+  IFCTRAPEZIUMPROFILEDEF: 7,
+  IFCTRIANGULATEDFACESET: 5,
+  IFCTRIMMEDCURVE: 5,
+  IFCTSHAPEPROFILEDEF: 12,
+  IFCTUBEBUNDLE: 9,
+  IFCTUBEBUNDLETYPE: 10,
+  IFCTYPEOBJECT: 6,
+  IFCTYPEPROCESS: 9,
+  IFCTYPEPRODUCT: 8,
+  IFCTYPERESOURCE: 9,
+  IFCUNITARYCONTROLELEMENT: 9,
+  IFCUNITARYCONTROLELEMENTTYPE: 10,
+  IFCUNITARYEQUIPMENT: 9,
+  IFCUNITARYEQUIPMENTTYPE: 10,
+  IFCUNITASSIGNMENT: 1,
+  IFCUSHAPEPROFILEDEF: 10,
+  IFCVALVE: 9,
+  IFCVALVETYPE: 10,
+  IFCVECTOR: 2,
+  IFCVERTEX: 0,
+  IFCVERTEXLOOP: 1,
+  IFCVERTEXPOINT: 1,
+  IFCVIBRATIONISOLATOR: 9,
+  IFCVIBRATIONISOLATORTYPE: 10,
+  IFCVIRTUALELEMENT: 8,
+  IFCVIRTUALGRIDINTERSECTION: 2,
+  IFCVOIDINGFEATURE: 9,
+  IFCWALL: 9,
+  IFCWALLELEMENTEDCASE: 9,
+  IFCWALLSTANDARDCASE: 9,
+  IFCWALLTYPE: 10,
+  IFCWASTETERMINAL: 9,
+  IFCWASTETERMINALTYPE: 10,
+  IFCWINDOW: 13,
+  IFCWINDOWLININGPROPERTIES: 16,
+  IFCWINDOWPANELPROPERTIES: 9,
+  IFCWINDOWSTANDARDCASE: 13,
+  IFCWINDOWSTYLE: 12,
+  IFCWINDOWTYPE: 13,
+  IFCWORKCALENDAR: 9,
+  IFCWORKCONTROL: 13,
+  IFCWORKPLAN: 14,
+  IFCWORKSCHEDULE: 14,
+  IFCWORKTIME: 6,
+  IFCZONE: 6,
+  IFCZSHAPEPROFILEDEF: 9
+};
+function ifcAttrCount(schema, stepType) {
+  const table = schema === "IFC2X3" ? IFC2X3_ATTR_COUNTS : IFC4_ATTR_COUNTS;
+  return table[stepType];
+}
+
 // src/ifc.ts
-var METRES_TO_INCHES2 = 39.37007874015748;
+var METRES_TO_MM = 1e3;
 var IFC_BASE64 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
 function generateIFCGUID() {
-  let result = "";
-  for (let i = 0; i < 22; i++) {
-    const r = Math.floor(Math.random() * 64);
-    result += IFC_BASE64[r];
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    bytes[i] = Math.floor(Math.random() * 256);
   }
-  return result;
+  bytes[6] = bytes[6] & 15 | 64;
+  bytes[8] = bytes[8] & 63 | 128;
+  let u = 0n;
+  for (let i = 0; i < 16; i++) {
+    u = u << 8n | BigInt(bytes[i]);
+  }
+  const chars = new Array(22);
+  for (let i = 21; i >= 0; i--) {
+    chars[i] = IFC_BASE64[Number(u & 63n)];
+    u >>= 6n;
+  }
+  return chars.join("");
+}
+function stepText(text) {
+  let out = "";
+  const run = [];
+  let wide = false;
+  const flush = () => {
+    if (run.length === 0) return;
+    out += wide ? "\\X4\\" : "\\X2\\";
+    const width = wide ? 8 : 4;
+    for (const cp of run) {
+      out += cp.toString(16).toUpperCase().padStart(width, "0");
+    }
+    out += "\\X0\\";
+    run.length = 0;
+  };
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp >= 32 && cp <= 126) {
+      flush();
+      if (ch === "'") {
+        out += "''";
+      } else if (ch === "\\") {
+        out += "\\\\";
+      } else {
+        out += ch;
+      }
+    } else {
+      run.push(cp);
+      if (cp > 65535) {
+        wide = true;
+      }
+    }
+  }
+  flush();
+  return out;
+}
+function trimAsciiWs(s) {
+  if (!s) return "";
+  return s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
 }
 function sanitizeName(name) {
-  if (!name) return "Unnamed";
-  const clean = name.replace(/'/g, "''").replace(/\\/g, "\\\\").trim();
-  return clean.length > 0 ? clean : "Unnamed";
+  const clean = trimAsciiWs(name);
+  if (clean.length === 0) return "Unnamed";
+  return stepText(clean);
 }
 function classifyByKeyword(name) {
   const l = name.toLowerCase();
@@ -11801,12 +20598,16 @@ function classifyByKeyword(name) {
   if (l.includes("roof")) return ["IFCROOF", "IfcRoof"];
   return null;
 }
-function classifyElement(geomName, layerName = "") {
+function classifyElement(geomName, layerName = "", pathName = "", classifyUsingFullPath = false) {
   const byName = classifyByKeyword(geomName);
   if (byName) return byName;
   if (layerName) {
     const byLayer = classifyByKeyword(layerName);
     if (byLayer) return byLayer;
+  }
+  if (classifyUsingFullPath && pathName) {
+    const byPath = classifyByKeyword(pathName);
+    if (byPath) return byPath;
   }
   return ["IFCBUILDINGELEMENTPROXY", "IfcBuildingElementProxy"];
 }
@@ -11828,12 +20629,184 @@ function getPrimRgb2(scene, primMatIdx) {
   }
   return [r, g, b, a];
 }
-function toIFC(scene, scale = METRES_TO_INCHES2, schema = "IFC4", classifier) {
+function weldVertices(positions, vCount) {
+  let bucketCount = 16;
+  const targetBuckets = Math.min(vCount, 1 << 23);
+  while (bucketCount < targetBuckets) bucketCount <<= 1;
+  const bucketMask = bucketCount - 1;
+  const buckets = new Int32Array(bucketCount).fill(-1);
+  const nextUnique = new Int32Array(vCount);
+  const ux = new Float64Array(vCount);
+  const uy = new Float64Array(vCount);
+  const uz = new Float64Array(vCount);
+  const remap = new Uint32Array(vCount);
+  const scratchF64 = new Float64Array(3);
+  const scratchU32 = new Uint32Array(scratchF64.buffer);
+  let uCount = 0;
+  for (let i = 0; i < vCount; i++) {
+    let rx = round6(positions[i * 3]);
+    let ry = round6(positions[i * 3 + 1]);
+    let rz = round6(positions[i * 3 + 2]);
+    if (rx === 0) rx = 0;
+    if (ry === 0) ry = 0;
+    if (rz === 0) rz = 0;
+    scratchF64[0] = rx;
+    scratchF64[1] = ry;
+    scratchF64[2] = rz;
+    let h = Math.imul(scratchU32[0] ^ scratchU32[1], 2654435761);
+    h = Math.imul(h ^ scratchU32[2] ^ scratchU32[3], 2246822507);
+    h = Math.imul(h ^ scratchU32[4] ^ scratchU32[5], 3266489909);
+    h ^= h >>> 16;
+    const b = h & bucketMask;
+    let u = buckets[b];
+    while (u !== -1) {
+      if (ux[u] === rx && uy[u] === ry && uz[u] === rz) break;
+      u = nextUnique[u];
+    }
+    if (u === -1) {
+      u = uCount++;
+      ux[u] = rx;
+      uy[u] = ry;
+      uz[u] = rz;
+      nextUnique[u] = buckets[b];
+      buckets[b] = u;
+    }
+    remap[i] = u;
+  }
+  return { remap, uCount };
+}
+function meshIsClosed(prim) {
+  const positions = prim.positions;
+  const indices = prim.indices;
+  const vCount = Math.floor(positions.length / 3);
+  const triCount = Math.floor(indices.length / 3);
+  if (vCount === 0 || triCount === 0) return false;
+  const triIndexCount = triCount * 3;
+  for (let i = 0; i < triIndexCount; i++) {
+    if (indices[i] >= vCount) return false;
+  }
+  const { remap, uCount } = weldVertices(positions, vCount);
+  const offsets = new Uint32Array(uCount + 1);
+  for (let i = 0; i < triIndexCount; i += 3) {
+    const a = remap[indices[i]];
+    const b = remap[indices[i + 1]];
+    const c = remap[indices[i + 2]];
+    offsets[(a < b ? a : b) + 1]++;
+    offsets[(b < c ? b : c) + 1]++;
+    offsets[(c < a ? c : a) + 1]++;
+  }
+  for (let u = 0; u < uCount; u++) {
+    offsets[u + 1] += offsets[u];
+  }
+  const cursor = new Uint32Array(offsets.subarray(0, uCount));
+  const adj = new Uint32Array(triIndexCount);
+  for (let i = 0; i < triIndexCount; i += 3) {
+    const a = remap[indices[i]];
+    const b = remap[indices[i + 1]];
+    const c = remap[indices[i + 2]];
+    adj[cursor[a < b ? a : b]++] = a < b ? b : a;
+    adj[cursor[b < c ? b : c]++] = b < c ? c : b;
+    adj[cursor[c < a ? c : a]++] = c < a ? a : c;
+  }
+  const stamp = new Int32Array(uCount).fill(-1);
+  const counts = new Uint32Array(uCount);
+  for (let u = 0; u < uCount; u++) {
+    const start = offsets[u];
+    const end = offsets[u + 1];
+    for (let p = start; p < end; p++) {
+      const v = adj[p];
+      if (stamp[v] !== u) {
+        stamp[v] = u;
+        counts[v] = 1;
+      } else {
+        counts[v]++;
+      }
+    }
+    for (let p = start; p < end; p++) {
+      if (counts[adj[p]] !== 2) return false;
+    }
+  }
+  return true;
+}
+function fmtReal6(v) {
+  if (!Number.isFinite(v)) {
+    throw new Error("IFC coordinates must be finite");
+  }
+  const s = v.toFixed(6);
+  const eIdx = s.indexOf("e");
+  if (eIdx === -1) return s;
+  const mant = s.slice(0, eIdx);
+  const exp = s.slice(eIdx + 1);
+  return `${mant.includes(".") ? mant : `${mant}.0`}E${exp}`;
+}
+function ifcCoord(x, y, z, scale) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    throw new Error("IFC coordinates must be finite");
+  }
+  const vx = fmtReal6(x * scale);
+  const vy = fmtReal6(-z * scale);
+  const vz = fmtReal6(y * scale);
+  return `(${vx},${vy},${vz})`;
+}
+var IFC2X3_REQUIRED_NOTDEFINED_ATTR8 = /* @__PURE__ */ new Set([
+  "IFCROOF",
+  "IFCFOOTING",
+  "IFCPILE",
+  "IFCRAMP",
+  "IFCSTAIR"
+]);
+function solveIfc2x3ArcSegment(p0, pm, p1) {
+  const ux = pm[0] - p0[0], uy = pm[1] - p0[1], uz = pm[2] - p0[2];
+  const vx = p1[0] - p0[0], vy = p1[1] - p0[1], vz = p1[2] - p0[2];
+  const wx = uy * vz - uz * vy;
+  const wy = uz * vx - ux * vz;
+  const wz = ux * vy - uy * vx;
+  const u2 = ux * ux + uy * uy + uz * uz;
+  const v2 = vx * vx + vy * vy + vz * vz;
+  const w2 = wx * wx + wy * wy + wz * wz;
+  if (u2 <= 0 || v2 <= 0 || w2 <= 1e-24 * Math.max(1, u2 * v2)) return null;
+  const vxwX = vy * wz - vz * wy;
+  const vxwY = vz * wx - vx * wz;
+  const vxwZ = vx * wy - vy * wx;
+  const wxuX = wy * uz - wz * uy;
+  const wxuY = wz * ux - wx * uz;
+  const wxuZ = wx * uy - wy * ux;
+  const inv2w2 = 0.5 / w2;
+  const ox = (u2 * vxwX + v2 * wxuX) * inv2w2;
+  const oy = (u2 * vxwY + v2 * wxuY) * inv2w2;
+  const oz = (u2 * vxwZ + v2 * wxuZ) * inv2w2;
+  const radius = Math.sqrt(ox * ox + oy * oy + oz * oz);
+  if (!Number.isFinite(radius) || radius <= 0) return null;
+  const cx = p0[0] + ox, cy = p0[1] + oy, cz = p0[2] + oz;
+  const invR = 1 / radius;
+  const xx = -ox * invR, xy = -oy * invR, xz = -oz * invR;
+  const invW = 1 / Math.sqrt(w2);
+  const zx = wx * invW, zy = wy * invW, zz = wz * invW;
+  const yx = zy * xz - zz * xy;
+  const yy = zz * xx - zx * xz;
+  const yz = zx * xy - zy * xx;
+  const d1x = (p1[0] - cx) * invR, d1y = (p1[1] - cy) * invR, d1z = (p1[2] - cz) * invR;
+  let sweep = Math.atan2(d1x * yx + d1y * yy + d1z * yz, d1x * xx + d1y * xy + d1z * xz);
+  if (sweep <= 0) sweep += 2 * Math.PI;
+  if (!Number.isFinite(sweep) || sweep <= 0 || sweep >= 2 * Math.PI) return null;
+  return {
+    center: [cx, cy, cz],
+    radius,
+    axisZ: [zx, zy, zz],
+    refX: [xx, xy, xz],
+    sweep
+  };
+}
+function toIFC(scene, scale = METRES_TO_MM, schema = "IFC4", classifier, classifyUsingFullPath = false) {
   if (!scene || !scene.glbPrimitives) {
     throw new Error("toIFC requires a valid SkpScene instance");
   }
-  const classify = classifier || classifyElement;
+  if (!Number.isFinite(scale)) {
+    throw new Error("IFC scale must be finite");
+  }
+  const classify = classifier ? (name, layer, _path) => classifier(name, layer) : (name, layer, path) => classifyElement(name, layer, path, classifyUsingFullPath);
   const schemaStr = (schema || "IFC4").toUpperCase();
+  const isIfc2x3 = schemaStr.startsWith("IFC2X3");
   const nowIso = (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d{3}Z$/, "");
   const timestampEpoch = Math.floor(Date.now() / 1e3);
   const lines = [
@@ -11857,14 +20830,14 @@ function toIFC(scene, scale = METRES_TO_INCHES2, schema = "IFC4", classifier) {
   lines.push(`#${appId}=IFCAPPLICATION(#${orgId},'0.3.1','OpenSKP Exporter','OpenSKP');`);
   const ownerHistId = nextId();
   lines.push(
-    `#${ownerHistId}=IFCOWNERHISTORY(#${personOrgId},#${appId},$,.READWRITE.,$,$,$,${timestampEpoch});`
+    `#${ownerHistId}=IFCOWNERHISTORY(#${personOrgId},#${appId},$,.NOCHANGE.,$,$,$,${timestampEpoch});`
   );
   const lengthUnitId = nextId();
   lines.push(`#${lengthUnitId}=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);`);
   const angleUnitId = nextId();
   lines.push(`#${angleUnitId}=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);`);
   const solidUnitId = nextId();
-  lines.push(`#${solidUnitId}=IFCSIUNIT(*,.STERADIANUNIT.,$,.STERADIAN.);`);
+  lines.push(`#${solidUnitId}=IFCSIUNIT(*,.SOLIDANGLEUNIT.,$,.STERADIAN.);`);
   const unitAssignId = nextId();
   lines.push(
     `#${unitAssignId}=IFCUNITASSIGNMENT((#${lengthUnitId},#${angleUnitId},#${solidUnitId}));`
@@ -11876,6 +20849,10 @@ function toIFC(scene, scale = METRES_TO_INCHES2, schema = "IFC4", classifier) {
   const geomCtxId = nextId();
   lines.push(
     `#${geomCtxId}=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.0E-5,#${axisPlacementId},$);`
+  );
+  const annCtxId = nextId();
+  lines.push(
+    `#${annCtxId}=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Annotation','Model',*,*,*,*,#${geomCtxId},$,.MODEL_VIEW.,$);`
   );
   const projId = nextId();
   lines.push(
@@ -11911,38 +20888,288 @@ function toIFC(scene, scale = METRES_TO_INCHES2, schema = "IFC4", classifier) {
   const productIds = [];
   const layerItems = /* @__PURE__ */ new Map();
   const matStyleCache = /* @__PURE__ */ new Map();
-  for (const prim of scene.glbPrimitives) {
+  const addLayerItem = (rawLayer, itemId) => {
+    const trimmed = trimAsciiWs(rawLayer);
+    const raw = trimmed.length > 0 ? rawLayer : "Layer0";
+    const key = trimmed.length > 0 ? sanitizeName(rawLayer) : "Layer0";
+    let entry = layerItems.get(key);
+    if (!entry) {
+      entry = { rawName: raw, itemIds: [] };
+      layerItems.set(key, entry);
+    }
+    entry.itemIds.push(itemId);
+  };
+  const writePset = (productId, psetName, props) => {
+    if (!props || typeof props !== "object") return;
+    const entries = Object.entries(props);
+    if (entries.length === 0) return;
+    const propValIds = [];
+    for (const [pk, pv] of entries) {
+      const cleanK = sanitizeName(String(pk));
+      const cleanV = sanitizeName(String(pv));
+      const propId = nextId();
+      lines.push(`#${propId}=IFCPROPERTYSINGLEVALUE('${cleanK}',$,IFCTEXT('${cleanV}'),$);`);
+      propValIds.push(propId);
+    }
+    const psetId = nextId();
+    const propRefs = propValIds.map((pid) => `#${pid}`).join(",");
+    lines.push(
+      `#${psetId}=IFCPROPERTYSET('${generateIFCGUID()}',#${ownerHistId},'${sanitizeName(psetName)}',$,(${propRefs}));`
+    );
+    lines.push(
+      `#${nextId()}=IFCRELDEFINESBYPROPERTIES('${generateIFCGUID()}',#${ownerHistId},$,$,(#${productId}),#${psetId});`
+    );
+  };
+  if (scene.curveSets) {
+    for (const cs of scene.curveSets) {
+      if (!cs.pointsM || cs.pointsM.length < 2) continue;
+      for (const p of cs.pointsM) {
+        if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+          throw new Error("IFC coordinates must be finite");
+        }
+      }
+      let curveId = null;
+      if (cs.arc && cs.arc.points.length >= 3 && cs.arc.segments.length >= 1) {
+        if (!isIfc2x3) {
+          const segs = cs.arc.segments.map(
+            (s) => `IFCARCINDEX((${s[0] + 1},${s[1] + 1},${s[2] + 1}))`
+          );
+          const coords = cs.arc.points.map((p) => ifcCoord(p[0], p[1], p[2], scale));
+          const ptListId = nextId();
+          lines.push(`#${ptListId}=IFCCARTESIANPOINTLIST3D((${coords.join(",")}));`);
+          curveId = nextId();
+          lines.push(`#${curveId}=IFCINDEXEDPOLYCURVE(#${ptListId},(${segs.join(",")}),.F.);`);
+        } else {
+          const arcPtsZup = [];
+          for (const p of cs.arc.points) {
+            if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+              throw new Error("IFC coordinates must be finite");
+            }
+            const sx = p[0] * scale, sy = -p[2] * scale, sz = p[1] * scale;
+            if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) {
+              throw new Error("IFC coordinates must be finite");
+            }
+            arcPtsZup.push([sx, sy, sz]);
+          }
+          const solvedSegs = [];
+          let validArc = true;
+          for (const s of cs.arc.segments) {
+            if (s.length !== 3 || s[0] < 0 || s[0] >= arcPtsZup.length || s[1] < 0 || s[1] >= arcPtsZup.length || s[2] < 0 || s[2] >= arcPtsZup.length) {
+              validArc = false;
+              break;
+            }
+            const solved = solveIfc2x3ArcSegment(arcPtsZup[s[0]], arcPtsZup[s[1]], arcPtsZup[s[2]]);
+            if (!solved) {
+              validArc = false;
+              break;
+            }
+            solvedSegs.push(solved);
+          }
+          const emitCircle = (seg) => {
+            const cId = nextId();
+            lines.push(
+              `#${cId}=IFCCARTESIANPOINT((${fmtReal6(seg.center[0])},${fmtReal6(seg.center[1])},${fmtReal6(seg.center[2])}));`
+            );
+            const zId = nextId();
+            lines.push(
+              `#${zId}=IFCDIRECTION((${fmtReal6(seg.axisZ[0])},${fmtReal6(seg.axisZ[1])},${fmtReal6(seg.axisZ[2])}));`
+            );
+            const xId = nextId();
+            lines.push(
+              `#${xId}=IFCDIRECTION((${fmtReal6(seg.refX[0])},${fmtReal6(seg.refX[1])},${fmtReal6(seg.refX[2])}));`
+            );
+            const plId = nextId();
+            lines.push(`#${plId}=IFCAXIS2PLACEMENT3D(#${cId},#${zId},#${xId});`);
+            const circId = nextId();
+            lines.push(`#${circId}=IFCCIRCLE(#${plId},${fmtReal6(seg.radius)});`);
+            return circId;
+          };
+          if (validArc && solvedSegs.length === 1) {
+            const circId = emitCircle(solvedSegs[0]);
+            curveId = nextId();
+            lines.push(
+              `#${curveId}=IFCTRIMMEDCURVE(#${circId},(IFCPARAMETERVALUE(0.0)),(IFCPARAMETERVALUE(${fmtReal6(solvedSegs[0].sweep)})),.T.,.PARAMETER.);`
+            );
+          } else if (validArc && solvedSegs.length === 2 && cs.arc.segments[0][0] === 0 && cs.arc.segments[0][1] === 1 && cs.arc.segments[0][2] === 2 && cs.arc.segments[1][0] === 2 && cs.arc.segments[1][1] === 3 && cs.arc.segments[1][2] === 0 && Math.abs(solvedSegs[0].radius - solvedSegs[1].radius) <= 1e-3 * Math.max(1, solvedSegs[0].radius) && Math.hypot(
+            solvedSegs[0].center[0] - solvedSegs[1].center[0],
+            solvedSegs[0].center[1] - solvedSegs[1].center[1],
+            solvedSegs[0].center[2] - solvedSegs[1].center[2]
+          ) <= 1e-3 * Math.max(1, solvedSegs[0].radius)) {
+            curveId = emitCircle(solvedSegs[0]);
+          } else if (validArc && solvedSegs.length >= 2) {
+            const compSegIds = [];
+            for (const seg of solvedSegs) {
+              const circId = emitCircle(seg);
+              const trimId = nextId();
+              lines.push(
+                `#${trimId}=IFCTRIMMEDCURVE(#${circId},(IFCPARAMETERVALUE(0.0)),(IFCPARAMETERVALUE(${fmtReal6(seg.sweep)})),.T.,.PARAMETER.);`
+              );
+              const csegId = nextId();
+              lines.push(`#${csegId}=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#${trimId});`);
+              compSegIds.push(csegId);
+            }
+            curveId = nextId();
+            const csegRefs = compSegIds.map((sid) => `#${sid}`).join(",");
+            lines.push(`#${curveId}=IFCCOMPOSITECURVE((${csegRefs}),.F.);`);
+          }
+        }
+      }
+      if (curveId === null) {
+        const coords = cs.pointsM.map((p) => ifcCoord(p[0], p[1], p[2], scale));
+        if (cs.closed) {
+          coords.push(coords[0]);
+        }
+        const ptIds = [];
+        for (const c of coords) {
+          const ptId = nextId();
+          lines.push(`#${ptId}=IFCCARTESIANPOINT(${c});`);
+          ptIds.push(ptId);
+        }
+        curveId = nextId();
+        const ptRefs = ptIds.map((pid) => `#${pid}`).join(",");
+        lines.push(`#${curveId}=IFCPOLYLINE((${ptRefs}));`);
+      }
+      const curveSetId = nextId();
+      lines.push(`#${curveSetId}=IFCGEOMETRICCURVESET((#${curveId}));`);
+      addLayerItem(cs.layer, curveId);
+      const annName = sanitizeName(cs.name || "Curve");
+      const annRepId = nextId();
+      lines.push(
+        `#${annRepId}=IFCSHAPEREPRESENTATION(#${annCtxId},'Annotation','GeometricCurveSet',(#${curveSetId}));`
+      );
+      const annShapeId = nextId();
+      lines.push(`#${annShapeId}=IFCPRODUCTDEFINITIONSHAPE($,$,(#${annRepId}));`);
+      const annPlacementId = nextId();
+      lines.push(`#${annPlacementId}=IFCLOCALPLACEMENT(#${storeyPlacementId},#${axisPlacementId});`);
+      const annId = nextId();
+      lines.push(
+        `#${annId}=IFCANNOTATION('${generateIFCGUID()}',#${ownerHistId},'${annName}',$,$,#${annPlacementId},#${annShapeId});`
+      );
+      if (cs.attributeDictionaries && typeof cs.attributeDictionaries === "object") {
+        for (const [dictName, entries] of Object.entries(cs.attributeDictionaries)) {
+          writePset(annId, `Pset_${dictName}`, entries);
+        }
+      }
+      productIds.push(annId);
+    }
+  }
+  for (const prim of getSurfacePrimitives(scene)) {
     const triCount = Math.floor(prim.indices.length / 3);
     const vCount = Math.floor(prim.positions.length / 3);
     if (triCount === 0 || vCount === 0) continue;
-    const geomName = sanitizeName(prim.geomName);
     const meta = scene.meshIndex ? scene.meshIndex[prim.geomName] : void 0;
-    const layerName = sanitizeName(meta && meta.layer ? meta.layer : "Layer0");
-    const [stepType] = classify(geomName, layerName);
-    const ptCoords = [];
+    const rawNameSrc = meta && meta.name ? meta.name : prim.geomName;
+    const rawName = trimAsciiWs(rawNameSrc) || "Unnamed";
+    const displayName = sanitizeName(rawName);
+    const rawLayer = meta && meta.layer ? meta.layer : "";
+    const classifyLayer = trimAsciiWs(rawLayer) || "Layer0";
+    const pathName = meta && meta.path ? meta.path : "";
+    const [stepType] = classify(rawName, classifyLayer, pathName);
+    const positions = prim.positions;
+    const ptCoords = new Array(vCount);
     for (let i = 0; i < vCount; i++) {
-      const vx = (prim.positions[i * 3] * scale).toFixed(6);
-      const vy = (prim.positions[i * 3 + 1] * scale).toFixed(6);
-      const vz = (prim.positions[i * 3 + 2] * scale).toFixed(6);
-      ptCoords.push(`(${vx},${vy},${vz})`);
+      const base = i * 3;
+      ptCoords[i] = ifcCoord(positions[base], positions[base + 1], positions[base + 2], scale);
     }
-    const ptListId = nextId();
-    lines.push(`#${ptListId}=IFCCARTESIANPOINTLIST3D((${ptCoords.join(",")}));`);
-    const faceIndices = [];
-    for (let i = 0; i < triCount; i++) {
-      const idx0 = prim.indices[i * 3] + 1;
-      const idx1 = prim.indices[i * 3 + 1] + 1;
-      const idx2 = prim.indices[i * 3 + 2] + 1;
-      faceIndices.push(`(${idx0},${idx1},${idx2})`);
+    const indices = prim.indices;
+    let faceSetId;
+    let bodyRepType;
+    if (!isIfc2x3) {
+      const ptListId = nextId();
+      lines.push(`#${ptListId}=IFCCARTESIANPOINTLIST3D((${ptCoords.join(",")}));`);
+      const faceIndices = new Array(triCount);
+      for (let i = 0; i < triCount; i++) {
+        const base = i * 3;
+        faceIndices[i] = `(${indices[base] + 1},${indices[base + 1] + 1},${indices[base + 2] + 1})`;
+      }
+      const closed = meshIsClosed(prim) ? ".T." : ".F.";
+      faceSetId = nextId();
+      lines.push(
+        `#${faceSetId}=IFCTRIANGULATEDFACESET(#${ptListId},$,${closed},(${faceIndices.join(",")}),$);`
+      );
+      bodyRepType = "Tessellation";
+    } else {
+      const coordToUid = /* @__PURE__ */ new Map();
+      const uniqueCoords = [];
+      const vToUid = new Int32Array(vCount);
+      for (let i = 0; i < vCount; i++) {
+        const cStr = ptCoords[i];
+        let uid = coordToUid.get(cStr);
+        if (uid === void 0) {
+          uid = uniqueCoords.length;
+          coordToUid.set(cStr, uid);
+          uniqueCoords.push(cStr);
+        }
+        vToUid[i] = uid;
+      }
+      const validTris = [];
+      let outOfRange = false;
+      for (let i = 0; i < triCount; i++) {
+        const i0 = indices[i * 3];
+        const i1 = indices[i * 3 + 1];
+        const i2 = indices[i * 3 + 2];
+        if (i0 >= vCount || i1 >= vCount || i2 >= vCount) {
+          outOfRange = true;
+          continue;
+        }
+        const u0 = vToUid[i0], u1 = vToUid[i1], u2 = vToUid[i2];
+        if (u0 === u1 || u1 === u2 || u2 === u0) continue;
+        validTris.push([u0, u1, u2]);
+      }
+      if (validTris.length === 0) continue;
+      const usedPtId = new Int32Array(uniqueCoords.length);
+      for (const [u0, u1, u2] of validTris) {
+        for (const uid of [u0, u1, u2]) {
+          if (usedPtId[uid] === 0) {
+            const ptId = nextId();
+            lines.push(`#${ptId}=IFCCARTESIANPOINT(${uniqueCoords[uid]});`);
+            usedPtId[uid] = ptId;
+          }
+        }
+      }
+      const faceIds = [];
+      const halfEdges = /* @__PURE__ */ new Map();
+      for (const [u0, u1, u2] of validTris) {
+        for (const [ha, hb] of [[u0, u1], [u1, u2], [u2, u0]]) {
+          const hk = BigInt(ha) << 32n | BigInt(hb);
+          halfEdges.set(hk, (halfEdges.get(hk) ?? 0) + 1);
+        }
+        const loopId = nextId();
+        lines.push(`#${loopId}=IFCPOLYLOOP((#${usedPtId[u0]},#${usedPtId[u1]},#${usedPtId[u2]}));`);
+        const boundId = nextId();
+        lines.push(`#${boundId}=IFCFACEOUTERBOUND(#${loopId},.T.);`);
+        const faceId = nextId();
+        lines.push(`#${faceId}=IFCFACE((#${boundId}));`);
+        faceIds.push(faceId);
+      }
+      let isClosedSolid = !outOfRange && validTris.length >= 4;
+      if (isClosedSolid) {
+        for (const [hk, cnt] of halfEdges.entries()) {
+          const ha = hk >> 32n;
+          const hb = hk & 0xffffffffn;
+          const rev = hb << 32n | ha;
+          if (cnt !== 1 || halfEdges.get(rev) !== 1) {
+            isClosedSolid = false;
+            break;
+          }
+        }
+      }
+      const faceRefs = faceIds.map((fid) => `#${fid}`).join(",");
+      if (isClosedSolid) {
+        const shellId = nextId();
+        lines.push(`#${shellId}=IFCCLOSEDSHELL((${faceRefs}));`);
+        faceSetId = nextId();
+        lines.push(`#${faceSetId}=IFCFACETEDBREP(#${shellId});`);
+        bodyRepType = "Brep";
+      } else {
+        const cfsId = nextId();
+        lines.push(`#${cfsId}=IFCCONNECTEDFACESET((${faceRefs}));`);
+        faceSetId = nextId();
+        lines.push(`#${faceSetId}=IFCFACEBASEDSURFACEMODEL((#${cfsId}));`);
+        bodyRepType = "SurfaceModel";
+      }
     }
-    const faceSetId = nextId();
-    lines.push(
-      `#${faceSetId}=IFCTRIANGULATEDFACESET(#${ptListId},$,.TRUE.,(${faceIndices.join(",")}),$);`
-    );
-    if (!layerItems.has(layerName)) {
-      layerItems.set(layerName, []);
-    }
-    layerItems.get(layerName).push(faceSetId);
+    addLayerItem(rawLayer, faceSetId);
     const [r, g, b, a] = getPrimRgb2(scene, prim.materialIndex);
     const rgbaKey = `${r.toFixed(4)},${g.toFixed(4)},${b.toFixed(4)},${a.toFixed(4)}`;
     let styleAssignId;
@@ -11955,7 +21182,9 @@ function toIFC(scene, scale = METRES_TO_INCHES2, schema = "IFC4", classifier) {
         `#${renderingId}=IFCSURFACESTYLERENDERING(#${colId},${transparency},$,$,$,$,$,$,.FLAT.);`
       );
       const styleId = nextId();
-      lines.push(`#${styleId}=IFCSURFACESTYLE('${geomName}_Material',.BOTH.,(#${renderingId}));`);
+      lines.push(
+        `#${styleId}=IFCSURFACESTYLE('${displayName}_Material',.BOTH.,(#${renderingId}));`
+      );
       styleAssignId = nextId();
       lines.push(`#${styleAssignId}=IFCPRESENTATIONSTYLEASSIGNMENT((#${styleId}));`);
       matStyleCache.set(rgbaKey, styleAssignId);
@@ -11966,52 +21195,56 @@ function toIFC(scene, scale = METRES_TO_INCHES2, schema = "IFC4", classifier) {
     lines.push(`#${styledItemId}=IFCSTYLEDITEM(#${faceSetId},(#${styleAssignId}),$);`);
     const shapeRepId = nextId();
     lines.push(
-      `#${shapeRepId}=IFCSHAPEREPRESENTATION(#${geomCtxId},'Body','Tessellation',(#${faceSetId}));`
+      `#${shapeRepId}=IFCSHAPEREPRESENTATION(#${geomCtxId},'Body','${bodyRepType}',(#${faceSetId}));`
     );
     const prodShapeId = nextId();
     lines.push(`#${prodShapeId}=IFCPRODUCTDEFINITIONSHAPE($,$,(#${shapeRepId}));`);
     const prodPlacementId = nextId();
     lines.push(`#${prodPlacementId}=IFCLOCALPLACEMENT(#${storeyPlacementId},#${axisPlacementId});`);
     const productId = nextId();
-    const prodGuid = generateIFCGUID();
-    if (stepType === "IFCBUILDINGELEMENTPROXY") {
-      lines.push(
-        `#${productId}=${stepType}('${prodGuid}',#${ownerHistId},'${geomName}',$,$,#${prodPlacementId},#${prodShapeId},$,.NOTDEFINED.);`
-      );
-    } else {
-      lines.push(
-        `#${productId}=${stepType}('${prodGuid}',#${ownerHistId},'${geomName}',$,$,#${prodPlacementId},#${prodShapeId},$,$);`
-      );
+    const attrs = [
+      `'${generateIFCGUID()}'`,
+      `#${ownerHistId}`,
+      `'${displayName}'`,
+      "$",
+      "$",
+      `#${prodPlacementId}`,
+      `#${prodShapeId}`,
+      "$"
+    ];
+    const declared = ifcAttrCount(schemaStr, stepType);
+    const total = Math.max(attrs.length, declared && declared > 0 ? declared : 9);
+    while (attrs.length < total) {
+      attrs.push("$");
     }
-    productIds.push(productId);
-    if (meta && meta.properties && typeof meta.properties === "object") {
-      const propValIds = [];
-      for (const [pk, pv] of Object.entries(meta.properties)) {
-        const cleanK = sanitizeName(String(pk));
-        const cleanV = sanitizeName(String(pv));
-        const propId = nextId();
-        lines.push(`#${propId}=IFCPROPERTYSINGLEVALUE('${cleanK}',$,IFCTEXT('${cleanV}'),$);`);
-        propValIds.push(propId);
+    if (isIfc2x3) {
+      if (stepType === "IFCBUILDINGELEMENTPROXY" && total === 9) {
+        attrs[8] = ".ELEMENT.";
+      } else if (IFC2X3_REQUIRED_NOTDEFINED_ATTR8.has(stepType) && total >= 9) {
+        attrs[8] = ".NOTDEFINED.";
       }
-      if (propValIds.length > 0) {
-        const psetId = nextId();
-        const propRefs = propValIds.map((pid) => `#${pid}`).join(",");
-        lines.push(
-          `#${psetId}=IFCPROPERTYSET('${generateIFCGUID()}',#${ownerHistId},'Pset_CustomProperties',$,(${propRefs}));`
-        );
-        lines.push(
-          `#${nextId()}=IFCRELDEFINESBYPROPERTIES('${generateIFCGUID()}',#${ownerHistId},$,$,(#${productId}),#${psetId});`
-        );
+    } else if (stepType === "IFCBUILDINGELEMENTPROXY" && total === 9) {
+      attrs[8] = ".NOTDEFINED.";
+    }
+    lines.push(`#${productId}=${stepType}(${attrs.join(",")});`);
+    productIds.push(productId);
+    if (meta) {
+      writePset(productId, "Pset_CustomProperties", meta.properties);
+      if (meta.attributeDictionaries && typeof meta.attributeDictionaries === "object") {
+        for (const [dictName, entries] of Object.entries(meta.attributeDictionaries)) {
+          writePset(productId, `Pset_${dictName}`, entries);
+        }
       }
     }
   }
   const sortedLayerNames = Array.from(layerItems.keys()).sort();
   for (const lName of sortedLayerNames) {
-    const itemIds = layerItems.get(lName);
-    if (itemIds.length > 0) {
-      const itemRefs = itemIds.map((iid) => `#${iid}`).join(",");
+    const entry = layerItems.get(lName);
+    if (entry.itemIds.length > 0) {
+      const itemRefs = entry.itemIds.map((iid) => `#${iid}`).join(",");
+      const layerOn = scene.layerHidden && scene.layerHidden[entry.rawName] ? ".F." : ".T.";
       lines.push(
-        `#${nextId()}=IFCPRESENTATIONLAYERASSIGNMENT('${lName}',$,(${itemRefs}),$);`
+        `#${nextId()}=IFCPRESENTATIONLAYERWITHSTYLE('${lName}',$,(${itemRefs}),$,${layerOn},.F.,.F.,());`
       );
     }
   }
@@ -12024,15 +21257,15 @@ function toIFC(scene, scale = METRES_TO_INCHES2, schema = "IFC4", classifier) {
   lines.push("ENDSEC;", "END-ISO-10303-21;");
   return lines.join("\r\n") + "\r\n";
 }
-function exportIFC(scene, outputPath, scale = METRES_TO_INCHES2, schema = "IFC4", classifier) {
+function exportIFC(scene, outputPath, scale = METRES_TO_MM, schema = "IFC4", classifier, classifyUsingFullPath = false) {
   if (typeof process !== "undefined" && process.versions && process.versions.node) {
-    const fs = require("fs");
-    const path = require("path");
+    const text = toIFC(scene, scale, schema, classifier, classifyUsingFullPath);
+    const fs = nodeFs();
+    const path = nodePath();
     const dir = path.dirname(outputPath);
-    if (!fs.existsSync(dir)) {
+    if (dir && !fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    const text = toIFC(scene, scale, schema, classifier);
     fs.writeFileSync(outputPath, text, "utf8");
   } else {
     throw new Error("exportIFC is only supported in Node.js environment");
@@ -12292,35 +21525,6 @@ function toTypeScriptCode(model) {
   return lines.join("\n");
 }
 
-// src/scaffold.ts
-var SCAFFOLD_BASE64 = "//7/DlMAawBlAHQAYwBoAFUAcAAgAE0AbwBkAGUAbAD//v8IewAxADcALgAwAC4AMQB9AJrTkzBpqilOjVMVy/49lLD//v8Am6l9av//AAALAENWZXJzaW9uTWFw//7/CUMAQQByAGMAQwB1AHIAdgBlAAMAAAD//v8KQwBBAHQAdAByAGkAYgB1AHQAZQAAAAAA//7/E0MAQQB0AHQAcgBpAGIAdQB0AGUAQwBvAG4AdABhAGkAbgBlAHIAAAAAAP/+/w9DAEEAdAB0AHIAaQBiAHUAdABlAE4AYQBtAGUAZAABAAAA//7/EEMAQgBhAGMAawBnAHIAbwB1AG4AZABJAG0AYQBnAGUACgAAAP/+/wdDAEMAYQBtAGUAcgBhAAUAAAD//v8KQwBDAG8AbQBwAG8AbgBlAG4AdAALAAAA//7/EkMAQwBvAG0AcABvAG4AZQBuAHQAQgBlAGgAYQB2AGkAbwByAAUAAAD//v8UQwBDAG8AbQBwAG8AbgBlAG4AdABEAGUAZgBpAG4AaQB0AGkAbwBuAAoAAAD//v8SQwBDAG8AbQBwAG8AbgBlAG4AdABJAG4AcwB0AGEAbgBjAGUABQAAAP/+/xVDAEMAbwBuAHMAdAByAHUAYwB0AGkAbwBuAEcAZQBvAG0AZQB0AHIAeQAAAAAA//7/EUMAQwBvAG4AcwB0AHIAdQBjAHQAaQBvAG4ATABpAG4AZQABAAAA//7/EkMAQwBvAG4AcwB0AHIAdQBjAHQAaQBvAG4AUABvAGkAbgB0AAAAAAD//v8GQwBDAHUAcgB2AGUABAAAAP/+/w9DAEQAZQBmAGkAbgBpAHQAaQBvAG4ATABpAHMAdAAAAAAA//7/BEMARABpAGIAAwAAAP/+/wpDAEQAaQBtAGUAbgBzAGkAbwBuAAEAAAD//v8QQwBEAGkAbQBlAG4AcwBpAG8AbgBMAGkAbgBlAGEAcgAGAAAA//7/EEMARABpAG0AZQBuAHMAaQBvAG4AUgBhAGQAaQBhAGwAAgAAAP/+/w9DAEQAaQBtAGUAbgBzAGkAbwBuAFMAdAB5AGwAZQAEAAAA//7/D0MARAByAGEAdwBpAG4AZwBFAGwAZQBtAGUAbgB0AAkAAAD//v8FQwBFAGQAZwBlAAIAAAD//v8IQwBFAGQAZwBlAFUAcwBlAAEAAAD//v8HQwBFAG4AdABpAHQAeQAFAAAA//7/BUMARgBhAGMAZQADAAAA//7/EkMARgBhAGMAZQBUAGUAeAB0AHUAcgBlAEMAbwBvAHIAZABzAAQAAAD//v8MQwBGAG8AbgB0AE0AYQBuAGEAZwBlAHIAAAAAAP/+/wZDAEcAcgBvAHUAcAABAAAA//7/BkMASQBtAGEAZwBlAAEAAAD//v8GQwBMAGEAeQBlAHIAAgAAAP/+/w1DAEwAYQB5AGUAcgBNAGEAbgBhAGcAZQByAAQAAAD//v8FQwBMAG8AbwBwAAEAAAD//v8JQwBNAGEAdABlAHIAaQBhAGwADAAAAP/+/xBDAE0AYQB0AGUAcgBpAGEAbABNAGEAbgBhAGcAZQByAAQAAAD//v8JQwBQAGEAZwBlAEwAaQBzAHQAAQAAAP/+/wtDAFAAbwBsAHkAbABpAG4AZQAzAGQAAAAAAP/+/w1DAFIAZQBsAGEAdABpAG8AbgBzAGgAaQBwAAAAAAD//v8QQwBSAGUAbABhAHQAaQBvAG4AcwBoAGkAcABNAGEAcAAAAAAA//7/EUMAUgBlAG4AZABlAHIAaQBuAGcATwBwAHQAaQBvAG4AcwAkAAAA//7/C0MAUwBjAGgAZQBtAGEARgBpAGwAZQABAAAA//7/EUMAUwBjAGgAZQBtAGEARgBpAGwAdABlAHIARgBpAGwAZQAAAAAA//7/DkMAUwBjAGgAZQBtAGEAWgBpAHAARgBpAGwAZQABAAAA//7/DUMAUwBlAGMAdABpAG8AbgBQAGwAYQBuAGUAAgAAAP/+/wtDAFMAaABhAGQAbwB3AEkAbgBmAG8ABwAAAP/+/wdDAFMAawBGAG8AbgB0AAEAAAD//v8JQwBTAGsAZQB0AGMAaABDAFMAAAAAAP/+/w5DAFMAawBlAHQAYwBoAFUAcABNAG8AZABlAGwAGgAAAP/+/w1DAFMAawBlAHQAYwBoAFUAcABQAGEAZwBlAAEAAAD//v8JQwBTAGsAcABTAHQAeQBsAGUAAQAAAP/+/xBDAFMAawBwAFMAdAB5AGwAZQBNAGEAbgBhAGcAZQByAAIAAAD//v8FQwBUAGUAeAB0AAkAAAD//v8KQwBUAGUAeAB0AFMAdAB5AGwAZQAFAAAA//7/CEMAVABlAHgAdAB1AHIAZQAGAAAA//7/CkMAVABoAHUAbQBiAG4AYQBpAGwAAQAAAP/+/wdDAFYAZQByAHQAZQB4AAAAAAD//v8JQwBWAGkAZQB3AFAAYQBnAGUADAAAAP/+/wpDAFcAYQB0AGUAcgBtAGEAcgBrAAEAAAD//v8RQwBXAGEAdABlAHIAbQBhAHIAawBNAGEAbgBhAGcAZQByAAIAAAD//v8SRQBuAGQALQBPAGYALQBWAGUAcgBzAGkAbwBuAC0ATQBhAHAAAAAAAAEAAACwBAAAAAAAABIAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAD//v8AAwAAAAQAAAD//v8MTgBhAG0AZQBkAE8AcAB0AGkAbwBuAHMA//7/AP/+/wtQAGEAZwBlAE8AcAB0AGkAbwBuAHMA//7/DlMAaABvAHcAVAByAGEAbgBzAGkAdABpAG8AbgAHAf/+/w5UAHIAYQBuAHMAaQB0AGkAbwBuAFQAaQBtAGUABgAAAAAAAPg///7/AP/+/xBTAGwAaQBkAGUAcwBoAG8AdwBPAHAAdABpAG8AbgBzAP/+/w1MAG8AbwBwAFMAbABpAGQAZQBzAGgAbwB3AAcB//7/CVMAbABpAGQAZQBUAGkAbQBlAAYAAAAAAADwP//+/wD//v8MVQBuAGkAdABzAE8AcAB0AGkAbwBuAHMA//7/D0wAZQBuAGcAdABoAFAAcgBlAGMAaQBzAGkAbwBuAAQEAAAA//7/DEwAZQBuAGcAdABoAEYAbwByAG0AYQB0AAQBAAAA//7/CkwAZQBuAGcAdABoAFUAbgBpAHQABAAAAAD//v8RTABlAG4AZwB0AGgAUwBuAGEAcABFAG4AYQBiAGwAZQBkAAcB//7/EEwAZQBuAGcAdABoAFMAbgBhAHAATABlAG4AZwB0AGgABgAAAAAAALA///7/DkEAbgBnAGwAZQBQAHIAZQBjAGkAcwBpAG8AbgAEAQAAAP/+/xBBAG4AZwBsAGUAUwBuAGEAcABFAG4AYQBiAGwAZQBkAAcB//7/CVMAbgBhAHAAQQBuAGcAbABlAAYAAAAAAAAuQP/+/xRTAHUAcABwAHIAZQBzAHMAVQBuAGkAdABzAEQAaQBzAHAAbABhAHkABwD//v8QRgBvAHIAYwBlAEkAbgBjAGgARABpAHMAcABsAGEAeQAHAP/+/whBAHIAZQBhAFUAbgBpAHQABAAAAAD//v8KVgBvAGwAdQBtAGUAVQBuAGkAdAAEAAAAAP/+/w1BAHIAZQBhAFAAcgBlAGMAaQBzAGkAbwBuAAQCAAAA//7/D1YAbwBsAHUAbQBlAFAAcgBlAGMAaQBzAGkAbwBuAAQCAAAA//7/AP//AAATAENBdHRyaWJ1dGVDb250YWluZXIAAAD//wEADwBDQXR0cmlidXRlTmFtZWQAAAAAAAAA//7/D00AbwBkAGUAbABQAHIAbwBwAGUAcgB0AGkAZQBzAP/+/wxJAHMAQwBsAGEAcwBzAGkAZgBpAGUAZAAHAP/+/wlJAHMARAB5AG4AYQBtAGkAYwAHAP/+/wZJAHMATABpAHYAZQAHAP/+/wAAAAAAAAAAAP//BQAHAENDYW1lcmEAAAAAAAAAAAAAAAAAAAAAAAAAAABAf0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPA/AAAAAAAAAAAAAAAAAADwPwAAAAAAQI9AAQAAAAAAAD5AAAAAAACgYEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA//7/AAAAAAAAAAAAAAAAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAQABAAAAAAAAAAAAAAD//wD/gICA/wAAAAEBAAAAAAgAAAABAwAAAAAEAAAAAAUAAAAAAAAAAADh4cj/gIDI/wAAAAAAAOg/AAAAAAAA4D8AAAAAAAAAAQAAAAAAAPC/AAAAAAAA8L8BAAAAAAAAAAEBAQCMpf//AAAAAD+TP/8AAAEyAAAAZm6N/8DAwP//AAD/BAAAAAMAAAAAAAAAAYhE50oYV9Y/Af8AAP8BzczMzMzM5D8AAQAAAAAAAPA/AZqZmZmZmek/AAAAAAEAAAAAAAAAAAABAQAAAAAAAAAAAAAAAAAAAAAAAQAAAP//AwAGAENMYXllcgAAAQT//v8GTABhAHkAZQByADAAAAAAAQX//v8MTABhAHkAZQByAF8ATABhAHkAZQByADAAAAH/VFT///7/AAAAAAAAAAAAAAAAAAAA4D8AAAAAAAoAAAAAAAAAAAAAAAAAAAAAAABY5zdqAP/+/wxCAG8AdQBsAGQAZQByACAAKABDAE8AKQD//v8DVQBTAEEAJzEIrBxSWsAZBFYOLQJEQAAAAAAAABzAAAAAAAAAAAAAAAAAAADwPwAAAAAAAAAAAAEBAFAAAAAUAAAAAAAAAAAAAAAAAAAAAAAAAAEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPA/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP//AQAHAENTa0ZvbnQAAAEC//7/BUEAcgBpAGEAbAAAAAwAAAAAAAAAAAAA8D8AAQUAAAAKAAAAAQAAAAMAAAAKAAAAAP8AAP8BADMzMzMzM+M/AAAAAAAAACRAQEBA/wAAAAABAAAAAAAAC4AAAAED//7/BlQAYQBoAG8AbQBhAAAADAAAAAAAAAAAAADwPwIAAAABAAAAAAMAAAABAAAA/wAAAP8NAAAAAAIAAAAMAA0AAAAAAAABAAAA//8CAAkAQ1NrcFN0eWxlAAABAWvm/pTOLXlLradL5W+SZqL//v8AAwAAAP/+/wVTAHQAeQBsAGUA//7/ADgAAADoAwAAAQAAAAQAAAABAAAA6QMAAAEAAAAEAAAAAAAAAOoDAAABAAAABAAAAAEAAADsAwAAAQAAAAEAAAAA7QMAAAEAAAAEAAAACAAAAO4DAAABAAAAAQAAAAHvAwAAAQAAAAQAAAADAAAA8AMAAAEAAAABAAAAAPEDAAABAAAABAAAAAQAAADyAwAAAQAAAAEAAAAA8wMAAAEAAAAEAAAABQAAAPQDAAABAAAAAQAAAAD2AwAAAQAAAAQAAAAAAAD/9wMAAAEAAAABAAAAAPgDAAABAAAAAQAAAAHRBwAAAQAAAAQAAAACAAAA0gcAAAEAAAAEAAAA4eHI/9MHAAABAAAABAAAAICAyP/UBwAAAQAAAAEAAAAA1QcAAAEAAAABAAAAAdYHAAABAAAABAAAAAAAAADXBwAAAQAAAAEAAAAB2AcAAAEAAAAHAAAAzczMzMzM5D+gDwAAAQAAAAQAAAD/////oQ8AAAEAAAAEAAAAjKX//6IPAAABAAAAAQAAAACjDwAAAQAAAAQAAAA/kz//pA8AAAEAAAABAAAAAKUPAAABAAAABAAAADIAAACmDwAAAQAAAAEAAAABpw8AAAEAAAAEAAAAAAAAAIgTAAABAAAAAQAAAAGJEwAAAAAAAFgbAAABAAAABAAAAP//AP9ZGwAAAQAAAAQAAAD/AAD/WhsAAAEAAAAEAAAAgICA/1sbAAABAAAABAAAAGZujf9cGwAAAQAAAAQAAADAwMD/XRsAAAEAAAAEAAAA/wAA/2AbAAABAAAAAQAAAAFiGwAAAQAAAAEAAAAAYxsAAAEAAAABAAAAAGQbAAABAAAAAQAAAABlGwAAAQAAAAQAAAADAAAAZhsAAAEAAAAEAAAABAAAAGcbAAABAAAAAQAAAABoGwAAAQAAAAQAAAAAAAD/aRsAAAEAAAABAAAAAGobAAABAAAAAQAAAABAHwAAAQAAAAEAAAABQR8AAAEAAAAHAAAAAAAAAAAA8D9CHwAAAQAAAAEAAAABQx8AAAEAAAAHAAAAmpmZmZmZ6T+kHwAAAQAAAAEAAAAAph8AAAEAAAAGAAAAAAAgQacfAAABAAAABgAAAAAAAAAPAA6AAAAAeqx6ZlrRnUCdIST/qAReYf/+/wADAAAA//7/BVMAdAB5AGwAZQD//v8AOAAAAOgDAAABAAAABAAAAAEAAADpAwAAAQAAAAQAAAAAAAAA6gMAAAEAAAAEAAAAAQAAAOwDAAABAAAAAQAAAADtAwAAAQAAAAQAAAAIAAAA7gMAAAEAAAABAAAAAe8DAAABAAAABAAAAAMAAADwAwAAAQAAAAEAAAAA8QMAAAEAAAAEAAAABAAAAPIDAAABAAAAAQAAAADzAwAAAQAAAAQAAAAFAAAA9AMAAAEAAAABAAAAAPYDAAABAAAABAAAAAAAAP/3AwAAAQAAAAEAAAAA+AMAAAEAAAABAAAAAdEHAAABAAAABAAAAAIAAADSBwAAAQAAAAQAAADh4cj/0wcAAAEAAAAEAAAAgIDI/9QHAAABAAAAAQAAAADVBwAAAQAAAAEAAAAB1gcAAAEAAAAEAAAAAAAAANcHAAABAAAAAQAAAAHYBwAAAQAAAAcAAADNzMzMzMzkP6APAAABAAAABAAAAP////+hDwAAAQAAAAQAAACMpf//og8AAAEAAAABAAAAAKMPAAABAAAABAAAAD+TP/+kDwAAAQAAAAEAAAAApQ8AAAEAAAAEAAAAMgAAAKYPAAABAAAAAQAAAAGnDwAAAQAAAAQAAAAAAAAAiBMAAAEAAAABAAAAAYkTAAAAAAAAWBsAAAEAAAAEAAAA//8A/1kbAAABAAAABAAAAP8AAP9aGwAAAQAAAAQAAACAgID/WxsAAAEAAAAEAAAAZm6N/1wbAAABAAAABAAAAMDAwP9dGwAAAQAAAAQAAAD/AAD/YBsAAAEAAAABAAAAAWIbAAABAAAAAQAAAABjGwAAAQAAAAEAAAAAZBsAAAEAAAABAAAAAGUbAAABAAAABAAAAAMAAABmGwAAAQAAAAQAAAAEAAAAZxsAAAEAAAABAAAAAGgbAAABAAAABAAAAAAAAP9pGwAAAQAAAAEAAAAAahsAAAEAAAABAAAAAEAfAAABAAAAAQAAAAFBHwAAAQAAAAcAAAAAAAAAAADwP0IfAAABAAAAAQAAAAFDHwAAAQAAAAcAAACamZmZmZnpP6QfAAABAAAAAQAAAACmHwAAAQAAAAYAAAAAACBBpx8AAAEAAAAGAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAA";
-function loadScaffold() {
-  let binary;
-  if (typeof atob === "function") {
-    binary = atob(SCAFFOLD_BASE64);
-  } else {
-    binary = Buffer.from(SCAFFOLD_BASE64, "base64").toString("binary");
-  }
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-var MATERIAL_INSERT_POS = 3400;
-var BASE = 9;
-var LAYER_COUNT_POS = 3405;
-var ORIG_LAYER_COUNT = 1;
-var LAYER_INSERT_POS = 3505;
-var DEF_COUNT_POS = 3507;
-var ORIG_DEF_COUNT = 0;
-var ROOT_COUNT_POS = 3511;
-var ORIG_ROOT_COUNT = 0;
-var TAIL_POS = 3515;
-var SCAFFOLD_NEXT_SLOT = 11;
-var LAYER_WRITER_BASE = 11;
-var SCAFFOLD_CLASS_SLOT = { CLayer: BASE };
-
 // src/create.ts
 var SkpWriteError = class _SkpWriteError extends Error {
   constructor(message) {
@@ -12329,25 +21533,9 @@ var SkpWriteError = class _SkpWriteError extends Error {
     Object.setPrototypeOf(this, _SkpWriteError.prototype);
   }
 };
-function hexToBytes(hex) {
-  const out = [];
-  for (let i = 0; i < hex.length; i += 2) out.push(parseInt(hex.slice(i, i + 2), 16));
-  return out;
-}
-var TAIL_REF_POSITIONS = [409, 468, 477, 479, 1383, 1385];
-var ISO_CAMERA_PREFIX_OFFSET = 2993;
-var ISO_CAMERA_PREFIX_PATCH = hexToBytes(
-  "594000000000000059c000000000000059400000000000000000000000000000000000000000000000003f2c0c70bd20dabf3f2c0c70bd20da3f3f2c0c70bd20ea3f000000000000f03f0000000000408f40000000000000003e402adf272c803457"
-);
-var ISO_CAMERA_TAIL_PATCHES = [
-  [509, hexToBytes("d0a869613c442d4799a4667d1adfa836")],
-  [1390, hexToBytes("4e53c84477029246bba95827bba7e2")]
-];
-var ACTIVE_LAYER_ANCHOR_REL = 0;
-var PID_COUNTER_POS = 1987;
+var BLANK_DOC = buildBlankV17();
 var MATERIAL_SCHEMA = 12;
 var DIB_SCHEMA = 3;
-var _TEXTURE_H_SENTINEL = hexToBytes("f0ffffffffffff0f");
 var DEFINITION_SCHEMA = 11;
 var INSTANCE_SCHEMA = 6;
 var GROUP_SCHEMA = 1;
@@ -12363,21 +21551,21 @@ var SKFONT_SCHEMA = 1;
 var TEXT_SCHEMA = 9;
 var CONSTRUCTIONLINE_SCHEMA = 1;
 var CONSTRUCTIONPOINT_SCHEMA = 0;
-var DIM_FONT_PAYLOAD = hexToBytes(
-  "000000fffeff065400610068006f006d00610000000800000000ecf57abd5eaf2340"
-  // height f64
-);
-var TEXT_DELIM = hexToBytes("0100000001000300000001");
+var DEFAULT_DIM_FONT_PAYLOAD = packSkFontBody();
 var CLINE_INFINITE = 1e30;
-var CCAMERA_SLOT = 7;
-var ATTR_CONTAINER_SLOT = 3;
-var ATTRIBUTE_NAMED_SLOT = 5;
-var ATTR_TYPE_INT32 = 4;
-var ATTR_TYPE_DOUBLE = 6;
-var ATTR_TYPE_STRING = 10;
-var CAMERA_TEMPLATE = hexToBytes(
-  "00000000000000000000000000000000000000000000f03f000000000000000000000000000000000000000000000000004000000000000000000000000000f03f0000000000000000000000000000000000000000000000000100000000003e40000000000000f03f00000000000000000000000000000000000000000000000000000000000000000100fffeff00000000000000000000000000000000f03f00000000000000000000000000000000"
-);
+var CCAMERA_SLOT = BLANK_DOC.ccameraSlot;
+var ATTR_CONTAINER_SLOT = BLANK_DOC.attrContainerSlot;
+var ATTRIBUTE_NAMED_SLOT = BLANK_DOC.attributeNamedSlot;
+var THUMBNAIL_CAMERA_BODY = packCameraBody({
+  eye: [0, 0, 1],
+  target: [0, 0, 0],
+  up: [0, 1, 0],
+  clipNear: 0,
+  clipFar: 0,
+  perspective: true,
+  fov: 35,
+  orthoHeight: 1
+});
 var DEFINITION_BASE_BLOCK = [0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 var IDENTITY_UV_MATRIX = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 function det3(m) {
@@ -12436,10 +21624,11 @@ function resolveMatrix3x3(matrix3x3, rotation) {
   if (rotation !== void 0) return rotationMatrix3x3(rotation.axis, rotation.angleRadians);
   return matrix3x3;
 }
-function faceUvBasis2(points, normal) {
-  const u = normalize3([points[1][0] - points[0][0], points[1][1] - points[0][1], points[1][2] - points[0][2]]);
-  const w = normalize3(cross(normal, u));
-  return [u, w];
+function scalePins(pins, size) {
+  if (pins === void 0 || size === void 0) return pins;
+  const [w, h] = size;
+  if (w === 1 && h === 1) return pins;
+  return pins.map(([pt, [u, v]]) => [pt, [u * w, v * h]]);
 }
 function circleBasis(normal) {
   const seed = Math.abs(normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
@@ -12487,8 +21676,9 @@ function solveUvMatrix(pairs, basis) {
   const [b0, d0, f0] = solve3x3(a, by);
   return [a0, b0, 0, c0, d0, 0, e0, f0, 1];
 }
-function uvMatrixForFace(points, pairs, normal) {
-  return solveUvMatrix(pairs, faceUvBasis2(points, normal));
+function uvMatrixForFace(pairs, normal) {
+  const { xr, yr } = faceUvBasis(normal);
+  return solveUvMatrix(pairs, [xr, yr]);
 }
 var GrowableBytes = class {
   constructor(capacity = 1 << 16) {
@@ -12521,6 +21711,11 @@ var GrowableBytes = class {
     return this.buf.subarray(0, this.length);
   }
 };
+function f32Bytes(v) {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setFloat32(0, v, true);
+  return Array.from(b);
+}
 function f64Bytes(v) {
   const b = new Uint8Array(8);
   new DataView(b.buffer).setFloat64(0, v, true);
@@ -12535,6 +21730,9 @@ function readU16(buf, pos) {
 function readU322(buf, pos) {
   return (buf[pos] | buf[pos + 1] << 8 | buf[pos + 2] << 16 | buf[pos + 3] << 24) >>> 0;
 }
+function readU64(buf, pos) {
+  return readU322(buf, pos) + readU322(buf, pos + 4) * 4294967296;
+}
 function writeU16At(buf, pos, v) {
   buf[pos] = v & 255;
   buf[pos + 1] = v >> 8 & 255;
@@ -12546,10 +21744,14 @@ function writeU32At(buf, pos, v) {
   buf[pos + 2] = b[2];
   buf[pos + 3] = b[3];
 }
+function writeU64At(buf, pos, v) {
+  writeU32At(buf, pos, v >>> 0);
+  writeU32At(buf, pos + 4, Math.floor(v / 4294967296) >>> 0);
+}
 function shiftRef(buf, pos, shift) {
-  const u16 = readU16(buf, pos);
-  const tagBit = u16 & 32768;
-  const slot = u16 & 32767;
+  const u162 = readU16(buf, pos);
+  const tagBit = u162 & 32768;
+  const slot = u162 & 32767;
   const newSlot = slot + shift;
   if (newSlot < 32767) {
     writeU16At(buf, pos, tagBit | newSlot);
@@ -12570,6 +21772,30 @@ function randomGuidBytes() {
   bytes[8] = bytes[8] & 63 | 128;
   return Array.from(bytes);
 }
+function archiveUuid(value) {
+  let bytes;
+  if (!value) {
+    bytes = randomGuidBytes();
+  } else {
+    let hex;
+    if (value.length === 32) {
+      hex = value;
+    } else if (value.length === 36 && value[8] === "-" && value[13] === "-" && value[18] === "-" && value[23] === "-") {
+      hex = value.slice(0, 8) + value.slice(9, 13) + value.slice(14, 18) + value.slice(19, 23) + value.slice(24);
+    } else {
+      throw new SkpWriteError("GUID must contain 32 hex digits or use 8-4-4-4-12 notation");
+    }
+    if (!/^[0-9a-fA-F]{32}$/.test(hex)) {
+      throw new SkpWriteError("GUID contains a non-hex digit");
+    }
+    bytes = [];
+    for (let i = 0; i < 16; i++) {
+      bytes.push(parseInt(hex.slice(2 * i, 2 * i + 2), 16));
+    }
+  }
+  const order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+  return order.map((idx) => bytes[idx]);
+}
 function detectImageSubtype(imageBytes) {
   if (imageBytes.length >= 8 && imageBytes[0] === 137 && imageBytes[1] === 80 && imageBytes[2] === 78 && imageBytes[3] === 71 && imageBytes[4] === 13 && imageBytes[5] === 10 && imageBytes[6] === 26 && imageBytes[7] === 10) {
     return 4;
@@ -12577,8 +21803,11 @@ function detectImageSubtype(imageBytes) {
   if (imageBytes.length >= 3 && imageBytes[0] === 255 && imageBytes[1] === 216 && imageBytes[2] === 255) {
     return 1;
   }
+  if (imageBytes.length >= 4 && (imageBytes[0] === 73 && imageBytes[1] === 73 && imageBytes[2] === 42 && imageBytes[3] === 0 || imageBytes[0] === 77 && imageBytes[1] === 77 && imageBytes[2] === 0 && imageBytes[3] === 42)) {
+    return 3;
+  }
   throw new SkpWriteError(
-    "unrecognized image format - only PNG and JPEG textures are supported for now (detected from the file's own magic bytes, not its extension)"
+    "unrecognized image format - only PNG, JPEG, and TIFF textures are supported (detected from the file's own magic bytes, not its extension)"
   );
 }
 function vertexKey(p) {
@@ -12587,8 +21816,8 @@ function vertexKey(p) {
 function edgeKey(a, b) {
   return a < b ? `${a}_${b}` : `${b}_${a}`;
 }
-var ArchiveWriter = class {
-  constructor(nextSlot, classSlot, nextPid = 1) {
+var ArchiveWriter = class _ArchiveWriter {
+  constructor(nextSlot, classSlot, nextPid = 1, dimFontPayload = DEFAULT_DIM_FONT_PAYLOAD) {
     this.bytes = new GrowableBytes();
     // One CSkFont per file, serialized inline at the first dimension/text's
     // font field (exactly as SketchUp writes it) and re-used by back-ref
@@ -12597,6 +21826,7 @@ var ArchiveWriter = class {
     this.nextSlot = nextSlot;
     this.classSlot = { ...classSlot };
     this.nextPid = nextPid;
+    this.dimFontPayload = dimFontPayload;
   }
   get length() {
     return this.bytes.length;
@@ -12620,8 +21850,14 @@ var ArchiveWriter = class {
   pushU32(v) {
     this.bytes.push(...u32Bytes(v));
   }
+  pushI16(v) {
+    this.pushU16(v & 65535);
+  }
   pushI32(v) {
     this.pushU32(v);
+  }
+  pushF32(v) {
+    this.bytes.push(...f32Bytes(v));
   }
   pushF64(v) {
     this.bytes.push(...f64Bytes(v));
@@ -12695,27 +21931,172 @@ var ArchiveWriter = class {
     this.pushU16(32768 | ATTR_CONTAINER_SLOT);
     this.alloc();
     this.pushZeros(3);
-    if (frontMatrix !== void 0 || backMatrix !== void 0) {
-      this.writeFaceTextureCoords(frontMatrix, backMatrix);
-    }
     for (const [dictName, entries] of attributeDicts) {
       this.writeAttributeDict(dictName, entries);
+    }
+    if (frontMatrix !== void 0 || backMatrix !== void 0) {
+      this.writeFaceTextureCoords(frontMatrix, backMatrix);
     }
     this.writeNull();
     const realPid = pid === void 0 ? this.allocPid() : pid;
     this.pushBytes(this.encodePid(realPid));
+  }
+  validateSingleAttributeValue(key, value, depth = 0) {
+    if (depth > 64) {
+      throw new SkpWriteError(`attribute ${JSON.stringify(key)}: array nesting exceeds maximum depth`);
+    }
+    if (typeof value === "boolean") {
+      throw new SkpWriteError(
+        `attribute ${JSON.stringify(key)}: bool is not a supported bare value type - use 0/1 or attrBool(...) instead`
+      );
+    }
+    if (typeof value === "string") return;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        throw new SkpWriteError(`attribute ${JSON.stringify(key)}: non-finite float ${value}`);
+      }
+      return;
+    }
+    if (isTypedAttributeValue(value)) {
+      switch (value.kind) {
+        case "null":
+        case "bool":
+        case "string":
+          return;
+        case "byte":
+          if (!Number.isInteger(value.value) || value.value < 0 || value.value > 255) {
+            throw new SkpWriteError(`attribute ${JSON.stringify(key)}: byte ${value.value} is out of 0..255 range`);
+          }
+          return;
+        case "short":
+          if (!Number.isInteger(value.value) || value.value < -32768 || value.value > 32767) {
+            throw new SkpWriteError(`attribute ${JSON.stringify(key)}: int16 ${value.value} is out of signed 16-bit range`);
+          }
+          return;
+        case "int32":
+          if (!Number.isInteger(value.value) || value.value < -(2 ** 31) || value.value >= 2 ** 31) {
+            throw new SkpWriteError(`attribute ${JSON.stringify(key)}: int32 ${value.value} is out of signed 32-bit range`);
+          }
+          return;
+        case "time":
+          if (!Number.isInteger(value.value) || value.value < 0 || value.value >= 2 ** 32) {
+            throw new SkpWriteError(`attribute ${JSON.stringify(key)}: Timestamp ${value.value} is out of unsigned 32-bit range`);
+          }
+          return;
+        case "float":
+        case "double":
+        case "length":
+          if (!Number.isFinite(value.value)) {
+            throw new SkpWriteError(`attribute ${JSON.stringify(key)}: non-finite float ${value.value}`);
+          }
+          return;
+        case "color":
+          if (value.value.length !== 4 || !value.value.every((c) => Number.isInteger(c) && c >= 0 && c <= 255)) {
+            throw new SkpWriteError(`attribute ${JSON.stringify(key)}: color channels must be 4 integers in 0..255`);
+          }
+          return;
+        case "point3d":
+        case "vector3d":
+          if (value.value.length !== 3 || !value.value.every(Number.isFinite)) {
+            throw new SkpWriteError(`attribute ${JSON.stringify(key)}: ${value.kind} must contain 3 finite numbers`);
+          }
+          return;
+        case "array":
+          for (const item of value.items) {
+            this.validateSingleAttributeValue(key, item, depth + 1);
+          }
+          return;
+      }
+    }
+    throw new SkpWriteError(`attribute ${JSON.stringify(key)}: unsupported value type`);
   }
   /** Shares writeAttributeDict's own exact validation rules so a caller
    * can check every attribute dict a multi-part write will need BEFORE
    * that write starts mutating this.bytes. */
   validateAttributeEntries(entries) {
     for (const [key, value] of Object.entries(entries)) {
-      if (typeof value === "boolean") {
-        throw new SkpWriteError(`attribute ${JSON.stringify(key)}: bool is not a supported value type - use 0/1 instead`);
+      this.validateSingleAttributeValue(key, value, 0);
+    }
+  }
+  writeSingleAttributeValue(value) {
+    if (typeof value === "string") {
+      this.pushU8(ATTR_STRING);
+      this.writeStr(value);
+      return;
+    }
+    if (typeof value === "number") {
+      if (Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31) {
+        this.pushU8(ATTR_INT32);
+        this.pushI32(value);
+      } else {
+        this.pushU8(ATTR_DOUBLE);
+        this.pushF64(value);
       }
-      if (typeof value !== "string" && typeof value !== "number") {
-        throw new SkpWriteError(`attribute ${JSON.stringify(key)}: unsupported value type (only str and number are supported)`);
-      }
+      return;
+    }
+    switch (value.kind) {
+      case "null":
+        this.pushU8(ATTR_NULL);
+        return;
+      case "byte":
+        this.pushU8(ATTR_BYTE);
+        this.pushU8(value.value);
+        return;
+      case "short":
+        this.pushU8(ATTR_SHORT);
+        this.pushI16(value.value);
+        return;
+      case "int32":
+        this.pushU8(ATTR_INT32);
+        this.pushI32(value.value);
+        return;
+      case "float":
+        this.pushU8(ATTR_FLOAT);
+        this.pushF32(value.value);
+        return;
+      case "double":
+        this.pushU8(ATTR_DOUBLE);
+        this.pushF64(value.value);
+        return;
+      case "bool":
+        this.pushU8(ATTR_BOOL);
+        this.pushU8(value.value ? 1 : 0);
+        return;
+      case "color":
+        this.pushU8(ATTR_COLOR);
+        this.pushBytes(value.value);
+        return;
+      case "time":
+        this.pushU8(ATTR_TIME);
+        this.pushU32(value.value >>> 0);
+        return;
+      case "string":
+        this.pushU8(ATTR_STRING);
+        this.writeStr(value.value);
+        return;
+      case "array":
+        this.pushU8(ATTR_ARRAY);
+        this.pushU32(value.items.length);
+        for (const item of value.items) {
+          this.writeSingleAttributeValue(item);
+        }
+        return;
+      case "length":
+        this.pushU8(ATTR_LENGTH);
+        this.pushF64(value.value);
+        return;
+      case "point3d":
+        this.pushU8(ATTR_POINT3D);
+        this.pushF64(value.value[0]);
+        this.pushF64(value.value[1]);
+        this.pushF64(value.value[2]);
+        return;
+      case "vector3d":
+        this.pushU8(ATTR_VECTOR3D);
+        this.pushF64(value.value[0]);
+        this.pushF64(value.value[1]);
+        this.pushF64(value.value[2]);
+        return;
     }
   }
   writeAttributeDict(dictName, entries) {
@@ -12727,16 +22108,7 @@ var ArchiveWriter = class {
     this.writeStr(dictName);
     for (const [key, value] of Object.entries(entries)) {
       this.writeStr(key);
-      if (typeof value === "string") {
-        this.pushU8(ATTR_TYPE_STRING);
-        this.writeStr(value);
-      } else if (Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31) {
-        this.pushU8(ATTR_TYPE_INT32);
-        this.pushI32(value);
-      } else {
-        this.pushU8(ATTR_TYPE_DOUBLE);
-        this.pushF64(value);
-      }
+      this.writeSingleAttributeValue(value);
     }
     this.writeStr("");
     this.pushU32(0);
@@ -12760,7 +22132,7 @@ var ArchiveWriter = class {
     this.pushU32(frontMatrix !== void 0 ? 1 : 0);
     this.pushU32(backMatrix !== void 0 ? 1 : 0);
   }
-  drawbase(mat = 0, layer = 0, hidden = false, soft = false, smooth = false) {
+  drawbase(mat = 0, layer = 0, hidden = false, soft = false, smooth = false, locked = false) {
     const b = new Array(10).fill(0);
     b[0] = mat & 255;
     b[1] = mat >> 8 & 255;
@@ -12769,6 +22141,7 @@ var ArchiveWriter = class {
     b[4] = 1;
     b[5] = soft ? 1 : 0;
     b[6] = smooth ? 1 : 0;
+    b[7] = locked ? 1 : 0;
     b[8] = layer & 255;
     b[9] = layer >> 8 & 255;
     this.pushBytes(b);
@@ -12808,9 +22181,20 @@ var ArchiveWriter = class {
     return slot;
   }
   writeStr(s) {
-    if (s.length >= 255) throw new SkpWriteError("string too long to encode (255 char limit)");
-    this.bytes.push(255, 254, 255, s.length);
-    for (let i = 0; i < s.length; i++) {
+    const n = s.length;
+    if (n >= 4294967295) throw new SkpWriteError("string too long to encode");
+    this.bytes.push(255, 254, 255);
+    if (n < 255) {
+      this.bytes.push(n);
+    } else if (n < 65534) {
+      this.bytes.push(255);
+      this.pushU16(n);
+    } else {
+      this.bytes.push(255);
+      this.pushU16(65535);
+      this.pushU32(n);
+    }
+    for (let i = 0; i < n; i++) {
       const c = s.charCodeAt(i);
       this.bytes.push(c & 255, c >> 8 & 255);
     }
@@ -12821,7 +22205,7 @@ var ArchiveWriter = class {
   writeDimFontRef() {
     if (this.dimFontSlot === null) {
       this.dimFontSlot = this.newOfKnownClass("CSkFont", SKFONT_SCHEMA);
-      this.pushBytes(DIM_FONT_PAYLOAD);
+      this.pushBytes(this.dimFontPayload);
     } else {
       this.writeBackref(this.dimFontSlot);
     }
@@ -12836,14 +22220,57 @@ var ArchiveWriter = class {
    * stored inline in each connection block and null object refs. Free
    * dimensions render in any orientation; anchored (type 2) dimensions are
    * a future refinement. */
-  writeDimension(p1, p2, offset = 10) {
-    if (p1[0] === p2[0] && p1[1] === p2[1] && p1[2] === p2[2]) {
-      throw new SkpWriteError("addDimension endpoints coincide");
+  writeDimension(p1, p2, offset = 10, offsetVector, options = {}) {
+    let normal = [0, 0, 1];
+    let xaxis = [1, 0, 0];
+    let resolvedOffset = offset;
+    if (offsetVector !== void 0) {
+      for (let i = 0; i < 3; i++) {
+        if (!Number.isFinite(p1[i]) || !Number.isFinite(p2[i]) || !Number.isFinite(offsetVector[i])) {
+          throw new SkpWriteError("addDimension coordinates must be finite");
+        }
+      }
+      if (p1[0] === p2[0] && p1[1] === p2[1] && p1[2] === p2[2]) {
+        throw new SkpWriteError("addDimension endpoints coincide");
+      }
+      const dx = p2[0] - p1[0];
+      const dy = p2[1] - p1[1];
+      const dz = p2[2] - p1[2];
+      const length = Math.hypot(dx, dy, dz);
+      if (!Number.isFinite(length) || length === 0) {
+        throw new SkpWriteError("addDimension segment length must be finite and nonzero");
+      }
+      xaxis = [dx / length, dy / length, dz / length];
+      const nx = xaxis[1] * offsetVector[2] - xaxis[2] * offsetVector[1];
+      const ny = xaxis[2] * offsetVector[0] - xaxis[0] * offsetVector[2];
+      const nz = xaxis[0] * offsetVector[1] - xaxis[1] * offsetVector[0];
+      resolvedOffset = Math.hypot(nx, ny, nz);
+      if (!Number.isFinite(resolvedOffset)) {
+        throw new SkpWriteError("addDimension offset must be finite");
+      }
+      if (resolvedOffset > 0) {
+        normal = [nx / resolvedOffset, ny / resolvedOffset, nz / resolvedOffset];
+      } else {
+        const seed = Math.abs(xaxis[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+        const cx = xaxis[1] * seed[2] - xaxis[2] * seed[1];
+        const cy = xaxis[2] * seed[0] - xaxis[0] * seed[2];
+        const cz = xaxis[0] * seed[1] - xaxis[1] * seed[0];
+        const clen = Math.hypot(cx, cy, cz);
+        normal = [cx / clen, cy / clen, cz / clen];
+      }
+    } else {
+      if (!Number.isFinite(p1[0]) || !Number.isFinite(p1[1]) || !Number.isFinite(p1[2]) || !Number.isFinite(p2[0]) || !Number.isFinite(p2[1]) || !Number.isFinite(p2[2]) || !Number.isFinite(resolvedOffset)) {
+        throw new SkpWriteError("addDimension coordinates must be finite");
+      }
+      if (p1[0] === p2[0] && p1[1] === p2[1] && p1[2] === p2[2]) {
+        throw new SkpWriteError("addDimension endpoints coincide");
+      }
     }
+    const dimText = validateDimensionText(options.text ?? "");
     this.newOfKnownClass("CDimensionLinear", DIMENSIONLINEAR_SCHEMA);
     this.preamble();
-    this.drawbase();
-    this.writeStr("");
+    this.drawbase(0, options.layer ?? 0, options.hidden ?? false);
+    this.writeStr(dimText);
     this.writeDimFontRef();
     this.pushZeros(5);
     this.pushU32(1);
@@ -12860,43 +22287,45 @@ var ArchiveWriter = class {
     this.pushF64(p2[2]);
     this.pushU16(0);
     this.pushZeros(2);
-    for (const v of [0, 0, 0, 1, 1, 0, 0]) this.pushF64(v);
-    this.pushU32(0);
-    this.pushF64(offset);
+    this.pushF64(0);
+    for (const v of normal) this.pushF64(v);
+    for (const v of xaxis) this.pushF64(v);
+    this.pushU32(offsetVector !== void 0 ? 1 : 0);
+    this.pushF64(resolvedOffset);
     this.pushF64(0);
     this.pushU32(1);
   }
-  /** Add a leader text (SketchUp's Text tool) anchored at `point` (inches,
-   * world space), with the label floating at `point + leader` and a
-   * leader line joining them.
-   *
-   * The record mirrors human-drawn leader texts harvested from real files
-   * (the SDK's own create only produces SCREEN texts - its two 0.5
-   * doubles are screen fractions): screen slot zeroed, the free-connection
-   * block dimensions use ([u32 1][u32 4][point3d]), the label's world
-   * position in the placement tail, and leader type 2 (pushpin) before the
-   * arrow delimiter. */
-  writeText(text, point, leader = [15, 15, 15]) {
-    const lb = [point[0] + leader[0], point[1] + leader[1], point[2] + leader[2]];
+  /** Add a leader or screen text anchored at `point` (inches, owner-local),
+   * with the label floating at `point + leader` and a leader line joining them. */
+  writeText(text, point, leader = [15, 15, 15], options = {}) {
+    const [p, lb, screen, effLeaderType, arrowType, effDisplayLeader] = prepareText(
+      text,
+      point,
+      leader,
+      options
+    );
     this.newOfKnownClass("CText", TEXT_SCHEMA);
     this.preamble();
-    this.drawbase();
+    this.drawbase(0, options.layer ?? 0, options.hidden ?? false);
     this.writeDimFontRef();
-    this.pushF64(0);
-    this.pushF64(0);
+    this.pushF64(screen[0]);
+    this.pushF64(screen[1]);
     this.pushU32(1);
     this.pushU32(4);
-    this.pushF64(point[0]);
-    this.pushF64(point[1]);
-    this.pushF64(point[2]);
+    this.pushF64(p[0]);
+    this.pushF64(p[1]);
+    this.pushF64(p[2]);
     this.pushZeros(12);
     this.pushF64(lb[0]);
     this.pushF64(lb[1]);
     this.pushF64(lb[2]);
     this.pushZeros(16);
     this.pushF64(1);
-    this.pushU32(2);
-    this.pushBytes(TEXT_DELIM);
+    this.pushU32(effLeaderType);
+    this.pushU32(1);
+    this.pushU16(1);
+    this.pushU32(arrowType);
+    this.pushU8(effDisplayLeader ? 1 : 0);
     this.writeStr(text);
     this.pushZeros(5);
   }
@@ -12910,34 +22339,12 @@ var ArchiveWriter = class {
    * parameters along that direction marking the visible segment's
    * start/end. An unbounded direction is written as the real ±1e30
    * sentinel SketchUp itself uses. */
-  writeConstructionLine(point, point2, direction) {
-    if (point2 === void 0 === (direction === void 0)) {
-      throw new SkpWriteError("addConstructionLine: pass exactly one of point2 or direction");
-    }
-    let dir;
-    let startParam;
-    let endParam;
-    if (point2 !== void 0) {
-      const dx = point2[0] - point[0];
-      const dy = point2[1] - point[1];
-      const dz = point2[2] - point[2];
-      const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (length === 0) throw new SkpWriteError("addConstructionLine: point and point2 coincide");
-      dir = [dx / length, dy / length, dz / length];
-      startParam = 0;
-      endParam = length;
-    } else {
-      const d = direction;
-      const dlen = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-      if (dlen === 0) throw new SkpWriteError("addConstructionLine: direction must be nonzero");
-      dir = [d[0] / dlen, d[1] / dlen, d[2] / dlen];
-      startParam = -CLINE_INFINITE;
-      endParam = CLINE_INFINITE;
-    }
+  writeConstructionLine(point, point2, direction, layer = 0, hidden = false) {
+    const [p, dir, startParam, endParam] = resolveConstructionLineParams(point, point2, direction);
     this.newOfKnownClass("CConstructionLine", CONSTRUCTIONLINE_SCHEMA);
     this.preamble();
-    this.drawbase();
-    for (const v of [point[0], point[1], point[2], dir[0], dir[1], dir[2], startParam, endParam]) this.pushF64(v);
+    this.drawbase(0, layer, hidden);
+    for (const v of [p[0], p[1], p[2], dir[0], dir[1], dir[2], startParam, endParam]) this.pushF64(v);
     this.pushZeros(4);
   }
   /** Add a construction/guide point (SketchUp's Construction Point tool)
@@ -12947,11 +22354,12 @@ var ArchiveWriter = class {
    * always-zero 3-double block and a trailing zero byte follow the
    * position - reserved/unused, written as zero to match every real-file
    * sample seen. */
-  writeConstructionPoint(position) {
+  writeConstructionPoint(position, layer = 0, hidden = false) {
+    const p = finitePoint3(position, "addConstructionPoint");
     this.newOfKnownClass("CConstructionPoint", CONSTRUCTIONPOINT_SCHEMA);
     this.preamble();
-    this.drawbase();
-    for (const v of [position[0], position[1], position[2], 0, 0, 0]) this.pushF64(v);
+    this.drawbase(0, layer, hidden);
+    for (const v of [p[0], p[1], p[2], 0, 0, 0]) this.pushF64(v);
     this.pushZeros(1);
   }
   /** Add a section plane (SketchUp's Section Plane tool) through `point`
@@ -12967,25 +22375,25 @@ var ArchiveWriter = class {
    * saves per the reader (legacy.ts's readSectionPlane) - omitted here
    * since this writer only ever produces v17-tagged files, same scope as
    * writeDimension/writeText/writeConstructionLine. */
-  writeSectionPlane(point, normal) {
-    const nlen = Math.sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
-    if (nlen === 0) throw new SkpWriteError("addSectionPlane: normal must be nonzero");
-    const a = normal[0] / nlen;
-    const b = normal[1] / nlen;
-    const c = normal[2] / nlen;
-    const d = -(a * point[0] + b * point[1] + c * point[2]);
+  writeSectionPlane(point, normal, options = {}) {
+    const [a, b, c, d] = prepareSectionPlane(point, normal);
     this.newOfKnownClass("CSectionPlane", SECTIONPLANE_SCHEMA);
     this.preamble();
-    this.drawbase();
+    this.drawbase(0, options.layer ?? 0, options.hidden ?? false, false, false, options.locked ?? false);
     this.pushF64(a);
     this.pushF64(b);
     this.pushF64(c);
     this.pushF64(d);
   }
   /** Write one solid-color CMaterial record and return its slot. */
-  writeMaterial(name, rgba, opacity) {
+  writeMaterial(name, rgba, opacity, attributeDicts = []) {
+    for (const [, entries] of attributeDicts) this.validateAttributeEntries(entries);
     const slot = this.newOfKnownClass("CMaterial", MATERIAL_SCHEMA);
-    this.preamble();
+    if (attributeDicts.length > 0) {
+      this.preambleWithRealAttrs(void 0, void 0, attributeDicts);
+    } else {
+      this.preamble();
+    }
     this.writeStr(name);
     this.pushU16(0);
     this.pushBytes(rgba);
@@ -13007,19 +22415,46 @@ var ArchiveWriter = class {
    * 8.0 x 16.0 for a brick) - the reader's own ground-truth-derived UV
    * formula divides a face's final UV by the material's applied
    * width/height, for a default-projected face exactly as much as a
-   * positioned (`frontUv`/`backUv`) one. Until 2026-08-28 this defaulted
-   * to a corrupted sentinel byte pattern instead (see
-   * _TEXTURE_H_SENTINEL's own comment) - confirmed via real SketchUp
-   * screenshots to render as a streaky, vertically-smeared texture
-   * regardless of projection mode.
+   * positioned (`frontUv`/`backUv`) one.
    *
    * `appliedWidth` and `opacity` are appended after `appliedHeight`
    * (rather than sitting next to it, matching Python's ordering) so an
    * existing positional call passing `appliedHeight` as the 5th argument
    * keeps meaning what it always meant. */
-  writeTexturedMaterial(name, imageBytes, texturePath, subtype, appliedHeight, appliedWidth, opacity) {
+  static averageTextureRgba(imageBytes, subtype) {
+    if (subtype !== 4) return [255, 255, 255, 255];
+    try {
+      const { width, height, rgba } = decodePngRgba(imageBytes);
+      const count = width * height;
+      if (count <= 0 || rgba.length !== count * 4) return [255, 255, 255, 255];
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let sa = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        sr += rgba[i];
+        sg += rgba[i + 1];
+        sb += rgba[i + 2];
+        sa += rgba[i + 3];
+      }
+      return [
+        Math.floor(sr / count),
+        Math.floor(sg / count),
+        Math.floor(sb / count),
+        Math.floor(sa / count)
+      ];
+    } catch {
+      return [255, 255, 255, 255];
+    }
+  }
+  writeTexturedMaterial(name, imageBytes, texturePath, subtype, appliedHeight, appliedWidth, opacity, attributeDicts = []) {
+    for (const [, entries] of attributeDicts) this.validateAttributeEntries(entries);
     const slot = this.newOfKnownClass("CMaterial", MATERIAL_SCHEMA);
-    this.preamble();
+    if (attributeDicts.length > 0) {
+      this.preambleWithRealAttrs(void 0, void 0, attributeDicts);
+    } else {
+      this.preamble();
+    }
     this.writeStr(name);
     this.pushU16(1);
     this.pushZeros(2);
@@ -13033,7 +22468,8 @@ var ArchiveWriter = class {
     this.pushF64(appliedWidth !== void 0 ? appliedWidth : 1);
     this.pushF64(appliedHeight !== void 0 ? appliedHeight : 1);
     this.writeStr(texturePath);
-    this.pushBytes([255, 255, 255, 254, 0, 255, 255, 255, 254]);
+    const [avgR, avgG, avgB, avgA] = _ArchiveWriter.averageTextureRgba(imageBytes, subtype);
+    this.pushBytes([avgR, avgG, avgB, avgA, 0, avgR, avgG, avgB, 255]);
     this.writeStr("");
     this.pushU32(1);
     this.pushU32(0);
@@ -13045,9 +22481,14 @@ var ArchiveWriter = class {
    * each top-level layer record contains a second, embedded pid - so
    * each layer consumes 2 pids, not 1. `withPids=false` (used only for
    * the layer a component definition embeds internally) omits both. */
-  writeLayer(name, withPids = true, hidden = false, rgba) {
+  writeLayer(name, withPids = true, hidden = false, rgba, attributeDicts = []) {
+    for (const [, entries] of attributeDicts) this.validateAttributeEntries(entries);
     const slot = this.newOfKnownClass("CLayer", LAYER_SCHEMA);
-    this.preamble(withPids ? void 0 : 0);
+    if (attributeDicts.length > 0) {
+      this.preambleWithRealAttrs(void 0, void 0, attributeDicts, withPids ? void 0 : 0);
+    } else {
+      this.preamble(withPids ? void 0 : 0);
+    }
     this.writeStr(name);
     const pid2 = withPids ? this.allocPid() : 0;
     this.pushBytes([hidden ? 1 : 0, 0, 0]);
@@ -13068,7 +22509,7 @@ var ArchiveWriter = class {
     this.preamble(0);
     this.pushU16(32768 | CCAMERA_SLOT);
     this.alloc();
-    this.pushBytes(CAMERA_TEMPLATE);
+    this.pushBytes(THUMBNAIL_CAMERA_BODY);
     this.writeNull();
   }
   /** Begin a CComponentDefinition record - everything up to (not
@@ -13092,16 +22533,19 @@ var ArchiveWriter = class {
   }
   /** Close out a CComponentDefinition record: relationship count, GUID,
    * name, timestamp, behavior flags, and a default thumbnail. */
-  writeDefinitionTail(name, isGroup = false) {
+  writeDefinitionTail(name, isGroup = false, guid, alwaysFacesCamera = false, shadowsFaceSun = false) {
     this.pushU32(0);
     this.pushU16(0);
-    this.pushBytes(randomGuidBytes());
+    this.pushBytes(guid ?? archiveUuid());
     this.writeStr(name);
     this.writeStr("");
     this.writeStr("");
     this.pushU32(Math.floor(Date.now() / 1e3));
+    const behaviorByte = (alwaysFacesCamera ? 1 : 0) | (shadowsFaceSun ? 2 : 0);
     const groupFlagPos = this.bytes.length + 39;
-    this.pushZeros(39);
+    this.pushZeros(34);
+    this.pushU8(behaviorByte);
+    this.pushZeros(4);
     this.pushU32(isGroup ? 1 : 0);
     this.writeThumbnail();
     return groupFlagPos;
@@ -13199,19 +22643,90 @@ var ArchiveWriter = class {
    * `curveParams`/`polylineNumEdges` should be given - ground truth
    * shows the shared curve object is declared inline as the FIRST
    * newly-declared edge's own "curve" field. */
-  writeEdgeChain(points, vertexSlots, edgeRegistry, closed, hiddenEdges = false, softEdges = false, smoothEdges = false, curveParams, polylineNumEdges) {
+  writeEdgeChain(points, vertexSlots, edgeRegistry, closed, hiddenEdges = false, softEdges = false, smoothEdges = false, curveParams, polylineNumEdges, edgeLayer = 0) {
     const n = points.length;
     const pairCount = closed ? n : n - 1;
-    const pointSlots = points.map((p) => vertexSlots.get(vertexKey(p)));
+    const curveForSeg = new Array(pairCount).fill(void 0);
+    if (curveParams !== void 0 || polylineNumEdges !== void 0) {
+      const tempSlots = /* @__PURE__ */ new Map();
+      let nextTemp = -1;
+      const simEdges = new Set(edgeRegistry.keys());
+      const segIsNew = new Array(pairCount).fill(false);
+      for (let i = 0; i < pairCount; i++) {
+        const k1 = vertexKey(points[i]);
+        const k2 = vertexKey(points[(i + 1) % n]);
+        if (k1 === k2) continue;
+        let s1 = vertexSlots.get(k1);
+        if (s1 === void 0) {
+          s1 = tempSlots.get(k1);
+          if (s1 === void 0) {
+            s1 = nextTemp--;
+            tempSlots.set(k1, s1);
+          }
+        }
+        let s2 = vertexSlots.get(k2);
+        if (s2 === void 0) {
+          s2 = tempSlots.get(k2);
+          if (s2 === void 0) {
+            s2 = nextTemp--;
+            tempSlots.set(k2, s2);
+          }
+        }
+        const ek = edgeKey(s1, s2);
+        if (!simEdges.has(ek)) {
+          segIsNew[i] = true;
+          simEdges.add(ek);
+        }
+      }
+      let runs = [];
+      let curRun = [];
+      for (let i = 0; i < pairCount; i++) {
+        if (segIsNew[i]) {
+          curRun.push(i);
+        } else if (curRun.length > 0) {
+          runs.push(curRun);
+          curRun = [];
+        }
+      }
+      if (curRun.length > 0) runs.push(curRun);
+      if (closed && runs.length >= 2 && runs[0][0] === 0 && runs[runs.length - 1][runs[runs.length - 1].length - 1] === pairCount - 1) {
+        runs = [[...runs[runs.length - 1], ...runs[0]], ...runs.slice(1, -1)];
+      }
+      for (let runId = 0; runId < runs.length; runId++) {
+        const run = runs[runId];
+        const runLen = run.length;
+        if (runLen < 2) continue;
+        if (curveParams !== void 0) {
+          let subParams = curveParams;
+          if (runLen !== curveParams.numSegments) {
+            const s0 = run[0];
+            const sweep = curveParams.endAngle - curveParams.startAngle;
+            let a0 = curveParams.startAngle + sweep * (s0 / curveParams.numSegments);
+            let a1 = curveParams.startAngle + sweep * ((s0 + runLen) / curveParams.numSegments);
+            if (closed && s0 + runLen > curveParams.numSegments) {
+              a0 -= 2 * Math.PI;
+              a1 -= 2 * Math.PI;
+            }
+            subParams = { ...curveParams, startAngle: a0, endAngle: a1, numSegments: runLen };
+          }
+          for (const segIdx of run) curveForSeg[segIdx] = { kind: "arc", params: subParams, runId };
+        } else {
+          for (const segIdx of run) curveForSeg[segIdx] = { kind: "poly", numEdges: runLen, runId };
+        }
+      }
+    }
     const edgeSlots = [];
     const edgeSenses = [];
     let newEntities = 0;
-    let curveSlot;
+    const runCurveSlots = /* @__PURE__ */ new Map();
     for (let i = 0; i < pairCount; i++) {
-      const v1Idx = i;
-      const v2Idx = (i + 1) % n;
-      const v1Known = pointSlots[v1Idx];
-      const v2Known = pointSlots[v2Idx];
+      const p1 = points[i];
+      const p2 = points[(i + 1) % n];
+      const k1 = vertexKey(p1);
+      const k2 = vertexKey(p2);
+      if (k1 === k2) continue;
+      const v1Known = vertexSlots.get(k1);
+      const v2Known = vertexSlots.get(k2);
       const key = v1Known !== void 0 && v2Known !== void 0 ? edgeKey(v1Known, v2Known) : void 0;
       if (key !== void 0 && edgeRegistry.has(key)) {
         const [edgeSlot2, fwdV1] = edgeRegistry.get(key);
@@ -13221,32 +22736,35 @@ var ArchiveWriter = class {
       }
       const edgeSlot = this.newOfKnownClass("CEdge", 2);
       this.preamble();
-      this.drawbase(0, 0, hiddenEdges, softEdges, smoothEdges);
-      for (const idx of [v1Idx, v2Idx]) {
-        if (pointSlots[idx] === void 0) {
-          const s = this.writeVertex(points[idx]);
-          pointSlots[idx] = s;
-          vertexSlots.set(vertexKey(points[idx]), s);
+      this.drawbase(0, edgeLayer, hiddenEdges, softEdges, smoothEdges);
+      for (const [pt, vk] of [[p1, k1], [p2, k2]]) {
+        const known = vertexSlots.get(vk);
+        if (known === void 0) {
+          const s = this.writeVertex(pt);
+          vertexSlots.set(vk, s);
         } else {
-          this.writeBackref(pointSlots[idx]);
+          this.writeBackref(known);
         }
       }
-      if (curveSlot !== void 0) {
-        this.writeBackref(curveSlot);
-      } else if (curveParams !== void 0) {
-        curveSlot = this.writeArcCurve(curveParams);
-      } else if (polylineNumEdges !== void 0) {
-        curveSlot = this.writeCurve(polylineNumEdges);
-      } else {
+      const spec = curveForSeg[i];
+      if (spec === void 0) {
         this.writeNull();
+      } else {
+        const existingCurveSlot = runCurveSlots.get(spec.runId);
+        if (existingCurveSlot !== void 0) {
+          this.writeBackref(existingCurveSlot);
+        } else if (spec.kind === "arc") {
+          runCurveSlots.set(spec.runId, this.writeArcCurve(spec.params));
+        } else {
+          runCurveSlots.set(spec.runId, this.writeCurve(spec.numEdges));
+        }
       }
       edgeSlots.push(edgeSlot);
       edgeSenses.push(0);
       newEntities += 1;
-      edgeRegistry.set(edgeKey(pointSlots[v1Idx], pointSlots[v2Idx]), [
-        edgeSlot,
-        pointSlots[v1Idx]
-      ]);
+      const s1Final = vertexSlots.get(k1);
+      const s2Final = vertexSlots.get(k2);
+      edgeRegistry.set(edgeKey(s1Final, s2Final), [edgeSlot, s1Final]);
     }
     return [edgeSlots, edgeSenses, newEntities];
   }
@@ -13268,7 +22786,7 @@ var ArchiveWriter = class {
   /** Write a freeform polyline curve - a chain of straight CEdge records
    * connecting `points` in order, all sharing one CCurve grouping, no
    * face. Returns how many new root-entity-list slots were consumed. */
-  writePolyline(points, vertexSlots, edgeRegistry, closed = false, hiddenEdges = false, softEdges = false, smoothEdges = false) {
+  writePolyline(points, vertexSlots, edgeRegistry, closed = false, hiddenEdges = false, softEdges = false, smoothEdges = false, layer = 0) {
     const n = points.length;
     const pairCount = closed ? n : n - 1;
     const [, , newEntities] = this.writeEdgeChain(
@@ -13280,7 +22798,8 @@ var ArchiveWriter = class {
       softEdges,
       smoothEdges,
       void 0,
-      pairCount
+      pairCount,
+      layer
     );
     return newEntities;
   }
@@ -13293,8 +22812,8 @@ var ArchiveWriter = class {
    * instead of 1). */
   writeFace(points, vertexSlots, edgeRegistry, faceMaterial = 0, faceLayer = 0, backMaterial = 0, hidden = false, softEdges = false, smoothEdges = false, hiddenEdges = false, frontUv, backUv, attributeDicts = [], curveParams, holes = []) {
     const [nx, ny, nz, d] = planeFromPolygon(points);
-    const frontMatrix = frontUv !== void 0 ? uvMatrixForFace(points, frontUv, [nx, ny, nz]) : void 0;
-    const backMatrix = backUv !== void 0 ? uvMatrixForFace(points, backUv, [nx, ny, nz]) : void 0;
+    const frontMatrix = frontUv !== void 0 ? uvMatrixForFace(frontUv, [nx, ny, nz]) : void 0;
+    const backMatrix = backUv !== void 0 ? uvMatrixForFace(backUv, [nx, ny, nz]) : void 0;
     for (const [, entries] of attributeDicts) this.validateAttributeEntries(entries);
     const span = Math.max(
       ...[0, 1, 2].map((i) => Math.max(...points.map((p) => p[i])) - Math.min(...points.map((p) => p[i])))
@@ -13460,10 +22979,29 @@ function writeFaceOrTriangulate(args) {
   if (frontUv !== void 0 || backUv !== void 0) {
     throw new SkpWriteError("autoTriangulate cannot be combined with frontUv/backUv positioning");
   }
-  let total = 0;
+  for (const p of points) {
+    for (const c of p) {
+      if (!Number.isFinite(c)) throw new SkpWriteError("face contains non-finite coordinates");
+    }
+  }
+  const triangles = [];
   for (let i = 1; i < points.length - 1; i++) {
+    const tri = [points[0], points[i], points[i + 1]];
+    try {
+      planeFromPolygon(tri);
+    } catch (e) {
+      if (e instanceof SkpWriteError) continue;
+      throw e;
+    }
+    triangles.push(tri);
+  }
+  if (triangles.length === 0) {
+    throw new SkpWriteError("triangulation has no non-degenerate faces");
+  }
+  let total = 0;
+  for (const tri of triangles) {
     total += writer.writeFace(
-      [points[0], points[i], points[i + 1]],
+      tri,
       vertexSlots,
       edgeRegistry,
       material,
@@ -13480,15 +23018,188 @@ function writeFaceOrTriangulate(args) {
   }
   return total;
 }
+function readU32At(buf, pos) {
+  return (buf[pos] | buf[pos + 1] << 8 | buf[pos + 2] << 16 | buf[pos + 3] << 24) >>> 0;
+}
+function styleU32(v) {
+  return Math.trunc(v) >>> 0;
+}
+function patchDocumentPrefix(prefix, options, doc = BLANK_DOC) {
+  const u = doc.unitOptionOffsets;
+  writeU32At(prefix, u.LengthPrecision, options.lengthPrecision);
+  writeU32At(prefix, u.LengthFormat, 0);
+  writeU32At(prefix, u.LengthUnit, options.lengthUnit);
+  writeU32At(prefix, u.AreaUnit, options.lengthUnit);
+  writeU32At(prefix, u.VolumeUnit, options.lengthUnit);
+  for (const [id, offset, isBool] of doc.renderingOptionFields) {
+    const v = options.styleItems.get(id);
+    if (v === void 0) continue;
+    if (isBool) {
+      prefix[offset] = v !== 0 ? 1 : 0;
+    } else {
+      writeU32At(prefix, offset, styleU32(v));
+    }
+  }
+}
+function patchStyleItems(tail, startPos, options, doc = BLANK_DOC) {
+  let pos = startPos;
+  const dv = new DataView(new ArrayBuffer(8));
+  for (let i = 0; i < doc.styleItemCount; i++) {
+    const id = readU32At(tail, pos) | 0;
+    const valid = readU32At(tail, pos + 4) !== 0;
+    pos += 8;
+    if (!valid) continue;
+    const kind = readU32At(tail, pos);
+    pos += 4;
+    const size = kind === 1 ? 1 : kind === 7 ? 8 : 4;
+    const v = options.styleItems.get(id);
+    if (v !== void 0) {
+      if (kind === 1) {
+        tail[pos] = v !== 0 ? 1 : 0;
+      } else if (kind === 4) {
+        writeU32At(tail, pos, styleU32(v));
+      } else if (kind === 6) {
+        dv.setFloat32(0, v, true);
+        for (let b = 0; b < 4; b++) tail[pos + b] = dv.getUint8(b);
+      } else if (kind === 7) {
+        dv.setFloat64(0, v, true);
+        for (let b = 0; b < 8; b++) tail[pos + b] = dv.getUint8(b);
+      }
+    }
+    pos += size;
+  }
+}
 function toPoint3(p) {
+  if (p == null || typeof p !== "object" || typeof p.length !== "number" || p.length !== 3) {
+    throw new SkpWriteError("expected a 3-element point or vector");
+  }
   return [Number(p[0]), Number(p[1]), Number(p[2])];
 }
-function attributeDictsFrom(attributes, name) {
+function finitePoint3(p, caller) {
+  const pt = toPoint3(p);
+  if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) {
+    throw new SkpWriteError(`${caller}: coordinates must be finite`);
+  }
+  return pt;
+}
+function prepareText(text, point, leader, options) {
+  if (typeof text !== "string") {
+    throw new SkpWriteError("addText: text must be a string");
+  }
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 55296 && code <= 56319) {
+      if (i + 1 >= text.length || text.charCodeAt(i + 1) < 56320 || text.charCodeAt(i + 1) > 57343) {
+        throw new SkpWriteError("addText: text contains an unpaired UTF-16 surrogate");
+      }
+      i++;
+    } else if (code >= 56320 && code <= 57343) {
+      throw new SkpWriteError("addText: text contains an unpaired UTF-16 surrogate");
+    }
+  }
+  if (text.length >= 4294967295) {
+    throw new SkpWriteError("string too long to encode");
+  }
+  const p = finitePoint3(point, "addText");
+  const lb = finitePoint3(leader, "addText");
+  const rawLeaderType = options.leaderType ?? 2;
+  const arrowType = options.arrowType ?? 3;
+  if (typeof rawLeaderType !== "number" || !Number.isInteger(rawLeaderType) || rawLeaderType < 0 || rawLeaderType > 2 || typeof arrowType !== "number" || !Number.isInteger(arrowType) || arrowType < 0 || arrowType > 4) {
+    throw new SkpWriteError("addText invalid leader or arrow type");
+  }
+  let screen = [0, 0];
+  if (options.screenPosition !== void 0) {
+    const sp = options.screenPosition;
+    if (sp == null || typeof sp !== "object" || typeof sp.length !== "number" || sp.length !== 2) {
+      throw new SkpWriteError("addText screenPosition must have 2 elements");
+    }
+    const sx = Number(sp[0]);
+    const sy = Number(sp[1]);
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx < 0 || sx > 1 || sy < 0 || sy > 1) {
+      throw new SkpWriteError("addText screen position must be between zero and one");
+    }
+    screen = [sx, sy];
+  }
+  const effLeaderType = options.screenPosition !== void 0 ? 0 : rawLeaderType === 0 ? 2 : rawLeaderType;
+  const effDisplayLeader = Boolean(options.displayLeader ?? true) && (options.screenPosition !== void 0 || rawLeaderType !== 0);
+  return [p, lb, screen, effLeaderType, arrowType, effDisplayLeader];
+}
+function resolveConstructionLineParams(point, point2, direction) {
+  const p = finitePoint3(point, "addConstructionLine");
+  if (point2 === void 0 === (direction === void 0)) {
+    throw new SkpWriteError("addConstructionLine: pass exactly one of point2 or direction");
+  }
+  if (point2 !== void 0) {
+    const p2 = finitePoint3(point2, "addConstructionLine");
+    const dx = p2[0] - p[0];
+    const dy = p2[1] - p[1];
+    const dz = p2[2] - p[2];
+    const length = Math.hypot(dx, dy, dz);
+    if (!Number.isFinite(length) || length === 0) {
+      throw new SkpWriteError("addConstructionLine: point and point2 coincide");
+    }
+    return [p, [dx / length, dy / length, dz / length], 0, length];
+  }
+  const d = finitePoint3(direction, "addConstructionLine");
+  const dlen = Math.hypot(d[0], d[1], d[2]);
+  if (!Number.isFinite(dlen) || dlen === 0) {
+    throw new SkpWriteError("addConstructionLine: direction must be finite and nonzero");
+  }
+  return [p, [d[0] / dlen, d[1] / dlen, d[2] / dlen], -CLINE_INFINITE, CLINE_INFINITE];
+}
+function validateDimensionText(text) {
+  if (typeof text !== "string") {
+    throw new SkpWriteError("addDimension: text must be a string");
+  }
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 55296 && code <= 56319) {
+      if (i + 1 >= text.length || text.charCodeAt(i + 1) < 56320 || text.charCodeAt(i + 1) > 57343) {
+        throw new SkpWriteError("addDimension: text contains an unpaired UTF-16 surrogate");
+      }
+      i++;
+    } else if (code >= 56320 && code <= 57343) {
+      throw new SkpWriteError("addDimension: text contains an unpaired UTF-16 surrogate");
+    }
+  }
+  if (text.length >= 4294967295) {
+    throw new SkpWriteError("string too long to encode");
+  }
+  return text;
+}
+function prepareSectionPlane(point, normal) {
+  const p = finitePoint3(point, "addSectionPlane");
+  const n = finitePoint3(normal, "addSectionPlane");
+  const nlen = Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+  if (!Number.isFinite(nlen) || nlen === 0) {
+    throw new SkpWriteError("addSectionPlane: normal must be nonzero");
+  }
+  const a = n[0] / nlen;
+  const b = n[1] / nlen;
+  const c = n[2] / nlen;
+  const d = -(a * p[0] + b * p[1] + c * p[2]);
+  if (!Number.isFinite(d)) {
+    throw new SkpWriteError("addSectionPlane: section plane offset must be finite");
+  }
+  return [a, b, c, d];
+}
+function attributeDictsFrom(attributes, name, attributeDicts) {
+  const hasAttributes = attributes !== void 0 && Object.keys(attributes).length > 0;
+  const hasAttributeDicts = attributeDicts !== void 0 && attributeDicts.length > 0;
+  if (hasAttributes && hasAttributeDicts) {
+    throw new SkpWriteError("pass either attributes/attributeDictName or attributeDicts, not both");
+  }
+  if (hasAttributes) {
+    return [[name, attributes]];
+  }
+  if (attributeDicts !== void 0) {
+    return attributeDicts.map(([dictName, entries]) => [dictName, entries]);
+  }
   return attributes ? [[name, attributes]] : [];
 }
 var ComponentDefinitionBuilder = class {
   /** @internal */
-  constructor(skp, slot, name, countPatchPos, groupPlacement) {
+  constructor(skp, slot, name, countPatchPos, groupPlacement, guidBytes, isGroupFlag = false, alwaysFacesCamera = false, shadowsFaceSun = false) {
     this.vertexSlots = /* @__PURE__ */ new Map();
     this.edgeRegistry = /* @__PURE__ */ new Map();
     this.newEntityCount = 0;
@@ -13498,6 +23209,10 @@ var ComponentDefinitionBuilder = class {
     this.name = name;
     this.countPatchPos = countPatchPos;
     this.groupPlacement = groupPlacement;
+    this.guidBytes = guidBytes ?? archiveUuid();
+    this.isGroupFlag = isGroupFlag || groupPlacement !== void 0;
+    this.alwaysFacesCamera = alwaysFacesCamera;
+    this.shadowsFaceSun = shadowsFaceSun;
   }
   checkWritable(action) {
     if (this.closed) {
@@ -13514,7 +23229,9 @@ var ComponentDefinitionBuilder = class {
     const pts = points.map(toPoint3);
     if (pts.length < 3) throw new SkpWriteError("a face needs at least 3 points");
     const holes = (options.holes ?? []).map((h) => h.map(toPoint3));
-    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes");
+    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes", options.attributeDicts);
+    const frontUv = scalePins(options.frontUv, options.material !== void 0 ? this._skp._appliedSizes.get(options.material) : void 0);
+    const backUv = scalePins(options.backUv, options.backMaterial !== void 0 ? this._skp._appliedSizes.get(options.backMaterial) : void 0);
     this.newEntityCount += writeFaceOrTriangulate({
       writer: this._skp._definitionWriter(),
       points: pts,
@@ -13527,8 +23244,8 @@ var ComponentDefinitionBuilder = class {
       softEdges: options.softEdges ?? false,
       smoothEdges: options.smoothEdges ?? false,
       hiddenEdges: options.hiddenEdges ?? false,
-      frontUv: options.frontUv,
-      backUv: options.backUv,
+      frontUv,
+      backUv,
       attributeDicts,
       autoTriangulate: options.autoTriangulate ?? false,
       holes
@@ -13549,7 +23266,9 @@ var ComponentDefinitionBuilder = class {
     const xaxis = [radius * u[0], radius * u[1], radius * u[2]];
     const curveParams = { center: c, normal: n, xaxis, startAngle: 0, endAngle: 2 * Math.PI, radius, numSegments };
     const points = circlePoints(c, radius, numSegments, u, w);
-    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes");
+    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes", options.attributeDicts);
+    const frontUv = scalePins(options.frontUv, options.material !== void 0 ? this._skp._appliedSizes.get(options.material) : void 0);
+    const backUv = scalePins(options.backUv, options.backMaterial !== void 0 ? this._skp._appliedSizes.get(options.backMaterial) : void 0);
     this.newEntityCount += this._skp._definitionWriter().writeFace(
       points,
       this.vertexSlots,
@@ -13561,8 +23280,8 @@ var ComponentDefinitionBuilder = class {
       false,
       false,
       false,
-      options.frontUv,
-      options.backUv,
+      frontUv,
+      backUv,
       attributeDicts,
       curveParams
     );
@@ -13594,6 +23313,7 @@ var ComponentDefinitionBuilder = class {
   }
   addPolyline(points, options = {}) {
     this.checkWritable("polylines");
+    this._skp._checkLayerHandle(options.layer);
     const pts = points.map(toPoint3);
     if (pts.length < 2) throw new SkpWriteError("a polyline needs at least 2 points");
     this.newEntityCount += this._skp._definitionWriter().writePolyline(
@@ -13603,8 +23323,38 @@ var ComponentDefinitionBuilder = class {
       options.closed ?? false,
       options.hiddenEdges ?? false,
       options.softEdges ?? false,
-      options.smoothEdges ?? false
+      options.smoothEdges ?? false,
+      options.layer ?? 0
     );
+  }
+  addConstructionLine(point, options = {}) {
+    this.checkWritable("construction lines");
+    this._skp._checkLayerHandle(options.layer);
+    this._skp._definitionWriter().writeConstructionLine(
+      toPoint3(point),
+      options.point2 !== void 0 ? toPoint3(options.point2) : void 0,
+      options.direction !== void 0 ? toPoint3(options.direction) : void 0,
+      options.layer ?? 0,
+      options.hidden ?? false
+    );
+    this.newEntityCount += 1;
+  }
+  addConstructionPoint(position, options = {}) {
+    this.checkWritable("construction points");
+    this._skp._checkLayerHandle(options.layer);
+    this._skp._definitionWriter().writeConstructionPoint(
+      toPoint3(position),
+      options.layer ?? 0,
+      options.hidden ?? false
+    );
+    this.newEntityCount += 1;
+  }
+  /** Add a section plane inside this component definition. */
+  addSectionPlane(point, normal, options = {}) {
+    this.checkWritable("section planes");
+    this._skp._checkLayerHandle(options.layer);
+    this._skp._definitionWriter().writeSectionPlane(toPoint3(point), toPoint3(normal), options);
+    this.newEntityCount += 1;
   }
   /** Place one instance of another, already-closed component definition
    * inside this one - the same nesting real SketchUp supports.
@@ -13623,7 +23373,7 @@ var ComponentDefinitionBuilder = class {
       throw new SkpWriteError(`component definition ${JSON.stringify(this.name)} cannot nest an instance of itself`);
     }
     const matrix3x3 = resolveMatrix3x3(options.matrix3x3, options.rotation);
-    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes");
+    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes", options.attributeDicts);
     this.newEntityCount += this._skp._definitionWriter().writeInstance(
       definition.slot,
       options.name ?? definition.name,
@@ -13652,7 +23402,7 @@ var ComponentDefinitionBuilder = class {
       throw new SkpWriteError(`component definition ${JSON.stringify(this.name)} cannot nest a group instance of itself`);
     }
     const matrix3x3 = resolveMatrix3x3(options.matrix3x3, options.rotation);
-    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes");
+    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes", options.attributeDicts);
     this.newEntityCount += this._skp._definitionWriter().writeGroup(
       definition.slot,
       options.name ?? definition.name,
@@ -13663,7 +23413,24 @@ var ComponentDefinitionBuilder = class {
       attributeDicts,
       options.hidden ?? false
     );
-    if (definition.groupFlagPos !== void 0) this._skp._patchDefinitionCount(definition.groupFlagPos, 1);
+    if (definition._groupFlagPos !== void 0) this._skp._patchDefinitionCount(definition._groupFlagPos, 1);
+  }
+  addDimension(p1, p2, offsetOrVector = 10, options = {}) {
+    this.checkWritable("dimensions");
+    this._skp._checkLayerHandle(options.layer);
+    if (typeof offsetOrVector === "number") {
+      this._skp._definitionWriter().writeDimension(toPoint3(p1), toPoint3(p2), offsetOrVector, void 0, options);
+    } else {
+      this._skp._definitionWriter().writeDimension(toPoint3(p1), toPoint3(p2), 0, toPoint3(offsetOrVector), options);
+    }
+    this.newEntityCount += 1;
+  }
+  /** Add owner-local leader or screen text, with optional tag and hidden state. */
+  addText(text, point, leader = [15, 15, 15], options = {}) {
+    this.checkWritable("text");
+    this._skp._checkLayerHandle(options.layer);
+    this._skp._definitionWriter().writeText(text, toPoint3(point), toPoint3(leader), options);
+    this.newEntityCount += 1;
   }
   /** @internal called automatically once the defining callback (passed
    * to addComponentDefinition/addGroup) returns. */
@@ -13673,7 +23440,13 @@ var ComponentDefinitionBuilder = class {
     }
     const writer = this._skp._definitionWriter();
     this._skp._patchDefinitionCount(this.countPatchPos, this.newEntityCount);
-    this.groupFlagPos = writer.writeDefinitionTail(this.name, this.groupPlacement !== void 0);
+    this._groupFlagPos = writer.writeDefinitionTail(
+      this.name,
+      this.isGroupFlag,
+      this.guidBytes,
+      this.alwaysFacesCamera,
+      this.shadowsFaceSun
+    );
     this.closed = true;
     this._skp._clearOpenDefinition();
     if (this.groupPlacement !== void 0) {
@@ -13682,24 +23455,13 @@ var ComponentDefinitionBuilder = class {
   }
 };
 var SkpBuilder = class {
-  constructor() {
-    this.materialInsertPos = MATERIAL_INSERT_POS;
-    this.base = BASE;
-    this.layerCountPos = LAYER_COUNT_POS;
-    this.origLayerCount = ORIG_LAYER_COUNT;
-    this.layerInsertPos = LAYER_INSERT_POS;
-    this.defCountPos = DEF_COUNT_POS;
-    this.origDefCount = ORIG_DEF_COUNT;
-    this.rootCountPos = ROOT_COUNT_POS;
-    this.origRootCount = ORIG_ROOT_COUNT;
-    this.tailPos = TAIL_POS;
-    this.scaffoldNextSlot = SCAFFOLD_NEXT_SLOT;
-    this.scaffoldClassSlot = { ...SCAFFOLD_CLASS_SLOT };
+  constructor(doc = BLANK_DOC, preserveDocGuid = false) {
     /** Every material registered so far, by name - populated by
      * addMaterial/addTextureMaterial as a side effect. */
     this.materialsByName = /* @__PURE__ */ new Map();
+    /** @internal */
+    this._appliedSizes = /* @__PURE__ */ new Map();
     this.materialCount = 0;
-    this.layerWriterBase = LAYER_WRITER_BASE;
     this.layerWriter = null;
     this.layerWriterStart = null;
     /** Every layer registered so far, by name - populated by addLayer. */
@@ -13715,9 +23477,42 @@ var SkpBuilder = class {
     this.edgeRegistry = /* @__PURE__ */ new Map();
     this.newEntityCount = 0;
     this.faceCount = 0;
-    this.data = loadScaffold();
-    this.pidStart = readU322(this.data, PID_COUNTER_POS) + 1;
-    this.materialWriter = new ArchiveWriter(this.base, {}, this.pidStart);
+    this.documentOptions = null;
+    this.modelGuid = null;
+    this.doc = doc;
+    let hasCustomDocGuid = preserveDocGuid;
+    if (!hasCustomDocGuid && doc !== BLANK_DOC) {
+      for (let i = 0; i < 16; i++) {
+        if (doc.data[doc.modelGuidOffset + i] !== BLANK_DOC.data[BLANK_DOC.modelGuidOffset + i]) {
+          hasCustomDocGuid = true;
+          break;
+        }
+      }
+    }
+    this.modelGuid = hasCustomDocGuid ? null : archiveUuid("");
+    this.data = doc.data;
+    this.materialInsertPos = doc.materialInsertPos;
+    this.base = doc.materialBaseSlot;
+    this.layerCountPos = doc.layerCountPos;
+    this.origLayerCount = doc.origLayerCount;
+    this.layerInsertPos = doc.layerInsertPos;
+    this.defCountPos = doc.defCountPos;
+    this.origDefCount = doc.origDefCount;
+    this.rootCountPos = doc.rootCountPos;
+    this.origRootCount = doc.origRootCount;
+    this.tailPos = doc.tailPos;
+    this.scaffoldNextSlot = doc.scaffoldNextSlot;
+    this.scaffoldClassSlot = { ...doc.scaffoldClassSlot };
+    this.layerWriterBase = doc.layerWriterBaseSlot;
+    this.dimFontPayload = packSkFontBody(
+      doc.dimFontName,
+      doc.dimFontPointSize,
+      doc.dimFontFlags,
+      doc.dimFontUseWorldSize,
+      doc.dimFontWorldSize
+    );
+    this.pidStart = readU64(this.data, doc.pidCounterOffset);
+    this.materialWriter = new ArchiveWriter(this.base, {}, this.pidStart, this.dimFontPayload);
   }
   /** The next free persistent ID: sections are written in order (materials,
    * layers, definitions, root geometry), each continuing where the previous
@@ -13725,7 +23520,32 @@ var SkpBuilder = class {
   nextPid() {
     return (this.geometryWriter ?? this.definitionWriterInstance ?? this.layerWriter ?? this.materialWriter).nextPid;
   }
-  addMaterial(name, rgba, opacity) {
+  /** Set decimal display units and working/saved style values without scaling geometry. */
+  setDocumentOptions(options) {
+    const lengthUnit = options.lengthUnit ?? 0;
+    const lengthPrecision = options.lengthPrecision ?? 3;
+    if (!Number.isInteger(lengthUnit) || lengthUnit < 0 || lengthUnit > 5 || !Number.isInteger(lengthPrecision) || lengthPrecision < 0 || lengthPrecision > 6) {
+      throw new SkpWriteError("invalid decimal display units or precision");
+    }
+    const styleItems = /* @__PURE__ */ new Map();
+    if (options.styleItems instanceof Map) {
+      for (const [k, v] of options.styleItems.entries()) {
+        if (!Number.isFinite(v) || v < -2147483648 || v > 4294967295) {
+          throw new SkpWriteError("style scalar is out of range");
+        }
+        styleItems.set(Math.trunc(k), v);
+      }
+    } else if (options.styleItems !== void 0) {
+      for (const [k, v] of Object.entries(options.styleItems)) {
+        if (!Number.isFinite(v) || v < -2147483648 || v > 4294967295) {
+          throw new SkpWriteError("style scalar is out of range");
+        }
+        styleItems.set(Number(k), v);
+      }
+    }
+    this.documentOptions = { lengthUnit, lengthPrecision, styleItems };
+  }
+  addMaterial(name, rgba, opacityOrOptions) {
     if (this.geometryWriter !== null) throw new SkpWriteError("addMaterial must be called before any addFace calls");
     if (this.layerWriter !== null) throw new SkpWriteError("addMaterial must be called before any addLayer calls");
     if (this.definitionWriterInstance !== null) {
@@ -13737,7 +23557,14 @@ var SkpBuilder = class {
     if (full.length !== 4 || !full.every((c) => Number.isInteger(c) && c >= 0 && c <= 255)) {
       throw new SkpWriteError("rgba must be 3 or 4 integers in 0-255");
     }
-    const slot = this.materialWriter.writeMaterial(name, full, opacity);
+    const opts = typeof opacityOrOptions === "number" ? { opacity: opacityOrOptions } : opacityOrOptions ?? {};
+    const attributeDicts = attributeDictsFrom(opts.attributes, opts.attributeDictName ?? "attributes", opts.attributeDicts);
+    const slot = this.materialWriter.writeMaterial(
+      name,
+      full,
+      opts.opacity,
+      attributeDicts
+    );
     this.materialsByName.set(name, slot);
     this.materialCount += 1;
     return slot;
@@ -13761,7 +23588,7 @@ var SkpBuilder = class {
    * (not alongside it) so an existing positional call passing
    * `appliedHeight` as the 4th argument keeps meaning what it always
    * meant. */
-  addTextureMaterial(name, imageBytes, texturePath = "", appliedHeight, appliedWidth, opacity) {
+  addTextureMaterial(name, imageBytes, texturePath = "", appliedHeight, appliedWidth, opacity, options = {}) {
     if (this.geometryWriter !== null) {
       throw new SkpWriteError("addTextureMaterial must be called before any addFace calls");
     }
@@ -13773,6 +23600,11 @@ var SkpBuilder = class {
     }
     if (this.materialsByName.has(name)) return this.materialsByName.get(name);
     const subtype = detectImageSubtype(imageBytes);
+    const attributeDicts = attributeDictsFrom(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
     const slot = this.materialWriter.writeTexturedMaterial(
       name,
       imageBytes,
@@ -13780,10 +23612,62 @@ var SkpBuilder = class {
       subtype,
       appliedHeight,
       appliedWidth,
-      opacity
+      opacity,
+      attributeDicts
     );
     this.materialsByName.set(name, slot);
+    this._appliedSizes.set(slot, [appliedWidth ?? 1, appliedHeight ?? 1]);
     this.materialCount += 1;
+    return slot;
+  }
+  /** Register an image-textured material from PNG, JPEG, or TIFF bytes in
+   * memory using an options object. An omitted `options.filename` stores
+   * `name` plus `.png`, `.jpg`, or `.tif` according to the detected format. */
+  addTextureMaterialBytes(name, imageBytes, options = {}) {
+    if (this.geometryWriter !== null) {
+      throw new SkpWriteError("addTextureMaterialBytes must be called before any addFace calls");
+    }
+    if (this.layerWriter !== null) {
+      throw new SkpWriteError("addTextureMaterialBytes must be called before any addLayer calls");
+    }
+    if (this.definitionWriterInstance !== null) {
+      throw new SkpWriteError("addTextureMaterialBytes must be called before any addComponentDefinition calls");
+    }
+    if (this.materialsByName.has(name)) return this.materialsByName.get(name);
+    if (imageBytes.length === 0) {
+      throw new SkpWriteError(`empty texture image bytes for material: ${name}`);
+    }
+    const subtype = detectImageSubtype(imageBytes);
+    const ext = subtype === 1 ? ".jpg" : subtype === 3 ? ".tif" : ".png";
+    const storedPath = options.filename !== void 0 ? options.filename : `${name}${ext}`;
+    const appliedWidth = options.appliedWidth !== void 0 ? options.appliedWidth : options.width !== void 0 && options.width > 0 ? options.width : void 0;
+    const appliedHeight = options.appliedHeight ?? options.height;
+    const attributeDicts = attributeDictsFrom(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    const slot = this.materialWriter.writeTexturedMaterial(
+      name,
+      imageBytes,
+      storedPath,
+      subtype,
+      appliedHeight,
+      appliedWidth,
+      options.opacity,
+      attributeDicts
+    );
+    this.materialsByName.set(name, slot);
+    this._appliedSizes.set(slot, [appliedWidth ?? 1, appliedHeight ?? 1]);
+    this.materialCount += 1;
+    return slot;
+  }
+  /** @internal Bind `"Layer0"` in `layersByName` to the scaffold's built-in `Layer0` slot (shifted by materials). */
+  _registerBuiltInLayer0() {
+    const materialShift = this.materialWriter.nextSlot - this.base;
+    const rawSlot = (this.data[this.doc.activeLayerRefPos] | this.data[this.doc.activeLayerRefPos + 1] << 8) & 32767;
+    const slot = rawSlot + materialShift;
+    this.layersByName.set("Layer0", slot);
     return slot;
   }
   addLayer(name, options = {}) {
@@ -13801,12 +23685,22 @@ var SkpBuilder = class {
       }
       rgba = c;
     }
+    const attributeDicts = attributeDictsFrom(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
     if (this.layerWriter === null) {
       const materialShift = this.materialWriter.nextSlot - this.base;
       this.layerWriterStart = this.layerWriterBase + materialShift;
-      this.layerWriter = new ArchiveWriter(this.layerWriterStart, this.materialShiftedClassSlot(), this.materialWriter.nextPid);
+      this.layerWriter = new ArchiveWriter(
+        this.layerWriterStart,
+        this.materialShiftedClassSlot(),
+        this.materialWriter.nextPid,
+        this.dimFontPayload
+      );
     }
-    const slot = this.layerWriter.writeLayer(name, true, options.hidden ?? false, rgba);
+    const slot = this.layerWriter.writeLayer(name, true, options.hidden ?? false, rgba, attributeDicts);
     this.layersByName.set(name, slot);
     this.layerCount += 1;
     return slot;
@@ -13849,7 +23743,13 @@ var SkpBuilder = class {
     if (this.layerWriter !== null) return { ...this.layerWriter.classSlot };
     return this.materialShiftedClassSlot();
   }
-  startDefinition(name, caller, groupPlacement, attributeDicts = []) {
+  /** Set the file/model UUID (also its identity when imported as a component).
+   * Accepts 32 hex digits or 8-4-4-4-12, case-insensitive; invalid values throw
+   * SkpWriteError; empty generates a new UUID. */
+  setGuid(guid) {
+    this.modelGuid = archiveUuid(guid);
+  }
+  startDefinition(name, caller, groupPlacement, attributeDicts = [], guidBytes, isGroup = false, alwaysFacesCamera = false, shadowsFaceSun = false) {
     if (this.geometryWriter !== null) {
       throw new SkpWriteError(`${caller} must be called before any addFace/addInstance calls`);
     }
@@ -13863,12 +23763,23 @@ var SkpBuilder = class {
       this.definitionWriterInstance = new ArchiveWriter(
         this.definitionWriterStart,
         this.postLayerClassSlot(),
-        this.nextPid()
+        this.nextPid(),
+        this.dimFontPayload
       );
     }
     const [slot, countPatchPos] = this.definitionWriterInstance.writeDefinitionHeader(attributeDicts);
     this.definitionCount += 1;
-    const comp = new ComponentDefinitionBuilder(this, slot, name, countPatchPos, groupPlacement);
+    const comp = new ComponentDefinitionBuilder(
+      this,
+      slot,
+      name,
+      countPatchPos,
+      groupPlacement,
+      guidBytes,
+      isGroup,
+      alwaysFacesCamera,
+      shadowsFaceSun
+    );
     this.openDefinition = comp;
     return comp;
   }
@@ -13888,8 +23799,18 @@ var SkpBuilder = class {
    * itself - component definitions splice in after materials and
    * layers, before root-level geometry. */
   addComponentDefinition(name, build, options = {}) {
-    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes");
-    const def = this.startDefinition(name, "addComponentDefinition", void 0, attributeDicts);
+    const guidBytes = archiveUuid(options.guid);
+    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes", options.attributeDicts);
+    const def = this.startDefinition(
+      name,
+      "addComponentDefinition",
+      void 0,
+      attributeDicts,
+      guidBytes,
+      options.isGroup ?? false,
+      options.alwaysFacesCamera ?? false,
+      options.shadowsFaceSun ?? false
+    );
     build(def);
     def._close();
     return def;
@@ -13908,7 +23829,7 @@ var SkpBuilder = class {
     this._checkMaterialHandle(options.material, "material");
     this._checkLayerHandle(options.layer);
     const matrix3x3 = resolveMatrix3x3(options.matrix3x3, options.rotation);
-    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes");
+    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes", options.attributeDicts);
     const placement = [
       options.translation ?? [0, 0, 0],
       matrix3x3,
@@ -13942,9 +23863,40 @@ var SkpBuilder = class {
       );
     }
     const matrix3x3 = resolveMatrix3x3(options.matrix3x3, options.rotation);
+    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes", options.attributeDicts);
     this.ensureGeometryWriter();
-    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes");
     this.newEntityCount += this.geometryWriter.writeInstance(
+      definition.slot,
+      options.name ?? definition.name,
+      options.translation ?? [0, 0, 0],
+      matrix3x3,
+      options.material ?? 0,
+      options.layer ?? 0,
+      attributeDicts,
+      options.hidden ?? false
+    );
+    this.faceCount += 1;
+  }
+  /** Place one root-level `CGroup` referencing an already-closed `definition` and flag `definition` as a group. */
+  addGroupInstance(definition, options = {}) {
+    this._checkMaterialHandle(options.material, "material");
+    this._checkLayerHandle(options.layer);
+    if (definition._skp !== this) {
+      throw new SkpWriteError(
+        `component definition ${JSON.stringify(definition.name)} belongs to a different builder (a different create() call) - its slot number is meaningless here`
+      );
+    }
+    const matrix3x3 = resolveMatrix3x3(options.matrix3x3, options.rotation);
+    const attributeDicts = attributeDictsFrom(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    this.ensureGeometryWriter();
+    if (definition._groupFlagPos !== void 0) {
+      this._patchDefinitionCount(definition._groupFlagPos, 1);
+    }
+    this.newEntityCount += this.geometryWriter.writeGroup(
       definition.slot,
       options.name ?? definition.name,
       options.translation ?? [0, 0, 0],
@@ -14032,8 +23984,12 @@ var SkpBuilder = class {
     this.geometryWriter = new ArchiveWriter(
       this.scaffoldNextSlot + materialShift + this.layerShift() + this.definitionShift(),
       this.postDefinitionClassSlot(),
-      this.nextPid()
+      this.nextPid(),
+      this.dimFontPayload
     );
+    if (this.definitionWriterInstance !== null) {
+      this.geometryWriter.dimFontSlot = this.definitionWriterInstance.dimFontSlot;
+    }
     for (const [comp, [translation, matrix3x3, mat, layer, attributeDicts, hidden]] of this.pendingGroups) {
       this.newEntityCount += this.geometryWriter.writeGroup(comp.slot, comp.name, translation, matrix3x3, mat, layer, attributeDicts, hidden);
       this.faceCount += 1;
@@ -14051,8 +24007,10 @@ var SkpBuilder = class {
     const pts = points.map(toPoint3);
     if (pts.length < 3) throw new SkpWriteError("a face needs at least 3 points");
     const holes = (options.holes ?? []).map((h) => h.map(toPoint3));
+    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes", options.attributeDicts);
+    const frontUv = scalePins(options.frontUv, options.material !== void 0 ? this._appliedSizes.get(options.material) : void 0);
+    const backUv = scalePins(options.backUv, options.backMaterial !== void 0 ? this._appliedSizes.get(options.backMaterial) : void 0);
     this.ensureGeometryWriter();
-    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes");
     this.newEntityCount += writeFaceOrTriangulate({
       writer: this.geometryWriter,
       points: pts,
@@ -14065,8 +24023,8 @@ var SkpBuilder = class {
       softEdges: options.softEdges ?? false,
       smoothEdges: options.smoothEdges ?? false,
       hiddenEdges: options.hiddenEdges ?? false,
-      frontUv: options.frontUv,
-      backUv: options.backUv,
+      frontUv,
+      backUv,
       attributeDicts,
       autoTriangulate: options.autoTriangulate ?? false,
       holes
@@ -14085,12 +24043,14 @@ var SkpBuilder = class {
     }
     const c = toPoint3(center);
     const n = normalize3(toPoint3(normal));
+    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes", options.attributeDicts);
+    const frontUv = scalePins(options.frontUv, options.material !== void 0 ? this._appliedSizes.get(options.material) : void 0);
+    const backUv = scalePins(options.backUv, options.backMaterial !== void 0 ? this._appliedSizes.get(options.backMaterial) : void 0);
     this.ensureGeometryWriter();
     const [u, w] = circleBasis(n);
     const xaxis = [radius * u[0], radius * u[1], radius * u[2]];
     const curveParams = { center: c, normal: n, xaxis, startAngle: 0, endAngle: 2 * Math.PI, radius, numSegments };
     const points = circlePoints(c, radius, numSegments, u, w);
-    const attributeDicts = attributeDictsFrom(options.attributes, options.attributeDictName ?? "attributes");
     this.newEntityCount += this.geometryWriter.writeFace(
       points,
       this.vertexSlots,
@@ -14102,8 +24062,8 @@ var SkpBuilder = class {
       false,
       false,
       false,
-      options.frontUv,
-      options.backUv,
+      frontUv,
+      backUv,
       attributeDicts,
       curveParams
     );
@@ -14141,6 +24101,7 @@ var SkpBuilder = class {
   /** Add one freeform polyline curve - a chain of straight edges grouped
    * into one genuine SketchUp "Curve" entity, no face. */
   addPolyline(points, options = {}) {
+    this._checkLayerHandle(options.layer);
     const pts = points.map(toPoint3);
     if (pts.length < 2) throw new SkpWriteError("a polyline needs at least 2 points");
     this.ensureGeometryWriter();
@@ -14151,27 +24112,54 @@ var SkpBuilder = class {
       options.closed ?? false,
       options.hiddenEdges ?? false,
       options.softEdges ?? false,
-      options.smoothEdges ?? false
+      options.smoothEdges ?? false,
+      options.layer ?? 0
     );
     this.faceCount += 1;
   }
-  /** Add a FREE linear dimension between two explicit points (inches,
-   * world space). `offset` is the dimension line's offset from the
-   * measured segment, in inches (signed). See ArchiveWriter.writeDimension
-   * for the record's ground truth. */
-  addDimension(p1, p2, offset = 10) {
-    this.ensureGeometryWriter();
-    this.geometryWriter.writeDimension(toPoint3(p1), toPoint3(p2), offset);
+  addDimension(p1, p2, offsetOrVector = 10, options = {}) {
+    this._checkLayerHandle(options.layer);
+    validateDimensionText(options.text ?? "");
+    const a = toPoint3(p1);
+    const b = toPoint3(p2);
+    if (typeof offsetOrVector === "number") {
+      for (let i = 0; i < 3; i++) {
+        if (!Number.isFinite(a[i]) || !Number.isFinite(b[i]) || !Number.isFinite(offsetOrVector)) {
+          throw new SkpWriteError("addDimension coordinates must be finite");
+        }
+      }
+      if (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]) {
+        throw new SkpWriteError("addDimension endpoints coincide");
+      }
+      this.ensureGeometryWriter();
+      this.geometryWriter.writeDimension(a, b, offsetOrVector, void 0, options);
+    } else {
+      const ov = toPoint3(offsetOrVector);
+      for (let i = 0; i < 3; i++) {
+        if (!Number.isFinite(a[i]) || !Number.isFinite(b[i]) || !Number.isFinite(ov[i])) {
+          throw new SkpWriteError("addDimension coordinates must be finite");
+        }
+      }
+      if (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]) {
+        throw new SkpWriteError("addDimension endpoints coincide");
+      }
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      if (!Number.isFinite(length) || length === 0) {
+        throw new SkpWriteError("addDimension segment length must be finite and nonzero");
+      }
+      this.ensureGeometryWriter();
+      this.geometryWriter.writeDimension(a, b, 0, ov, options);
+    }
     this.newEntityCount += 1;
     this.faceCount += 1;
   }
-  /** Add a leader text (SketchUp's Text tool) anchored at `point` (inches,
-   * world space), with the label floating at `point + leader` and a
-   * leader line joining them. See ArchiveWriter.writeText for the
-   * record's ground truth. */
-  addText(text, point, leader = [15, 15, 15]) {
+  /** Add a leader or screen text anchored at `point` (inches, world space),
+   * with the label floating at `point + leader` and a leader line joining them. */
+  addText(text, point, leader = [15, 15, 15], options = {}) {
+    this._checkLayerHandle(options.layer);
+    prepareText(text, point, leader, options);
     this.ensureGeometryWriter();
-    this.geometryWriter.writeText(text, toPoint3(point), toPoint3(leader));
+    this.geometryWriter.writeText(text, point, leader, options);
     this.newEntityCount += 1;
     this.faceCount += 1;
   }
@@ -14182,11 +24170,18 @@ var SkpBuilder = class {
    * `Entities#add_cline(point, vector)`). See
    * ArchiveWriter.writeConstructionLine for the record's ground truth. */
   addConstructionLine(point, options = {}) {
+    this._checkLayerHandle(options.layer);
+    const p = toPoint3(point);
+    const p2 = options.point2 !== void 0 ? toPoint3(options.point2) : void 0;
+    const dir = options.direction !== void 0 ? toPoint3(options.direction) : void 0;
+    resolveConstructionLineParams(p, p2, dir);
     this.ensureGeometryWriter();
     this.geometryWriter.writeConstructionLine(
-      toPoint3(point),
-      options.point2 !== void 0 ? toPoint3(options.point2) : void 0,
-      options.direction !== void 0 ? toPoint3(options.direction) : void 0
+      p,
+      p2,
+      dir,
+      options.layer ?? 0,
+      options.hidden ?? false
     );
     this.newEntityCount += 1;
     this.faceCount += 1;
@@ -14194,9 +24189,15 @@ var SkpBuilder = class {
   /** Add a construction/guide point (SketchUp's Construction Point tool)
    * at `position` (inches, world space). See
    * ArchiveWriter.writeConstructionPoint for the record's ground truth. */
-  addConstructionPoint(position) {
+  addConstructionPoint(position, options = {}) {
+    this._checkLayerHandle(options.layer);
+    const pos = finitePoint3(position, "addConstructionPoint");
     this.ensureGeometryWriter();
-    this.geometryWriter.writeConstructionPoint(toPoint3(position));
+    this.geometryWriter.writeConstructionPoint(
+      pos,
+      options.layer ?? 0,
+      options.hidden ?? false
+    );
     this.newEntityCount += 1;
     this.faceCount += 1;
   }
@@ -14204,9 +24205,11 @@ var SkpBuilder = class {
    * with the given `normal` (need not be unit length), matching
    * `Entities#add_section_plane([point, normal])`. See
    * ArchiveWriter.writeSectionPlane for the record's ground truth. */
-  addSectionPlane(point, normal) {
+  addSectionPlane(point, normal, options = {}) {
+    this._checkLayerHandle(options.layer);
+    prepareSectionPlane(toPoint3(point), toPoint3(normal));
     this.ensureGeometryWriter();
-    this.geometryWriter.writeSectionPlane(toPoint3(point), toPoint3(normal));
+    this.geometryWriter.writeSectionPlane(toPoint3(point), toPoint3(normal), options);
     this.newEntityCount += 1;
     this.faceCount += 1;
   }
@@ -14228,11 +24231,15 @@ var SkpBuilder = class {
         parts.push(part instanceof Uint8Array ? part : Uint8Array.from(part));
       }
     };
-    const prefix = Array.from(this.data.subarray(0, this.materialInsertPos - 4));
-    writeU32At(prefix, PID_COUNTER_POS, this.nextPid() - 1);
-    for (let i = 0; i < ISO_CAMERA_PREFIX_PATCH.length; i++) {
-      prefix[ISO_CAMERA_PREFIX_OFFSET + i] = ISO_CAMERA_PREFIX_PATCH[i];
+    const doc = this.doc;
+    const prefix = Array.from(this.data.subarray(0, doc.materialCountPos));
+    if (this.modelGuid !== null) {
+      for (let i = 0; i < 16; i++) prefix[doc.modelGuidOffset + i] = this.modelGuid[i];
     }
+    if (this.documentOptions !== null) {
+      patchDocumentPrefix(prefix, this.documentOptions, doc);
+    }
+    writeU64At(prefix, doc.pidCounterOffset, this.nextPid());
     out.push(prefix);
     out.push(u32Bytes(this.materialCount));
     out.push(this.materialWriter.bytes.view());
@@ -14242,7 +24249,7 @@ var SkpBuilder = class {
     out.push(middle1);
     if (this.layerWriter !== null) out.push(this.layerWriter.bytes.view());
     const middle2a = Array.from(this.data.subarray(this.layerInsertPos, this.defCountPos));
-    if (materialShift) shiftRef(middle2a, ACTIVE_LAYER_ANCHOR_REL, materialShift);
+    if (materialShift) shiftRef(middle2a, doc.activeLayerRefPos - doc.layerInsertPos, materialShift);
     out.push(middle2a);
     out.push(u32Bytes(this.origDefCount + this.definitionCount));
     if (this.definitionWriterInstance !== null) out.push(this.definitionWriterInstance.bytes.view());
@@ -14251,21 +24258,15 @@ var SkpBuilder = class {
     out.push(this.data.subarray(this.rootCountPos + 4, this.tailPos));
     out.push(this.geometryWriter.bytes.view());
     const tail = Array.from(this.data.subarray(this.tailPos));
+    if (this.documentOptions !== null) {
+      patchStyleItems(tail, doc.savedStyleItemsTailRel, this.documentOptions, doc);
+      patchStyleItems(tail, doc.workingStyleItemsTailRel, this.documentOptions, doc);
+    }
     const totalTailShift = materialShift + layerShift + definitionShift + geometryShift;
-    const isoPatches = new Map(ISO_CAMERA_TAIL_PATCHES);
-    const actions = [
-      ...TAIL_REF_POSITIONS.map((pos) => [pos, "ref"]),
-      ...Array.from(isoPatches.keys()).map((pos) => [pos, "patch"])
-    ].sort((a, b) => a[0] - b[0]);
+    const tailRefs = [...doc.tailRefPositions].sort((a, b) => a - b);
     let growth = 0;
-    for (const [pos, kind] of actions) {
-      const here = pos + growth;
-      if (kind === "ref") {
-        growth += shiftRef(tail, here, totalTailShift);
-      } else {
-        const patch = isoPatches.get(pos);
-        for (let i = 0; i < patch.length; i++) tail[here + i] = patch[i];
-      }
+    for (const pos of tailRefs) {
+      growth += shiftRef(tail, pos + growth, totalTailShift);
     }
     out.push(tail);
     let total = 0;
@@ -14283,7 +24284,7 @@ var SkpBuilder = class {
     if (typeof process === "undefined" || !process.versions || !process.versions.node) {
       throw new Error("SkpBuilder.save is only supported in Node.js environments - use toBytes() elsewhere");
     }
-    const fs = require("fs");
+    const fs = nodeFs();
     fs.writeFileSync(path, Buffer.from(this.toBytes()));
   }
   // -- internals used by ComponentDefinitionBuilder --
@@ -14305,36 +24306,6886 @@ var SkpBuilder = class {
     this.pendingGroups.push([comp, placement]);
   }
 };
-function create() {
+function create(options) {
+  if (options !== void 0) {
+    const resolved = attributeDictsFrom(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    if (resolved.length > 0) {
+      const validator = new ArchiveWriter(1, {});
+      for (const [, entries] of resolved) validator.validateAttributeEntries(entries);
+      return new SkpBuilder(buildBlankV17({ modelAttributeDicts: encodeClassicAttrDicts(resolved) }));
+    }
+  }
   return new SkpBuilder();
 }
 
-// src/edit.ts
-function readFileToArrayBuffer(path) {
-  if (typeof process === "undefined" || !process.versions || !process.versions.node) {
-    throw new SkpWriteError(
-      "a file-path source for openExisting is only supported in Node.js environments - pass an ArrayBuffer instead"
+// src/blank-document-vff.ts
+var import_fflate4 = require("fflate");
+
+// src/vff-writer/archive.ts
+var import_fflate3 = require("fflate");
+
+// src/vff-writer/tlv.ts
+var UTF8_ENCODER = new TextEncoder();
+var UTF8_DECODER = new TextDecoder("utf-8", { fatal: false });
+var UTF8_STRICT_DECODER = new TextDecoder("utf-8", { fatal: true });
+function utf8Encode(text) {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 55296 && code <= 56319) {
+      if (i + 1 >= text.length || text.charCodeAt(i + 1) < 56320 || text.charCodeAt(i + 1) > 57343) {
+        throw new Error("string contains an unpaired UTF-16 surrogate");
+      }
+      i++;
+    } else if (code >= 56320 && code <= 57343) {
+      throw new Error("string contains an unpaired UTF-16 surrogate");
+    }
+  }
+  return UTF8_ENCODER.encode(text);
+}
+function utf8Decode(bytes, strict = false) {
+  return strict ? UTF8_STRICT_DECODER.decode(bytes) : UTF8_DECODER.decode(bytes);
+}
+function concatBytes(parts) {
+  if (parts.length === 0) return new Uint8Array(0);
+  if (parts.length === 1) return parts[0];
+  let total = 0;
+  for (const part of parts) total += part.length;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+var VffRecord = class {
+  constructor(tag, payload = new Uint8Array(0), children = null) {
+    if (!Number.isInteger(tag) || tag < 0 || tag > 65535) {
+      throw new Error(`record tag out of range: ${tag}`);
+    }
+    this.tag = tag;
+    if (children !== null) {
+      this.payload = new Uint8Array(0);
+      this.children = children;
+    } else {
+      this.payload = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+      this.children = null;
+    }
+  }
+  get isContainer() {
+    return this.children !== null;
+  }
+  encodedByteLength() {
+    if (this.children === null) {
+      return 6 + this.payload.length;
+    }
+    let bodyLen = 0;
+    for (const child of this.children) {
+      bodyLen += child.encodedByteLength();
+    }
+    if (bodyLen > 4294967295) {
+      throw new Error("TLV record payload exceeds 4 GiB");
+    }
+    return 6 + bodyLen;
+  }
+  writeInto(dst, view, offset) {
+    if (this.children === null) {
+      const len = this.payload.length;
+      view.setUint16(offset, this.tag, true);
+      view.setUint32(offset + 2, len >>> 0, true);
+      dst.set(this.payload, offset + 6);
+      return offset + 6 + len;
+    }
+    const start = offset;
+    let cursor = offset + 6;
+    for (const child of this.children) {
+      cursor = child.writeInto(dst, view, cursor);
+    }
+    const bodyLen = cursor - (start + 6);
+    view.setUint16(start, this.tag, true);
+    view.setUint32(start + 2, bodyLen >>> 0, true);
+    return cursor;
+  }
+  value() {
+    if (this.children === null) {
+      return this.payload;
+    }
+    return encodeRecords(this.children);
+  }
+  encode() {
+    const total = this.encodedByteLength();
+    const out = new Uint8Array(total);
+    const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+    this.writeInto(out, view, 0);
+    return out;
+  }
+  child(tag) {
+    if (this.children === null) return null;
+    for (const candidate of this.children) {
+      if (candidate.tag === tag) return candidate;
+    }
+    return null;
+  }
+  childrenWith(tag) {
+    if (this.children === null) return [];
+    return this.children.filter((c) => c.tag === tag);
+  }
+};
+function tryParse(data, view, start, end, containers, depth) {
+  if (depth > 64) return null;
+  const records = [];
+  let pos = start;
+  while (pos < end) {
+    if (end - pos < 6) return null;
+    const tag = view.getUint16(pos, true);
+    const size = view.getUint32(pos + 2, true);
+    const bodyStart = pos + 6;
+    const bodyEnd = bodyStart + size;
+    if (bodyEnd > end) return null;
+    let children = null;
+    if (size > 0 && containers.has(tag)) {
+      children = tryParse(data, view, bodyStart, bodyEnd, containers, depth + 1);
+    }
+    if (children === null) {
+      records.push(new VffRecord(tag, data.slice(bodyStart, bodyEnd)));
+    } else {
+      records.push(new VffRecord(tag, new Uint8Array(0), children));
+    }
+    pos = bodyEnd;
+  }
+  return records;
+}
+function parseRecords(data, containers = [], strict = true) {
+  const containerSet = containers instanceof Set ? containers : new Set(containers);
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const records = tryParse(data, view, 0, data.length, containerSet, 0);
+  if (records === null) {
+    if (strict) {
+      throw new Error("data does not decode as VFF records");
+    }
+    return [new VffRecord(0, data.slice())];
+  }
+  return records;
+}
+function encodeRecords(records) {
+  return concatBytes(records.map((r) => r.encode()));
+}
+function record(tag, payload = new Uint8Array(0)) {
+  return new VffRecord(tag, payload);
+}
+function u8(value) {
+  return new Uint8Array([value & 255]);
+}
+function u16(value) {
+  const out = new Uint8Array(2);
+  new DataView(out.buffer).setUint16(0, value & 65535, true);
+  return out;
+}
+function u32(value) {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value >>> 0, true);
+  return out;
+}
+function i32(value) {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setInt32(0, value | 0, true);
+  return out;
+}
+function u64(value) {
+  const out = new Uint8Array(8);
+  const big = typeof value === "bigint" ? value : BigInt(Math.trunc(value));
+  new DataView(out.buffer).setBigUint64(0, big & 0xffffffffffffffffn, true);
+  return out;
+}
+function f32(value) {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setFloat32(0, value, true);
+  return out;
+}
+function f64s(values) {
+  const out = new Uint8Array(values.length * 8);
+  const view = new DataView(out.buffer);
+  for (let i = 0; i < values.length; i++) {
+    view.setFloat64(i * 8, values[i], true);
+  }
+  return out;
+}
+function varint(value) {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error("ids are unsigned");
+  }
+  if (value === 0) return new Uint8Array([0]);
+  const bytes = [];
+  let rem = BigInt(value);
+  while (rem > 0n) {
+    bytes.push(Number(rem & 0xffn));
+    rem >>= 8n;
+  }
+  return new Uint8Array(bytes);
+}
+function readVarint(payload) {
+  let acc = 0n;
+  for (let i = payload.length - 1; i >= 0; i--) {
+    acc = acc << 8n | BigInt(payload[i]);
+  }
+  return Number(acc);
+}
+function idList(ids) {
+  const parts = [];
+  for (const id of ids) {
+    const encoded = varint(id);
+    const entry = new Uint8Array(1 + encoded.length);
+    entry[0] = encoded.length;
+    entry.set(encoded, 1);
+    parts.push(entry);
+  }
+  return concatBytes(parts);
+}
+function newellNormal(points) {
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  const count = points.length;
+  for (let i = 0; i < count; i++) {
+    const [x1, y1, z1] = points[i];
+    const [x2, y2, z2] = points[(i + 1) % count];
+    nx += (y1 - y2) * (z1 + z2);
+    ny += (z1 - z2) * (x1 + x2);
+    nz += (x1 - x2) * (y1 + y2);
+  }
+  return [nx, ny, nz];
+}
+var SPLIT_F64 = 134217729;
+function twoSum(a, b) {
+  const s = a + b;
+  const v = s - a;
+  return [s, a - (s - v) + (b - v)];
+}
+function twoProd(a, b) {
+  const p = a * b;
+  const ca = SPLIT_F64 * a;
+  const ah = ca - (ca - a);
+  const al = a - ah;
+  const cb = SPLIT_F64 * b;
+  const bh = cb - (cb - b);
+  const bl = b - bh;
+  return [p, ah * bh - p + ah * bl + al * bh + al * bl];
+}
+function sum3(a, b, c) {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) {
+    return a + b + c;
+  }
+  let s = a;
+  let cs = 0;
+  for (const x of [b, c]) {
+    const t = s + x;
+    cs += Math.abs(s) >= Math.abs(x) ? s - t + x : x - t + s;
+    s = t;
+  }
+  return s + cs;
+}
+function hypot3(x, y, z) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return Math.hypot(x, y, z);
+  }
+  const ax = Math.abs(x);
+  const ay = Math.abs(y);
+  const az = Math.abs(z);
+  const max = Math.max(ax, ay, az);
+  if (max === 0) {
+    return 0;
+  }
+  const exp = Math.max(-1022, Math.min(1022, Math.floor(Math.log2(max))));
+  const scale = 2 ** -exp;
+  const sx = ax * scale;
+  const sy = ay * scale;
+  const sz = az * scale;
+  const [p1, e1] = twoProd(sx, sx);
+  const [p2, e2] = twoProd(sy, sy);
+  const [p3, e3] = twoProd(sz, sz);
+  const [s1, se1] = twoSum(p1, p2);
+  const [s2, se2] = twoSum(s1, p3);
+  const lo = e1 + e2 + e3 + se1 + se2;
+  const hi = Math.sqrt(s2);
+  const [h2, he2] = twoProd(hi, hi);
+  const rem = s2 - h2 - he2 + lo;
+  return (hi + rem / (2 * hi)) * 2 ** exp;
+}
+function unitNormal(normal) {
+  const length = Math.sqrt(sum3(normal[0] ** 2, normal[1] ** 2, normal[2] ** 2));
+  if (length === 0) {
+    throw new Error("degenerate polygon: zero-area normal");
+  }
+  return [normal[0] / length, normal[1] / length, normal[2] / length];
+}
+
+// src/vff-writer/archive.ts
+var ZIP_LOCAL = new Uint8Array([80, 75, 3, 4]);
+var ZIP_LOCAL_SIG = 67324752;
+var ZIP_CENTRAL_SIG = 33639248;
+var ZIP_END_SIG = 101010256;
+var LOCAL_HEADER_SIZE = 30;
+var CENTRAL_HEADER_SIZE = 46;
+var END_HEADER_SIZE = 22;
+var VERSION_NEEDED = 45;
+var CENTRAL_VERSION_NEEDED = 20;
+var DOS_DATE = 32;
+var ZIP64_EXTRA = (() => {
+  const buf = new Uint8Array(20);
+  buf[0] = 1;
+  buf[1] = 0;
+  buf[2] = 16;
+  buf[3] = 0;
+  return buf;
+})();
+var VFF_TRAILER_PREFIX = new Uint8Array([86, 70, 70, 8, 0, 1, 0]);
+var ZipEntry = class {
+  constructor(name, data, flag = 6, internalAttr) {
+    this.name = name;
+    this.data = data instanceof Uint8Array ? data : new Uint8Array(data);
+    this.flag = flag;
+    if (internalAttr !== void 0) {
+      this.internalAttr = internalAttr;
+    } else {
+      this.internalAttr = flag !== 0 && name.endsWith(".xml") ? 1 : 0;
+    }
+  }
+  get level() {
+    if (this.flag === 2) return 9;
+    if (this.flag === 0) return 0;
+    return 1;
+  }
+};
+function findSubarray2(haystack, needle, fromIndex = 0) {
+  const nLen = needle.length;
+  if (nLen === 0) return fromIndex;
+  const limit = haystack.length - nLen;
+  outer: for (let i = Math.max(0, fromIndex); i <= limit; i++) {
+    for (let j = 0; j < nLen; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+var POLYNOMIAL = 3988292384;
+var CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let v = i;
+    for (let b = 0; b < 8; b++) {
+      v = (v & 1) !== 0 ? (v >>> 1 ^ POLYNOMIAL) >>> 0 : v >>> 1;
+    }
+    table[i] = v >>> 0;
+  }
+  return table;
+})();
+function crc32Bytes(data) {
+  let crc = 4294967295;
+  for (let i = 0; i < data.length; i++) {
+    crc = (crc >>> 8 ^ CRC_TABLE[(crc ^ data[i]) & 255]) >>> 0;
+  }
+  return (crc ^ 4294967295) >>> 0;
+}
+function _crcRegister(data, start = 0) {
+  let reg = start >>> 0;
+  for (let i = 0; i < data.length; i++) {
+    reg = (reg >>> 8 ^ CRC_TABLE[(reg ^ data[i]) & 255]) >>> 0;
+  }
+  return reg >>> 0;
+}
+function rewindRegisterBit(register, bit) {
+  const flag = register >>> 31 & 1;
+  const xored = flag !== 0 ? (register ^ POLYNOMIAL) >>> 0 : register >>> 0;
+  const shifted = xored << 1 >>> 0;
+  return (shifted | (flag ^ bit & 1) >>> 0) >>> 0;
+}
+function rewindRegisterByte(register, byte) {
+  let reg = register >>> 0;
+  for (let shift = 7; shift >= 0; shift--) {
+    reg = rewindRegisterBit(reg, byte >>> shift & 1);
+  }
+  return reg >>> 0;
+}
+function _historyConstant(k) {
+  if (!Number.isInteger(k) || k < 1) {
+    throw new Error("k must be positive");
+  }
+  if (k === 1) return 4294967295;
+  let value = 0;
+  let remaining = k - 2;
+  while (remaining > 0) {
+    value = rewindRegisterByte(
+      rewindRegisterByte(
+        rewindRegisterByte(rewindRegisterByte((value ^ 4294967295) >>> 0, 0), 0),
+        0
+      ),
+      0
+    );
+    remaining -= 1;
+  }
+  return value >>> 0;
+}
+function metaSlotValue(meta, k) {
+  return (_historyConstant(k) ^ _crcRegister(meta.subarray(meta.length - 4))) >>> 0;
+}
+function decompressEntry(raw, method) {
+  if (method === 0) return raw.slice();
+  if (method === 8) return (0, import_fflate3.inflateSync)(raw);
+  throw new Error(`unsupported ZIP compression method ${method}`);
+}
+function readZip(data, offset) {
+  const entries = [];
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let pos = offset;
+  while (pos + 4 <= data.length && data[pos] === 80 && data[pos + 1] === 75 && data[pos + 2] === 3 && data[pos + 3] === 4) {
+    if (pos + LOCAL_HEADER_SIZE > data.length) {
+      throw new Error("truncated ZIP local header");
+    }
+    const flag = view.getUint16(pos + 6, true);
+    const method = view.getUint16(pos + 8, true);
+    const crc = view.getUint32(pos + 14, true);
+    const compressedSize = view.getUint32(pos + 18, true);
+    const nameLength = view.getUint16(pos + 26, true);
+    const extraLength = view.getUint16(pos + 28, true);
+    const nameStart = pos + LOCAL_HEADER_SIZE;
+    if (nameStart + nameLength > data.length) {
+      throw new Error("truncated ZIP entry name");
+    }
+    const name = utf8Decode(data.subarray(nameStart, nameStart + nameLength), true);
+    const bodyStart = nameStart + nameLength + extraLength;
+    const bodyEnd = bodyStart + compressedSize;
+    if (bodyEnd > data.length) {
+      throw new Error(`truncated ZIP entry ${JSON.stringify(name)}`);
+    }
+    const body = decompressEntry(data.subarray(bodyStart, bodyEnd), method);
+    if (crc32Bytes(body) !== crc) {
+      throw new Error(`CRC mismatch in ZIP entry ${JSON.stringify(name)}`);
+    }
+    entries.push(
+      new ZipEntry(name, body, flag, flag !== 0 && name.endsWith(".xml") ? 1 : 0)
+    );
+    pos = bodyEnd;
+  }
+  if (entries.length === 0) {
+    throw new Error("no ZIP archive found");
+  }
+  return entries;
+}
+function buildZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBytes = utf8Encode(entry.name);
+    const compressed = (0, import_fflate3.deflateSync)(entry.data, { level: entry.level });
+    const crc = crc32Bytes(entry.data);
+    const localHeader = new Uint8Array(LOCAL_HEADER_SIZE);
+    const lv = new DataView(localHeader.buffer);
+    lv.setUint32(0, ZIP_LOCAL_SIG, true);
+    lv.setUint16(4, VERSION_NEEDED, true);
+    lv.setUint16(6, entry.flag, true);
+    lv.setUint16(8, 8, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, DOS_DATE, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, compressed.length >>> 0, true);
+    lv.setUint32(22, entry.data.length >>> 0, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, ZIP64_EXTRA.length, true);
+    localParts.push(localHeader, nameBytes, ZIP64_EXTRA, compressed);
+    const centralHeader = new Uint8Array(CENTRAL_HEADER_SIZE);
+    const cv = new DataView(centralHeader.buffer);
+    cv.setUint32(0, ZIP_CENTRAL_SIG, true);
+    cv.setUint16(4, 0, true);
+    cv.setUint16(6, CENTRAL_VERSION_NEEDED, true);
+    cv.setUint16(8, entry.flag, true);
+    cv.setUint16(10, 8, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, DOS_DATE, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, compressed.length >>> 0, true);
+    cv.setUint32(24, entry.data.length >>> 0, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, entry.internalAttr, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset >>> 0, true);
+    centralParts.push(centralHeader, nameBytes);
+    offset += LOCAL_HEADER_SIZE + nameBytes.length + ZIP64_EXTRA.length + compressed.length;
+  }
+  const centralBytes = concatBytes(centralParts);
+  const endHeader = new Uint8Array(END_HEADER_SIZE);
+  const ev = new DataView(endHeader.buffer);
+  ev.setUint32(0, ZIP_END_SIG, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralBytes.length >>> 0, true);
+  ev.setUint32(16, offset >>> 0, true);
+  ev.setUint16(20, 0, true);
+  return concatBytes([...localParts, centralBytes, endHeader]);
+}
+function integrityWord(entries) {
+  let metaIndex = -1;
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].name === "meta/meta.dat") {
+      metaIndex = i;
+      break;
+    }
+  }
+  if (metaIndex < 0) {
+    throw new Error("archive has no meta/meta.dat");
+  }
+  const meta = entries[metaIndex].data;
+  if (meta.length < 4) {
+    throw new Error("meta/meta.dat is shorter than 4 bytes");
+  }
+  const n = entries.length;
+  const words = entries.map((entry, idx) => {
+    const crc = crc32Bytes(entry.data);
+    return idx % 2 === 0 ? crc : crc - 42 >>> 0;
+  });
+  words[metaIndex] = metaSlotValue(meta, Math.floor((n + 1) / 2));
+  const reordered = [];
+  for (let i = 0; i < n; i += 2) reordered.push(words[i]);
+  for (let i = 1; i < n; i += 2) reordered.push(words[i]);
+  const prefixLen = meta.length - 4;
+  const combined = new Uint8Array(prefixLen + reordered.length * 4);
+  combined.set(meta.subarray(0, prefixLen), 0);
+  const view = new DataView(combined.buffer);
+  for (let i = 0; i < reordered.length; i++) {
+    view.setUint32(prefixLen + i * 4, reordered[i] >>> 0, true);
+  }
+  return crc32Bytes(combined);
+}
+function headerWordOffset(data) {
+  const start = findSubarray2(data, VFF_TRAILER_PREFIX);
+  if (start < 0 || start + 13 > data.length) {
+    throw new Error("not a VFF container (no 13-byte header)");
+  }
+  return start + 9;
+}
+function storedIntegrityWord(data) {
+  const offset = headerWordOffset(data);
+  return new DataView(data.buffer, data.byteOffset + offset, 4).getUint32(0, true);
+}
+function headerOffset(data) {
+  return headerWordOffset(data) - 9;
+}
+function verifyIntegrity(data) {
+  const offset = findSubarray2(data, ZIP_LOCAL);
+  if (offset < 0) {
+    throw new Error("no embedded ZIP archive");
+  }
+  const entries = readZip(data, offset);
+  return storedIntegrityWord(data) === integrityWord(entries);
+}
+function buildSkp(header, entries) {
+  if (entries.length === 0 || entries[entries.length - 1].name !== "model.dat") {
+    throw new Error("model.dat must be the last archive entry");
+  }
+  const word = integrityWord(entries);
+  const offset = headerWordOffset(header);
+  const patched = header.slice();
+  new DataView(patched.buffer, patched.byteOffset, patched.byteLength).setUint32(offset, word >>> 0, true);
+  return concatBytes([patched, buildZip(entries)]);
+}
+function entriesOf(data) {
+  const offset = findSubarray2(data, ZIP_LOCAL);
+  if (offset < 0) {
+    throw new Error("no embedded ZIP archive");
+  }
+  return readZip(data, offset);
+}
+
+// src/blank-document-vff.ts
+var UTF16_STRING_MARKER2 = new Uint8Array([255, 254, 255]);
+var VFF_TRAILER_MAGIC = utf8Encode("VFF");
+var VFF_TRAILER_PAYLOAD_BYTES = 8;
+var VFF_CONTAINER_VERSION = 1;
+var FILE_MAGIC_TEXT2 = "SketchUp Model";
+var DEFAULT_VFF_VERSION_STRING = "{25.0.571}";
+var DEFAULT_APP_VERSION = "25.0.571";
+var DEFAULT_RELEASE_YEAR_CODE = 24;
+var DEFAULT_RELEASE_CHANNEL = 0;
+var DEFAULT_VFF_MODEL_REVISION = 17;
+var DEFAULT_VFF_MODEL_GUID = "47a410a7-cea2-539e-8be9-a61d34f0bda9";
+var DEFAULT_SAVED_PATH = "";
+var DEFAULT_CLIENT_APP = "";
+var DEFAULT_SAVE_TIMESTAMP_UNIX2 = 946684800;
+var DEFAULT_HISTORY_SESSION_TOKEN = 0x7d5a00a281ff1897n;
+var DEFAULT_UNITS_NAME = "Inches";
+var DEFAULT_VFF_LAYER_NAME = "Layer0";
+var DEFAULT_VFF_LAYER_PID = 1;
+var DEFAULT_VFF_LAYER_MATERIAL_PID = 2;
+var DEFAULT_VFF_LAYER0_COLOR_RGB = [120, 120, 120];
+var DEFAULT_VFF_NEW_LAYER_COLOR_RGB = [120, 120, 120];
+var DEFAULT_VFF_FONT_NAME = "Verdana";
+var DEFAULT_VFF_FONT_PID = 3;
+var DEFAULT_FONT_POINT_SIZE2 = 10;
+var DEFAULT_FONT_WORLD_SIZE = 6;
+var DEFAULT_VFF_STYLE_NAME = "OpenSKP Default";
+var DEFAULT_STYLE_DESCRIPTION2 = "Plain white background with neutral front and back face shading.";
+var DEFAULT_VFF_STYLE_PID = 4;
+var DEFAULT_STYLE_GUID = "dbc39fea-8813-510b-84df-c2be5594bbc8";
+var DEFAULT_WORKING_STYLE_GUID2 = "8b2a89e7-d2fd-5716-9035-4446a1d5f99d";
+var INITIAL_VFF_NEXT_PERSISTENT_ID = 17;
+var MODEL_THUMBNAIL_ENTRY = "meta/model_thumbnail.png";
+var PREVIEW_THUMBNAIL_ENTRY = "meta/preview_thumbnail.png";
+var META_DAT_ENTRY = "meta/meta.dat";
+var MODEL_DAT_ENTRY = "model.dat";
+var META_IMAGE_FORMAT_PNG = 4;
+var DEFAULT_VFF_CAMERA_EYE = [90, -120, 80];
+var DEFAULT_VFF_CAMERA_TARGET = [0, 0, 0];
+var DEFAULT_VFF_CAMERA_UP = [-24 / 85, 32 / 85, 15 / 17];
+var DEFAULT_CAMERA_CLIP_NEAR2 = 1;
+var DEFAULT_CAMERA_CLIP_FAR2 = 2e3;
+var DEFAULT_VFF_CAMERA_PERSPECTIVE = true;
+var DEFAULT_VFF_CAMERA_FOV = 35;
+var DEFAULT_VFF_CAMERA_ORTHO_HEIGHT = 150;
+var DEFAULT_CAMERA_ASPECT_RATIO = 0;
+var DEFAULT_CAMERA_FOV_IS_HEIGHT = true;
+var DEFAULT_CAMERA_IMAGE_WIDTH = 0;
+var DEFAULT_CAMERA_IS_2D = false;
+var DEFAULT_CAMERA_SCALE_2D = 1;
+var DEFAULT_CAMERA_CENTER_2D = [0, 0];
+var DEFAULT_VFF_THUMBNAIL_CAMERA_EYE = [9, -12, 8];
+var DEFAULT_VFF_THUMBNAIL_CAMERA_TARGET = [0, 0, 0];
+var DEFAULT_VFF_THUMBNAIL_CAMERA_UP = [-24 / 85, 32 / 85, 15 / 17];
+var DEFAULT_VFF_THUMBNAIL_CAMERA_FOV = 35;
+var DEFAULT_VFF_THUMBNAIL_CAMERA_ORTHO_HEIGHT = 15;
+var DEFAULT_VFF_THUMBNAIL_CAMERA_SCALE_2D = 1;
+var DEFAULT_SHADOW_TIME_UNIX2 = 1742479200;
+var DEFAULT_CITY2 = "";
+var DEFAULT_COUNTRY2 = "";
+var DEFAULT_LONGITUDE2 = 0;
+var DEFAULT_LATITUDE2 = 0;
+var DEFAULT_TZ_OFFSET2 = 0;
+var DEFAULT_NORTH_VECTOR = [0, 1, 0];
+var DEFAULT_SHADOW_LIGHT2 = 75;
+var DEFAULT_SHADOW_DARK2 = 35;
+var DEFAULT_BACKGROUND_COLOR2 = [255, 255, 255, 255];
+var DEFAULT_FOREGROUND_COLOR2 = [0, 0, 0, 255];
+var DEFAULT_FACE_FRONT_COLOR2 = [242, 242, 242, 255];
+var DEFAULT_FACE_BACK_COLOR2 = [148, 166, 184, 255];
+var DEFAULT_SKY_COLOR2 = [220, 232, 244, 255];
+var DEFAULT_GROUND_COLOR2 = [210, 208, 202, 255];
+var DEFAULT_HORIZON_COLOR2 = [255, 255, 255, 0];
+var DEFAULT_HIGHLIGHT_COLOR2 = [0, 120, 215, 255];
+var DEFAULT_LOCKED_COLOR2 = [200, 40, 40, 255];
+var DEFAULT_CONSTRUCTION_COLOR2 = [112, 112, 112, 255];
+var DEFAULT_SECTION_ACTIVE_COLOR2 = [80, 120, 160, 255];
+var DEFAULT_SECTION_INACTIVE_COLOR2 = [176, 176, 176, 255];
+var DEFAULT_SECTION_CUT_COLOR2 = [32, 32, 32, 255];
+var DEFAULT_SECTION_FILL_COLOR2 = [48, 48, 48, 255];
+var DEFAULT_TEXT_COLOR = [32, 32, 32, 255];
+var DEFAULT_DIM_COLOR = [48, 48, 48, 255];
+var DEFAULT_CREASE_ANGLE_RAD2 = 0.2617993877991494;
+var T_META = 100;
+var T_META_GUID = 102;
+var T_META_MODEL_THUMBNAIL = 103;
+var T_META_PREVIEW_THUMBNAIL = 104;
+var T_META_HAS_THUMBNAIL = 105;
+var T_META_MODEL_NAME = 106;
+var T_META_MODEL_DESC = 107;
+var T_META_AUTHOR = 108;
+var T_META_UNITS = 109;
+var T_META_SOURCE = 110;
+var T_META_SAVED_PATH = 111;
+var T_META_SHOW_UNITS = 112;
+var T_META_GEOREFERENCED = 113;
+var T_META_DYNAMIC_FLAG = 114;
+var T_META_CONTAINER_VER = 115;
+var T_META_MODEL_REVISION = 116;
+var T_META_APP_VERSION = 117;
+var T_META_RELEASE_YEAR = 118;
+var T_META_RELEASE_CHANNEL = 119;
+var T_META_HISTORY = 120;
+var T_META_CLASSIFIED = 121;
+var T_META_HISTORY_INNER = 200;
+var T_META_HISTORY_ENTRY = 201;
+var T_META_HISTORY_ITEM = 202;
+var T_META_HISTORY_APP = 203;
+var T_META_HISTORY_TIME = 204;
+var T_META_HISTORY_TOKEN = 205;
+var T_META_FILE_REF = 9e3;
+var T_META_FILE_FORMAT = 9001;
+var T_META_FILE_PATH = 9002;
+var T_DOC_ZERO_WORD = 99;
+var T_DOCUMENT = 500;
+var T_NEXT_ID = 501;
+var T_ENTITIES = 502;
+var T_MATERIALS = 503;
+var T_LAYERS = 504;
+var T_DEFINITIONS = 505;
+var T_CAMERA_MODEL = 506;
+var T_RENDERING = 507;
+var T_AXES = 508;
+var T_FONTS = 509;
+var T_TEXT_STYLE = 510;
+var T_DIMENSION_STYLE = 511;
+var T_OPTIONS_MODEL = 512;
+var T_PREVIEW_DIB = 513;
+var T_CLASSIFICATIONS = 515;
+var T_SHADOWS = 516;
+var T_WATERMARKS = 517;
+var T_STYLES = 518;
+var T_PAGES_MODEL = 519;
+var T_LINE_STYLES = 520;
+var T_MODEL_PROPS = 521;
+var T_META_PATH = 522;
+var T_MODEL_FLAG_BYTE = 524;
+var T_MODEL_FEATURE_MASK = 525;
+var T_MODEL_BEHAVIOUR = 526;
+var T_MODEL_TRAILER = 527;
+var T_OVERLAYS = 528;
+var T_NEXT_ID_WRAP = 1e3;
+var T_NEXT_ID_VAL = 1001;
+var T_ENTITY_BASE = 1500;
+var T_ENTITY_ID = 1502;
+var T_DRAWING = 2e3;
+var T_FLAGS = 2003;
+var T_DEFINITION_CONTAINER = 5e3;
+var T_RELATIONSHIPS = 5019;
+var T_EMPTY = 5022;
+var T_FLAGS_CONTAINER = 5023;
+var T_DEFINITION_SECTION = 6e3;
+var T_DEFINITION_LIST = 6001;
+var T_DEFINITION_BEHAVIOUR = 7e3;
+var T_BEHAVIOUR_SNAP_TO = 7001;
+var T_BEHAVIOUR_NO_SCALE = 7002;
+var T_BEHAVIOUR_CUTS_OPENING = 7003;
+var T_BEHAVIOUR_IS_2D = 7004;
+var T_DEFINITION_ALWAYS_FACE_CAMERA = 7005;
+var T_DEFINITION_SHADOWS_FACE_SUN = 7006;
+var T_SCHEMA_MGR = 11500;
+var T_SCHEMA_LIST = 11501;
+var T_SCHEMA_FLAGS = 11502;
+var T_MATERIAL_SECTION = 12500;
+var T_MATERIAL_LIST = 12501;
+var T_MATERIAL = 13e3;
+var T_MATERIAL_OWNER = 13002;
+var T_MATERIAL_EMPTY = 13003;
+var T_MATERIAL_NAME = 13004;
+var T_LAYER_SECTION = 15e3;
+var T_LAYER_LIST = 15001;
+var T_LAYER_ACTIVE = 15002;
+var T_LAYER_FOLDERS = 15003;
+var T_LAYER = 15500;
+var T_LAYER_NAME = 15501;
+var T_LAYER_HIDDEN = 15502;
+var T_LAYER_MATERIAL = 15503;
+var T_LAYER_TAIL = 15504;
+var T_LAYER_FOLDER_ROOT = 16e3;
+var T_LAYER_FOLDER_NAME = 16001;
+var T_LAYER_FOLDER_VIS = 16002;
+var T_LAYER_FOLDER_SUBS = 16003;
+var T_LAYER_FOLDER_ITEMS = 16004;
+var T_LAYER_FOLDER_TAIL = 16005;
+var T_ATTR_EMPTY = 14e3;
+var T_ATTR_LIST = 14001;
+var T_ATTR_SET = 14002;
+var T_ATTR_DICT = 14003;
+var T_ATTR_NAME = 14004;
+var T_ATTR_ENTRIES = 14005;
+var T_ATTR_KEY = 14006;
+var T_ATTR_TRAILER = 14007;
+var T_VALUE = 14500;
+var T_VALUE_INT = 14503;
+var T_VALUE_DOUBLE = 14505;
+var T_VALUE_BOOL = 14506;
+var T_VALUE_STRING = 14509;
+var T_OPTIONS_MGR = 25e3;
+var T_OPTIONS_PROVIDERS = 25001;
+var T_OPTIONS_PROVIDER = 25002;
+var T_OPTIONS_PROV_NAME = 25003;
+var T_OPTIONS_PROV_ENTRIES = 25004;
+var T_OPTIONS_KEY = 25005;
+var T_CAMERA = 13500;
+var T_CAMERA_EYE = 13501;
+var T_CAMERA_TARGET = 13502;
+var T_CAMERA_UP = 13503;
+var T_CAMERA_CLIP_NEAR = 13504;
+var T_CAMERA_CLIP_FAR = 13505;
+var T_CAMERA_PERSPECTIVE = 13506;
+var T_CAMERA_HEIGHT = 13507;
+var T_CAMERA_FOV = 13508;
+var T_CAMERA_ASPECT_RATIO = 13509;
+var T_CAMERA_FOV_IS_HEIGHT = 13510;
+var T_CAMERA_WINDOW_FLAG = 13511;
+var T_CAMERA_DESCRIPTION = 13512;
+var T_CAMERA_IMAGE_WIDTH = 13513;
+var T_CAMERA_IS_2D = 13514;
+var T_CAMERA_SCALE_2D = 13515;
+var T_CAMERA_CENTER_2D_X = 13516;
+var T_CAMERA_CENTER_2D_Y = 13517;
+var T_CAMERA_TAIL_FLAG = 13518;
+var T_RO_CONTAINER = 29500;
+var T_RO_RENDER_MODE = 29501;
+var T_RO_MODEL_TRANSPARENCY = 29502;
+var T_RO_MATERIAL_TRANSPARENCY = 29503;
+var T_RO_TEXTURE = 29504;
+var T_RO_EDGE_DISPLAY_MODE = 29505;
+var T_RO_EDGE_TYPE = 29506;
+var T_RO_DISPLAY_SKETCH_AXES = 29507;
+var T_RO_DISPLAY_TEXT = 29508;
+var T_RO_DISPLAY_DIMS = 29509;
+var T_RO_HIDE_CONSTRUCTION = 29510;
+var T_RO_DISPLAY_COLOR_BY_LAYER = 29511;
+var T_RO_EDGE_COLOR_MODE = 29512;
+var T_RO_DISPLAY_INSTANCE_AXES = 29513;
+var T_RO_JITTER_EDGES = 29515;
+var T_RO_EDGE_HALO_FLAG = 29516;
+var T_RO_EXTEND_LINES = 29517;
+var T_RO_LINE_EXTENSION = 29518;
+var T_RO_DRAW_SILHOUETTES = 29519;
+var T_RO_SILHOUETTE_WIDTH = 29520;
+var T_RO_DRAW_DEPTH_QUE = 29521;
+var T_RO_DEPTH_QUE_WIDTH = 29522;
+var T_RO_DRAW_LINE_ENDS = 29523;
+var T_RO_LINE_END_WIDTH = 29524;
+var T_RO_DRAW_PROFILES_ONLY = 29525;
+var T_RO_DRAW_BACK_EDGES = 29526;
+var T_RO_BACKGROUND_COLOR = 29527;
+var T_RO_FOREGROUND_COLOR = 29528;
+var T_RO_HIGHLIGHT_COLOR = 29529;
+var T_RO_LOCKED_COLOR = 29530;
+var T_RO_CONSTRUCTION_COLOR = 29531;
+var T_RO_FACE_FRONT_COLOR = 29532;
+var T_RO_FACE_BACK_COLOR = 29533;
+var T_RO_DISPLAY_WATERMARKS = 29534;
+var T_RO_DISPLAY_FOG = 29535;
+var T_RO_FOG_COLOR = 29536;
+var T_RO_FOG_USE_BK_COLOR = 29537;
+var T_RO_FOG_START_DIST = 29538;
+var T_RO_FOG_END_DIST = 29539;
+var T_RO_STROKE_MODE = 29540;
+var T_RO_SKY_COLOR = 29541;
+var T_RO_HORIZON_COLOR = 29542;
+var T_RO_GROUND_COLOR = 29543;
+var T_RO_DRAW_HORIZON = 29544;
+var T_RO_DRAW_GROUND = 29545;
+var T_RO_DRAW_UNDERGROUND = 29546;
+var T_RO_GROUND_TRANSPARENCY = 29547;
+var T_RO_INACTIVE_FADE = 29548;
+var T_RO_INSTANCE_FADE = 29549;
+var T_RO_INACTIVE_HIDDEN = 29550;
+var T_RO_INSTANCE_HIDDEN = 29551;
+var T_RO_SECTION_ACTIVE_COLOR = 29552;
+var T_RO_SECTION_INACTIVE_COLOR = 29553;
+var T_RO_SECTION_DEFAULT_CUT_COLOR = 29554;
+var T_RO_SECTION_DEFAULT_FILL_COLOR = 29555;
+var T_RO_SECTION_CUT_WIDTH = 29556;
+var T_RO_SECTION_DISPLAY_MODE = 29557;
+var T_RO_SECTION_CUT_FILLED = 29558;
+var T_RO_TRANSPARENCY_SORT = 29559;
+var T_RO_TRANSPARENCY_FACTOR = 29560;
+var T_RO_SECTION_CUT_DRAW_EDGES = 29561;
+var T_RO_CREASE_ANGLE_RAD = 29562;
+var T_RO_SHOW_VIEW_NAME = 29563;
+var T_RO_MATCH_PHOTO_BG_ENABLE = 29564;
+var T_RO_MATCH_PHOTO_BG_OPACITY = 29565;
+var T_RO_MATCH_PHOTO_FG_ENABLE = 29566;
+var T_RO_MATCH_PHOTO_FG_OPACITY = 29567;
+var T_RO_DRAW_HIDDEN_GEOMETRY = 29568;
+var T_RO_DRAW_HIDDEN_OBJECTS = 29569;
+var T_RO_AO_AUTO_DISTANCE = 29570;
+var T_RO_AMBIENT_OCCLUSION = 29571;
+var T_RO_AO_DISTANCE = 29573;
+var T_RO_AO_INTENSITY = 29574;
+var T_SHADOW_CONTAINER = 26e3;
+var T_SHADOW_TIME = 26001;
+var T_SHADOW_DAYLIGHT_SAVINGS = 26002;
+var T_SHADOW_CITY = 26003;
+var T_SHADOW_COUNTRY = 26004;
+var T_SHADOW_LONGITUDE = 26005;
+var T_SHADOW_LATITUDE = 26006;
+var T_SHADOW_TZ_OFFSET = 26007;
+var T_SHADOW_NORTH_VEC = 26008;
+var T_SHADOW_DISPLAY_SHADOWS = 26009;
+var T_SHADOW_DISPLAY_NORTH = 26010;
+var T_SHADOW_ON_ALL_FACES = 26011;
+var T_SHADOW_ON_GROUND = 26012;
+var T_SHADOW_EDGES_CAST = 26013;
+var T_SHADOW_LIGHT = 26014;
+var T_SHADOW_DARK = 26015;
+var T_SHADOW_SUN_SHADING = 26016;
+var T_AXES_CONTAINER = 18e3;
+var T_AXES_ORIGIN = 18001;
+var T_AXES_X = 18002;
+var T_AXES_Y = 18003;
+var T_AXES_Z = 18004;
+var T_LINESTYLE_MGR = 16500;
+var T_LINESTYLE_LIST = 16501;
+var T_LINESTYLE = 16502;
+var T_LINESTYLE_NAME = 16503;
+var T_LINESTYLE_PATTERN = 16504;
+var T_LINESTYLE_WIDTH_SCALE = 16505;
+var T_LINESTYLE_LENGTH_SCALE = 16506;
+var T_LINESTYLE_TYPE = 16507;
+var T_LINESTYLE_USER_FLAG = 16508;
+var T_FONT_MGR = 2e4;
+var T_FONT_LIST = 20001;
+var T_FONT = 20500;
+var T_FONT_NAME = 20501;
+var T_FONT_ITALIC = 20502;
+var T_FONT_BOLD = 20503;
+var T_FONT_POINT_SIZE = 20504;
+var T_FONT_USE_WORLD_SIZE = 20505;
+var T_FONT_WORLD_SIZE = 20506;
+var T_TEXT_STYLE_CONTAINER = 22500;
+var T_TEXT_STYLE_FONT_A = 22501;
+var T_TEXT_STYLE_FONT_B = 22502;
+var T_TEXT_STYLE_ARROW = 22503;
+var T_TEXT_STYLE_ALIGN = 22504;
+var T_TEXT_STYLE_FLAG = 22505;
+var T_TEXT_STYLE_LEADER_TYPE = 22506;
+var T_TEXT_STYLE_DISPLAY_LEADER = 22507;
+var T_TEXT_STYLE_COLOR = 22508;
+var T_TEXT_STYLE_LEADER_COLOR = 22509;
+var T_DIM_STYLE_CONTAINER = 24500;
+var T_DIM_STYLE_FONT = 24501;
+var T_DIM_STYLE_HAS_3D = 24502;
+var T_DIM_STYLE_SHOW_UNITS = 24503;
+var T_DIM_STYLE_EXT_OFFSET = 24504;
+var T_DIM_STYLE_EXT_OVERSHOOT = 24505;
+var T_DIM_STYLE_LINE_WEIGHT = 24506;
+var T_DIM_STYLE_ARROW_TYPE = 24507;
+var T_DIM_STYLE_ARROW_SIZE = 24508;
+var T_DIM_STYLE_HL_NONASSOC = 24509;
+var T_DIM_STYLE_HL_COLOR = 24510;
+var T_DIM_STYLE_RADIAL_PREFIX = 24511;
+var T_DIM_STYLE_HIDE_OUT_OF_PLANE = 24512;
+var T_DIM_STYLE_HIDE_OOP_VAL = 24513;
+var T_DIM_STYLE_HIDE_SMALL = 24514;
+var T_DIM_STYLE_HIDE_SMALL_VAL = 24515;
+var T_DIM_STYLE_COLOR = 24516;
+var T_DIM_STYLE_TEXT_COLOR = 24517;
+var T_DIM_STYLE_ALIGN_MODE = 24518;
+var T_RELATIONSHIP_GROUP = 25503;
+var T_RELATIONSHIP_LIST = 25504;
+var T_STYLE_MGR = 27e3;
+var T_STYLE_LIST = 27001;
+var T_STYLE_SELECTED = 27002;
+var T_STYLE_WORKING = 27003;
+var T_STYLE_CHANGED = 27004;
+var T_STYLE = 27500;
+var T_STYLE_GUID = 27501;
+var T_STYLE_PATH = 27502;
+var T_STYLE_NAME = 27503;
+var T_STYLE_DESC = 27504;
+var T_PAGE_LIST = 28e3;
+var T_PAGE_ITEMS = 28001;
+var T_OVERLAY_MGR = 31e3;
+var T_OVERLAY_LIST = 31001;
+var WIN_GUID_ORDER2 = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+function uuidToBytesLe2(uuidStr) {
+  const hex = uuidStr.replace(/-/g, "");
+  if (hex.length !== 32 || !/^[0-9a-fA-F]{32}$/.test(hex)) {
+    throw new Error(`invalid UUID string: ${uuidStr}`);
+  }
+  const be = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    be[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  const le = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    le[i] = be[WIN_GUID_ORDER2[i]];
+  }
+  return le;
+}
+function encodeUtf16Str2(text) {
+  const codeUnits = text.length;
+  const raw = new Uint8Array(codeUnits * 2);
+  for (let i = 0; i < codeUnits; i++) {
+    const code = text.charCodeAt(i);
+    raw[i * 2] = code & 255;
+    raw[i * 2 + 1] = code >>> 8 & 255;
+  }
+  if (codeUnits < 255) {
+    return concatBytes([UTF16_STRING_MARKER2, u8(codeUnits), raw]);
+  }
+  if (codeUnits < 65535) {
+    return concatBytes([UTF16_STRING_MARKER2, new Uint8Array([255]), u16(codeUnits), raw]);
+  }
+  return concatBytes([
+    UTF16_STRING_MARKER2,
+    new Uint8Array([255, 255, 255]),
+    u32(codeUnits),
+    raw
+  ]);
+}
+function packRgbaU32(r, g, b, a = 255) {
+  return (r & 255 | (g & 255) << 8 | (b & 255) << 16 | (a & 255) << 24) >>> 0;
+}
+function packRgbaI32(r, g, b, a = 255) {
+  return packRgbaU32(r, g, b, a) | 0;
+}
+function packRgbaBytes(rgba) {
+  return u32(packRgbaU32(rgba[0], rgba[1], rgba[2], rgba[3]));
+}
+function escapeXmlAttr(value) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+function sanitizeArchiveFolder(name) {
+  let cleaned = "";
+  for (const ch of name) {
+    cleaned += '*<>:|?/\\"	\n\r'.includes(ch) ? "_" : ch;
+  }
+  return cleaned || "_";
+}
+function pngChunk(chunkType, body) {
+  const typeBytes = utf8Encode(chunkType);
+  const typeAndBody = concatBytes([typeBytes, body]);
+  const crc = crc32Bytes(typeAndBody);
+  const out = new Uint8Array(4 + typeAndBody.length + 4);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, body.length >>> 0, false);
+  out.set(typeAndBody, 4);
+  view.setUint32(4 + typeAndBody.length, crc >>> 0, false);
+  return out;
+}
+function buildPlainPng(width = 1, height = 1, rgba = [255, 255, 255, 0]) {
+  const ihdr = new Uint8Array(13);
+  const iv = new DataView(ihdr.buffer);
+  iv.setUint32(0, width >>> 0, false);
+  iv.setUint32(4, height >>> 0, false);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const rowStride = 1 + width * 4;
+  const scanlines = new Uint8Array(rowStride * height);
+  for (let y = 0; y < height; y++) {
+    const base = y * rowStride;
+    scanlines[base] = 0;
+    for (let x = 0; x < width; x++) {
+      const px = base + 1 + x * 4;
+      scanlines[px] = rgba[0] & 255;
+      scanlines[px + 1] = rgba[1] & 255;
+      scanlines[px + 2] = rgba[2] & 255;
+      scanlines[px + 3] = rgba[3] & 255;
+    }
+  }
+  const idat = (0, import_fflate4.zlibSync)(scanlines, { level: 9 });
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  return concatBytes([
+    sig,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", idat),
+    pngChunk("IEND", new Uint8Array(0))
+  ]);
+}
+var VAL_BOOL = "bool";
+var VAL_INT32 = "i32";
+var VAL_UINT32 = "u32";
+var VAL_FLOAT32 = "f32";
+var VAL_FLOAT64 = "f64";
+var VAL_STRING = "str";
+var VAL_RGBA = "rgba";
+var DEFAULT_MODEL_PROPERTIES = [
+  ["Description", VAL_STRING, ""],
+  ["IsClassified", VAL_BOOL, false],
+  ["IsDynamic", VAL_BOOL, false],
+  ["IsLive", VAL_BOOL, false],
+  ["Name", VAL_STRING, ""]
+];
+var DEFAULT_OPTIONS_PROVIDERS = [
+  [
+    "UnitsOptions",
+    [
+      ["LengthPrecision", VAL_INT32, 3],
+      ["LengthFormat", VAL_INT32, 0],
+      ["LengthUnit", VAL_INT32, 0],
+      ["LengthSnapEnabled", VAL_BOOL, false],
+      ["LengthSnapLength", VAL_FLOAT64, 0.1],
+      ["AnglePrecision", VAL_INT32, 1],
+      ["AngleSnapEnabled", VAL_BOOL, true],
+      ["SnapAngle", VAL_FLOAT64, 15],
+      ["SuppressUnitsDisplay", VAL_BOOL, false],
+      ["ForceInchDisplay", VAL_BOOL, false],
+      ["AreaUnit", VAL_INT32, 0],
+      ["VolumeUnit", VAL_INT32, 0],
+      ["AreaPrecision", VAL_INT32, 3],
+      ["VolumePrecision", VAL_INT32, 3]
+    ]
+  ],
+  [
+    "PageOptions",
+    [
+      ["ShowTransition", VAL_BOOL, true],
+      ["TransitionTime", VAL_FLOAT64, 1]
+    ]
+  ],
+  [
+    "SlideshowOptions",
+    [
+      ["LoopSlideshow", VAL_BOOL, true],
+      ["SlideTime", VAL_FLOAT64, 2]
+    ]
+  ],
+  ["NamedOptions", []],
+  ["PrintOptions", []]
+];
+var DEFAULT_RENDERING_OPTIONS = [
+  [T_RO_RENDER_MODE, "RenderMode", VAL_UINT32, 2],
+  [T_RO_MODEL_TRANSPARENCY, "ModelTransparency", VAL_BOOL, false],
+  [T_RO_MATERIAL_TRANSPARENCY, "MaterialTransparency", VAL_BOOL, true],
+  [T_RO_TEXTURE, "Texture", VAL_BOOL, true],
+  [T_RO_EDGE_DISPLAY_MODE, "EdgeDisplayMode", VAL_UINT32, 1],
+  [T_RO_EDGE_TYPE, "EdgeType", VAL_UINT32, 0],
+  [T_RO_DISPLAY_SKETCH_AXES, "DisplaySketchAxes", VAL_BOOL, true],
+  [T_RO_DISPLAY_TEXT, "DisplayText", VAL_BOOL, true],
+  [T_RO_DISPLAY_DIMS, "DisplayDims", VAL_BOOL, true],
+  [T_RO_HIDE_CONSTRUCTION, "HideConstructionGeometry", VAL_BOOL, false],
+  [T_RO_DISPLAY_COLOR_BY_LAYER, "DisplayColorByLayer", VAL_BOOL, false],
+  [T_RO_EDGE_COLOR_MODE, "EdgeColorMode", VAL_UINT32, 1],
+  [T_RO_DISPLAY_INSTANCE_AXES, "DisplayInstanceAxes", VAL_BOOL, false],
+  [T_RO_DRAW_HIDDEN_GEOMETRY, "DrawHiddenGeometry", VAL_BOOL, false],
+  [T_RO_DRAW_HIDDEN_OBJECTS, "DrawHiddenObjects", VAL_BOOL, false],
+  [T_RO_JITTER_EDGES, "JitterEdges", VAL_BOOL, false],
+  [T_RO_EDGE_HALO_FLAG, "EdgeHaloFlag", VAL_BOOL, true],
+  [T_RO_EXTEND_LINES, "ExtendLines", VAL_BOOL, false],
+  [T_RO_LINE_EXTENSION, "LineExtension", VAL_UINT32, 4],
+  [T_RO_DRAW_SILHOUETTES, "DrawSilhouettes", VAL_BOOL, true],
+  [T_RO_SILHOUETTE_WIDTH, "SilhouetteWidth", VAL_UINT32, 2],
+  [T_RO_DRAW_DEPTH_QUE, "DrawDepthQue", VAL_BOOL, false],
+  [T_RO_DEPTH_QUE_WIDTH, "DepthQueWidth", VAL_UINT32, 3],
+  [T_RO_DRAW_LINE_ENDS, "DrawLineEnds", VAL_BOOL, false],
+  [T_RO_LINE_END_WIDTH, "LineEndWidth", VAL_UINT32, 4],
+  [T_RO_DRAW_PROFILES_ONLY, "DrawProfilesOnly", VAL_BOOL, false],
+  [T_RO_DRAW_BACK_EDGES, "DrawBackEdges", VAL_BOOL, false],
+  [T_RO_BACKGROUND_COLOR, "BackgroundColor", VAL_RGBA, DEFAULT_BACKGROUND_COLOR2],
+  [T_RO_FOREGROUND_COLOR, "ForegroundColor", VAL_RGBA, DEFAULT_FOREGROUND_COLOR2],
+  [T_RO_HIGHLIGHT_COLOR, "HighlightColor", VAL_RGBA, DEFAULT_HIGHLIGHT_COLOR2],
+  [T_RO_LOCKED_COLOR, "LockedColor", VAL_RGBA, DEFAULT_LOCKED_COLOR2],
+  [T_RO_CONSTRUCTION_COLOR, "ConstructionColor", VAL_RGBA, DEFAULT_CONSTRUCTION_COLOR2],
+  [T_RO_FACE_FRONT_COLOR, "FaceFrontColor", VAL_RGBA, DEFAULT_FACE_FRONT_COLOR2],
+  [T_RO_FACE_BACK_COLOR, "FaceBackColor", VAL_RGBA, DEFAULT_FACE_BACK_COLOR2],
+  [T_RO_DISPLAY_WATERMARKS, "DisplayWatermarks", VAL_BOOL, false],
+  [T_RO_DISPLAY_FOG, "DisplayFog", VAL_BOOL, false],
+  [T_RO_FOG_COLOR, "FogColor", VAL_RGBA, DEFAULT_BACKGROUND_COLOR2],
+  [T_RO_FOG_USE_BK_COLOR, "FogUseBkColor", VAL_BOOL, true],
+  [T_RO_FOG_START_DIST, "FogStartDist", VAL_FLOAT64, -1],
+  [T_RO_FOG_END_DIST, "FogEndDist", VAL_FLOAT64, -1],
+  [T_RO_STROKE_MODE, "StrokeMode", VAL_UINT32, 1],
+  [T_RO_SKY_COLOR, "SkyColor", VAL_RGBA, DEFAULT_SKY_COLOR2],
+  [T_RO_HORIZON_COLOR, "HorizonColor", VAL_RGBA, DEFAULT_HORIZON_COLOR2],
+  [T_RO_GROUND_COLOR, "GroundColor", VAL_RGBA, DEFAULT_GROUND_COLOR2],
+  [T_RO_DRAW_HORIZON, "DrawHorizon", VAL_BOOL, false],
+  [T_RO_DRAW_GROUND, "DrawGround", VAL_BOOL, false],
+  [T_RO_DRAW_UNDERGROUND, "DrawUnderground", VAL_BOOL, true],
+  [T_RO_GROUND_TRANSPARENCY, "GroundTransparency", VAL_UINT32, 50],
+  [T_RO_INACTIVE_FADE, "InactiveFade", VAL_FLOAT64, 0.7],
+  [T_RO_INSTANCE_FADE, "InstanceFade", VAL_FLOAT64, 0.5],
+  [T_RO_INACTIVE_HIDDEN, "InactiveHidden", VAL_BOOL, false],
+  [T_RO_INSTANCE_HIDDEN, "InstanceHidden", VAL_BOOL, false],
+  [T_RO_SECTION_ACTIVE_COLOR, "SectionActiveColor", VAL_RGBA, DEFAULT_SECTION_ACTIVE_COLOR2],
+  [T_RO_SECTION_INACTIVE_COLOR, "SectionInactiveColor", VAL_RGBA, DEFAULT_SECTION_INACTIVE_COLOR2],
+  [T_RO_SECTION_DEFAULT_CUT_COLOR, "SectionDefaultCutColor", VAL_RGBA, DEFAULT_SECTION_CUT_COLOR2],
+  [T_RO_SECTION_DEFAULT_FILL_COLOR, "SectionDefaultFillColor", VAL_RGBA, DEFAULT_SECTION_FILL_COLOR2],
+  [T_RO_SECTION_CUT_WIDTH, "SectionCutWidth", VAL_UINT32, 3],
+  [T_RO_SECTION_DISPLAY_MODE, "SectionDisplayMode", VAL_UINT32, 3],
+  [T_RO_SECTION_CUT_FILLED, "SectionCutFilled", VAL_BOOL, false],
+  [T_RO_TRANSPARENCY_SORT, "TransparencySort", VAL_UINT32, 0],
+  [T_RO_TRANSPARENCY_FACTOR, "TransparencyFactor", VAL_FLOAT64, 0.5],
+  [T_RO_SECTION_CUT_DRAW_EDGES, "SectionCutDrawEdges", VAL_BOOL, true],
+  [T_RO_CREASE_ANGLE_RAD, "CreaseAngleRad", VAL_FLOAT64, DEFAULT_CREASE_ANGLE_RAD2],
+  [T_RO_SHOW_VIEW_NAME, "ShowViewName", VAL_BOOL, true],
+  [T_RO_MATCH_PHOTO_BG_ENABLE, "MatchPhotoBackgroundEnable", VAL_BOOL, true],
+  [T_RO_MATCH_PHOTO_BG_OPACITY, "MatchPhotoBackgroundOpacity", VAL_FLOAT64, 1],
+  [T_RO_MATCH_PHOTO_FG_ENABLE, "MatchPhotoForegroundEnable", VAL_BOOL, false],
+  [T_RO_MATCH_PHOTO_FG_OPACITY, "MatchPhotoForegroundOpacity", VAL_FLOAT64, 0.5],
+  [T_RO_AO_AUTO_DISTANCE, "AmbientOcclusionAutoDistanceOff", VAL_BOOL, false],
+  [T_RO_AMBIENT_OCCLUSION, "AmbientOcclusion", VAL_BOOL, false],
+  [T_RO_AO_DISTANCE, "AmbientOcclusionDistance", VAL_FLOAT32, 10],
+  [T_RO_AO_INTENSITY, "AmbientOcclusionIntensity", VAL_FLOAT32, 0]
+];
+var DEFAULT_LINE_STYLES = [
+  [5, "Solid Basic", "16.0"],
+  [6, "Short dash", "6.0, -6.0"],
+  [7, "Dash", "12.0, -6.0"],
+  [8, "Dot", "1.0, -6.0"],
+  [9, "Dash dot", "12.0, -6.0, 1.0, -6.0"],
+  [10, "Dash double-dot", "12.0, -6.0, 1.0, -6.0, 1.0, -6.0"],
+  [11, "Dash triple-dot", "12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0"],
+  [12, "Double-dash dot", "12.0, -6.0, 12.0, -6.0, 1.0, -6.0"],
+  [13, "Double-dash double-dot", "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0"],
+  [14, "Double-dash triple-dot", "12.0, -6.0, 12.0, -6.0, 1.0, -6.0, 1.0, -6.0, 1.0, -6.0"],
+  [15, "Long-dash dash", "36.0, -10.0, 12.0, -10.0"],
+  [16, "Long-dash double-dash", "36.0, -10.0, 12.0, -10.0, 12.0, -10.0"]
+];
+var MATERIAL_NAMESPACE = "http://sketchup.google.com/schemas/sketchup/1.0/material";
+var DEFAULT_LAYER0_MATERIAL_SETTINGS = [
+  ["type", VAL_INT32, 0],
+  ["workflow", VAL_INT32, 0],
+  ["colorRed", VAL_INT32, DEFAULT_VFF_LAYER0_COLOR_RGB[0]],
+  ["colorGreen", VAL_INT32, DEFAULT_VFF_LAYER0_COLOR_RGB[1]],
+  ["colorBlue", VAL_INT32, DEFAULT_VFF_LAYER0_COLOR_RGB[2]],
+  ["colorizeType", VAL_INT32, 0],
+  ["trans", VAL_FLOAT64, 1],
+  ["useTrans", VAL_BOOL, false],
+  ["pbrPromoState", VAL_INT32, 0],
+  ["hasTexture", VAL_BOOL, false]
+];
+var DEFAULT_MATERIAL_PBR_ATTRS = [
+  ["xScale", VAL_FLOAT64, 1],
+  ["yScale", VAL_FLOAT64, 1]
+];
+var DEFAULT_MATERIAL_PBR_SETTINGS = [
+  ["enable_metalness", VAL_BOOL, false],
+  ["enable_roughness", VAL_BOOL, false],
+  ["enable_normal", VAL_BOOL, false],
+  ["enable_occlusion", VAL_BOOL, false],
+  ["metallicFactor", VAL_FLOAT64, 1],
+  ["roughnessFactor", VAL_FLOAT64, 1],
+  ["normalMapStyle", VAL_INT32, 1],
+  ["normalScale", VAL_FLOAT64, 1],
+  ["occlusionStrength", VAL_FLOAT64, 1],
+  ["baseColorFactor", VAL_UINT32, packRgbaU32(255, 255, 255, 255)]
+];
+var STYLE_NAMESPACE = "http://sketchup.google.com/schemas/sketchup/1.0/style";
+var TYPES_NAMESPACE = "http://sketchup.google.com/schemas/1.0/types";
+var WMLIST_NAMESPACE = "http://sketchup.google.com/schemas/sketchup/1.0/wmlist";
+var STYLE_VAR_BOOL = 1;
+var STYLE_VAR_INT32 = 4;
+var STYLE_VAR_FLOAT32 = 6;
+var STYLE_VAR_FLOAT64 = 7;
+var STYLE_VAR_WMLIST = 13;
+var DEFAULT_STYLE_XML_SETTINGS = [
+  [1e3, "EdgeDisplayMode", STYLE_VAR_INT32, 1],
+  [1001, "EdgeType", STYLE_VAR_INT32, 0],
+  [1002, "EdgeColorMode", STYLE_VAR_INT32, 1],
+  [1004, "ExtendLines", STYLE_VAR_BOOL, false],
+  [1005, "LineExtension", STYLE_VAR_INT32, 4],
+  [1006, "DrawSilhouettes", STYLE_VAR_BOOL, true],
+  [1007, "SilhouetteWidth", STYLE_VAR_INT32, 2],
+  [1008, "DrawDepthQue", STYLE_VAR_BOOL, false],
+  [1009, "DepthQueWidth", STYLE_VAR_INT32, 3],
+  [1010, "DrawLineEnds", STYLE_VAR_BOOL, false],
+  [1011, "LineEndWidth", STYLE_VAR_INT32, 4],
+  [1012, "JitterEdges", STYLE_VAR_BOOL, false],
+  [1014, "ForegroundColor", STYLE_VAR_INT32, DEFAULT_FOREGROUND_COLOR2],
+  [1015, "DrawBackEdges", STYLE_VAR_BOOL, false],
+  [1016, "EdgeHaloFlag", STYLE_VAR_BOOL, true],
+  [2001, "RenderMode", STYLE_VAR_INT32, 2],
+  [2002, "FaceFrontColor", STYLE_VAR_INT32, DEFAULT_FACE_FRONT_COLOR2],
+  [2003, "FaceBackColor", STYLE_VAR_INT32, DEFAULT_FACE_BACK_COLOR2],
+  [2004, "ModelTransparency", STYLE_VAR_BOOL, false],
+  [2005, "MaterialTransparency", STYLE_VAR_BOOL, true],
+  [2006, "TransparencySort", STYLE_VAR_INT32, 0],
+  [2007, "Texture", STYLE_VAR_BOOL, true],
+  [2008, "TransparencyFactor", STYLE_VAR_FLOAT64, 0.5],
+  [4e3, "BackgroundColor", STYLE_VAR_INT32, DEFAULT_BACKGROUND_COLOR2],
+  [4001, "SkyColor", STYLE_VAR_INT32, DEFAULT_SKY_COLOR2],
+  [4002, "DrawHorizon", STYLE_VAR_BOOL, false],
+  [4003, "GroundColor", STYLE_VAR_INT32, DEFAULT_GROUND_COLOR2],
+  [4004, "DrawGround", STYLE_VAR_BOOL, false],
+  [4005, "GroundTransparency", STYLE_VAR_INT32, 50],
+  [4006, "DrawUnderground", STYLE_VAR_BOOL, true],
+  [4007, "HorizonColor", STYLE_VAR_INT32, DEFAULT_HORIZON_COLOR2],
+  [5e3, "DisplayWatermarks", STYLE_VAR_BOOL, false],
+  [5001, "WatermarksList", STYLE_VAR_WMLIST, 0],
+  [7e3, "HighlightColor", STYLE_VAR_INT32, DEFAULT_HIGHLIGHT_COLOR2],
+  [7001, "LockedColor", STYLE_VAR_INT32, DEFAULT_LOCKED_COLOR2],
+  [7002, "ConstructionColor", STYLE_VAR_INT32, DEFAULT_CONSTRUCTION_COLOR2],
+  [7003, "SectionActiveColor", STYLE_VAR_INT32, DEFAULT_SECTION_ACTIVE_COLOR2],
+  [7004, "SectionInactiveColor", STYLE_VAR_INT32, DEFAULT_SECTION_INACTIVE_COLOR2],
+  [7005, "SectionDefaultCutColor", STYLE_VAR_INT32, DEFAULT_SECTION_CUT_COLOR2],
+  [7008, "DisplaySketchAxes", STYLE_VAR_BOOL, true],
+  [7010, "DrawHidden", STYLE_VAR_BOOL, false],
+  [7011, "DisplayColorByLayer", STYLE_VAR_BOOL, false],
+  [7012, "HideConstructionGeometry", STYLE_VAR_BOOL, false],
+  [7013, "SectionDisplayMode", STYLE_VAR_INT32, 3],
+  [7014, "SectionCutWidth", STYLE_VAR_INT32, 3],
+  [7015, "SectionCutFilled", STYLE_VAR_BOOL, false],
+  [7016, "SectionDefaultFillColor", STYLE_VAR_INT32, DEFAULT_SECTION_FILL_COLOR2],
+  [7017, "DrawHiddenGeometry", STYLE_VAR_BOOL, false],
+  [7018, "DrawHiddenObjects", STYLE_VAR_BOOL, false],
+  [8e3, "MatchPhotoBackgroundEnable", STYLE_VAR_BOOL, true],
+  [8001, "MatchPhotoBackgroundOpacity", STYLE_VAR_FLOAT64, 1],
+  [8002, "MatchPhotoForegroundEnable", STYLE_VAR_BOOL, false],
+  [8003, "MatchPhotoForegroundOpacity", STYLE_VAR_FLOAT64, 0.5],
+  [8100, "AmbientOcclusion", STYLE_VAR_BOOL, false],
+  [8101, "AmbientOcclusionAutoDistance", STYLE_VAR_BOOL, true],
+  [8102, "AmbientOcclusionDistance", STYLE_VAR_FLOAT32, 10],
+  [8103, "AmbientOcclusionIntensity", STYLE_VAR_FLOAT32, 0]
+];
+function formatGeneralFloat(value, precision) {
+  if (Object.is(value, -0)) return "-0";
+  if (value === 0) return "0";
+  const sign = value < 0 ? "-" : "";
+  const abs = Math.abs(value);
+  const [mantissa, expStr] = abs.toExponential(precision - 1).split("e");
+  const exp = parseInt(expStr, 10);
+  const digits = mantissa.replace(".", "");
+  if (exp < -4 || exp >= precision) {
+    const frac2 = digits.slice(1).replace(/0+$/, "");
+    const eSign = exp >= 0 ? "+" : "-";
+    const eDigits = String(Math.abs(exp)).padStart(2, "0");
+    return `${sign}${digits[0]}${frac2 ? "." + frac2 : ""}e${eSign}${eDigits}`;
+  }
+  if (exp >= 0) {
+    const intLen = exp + 1;
+    const intPart = digits.slice(0, intLen).padEnd(intLen, "0");
+    const frac2 = digits.slice(intLen).replace(/0+$/, "");
+    return `${sign}${intPart}${frac2 ? "." + frac2 : ""}`;
+  }
+  const zeros = "0".repeat(-exp - 1);
+  const frac = (zeros + digits).replace(/0+$/, "");
+  return `${sign}0.${frac}`;
+}
+function formatXmlSettingValue(valueType, value) {
+  if (valueType === VAL_BOOL) {
+    return value ? "1" : "0";
+  }
+  if (valueType === VAL_INT32 || valueType === VAL_UINT32) {
+    return String(Math.trunc(Number(value)));
+  }
+  if (valueType === VAL_FLOAT32 || valueType === VAL_FLOAT64) {
+    const text = Number(value).toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+    return text || "0";
+  }
+  if (valueType === VAL_STRING) {
+    return escapeXmlAttr(String(value));
+  }
+  throw new Error(`unknown XML setting type: ${valueType}`);
+}
+function serializeMaterialXmlFromTable(materialName, materialSettings = DEFAULT_LAYER0_MATERIAL_SETTINGS, pbrAttrs = DEFAULT_MATERIAL_PBR_ATTRS, pbrSettings = DEFAULT_MATERIAL_PBR_SETTINGS) {
+  const matAttrParts = [`name="${escapeXmlAttr(materialName)}"`];
+  for (const [name, vtype, val] of materialSettings) {
+    matAttrParts.push(`${name}="${formatXmlSettingValue(vtype, val)}"`);
+  }
+  const pbrAttrParts = pbrAttrs.map(
+    ([name, vtype, val]) => `${name}="${formatXmlSettingValue(vtype, val)}"`
+  );
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8" standalone="no" ?>',
+    `<materialDocument xmlns="${MATERIAL_NAMESPACE}" xmlns:mat="${MATERIAL_NAMESPACE}">`,
+    `  <mat:material ${matAttrParts.join(" ")}>`,
+    `    <mat:pbrMR ${pbrAttrParts.join(" ")}>`
+  ];
+  for (const [name, vtype, val] of pbrSettings) {
+    lines.push(`      <mat:${name}>${formatXmlSettingValue(vtype, val)}</mat:${name}>`);
+  }
+  lines.push("    </mat:pbrMR>", "  </mat:material>", "</materialDocument>", "");
+  return utf8Encode(lines.join("\n"));
+}
+function serializeStyleXmlFromTable(styleName = DEFAULT_VFF_STYLE_NAME, styleDescription = DEFAULT_STYLE_DESCRIPTION2, settings = DEFAULT_STYLE_XML_SETTINGS) {
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8" standalone="no" ?>',
+    `<styleDocument xmlns="${STYLE_NAMESPACE}" xmlns:sty="${STYLE_NAMESPACE}">`,
+    `  <sty:style xmlns:t="${TYPES_NAMESPACE}" name="${escapeXmlAttr(styleName)}" desc="${escapeXmlAttr(styleDescription)}">`
+  ];
+  for (const [itemId, _settingName, varType, value] of settings) {
+    lines.push(`    <sty:item id="${itemId}">`);
+    if (varType === STYLE_VAR_WMLIST) {
+      lines.push(`      <t:variant type="${varType}" xmlns:n0="${WMLIST_NAMESPACE}">`);
+      lines.push(`        <n0:wmlist count="${Math.trunc(Number(value))}"/>`);
+      lines.push("      </t:variant>");
+    } else {
+      let formatted;
+      if (varType === STYLE_VAR_BOOL) {
+        formatted = value ? "1" : "0";
+      } else if (varType === STYLE_VAR_INT32) {
+        if (Array.isArray(value)) {
+          const rgba = value;
+          formatted = String(packRgbaI32(rgba[0], rgba[1], rgba[2], rgba[3] ?? 255));
+        } else {
+          formatted = String(Math.trunc(Number(value)));
+        }
+      } else if (varType === STYLE_VAR_FLOAT32) {
+        formatted = formatGeneralFloat(Number(value), 9);
+      } else if (varType === STYLE_VAR_FLOAT64) {
+        formatted = formatGeneralFloat(Number(value), 17);
+      } else {
+        throw new Error(`unknown style.xml variant type: ${varType}`);
+      }
+      lines.push(`      <t:variant type="${varType}">${formatted}</t:variant>`);
+    }
+    lines.push("    </sty:item>");
+  }
+  lines.push("  </sty:style>", "</styleDocument>", "");
+  return utf8Encode(lines.join("\n"));
+}
+function encodeTypedValue(valueType, value) {
+  let child;
+  if (valueType === VAL_BOOL) {
+    child = record(T_VALUE_BOOL, u8(value ? 1 : 0));
+  } else if (valueType === VAL_INT32) {
+    child = record(T_VALUE_INT, i32(Number(value)));
+  } else if (valueType === VAL_FLOAT64) {
+    child = record(T_VALUE_DOUBLE, f64s([Number(value)]));
+  } else if (valueType === VAL_STRING) {
+    child = record(T_VALUE_STRING, utf8Encode(String(value)));
+  } else {
+    throw new Error(`unsupported typed value kind: ${valueType}`);
+  }
+  return new VffRecord(T_VALUE, new Uint8Array(0), [child]);
+}
+function encodeAttrDict(name, entries, trailer = 0) {
+  const pairRecords = [];
+  for (const [key, vtype, val] of entries) {
+    pairRecords.push(record(T_ATTR_KEY, utf8Encode(key)));
+    pairRecords.push(encodeTypedValue(vtype, val));
+  }
+  return new VffRecord(T_ATTR_DICT, new Uint8Array(0), [
+    record(T_ATTR_EMPTY, new Uint8Array(0)),
+    record(T_ATTR_NAME, utf8Encode(name)),
+    new VffRecord(T_ATTR_ENTRIES, new Uint8Array(0), pairRecords),
+    record(T_ATTR_TRAILER, u32(trailer))
+  ]);
+}
+function entityIdRecord(entityId) {
+  return new VffRecord(T_ENTITY_BASE, new Uint8Array(0), [record(T_ENTITY_ID, varint(entityId))]);
+}
+function writeHeader(versionString = DEFAULT_VFF_VERSION_STRING, modelRevision = DEFAULT_VFF_MODEL_REVISION, integrityWordValue = 0) {
+  const prefix = concatBytes([encodeUtf16Str2(FILE_MAGIC_TEXT2), encodeUtf16Str2(versionString)]);
+  const vffOffset = prefix.length;
+  const integrityOffset = vffOffset + 9;
+  const trailerTail = new Uint8Array(10);
+  const tv = new DataView(trailerTail.buffer);
+  tv.setUint16(0, VFF_TRAILER_PAYLOAD_BYTES, true);
+  tv.setUint16(2, VFF_CONTAINER_VERSION, true);
+  tv.setUint16(4, modelRevision, true);
+  tv.setUint32(6, integrityWordValue >>> 0, true);
+  return [concatBytes([prefix, VFF_TRAILER_MAGIC, trailerTail]), vffOffset, integrityOffset];
+}
+function thumbnailRefRecord(outerTag, archivePath) {
+  return new VffRecord(outerTag, new Uint8Array(0), [
+    new VffRecord(T_META_FILE_REF, new Uint8Array(0), [
+      record(T_META_FILE_FORMAT, u32(META_IMAGE_FORMAT_PNG)),
+      record(T_META_FILE_PATH, utf8Encode(archivePath))
+    ])
+  ]);
+}
+function writeMetaDat() {
+  const historyItem = new VffRecord(T_META_HISTORY_ITEM, new Uint8Array(0), [
+    record(T_META_HISTORY_APP, utf8Encode(DEFAULT_CLIENT_APP)),
+    record(T_META_HISTORY_TIME, u32(DEFAULT_SAVE_TIMESTAMP_UNIX2)),
+    record(T_META_HISTORY_TOKEN, u64(DEFAULT_HISTORY_SESSION_TOKEN))
+  ]);
+  const root = new VffRecord(T_META, new Uint8Array(0), [
+    record(T_META_APP_VERSION, utf8Encode(DEFAULT_APP_VERSION)),
+    record(T_META_RELEASE_YEAR, u16(DEFAULT_RELEASE_YEAR_CODE)),
+    record(T_META_RELEASE_CHANNEL, u16(DEFAULT_RELEASE_CHANNEL)),
+    record(T_META_CONTAINER_VER, u16(VFF_CONTAINER_VERSION)),
+    record(T_META_MODEL_REVISION, u16(DEFAULT_VFF_MODEL_REVISION)),
+    record(T_META_GUID, uuidToBytesLe2(DEFAULT_VFF_MODEL_GUID)),
+    thumbnailRefRecord(T_META_MODEL_THUMBNAIL, MODEL_THUMBNAIL_ENTRY),
+    thumbnailRefRecord(T_META_PREVIEW_THUMBNAIL, PREVIEW_THUMBNAIL_ENTRY),
+    record(T_META_HAS_THUMBNAIL, u8(1)),
+    record(T_META_MODEL_NAME, new Uint8Array(0)),
+    record(T_META_MODEL_DESC, new Uint8Array(0)),
+    record(T_META_AUTHOR, new Uint8Array(0)),
+    record(T_META_SOURCE, new Uint8Array(0)),
+    record(T_META_GEOREFERENCED, u8(0)),
+    record(T_META_CLASSIFIED, u8(0)),
+    record(T_META_DYNAMIC_FLAG, u8(0)),
+    record(T_META_UNITS, utf8Encode(DEFAULT_UNITS_NAME)),
+    record(T_META_SHOW_UNITS, u8(1)),
+    record(T_META_SAVED_PATH, utf8Encode(DEFAULT_SAVED_PATH)),
+    new VffRecord(T_META_HISTORY, new Uint8Array(0), [
+      new VffRecord(T_META_HISTORY_INNER, new Uint8Array(0), [
+        new VffRecord(T_META_HISTORY_ENTRY, new Uint8Array(0), [historyItem])
+      ])
+    ])
+  ]);
+  return encodeRecords([root]);
+}
+function writeModelDat(layerMaterialFolder, savedStyleFolder, workingStyleFolder) {
+  const children = [];
+  children.push(
+    record(T_DOC_ZERO_WORD, u32(0)),
+    record(T_META_PATH, utf8Encode(META_DAT_ENTRY))
+  );
+  const propDict = encodeAttrDict("ModelProperties", DEFAULT_MODEL_PROPERTIES, 0);
+  children.push(
+    new VffRecord(T_MODEL_PROPS, new Uint8Array(0), [
+      new VffRecord(T_ATTR_LIST, new Uint8Array(0), [
+        new VffRecord(T_ATTR_SET, new Uint8Array(0), [propDict])
+      ])
+    ])
+  );
+  const providerRecords = [];
+  for (const [provName, provEntries] of DEFAULT_OPTIONS_PROVIDERS) {
+    const entryChildren = [];
+    for (const [key, vtype, val] of provEntries) {
+      entryChildren.push(record(T_OPTIONS_KEY, utf8Encode(key)));
+      entryChildren.push(encodeTypedValue(vtype, val));
+    }
+    providerRecords.push(
+      new VffRecord(T_OPTIONS_PROVIDER, new Uint8Array(0), [
+        record(T_OPTIONS_PROV_NAME, utf8Encode(provName)),
+        new VffRecord(T_OPTIONS_PROV_ENTRIES, new Uint8Array(0), entryChildren)
+      ])
     );
   }
-  const fs = require("fs");
-  const buffer = fs.readFileSync(path);
-  return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+  children.push(
+    new VffRecord(T_OPTIONS_MODEL, new Uint8Array(0), [
+      new VffRecord(T_OPTIONS_MGR, new Uint8Array(0), [
+        new VffRecord(T_OPTIONS_PROVIDERS, new Uint8Array(0), providerRecords)
+      ])
+    ])
+  );
+  children.push(
+    new VffRecord(T_NEXT_ID, new Uint8Array(0), [
+      new VffRecord(T_NEXT_ID_WRAP, new Uint8Array(0), [
+        record(T_NEXT_ID_VAL, varint(INITIAL_VFF_NEXT_PERSISTENT_ID))
+      ])
+    ])
+  );
+  const cam = new VffRecord(T_CAMERA, new Uint8Array(0), [
+    record(T_CAMERA_EYE, f64s(DEFAULT_VFF_CAMERA_EYE)),
+    record(T_CAMERA_TARGET, f64s(DEFAULT_VFF_CAMERA_TARGET)),
+    record(T_CAMERA_UP, f64s(DEFAULT_VFF_CAMERA_UP)),
+    record(T_CAMERA_CLIP_NEAR, f64s([DEFAULT_CAMERA_CLIP_NEAR2])),
+    record(T_CAMERA_CLIP_FAR, f64s([DEFAULT_CAMERA_CLIP_FAR2])),
+    record(T_CAMERA_PERSPECTIVE, u8(DEFAULT_VFF_CAMERA_PERSPECTIVE ? 1 : 0)),
+    record(T_CAMERA_FOV, f64s([DEFAULT_VFF_CAMERA_FOV])),
+    record(T_CAMERA_HEIGHT, f64s([DEFAULT_VFF_CAMERA_ORTHO_HEIGHT])),
+    record(T_CAMERA_ASPECT_RATIO, f64s([DEFAULT_CAMERA_ASPECT_RATIO])),
+    record(T_CAMERA_FOV_IS_HEIGHT, u8(DEFAULT_CAMERA_FOV_IS_HEIGHT ? 1 : 0)),
+    record(T_CAMERA_WINDOW_FLAG, u8(0)),
+    record(T_CAMERA_DESCRIPTION, new Uint8Array(0)),
+    record(T_CAMERA_IMAGE_WIDTH, f64s([DEFAULT_CAMERA_IMAGE_WIDTH])),
+    record(T_CAMERA_IS_2D, u8(DEFAULT_CAMERA_IS_2D ? 1 : 0)),
+    record(T_CAMERA_SCALE_2D, f64s([DEFAULT_CAMERA_SCALE_2D])),
+    record(T_CAMERA_CENTER_2D_X, f64s([DEFAULT_CAMERA_CENTER_2D[0]])),
+    record(T_CAMERA_CENTER_2D_Y, f64s([DEFAULT_CAMERA_CENTER_2D[1]])),
+    record(T_CAMERA_TAIL_FLAG, u8(0))
+  ]);
+  children.push(new VffRecord(T_CAMERA_MODEL, new Uint8Array(0), [cam]));
+  const roChildren = [];
+  for (const [tag, _name, vtype, val] of DEFAULT_RENDERING_OPTIONS) {
+    let payload;
+    if (vtype === VAL_BOOL) {
+      payload = u8(val ? 1 : 0);
+    } else if (vtype === VAL_UINT32) {
+      payload = u32(Number(val));
+    } else if (vtype === VAL_FLOAT32) {
+      payload = f32(Number(val));
+    } else if (vtype === VAL_FLOAT64) {
+      payload = f64s([Number(val)]);
+    } else if (vtype === VAL_RGBA) {
+      payload = packRgbaBytes(val);
+    } else {
+      throw new Error(`unsupported rendering option type: ${vtype}`);
+    }
+    roChildren.push(record(tag, payload));
+  }
+  children.push(
+    new VffRecord(T_RENDERING, new Uint8Array(0), [
+      new VffRecord(T_RO_CONTAINER, new Uint8Array(0), roChildren)
+    ])
+  );
+  children.push(
+    new VffRecord(T_SHADOWS, new Uint8Array(0), [
+      new VffRecord(T_SHADOW_CONTAINER, new Uint8Array(0), [
+        record(T_SHADOW_TIME, u32(DEFAULT_SHADOW_TIME_UNIX2)),
+        record(T_SHADOW_DAYLIGHT_SAVINGS, u8(0)),
+        record(T_SHADOW_CITY, utf8Encode(DEFAULT_CITY2)),
+        record(T_SHADOW_COUNTRY, utf8Encode(DEFAULT_COUNTRY2)),
+        record(T_SHADOW_LONGITUDE, f64s([DEFAULT_LONGITUDE2])),
+        record(T_SHADOW_LATITUDE, f64s([DEFAULT_LATITUDE2])),
+        record(T_SHADOW_TZ_OFFSET, f64s([DEFAULT_TZ_OFFSET2])),
+        record(T_SHADOW_NORTH_VEC, f64s(DEFAULT_NORTH_VECTOR)),
+        record(T_SHADOW_DISPLAY_SHADOWS, u8(0)),
+        record(T_SHADOW_DISPLAY_NORTH, u8(0)),
+        record(T_SHADOW_ON_ALL_FACES, u8(1)),
+        record(T_SHADOW_ON_GROUND, u8(1)),
+        record(T_SHADOW_EDGES_CAST, u8(0)),
+        record(T_SHADOW_LIGHT, u32(DEFAULT_SHADOW_LIGHT2)),
+        record(T_SHADOW_DARK, u32(DEFAULT_SHADOW_DARK2)),
+        record(T_SHADOW_SUN_SHADING, u8(0))
+      ])
+    ])
+  );
+  children.push(
+    new VffRecord(T_AXES, new Uint8Array(0), [
+      new VffRecord(T_AXES_CONTAINER, new Uint8Array(0), [
+        new VffRecord(T_DRAWING, new Uint8Array(0), [record(T_FLAGS, u8(6))]),
+        record(T_AXES_ORIGIN, f64s([0, 0, 0])),
+        record(T_AXES_X, f64s([1, 0, 0])),
+        record(T_AXES_Y, f64s([0, 1, 0])),
+        record(T_AXES_Z, f64s([0, 0, 1]))
+      ])
+    ])
+  );
+  const lineStyleItems = DEFAULT_LINE_STYLES.map(
+    ([lsId, lsName, lsPattern]) => new VffRecord(T_LINESTYLE, new Uint8Array(0), [
+      entityIdRecord(lsId),
+      record(T_LINESTYLE_NAME, utf8Encode(lsName)),
+      record(T_LINESTYLE_PATTERN, utf8Encode(lsPattern)),
+      record(T_LINESTYLE_LENGTH_SCALE, f64s([1])),
+      record(T_LINESTYLE_WIDTH_SCALE, f64s([1])),
+      record(T_LINESTYLE_TYPE, u32(0)),
+      record(T_LINESTYLE_USER_FLAG, u8(0))
+    ])
+  );
+  children.push(
+    new VffRecord(T_LINE_STYLES, new Uint8Array(0), [
+      new VffRecord(T_LINESTYLE_MGR, new Uint8Array(0), [
+        new VffRecord(T_LINESTYLE_LIST, new Uint8Array(0), lineStyleItems)
+      ])
+    ])
+  );
+  children.push(
+    new VffRecord(T_MATERIALS, new Uint8Array(0), [
+      new VffRecord(T_MATERIAL_SECTION, new Uint8Array(0), [
+        new VffRecord(T_MATERIAL_LIST, new Uint8Array(0), [])
+      ])
+    ])
+  );
+  const layer0Mat = new VffRecord(T_MATERIAL, new Uint8Array(0), [
+    entityIdRecord(DEFAULT_VFF_LAYER_MATERIAL_PID),
+    record(T_MATERIAL_NAME, utf8Encode(layerMaterialFolder)),
+    record(T_MATERIAL_OWNER, u8(1)),
+    record(T_MATERIAL_EMPTY, new Uint8Array(0))
+  ]);
+  const layer0 = new VffRecord(T_LAYER, new Uint8Array(0), [
+    entityIdRecord(DEFAULT_VFF_LAYER_PID),
+    record(T_LAYER_NAME, utf8Encode(DEFAULT_VFF_LAYER_NAME)),
+    record(T_LAYER_HIDDEN, u8(0)),
+    new VffRecord(T_LAYER_MATERIAL, new Uint8Array(0), [layer0Mat]),
+    record(T_LAYER_TAIL, u32(0))
+  ]);
+  const folderRoot = new VffRecord(T_LAYER_FOLDER_ROOT, new Uint8Array(0), [
+    record(T_LAYER_FOLDER_NAME, new Uint8Array(0)),
+    record(T_LAYER_FOLDER_SUBS, new Uint8Array(0)),
+    record(T_LAYER_FOLDER_ITEMS, new Uint8Array(0)),
+    record(T_LAYER_FOLDER_VIS, u8(0)),
+    record(T_LAYER_FOLDER_TAIL, u8(0))
+  ]);
+  children.push(
+    new VffRecord(T_LAYERS, new Uint8Array(0), [
+      new VffRecord(T_LAYER_SECTION, new Uint8Array(0), [
+        new VffRecord(T_LAYER_LIST, new Uint8Array(0), [layer0]),
+        record(T_LAYER_ACTIVE, varint(DEFAULT_VFF_LAYER_PID)),
+        new VffRecord(T_LAYER_FOLDERS, new Uint8Array(0), [folderRoot])
+      ])
+    ])
+  );
+  const font = new VffRecord(T_FONT, new Uint8Array(0), [
+    entityIdRecord(DEFAULT_VFF_FONT_PID),
+    record(T_FONT_NAME, utf8Encode(DEFAULT_VFF_FONT_NAME)),
+    record(T_FONT_ITALIC, u8(0)),
+    record(T_FONT_BOLD, u8(0)),
+    record(T_FONT_POINT_SIZE, u32(DEFAULT_FONT_POINT_SIZE2)),
+    record(T_FONT_USE_WORLD_SIZE, u8(0)),
+    record(T_FONT_WORLD_SIZE, f64s([DEFAULT_FONT_WORLD_SIZE]))
+  ]);
+  children.push(
+    new VffRecord(T_FONTS, new Uint8Array(0), [
+      new VffRecord(T_FONT_MGR, new Uint8Array(0), [
+        new VffRecord(T_FONT_LIST, new Uint8Array(0), [font])
+      ])
+    ])
+  );
+  children.push(
+    new VffRecord(T_TEXT_STYLE, new Uint8Array(0), [
+      new VffRecord(T_TEXT_STYLE_CONTAINER, new Uint8Array(0), [
+        record(T_TEXT_STYLE_FONT_A, varint(DEFAULT_VFF_FONT_PID)),
+        record(T_TEXT_STYLE_FONT_B, varint(DEFAULT_VFF_FONT_PID)),
+        record(T_TEXT_STYLE_ARROW, u32(3)),
+        record(T_TEXT_STYLE_ALIGN, u32(1)),
+        record(T_TEXT_STYLE_FLAG, u8(0)),
+        record(T_TEXT_STYLE_LEADER_TYPE, u32(2)),
+        record(T_TEXT_STYLE_DISPLAY_LEADER, u8(1)),
+        record(T_TEXT_STYLE_COLOR, packRgbaBytes(DEFAULT_TEXT_COLOR)),
+        record(T_TEXT_STYLE_LEADER_COLOR, packRgbaBytes(DEFAULT_TEXT_COLOR))
+      ])
+    ])
+  );
+  children.push(
+    new VffRecord(T_DIMENSION_STYLE, new Uint8Array(0), [
+      new VffRecord(T_DIM_STYLE_CONTAINER, new Uint8Array(0), [
+        record(T_DIM_STYLE_FONT, varint(DEFAULT_VFF_FONT_PID)),
+        record(T_DIM_STYLE_HAS_3D, u8(0)),
+        record(T_DIM_STYLE_SHOW_UNITS, u8(1)),
+        record(T_DIM_STYLE_EXT_OFFSET, u32(4)),
+        record(T_DIM_STYLE_EXT_OVERSHOOT, u32(8)),
+        record(T_DIM_STYLE_LINE_WEIGHT, u32(1)),
+        record(T_DIM_STYLE_ARROW_TYPE, u32(3)),
+        record(T_DIM_STYLE_ARROW_SIZE, u32(8)),
+        record(T_DIM_STYLE_HL_NONASSOC, u8(0)),
+        record(T_DIM_STYLE_HL_COLOR, packRgbaBytes(DEFAULT_LOCKED_COLOR2)),
+        record(T_DIM_STYLE_RADIAL_PREFIX, u8(1)),
+        record(T_DIM_STYLE_HIDE_OUT_OF_PLANE, u8(0)),
+        record(T_DIM_STYLE_HIDE_OOP_VAL, f64s([0.5])),
+        record(T_DIM_STYLE_HIDE_SMALL, u8(0)),
+        record(T_DIM_STYLE_HIDE_SMALL_VAL, f64s([8])),
+        record(T_DIM_STYLE_COLOR, packRgbaBytes(DEFAULT_DIM_COLOR)),
+        record(T_DIM_STYLE_TEXT_COLOR, packRgbaBytes(DEFAULT_TEXT_COLOR)),
+        record(T_DIM_STYLE_ALIGN_MODE, u32(3))
+      ])
+    ])
+  );
+  children.push(
+    record(T_PREVIEW_DIB, new Uint8Array(0)),
+    new VffRecord(T_CLASSIFICATIONS, new Uint8Array(0), [
+      new VffRecord(T_SCHEMA_MGR, new Uint8Array(0), [
+        record(T_SCHEMA_LIST, new Uint8Array(0)),
+        record(T_SCHEMA_FLAGS, u32(0))
+      ])
+    ]),
+    new VffRecord(T_DEFINITIONS, new Uint8Array(0), [
+      record(T_DOC_ZERO_WORD, u32(0)),
+      new VffRecord(T_DEFINITION_SECTION, new Uint8Array(0), [
+        record(T_DOC_ZERO_WORD, u32(0)),
+        new VffRecord(T_DEFINITION_LIST, new Uint8Array(0), [record(T_DOC_ZERO_WORD, u32(0))])
+      ])
+    ])
+  );
+  const drawing = new VffRecord(T_DRAWING, new Uint8Array(0), [
+    new VffRecord(T_ENTITY_BASE, new Uint8Array(0), []),
+    record(T_FLAGS, u8(6))
+  ]);
+  const relationships = new VffRecord(T_RELATIONSHIPS, new Uint8Array(0), [
+    new VffRecord(T_RELATIONSHIP_GROUP, new Uint8Array(0), [
+      record(T_RELATIONSHIP_LIST, new Uint8Array(0))
+    ])
+  ]);
+  const rootContainer = new VffRecord(T_DEFINITION_CONTAINER, new Uint8Array(0), [
+    drawing,
+    record(T_EMPTY, new Uint8Array(0)),
+    relationships,
+    record(T_FLAGS_CONTAINER, u8(0))
+  ]);
+  children.push(new VffRecord(T_ENTITIES, new Uint8Array(0), [rootContainer]));
+  const savedStyle = new VffRecord(T_STYLE, new Uint8Array(0), [
+    entityIdRecord(DEFAULT_VFF_STYLE_PID),
+    record(T_STYLE_GUID, uuidToBytesLe2(DEFAULT_STYLE_GUID)),
+    record(T_STYLE_PATH, new Uint8Array(0)),
+    record(T_STYLE_NAME, utf8Encode(savedStyleFolder)),
+    record(T_STYLE_DESC, new Uint8Array(0))
+  ]);
+  const workingStyle = new VffRecord(T_STYLE, new Uint8Array(0), [
+    record(T_STYLE_GUID, uuidToBytesLe2(DEFAULT_WORKING_STYLE_GUID2)),
+    record(T_STYLE_PATH, new Uint8Array(0)),
+    record(T_STYLE_NAME, utf8Encode(workingStyleFolder))
+  ]);
+  children.push(
+    record(T_MODEL_FLAG_BYTE, u8(1)),
+    record(T_MODEL_FEATURE_MASK, u32(1)),
+    new VffRecord(T_STYLES, new Uint8Array(0), [
+      new VffRecord(T_STYLE_MGR, new Uint8Array(0), [
+        new VffRecord(T_STYLE_LIST, new Uint8Array(0), [savedStyle]),
+        record(T_STYLE_SELECTED, varint(DEFAULT_VFF_STYLE_PID)),
+        new VffRecord(T_STYLE_WORKING, new Uint8Array(0), [workingStyle]),
+        record(T_STYLE_CHANGED, u8(0))
+      ])
+    ])
+  );
+  children.push(
+    new VffRecord(T_OVERLAYS, new Uint8Array(0), [
+      new VffRecord(T_OVERLAY_MGR, new Uint8Array(0), [
+        record(T_OVERLAY_LIST, new Uint8Array(0))
+      ])
+    ]),
+    new VffRecord(T_PAGES_MODEL, new Uint8Array(0), [
+      new VffRecord(T_PAGE_LIST, new Uint8Array(0), [
+        record(T_PAGE_ITEMS, new Uint8Array(0))
+      ])
+    ]),
+    record(T_WATERMARKS, new Uint8Array(0))
+  );
+  children.push(
+    new VffRecord(T_MODEL_BEHAVIOUR, new Uint8Array(0), [
+      new VffRecord(T_DEFINITION_BEHAVIOUR, new Uint8Array(0), [
+        record(T_BEHAVIOUR_SNAP_TO, u32(0)),
+        record(T_BEHAVIOUR_NO_SCALE, u32(0)),
+        record(T_BEHAVIOUR_CUTS_OPENING, u8(0)),
+        record(T_BEHAVIOUR_IS_2D, u8(0)),
+        record(T_DEFINITION_ALWAYS_FACE_CAMERA, u8(0)),
+        record(T_DEFINITION_SHADOWS_FACE_SUN, u8(0))
+      ])
+    ]),
+    record(T_MODEL_TRAILER, u32(0))
+  );
+  return new VffRecord(T_DOCUMENT, new Uint8Array(0), children).encode();
+}
+function buildBlankVff() {
+  const layerMaterialName = `Layer_${DEFAULT_VFF_LAYER_NAME}`;
+  const layerMaterialFolder = sanitizeArchiveFolder(layerMaterialName);
+  const savedStyleFolder = sanitizeArchiveFolder(DEFAULT_VFF_STYLE_NAME);
+  const workingStyleFolder = `${savedStyleFolder}_1`;
+  const metaDat = writeMetaDat();
+  const layer0MaterialXml = serializeMaterialXmlFromTable(layerMaterialName);
+  const styleXml = serializeStyleXmlFromTable(
+    DEFAULT_VFF_STYLE_NAME,
+    DEFAULT_STYLE_DESCRIPTION2,
+    DEFAULT_STYLE_XML_SETTINGS
+  );
+  const thumbnailPng = buildPlainPng();
+  const modelDat = writeModelDat(layerMaterialFolder, savedStyleFolder, workingStyleFolder);
+  const entries = [
+    new ZipEntry(MODEL_THUMBNAIL_ENTRY, thumbnailPng, 0),
+    new ZipEntry(PREVIEW_THUMBNAIL_ENTRY, thumbnailPng, 0),
+    new ZipEntry(META_DAT_ENTRY, metaDat, 6),
+    new ZipEntry(`materials/${layerMaterialFolder}/material.xml`, layer0MaterialXml, 6),
+    new ZipEntry(`styles/${savedStyleFolder}/style.xml`, styleXml, 6),
+    new ZipEntry(`styles/${workingStyleFolder}/style.xml`, styleXml, 6),
+    new ZipEntry(MODEL_DAT_ENTRY, modelDat, 6)
+  ];
+  const [rawHeader, vffOffset, integrityOffset] = writeHeader();
+  const fullSkp = buildSkp(rawHeader, entries);
+  const zipOffset = rawHeader.length;
+  const finalHeader = fullSkp.slice(0, zipOffset);
+  return {
+    data: fullSkp,
+    header: finalHeader,
+    headerVffOffset: vffOffset,
+    integrityWordOffset: integrityOffset,
+    zipOffset,
+    versionString: DEFAULT_VFF_VERSION_STRING,
+    modelRevision: DEFAULT_VFF_MODEL_REVISION,
+    initialNextId: INITIAL_VFF_NEXT_PERSISTENT_ID,
+    defaultLayerName: DEFAULT_VFF_LAYER_NAME,
+    defaultLayerId: DEFAULT_VFF_LAYER_PID,
+    defaultLayerMaterialId: DEFAULT_VFF_LAYER_MATERIAL_PID,
+    defaultLayerMaterialFolder: layerMaterialFolder,
+    defaultNewLayerRgb: [
+      DEFAULT_VFF_NEW_LAYER_COLOR_RGB[0],
+      DEFAULT_VFF_NEW_LAYER_COLOR_RGB[1],
+      DEFAULT_VFF_NEW_LAYER_COLOR_RGB[2]
+    ],
+    defaultFontName: DEFAULT_VFF_FONT_NAME,
+    defaultFontId: DEFAULT_VFF_FONT_PID,
+    defaultStyleName: DEFAULT_VFF_STYLE_NAME,
+    defaultStyleId: DEFAULT_VFF_STYLE_PID,
+    savedStyleFolder,
+    workingStyleFolder,
+    lineStyleIds: DEFAULT_LINE_STYLES.map(([lsId, lsName]) => [lsName, lsId]),
+    defaultCameraEye: [
+      DEFAULT_VFF_CAMERA_EYE[0],
+      DEFAULT_VFF_CAMERA_EYE[1],
+      DEFAULT_VFF_CAMERA_EYE[2]
+    ],
+    defaultCameraTarget: [
+      DEFAULT_VFF_CAMERA_TARGET[0],
+      DEFAULT_VFF_CAMERA_TARGET[1],
+      DEFAULT_VFF_CAMERA_TARGET[2]
+    ],
+    defaultCameraUp: [
+      DEFAULT_VFF_CAMERA_UP[0],
+      DEFAULT_VFF_CAMERA_UP[1],
+      DEFAULT_VFF_CAMERA_UP[2]
+    ],
+    defaultCameraPerspective: DEFAULT_VFF_CAMERA_PERSPECTIVE,
+    defaultCameraFov: DEFAULT_VFF_CAMERA_FOV,
+    defaultCameraOrthoHeight: DEFAULT_VFF_CAMERA_ORTHO_HEIGHT,
+    metaDat,
+    layer0MaterialXml,
+    styleXml,
+    thumbnailPng,
+    modelDat,
+    entries
+  };
+}
+
+// src/vff-writer/jpeg-average.ts
+var import_fflate5 = require("fflate");
+var MAX_PIXELS_BIG = BigInt(MAX_DECODE_TEXTURE_PIXELS);
+function readU32BE2(buf, off) {
+  return (buf[off] << 24 | buf[off + 1] << 16 | buf[off + 2] << 8 | buf[off + 3]) >>> 0;
+}
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+function tryPngGrey16AverageRgb(data) {
+  if (data.length < 33) return null;
+  if (readU32BE2(data, 8) !== 13 || readU32BE2(data, 12) !== 1229472850) return null;
+  const width = readU32BE2(data, 16);
+  const height = readU32BE2(data, 20);
+  const bitDepth = data[24];
+  const colorType = data[25];
+  const comp = data[26];
+  const filt = data[27];
+  const interlace = data[28];
+  if (colorType !== 0 || bitDepth !== 16 || comp !== 0 || filt !== 0 || interlace !== 0) {
+    return null;
+  }
+  if (width <= 0 || height <= 0 || BigInt(width) * BigInt(height) > MAX_PIXELS_BIG) {
+    return [128, 128, 128];
+  }
+  const idatParts = [];
+  let totalIdat = 0;
+  let pos = 8;
+  while (pos + 8 <= data.length) {
+    const len = readU32BE2(data, pos);
+    const type = readU32BE2(data, pos + 4);
+    if (len > data.length - pos - 12) return null;
+    if (type === 1229209940 && len > 0) {
+      idatParts.push(data.subarray(pos + 8, pos + 8 + len));
+      totalIdat += len;
+    } else if (type === 1229278788) {
+      break;
+    }
+    pos += 12 + len;
+  }
+  if (totalIdat === 0) return null;
+  const idat = new Uint8Array(totalIdat);
+  let off = 0;
+  for (const part of idatParts) {
+    idat.set(part, off);
+    off += part.length;
+  }
+  const rowBytes = width * 2;
+  const expected = height * (1 + rowBytes);
+  const inflated = (0, import_fflate5.unzlibSync)(idat, { out: new Uint8Array(expected) });
+  if (inflated.length < expected) return null;
+  let prevRow = new Uint8Array(rowBytes);
+  let currRow = new Uint8Array(rowBytes);
+  let cursor = 0;
+  let sumG = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = inflated[cursor++];
+    const src = cursor;
+    cursor += rowBytes;
+    if (filter === 0) {
+      currRow.set(inflated.subarray(src, src + rowBytes));
+    } else if (filter === 1) {
+      for (let i = 0; i < rowBytes; i++) {
+        currRow[i] = inflated[src + i] + (i >= 2 ? currRow[i - 2] : 0) & 255;
+      }
+    } else if (filter === 2) {
+      for (let i = 0; i < rowBytes; i++) {
+        currRow[i] = inflated[src + i] + prevRow[i] & 255;
+      }
+    } else if (filter === 3) {
+      for (let i = 0; i < rowBytes; i++) {
+        const left = i >= 2 ? currRow[i - 2] : 0;
+        currRow[i] = inflated[src + i] + (left + prevRow[i] >>> 1) & 255;
+      }
+    } else if (filter === 4) {
+      for (let i = 0; i < rowBytes; i++) {
+        const left = i >= 2 ? currRow[i - 2] : 0;
+        const upLeft = i >= 2 ? prevRow[i - 2] : 0;
+        currRow[i] = inflated[src + i] + paeth(left, prevRow[i], upLeft) & 255;
+      }
+    } else {
+      return null;
+    }
+    for (let x = 0; x < width; x++) {
+      sumG += currRow[x * 2];
+    }
+    const tmp = prevRow;
+    prevRow = currRow;
+    currRow = tmp;
+  }
+  const avg = Math.floor(sumG / (width * height));
+  return [avg, avg, avg];
+}
+var ZIGZAG = new Int32Array([
+  0,
+  1,
+  8,
+  16,
+  9,
+  2,
+  3,
+  10,
+  17,
+  24,
+  32,
+  25,
+  18,
+  11,
+  4,
+  5,
+  12,
+  19,
+  26,
+  33,
+  40,
+  48,
+  41,
+  34,
+  27,
+  20,
+  13,
+  6,
+  7,
+  14,
+  21,
+  28,
+  35,
+  42,
+  49,
+  56,
+  57,
+  50,
+  43,
+  36,
+  29,
+  22,
+  15,
+  23,
+  30,
+  37,
+  44,
+  51,
+  58,
+  59,
+  52,
+  45,
+  38,
+  31,
+  39,
+  46,
+  53,
+  60,
+  61,
+  54,
+  47,
+  55,
+  62,
+  63
+]);
+function buildHuffTable(counts, vals) {
+  const maxCode = new Int32Array(18).fill(-1);
+  const valOffset = new Int32Array(18);
+  let code = 0;
+  let valIdx = 0;
+  for (let len = 1; len <= 16; len++) {
+    const cnt = counts[len - 1];
+    if (cnt > 0) {
+      valOffset[len] = valIdx - code;
+      valIdx += cnt;
+      code += cnt;
+      maxCode[len] = code - 1;
+    }
+    code <<= 1;
+  }
+  return { maxCode, valOffset, vals };
+}
+function idctIslow(coeffs, coeffBase, qt, out, outStride, outOffset) {
+  const ws = new Int32Array(64);
+  for (let col = 0; col < 8; col++) {
+    const c0 = coeffs[coeffBase + col] * qt[col];
+    const c1 = coeffs[coeffBase + 8 + col] * qt[8 + col];
+    const c2 = coeffs[coeffBase + 16 + col] * qt[16 + col];
+    const c3 = coeffs[coeffBase + 24 + col] * qt[24 + col];
+    const c4 = coeffs[coeffBase + 32 + col] * qt[32 + col];
+    const c5 = coeffs[coeffBase + 40 + col] * qt[40 + col];
+    const c6 = coeffs[coeffBase + 48 + col] * qt[48 + col];
+    const c7 = coeffs[coeffBase + 56 + col] * qt[56 + col];
+    if ((c1 | c2 | c3 | c4 | c5 | c6 | c7) === 0) {
+      const dc = c0 << 2;
+      ws[col] = dc;
+      ws[8 + col] = dc;
+      ws[16 + col] = dc;
+      ws[24 + col] = dc;
+      ws[32 + col] = dc;
+      ws[40 + col] = dc;
+      ws[48 + col] = dc;
+      ws[56 + col] = dc;
+      continue;
+    }
+    let z1 = (c2 + c6) * 4433;
+    let tmp2 = z1 + c6 * -15137;
+    let tmp3 = z1 + c2 * 6270;
+    let tmp0 = c0 + c4 << 13;
+    let tmp1 = c0 - c4 << 13;
+    const tmp10 = tmp0 + tmp3;
+    const tmp13 = tmp0 - tmp3;
+    const tmp11 = tmp1 + tmp2;
+    const tmp12 = tmp1 - tmp2;
+    tmp0 = c7;
+    tmp1 = c5;
+    tmp2 = c3;
+    tmp3 = c1;
+    z1 = tmp0 + tmp3;
+    let z2 = tmp1 + tmp2;
+    let z3 = tmp0 + tmp2;
+    let z4 = tmp1 + tmp3;
+    const z5 = (z3 + z4) * 9633;
+    tmp0 = tmp0 * 2446;
+    tmp1 = tmp1 * 16819;
+    tmp2 = tmp2 * 25172;
+    tmp3 = tmp3 * 12299;
+    z1 = z1 * -7373;
+    z2 = z2 * -20995;
+    z3 = z3 * -16069 + z5;
+    z4 = z4 * -3196 + z5;
+    tmp0 += z1 + z3;
+    tmp1 += z2 + z4;
+    tmp2 += z2 + z3;
+    tmp3 += z1 + z4;
+    ws[col] = tmp10 + tmp3 + 1024 >> 11;
+    ws[56 + col] = tmp10 - tmp3 + 1024 >> 11;
+    ws[8 + col] = tmp11 + tmp2 + 1024 >> 11;
+    ws[48 + col] = tmp11 - tmp2 + 1024 >> 11;
+    ws[16 + col] = tmp12 + tmp1 + 1024 >> 11;
+    ws[40 + col] = tmp12 - tmp1 + 1024 >> 11;
+    ws[24 + col] = tmp13 + tmp0 + 1024 >> 11;
+    ws[32 + col] = tmp13 - tmp0 + 1024 >> 11;
+  }
+  for (let row = 0; row < 8; row++) {
+    const r = row * 8;
+    const w0 = ws[r];
+    const w1 = ws[r + 1];
+    const w2 = ws[r + 2];
+    const w3 = ws[r + 3];
+    const w4 = ws[r + 4];
+    const w5 = ws[r + 5];
+    const w6 = ws[r + 6];
+    const w7 = ws[r + 7];
+    const dst = outOffset + row * outStride;
+    if ((w1 | w2 | w3 | w4 | w5 | w6 | w7) === 0) {
+      let dc = (w0 + 16 >> 5) + 128;
+      if (dc < 0) dc = 0;
+      else if (dc > 255) dc = 255;
+      for (let k = 0; k < 8; k++) out[dst + k] = dc;
+      continue;
+    }
+    let z1 = (w2 + w6) * 4433;
+    let tmp2 = z1 + w6 * -15137;
+    let tmp3 = z1 + w2 * 6270;
+    let tmp0 = w0 + w4 << 13;
+    let tmp1 = w0 - w4 << 13;
+    const tmp10 = tmp0 + tmp3;
+    const tmp13 = tmp0 - tmp3;
+    const tmp11 = tmp1 + tmp2;
+    const tmp12 = tmp1 - tmp2;
+    let z3 = w7 + w3;
+    let z4 = w5 + w1;
+    const z5 = (z3 + z4) * 9633;
+    z1 = (w7 + w1) * -7373;
+    const z2 = (w5 + w3) * -20995;
+    z3 = z3 * -16069 + z5;
+    z4 = z4 * -3196 + z5;
+    tmp0 = w7 * 2446 + z1 + z3;
+    tmp1 = w5 * 16819 + z2 + z4;
+    tmp2 = w3 * 25172 + z2 + z3;
+    tmp3 = w1 * 12299 + z1 + z4;
+    const vals = [
+      tmp10 + tmp3,
+      tmp11 + tmp2,
+      tmp12 + tmp1,
+      tmp13 + tmp0,
+      tmp13 - tmp0,
+      tmp12 - tmp1,
+      tmp11 - tmp2,
+      tmp10 - tmp3
+    ];
+    for (let k = 0; k < 8; k++) {
+      let sample = (vals[k] + 131072 >> 18) + 128;
+      if (sample < 0) sample = 0;
+      else if (sample > 255) sample = 255;
+      out[dst + k] = sample;
+    }
+  }
+}
+function clampCoord(v, max) {
+  return v < 0 ? 0 : v > max ? max : v;
+}
+function sampleComponent(comp, x, y, maxH, maxV, imgW, imgH) {
+  const stride = comp.blocksX * 8;
+  const cw = Math.ceil(imgW * comp.h / maxH);
+  const ch = Math.ceil(imgH * comp.v / maxV);
+  if (comp.h === maxH && comp.v === maxV) {
+    return comp.pixels[y * stride + x];
+  }
+  if (comp.h * 2 === maxH && comp.v === maxV) {
+    const cx = x >> 1;
+    const near = comp.pixels[y * stride + clampCoord(cx, cw - 1)];
+    const farIdx = (x & 1) === 0 ? cx - 1 : cx + 1;
+    const far = comp.pixels[y * stride + clampCoord(farIdx, cw - 1)];
+    return 3 * near + far + 2 >> 2;
+  }
+  if (comp.h * 2 === maxH && comp.v * 2 === maxV) {
+    const cx = x >> 1;
+    const cy = y >> 1;
+    const fx = clampCoord((x & 1) === 0 ? cx - 1 : cx + 1, cw - 1);
+    const fy = clampCoord((y & 1) === 0 ? cy - 1 : cy + 1, ch - 1);
+    const nx = clampCoord(cx, cw - 1);
+    const ny = clampCoord(cy, ch - 1);
+    const p00 = comp.pixels[ny * stride + nx];
+    const p10 = comp.pixels[ny * stride + fx];
+    const p01 = comp.pixels[fy * stride + nx];
+    const p11 = comp.pixels[fy * stride + fx];
+    const bias = ((x ^ y) & 1) === 0 ? 8 : 7;
+    return 9 * p00 + 3 * p10 + 3 * p01 + p11 + bias >> 4;
+  }
+  const sx = clampCoord(Math.floor(x * comp.h / maxH), cw - 1);
+  const sy = clampCoord(Math.floor(y * comp.v / maxV), ch - 1);
+  return comp.pixels[sy * stride + sx];
+}
+function decodeJpegAverageRgb(data) {
+  const n = data.length;
+  if (n < 4 || data[0] !== 255 || data[1] !== 216) return [128, 128, 128];
+  const qTables = [null, null, null, null];
+  const dcTables = [null, null, null, null];
+  const acTables = [null, null, null, null];
+  let width = 0;
+  let height = 0;
+  let progressive = false;
+  let restartInterval = 0;
+  let adobeTransform = null;
+  let hasJfif = false;
+  const components = [];
+  let maxH = 1;
+  let maxV = 1;
+  let mcusX = 0;
+  let mcusY = 0;
+  let pos = 2;
+  while (pos < n) {
+    if (data[pos] !== 255) {
+      pos++;
+      continue;
+    }
+    while (pos < n && data[pos] === 255) pos++;
+    if (pos >= n) break;
+    const marker = data[pos++];
+    if (marker === 217) break;
+    if (marker === 0 || marker === 1 || marker >= 208 && marker <= 216) continue;
+    if (pos + 2 > n) return [128, 128, 128];
+    const segLen = data[pos] << 8 | data[pos + 1];
+    if (segLen < 2 || pos + segLen > n) return [128, 128, 128];
+    const segStart = pos + 2;
+    const segEnd = pos + segLen;
+    if (marker === 224 && segLen >= 7) {
+      if (data[segStart] === 74 && data[segStart + 1] === 70 && data[segStart + 2] === 73 && data[segStart + 3] === 70 && data[segStart + 4] === 0) {
+        hasJfif = true;
+      }
+    } else if (marker === 238 && segLen >= 14) {
+      if (data[segStart] === 65 && data[segStart + 1] === 100 && data[segStart + 2] === 111 && data[segStart + 3] === 98 && data[segStart + 4] === 101) {
+        adobeTransform = data[segStart + 11];
+      }
+    } else if (marker === 219) {
+      let p = segStart;
+      while (p < segEnd) {
+        const info = data[p++];
+        const prec = info >>> 4;
+        const id = info & 15;
+        if (id > 3) return [128, 128, 128];
+        const qt = new Int32Array(64);
+        if (prec === 0) {
+          if (p + 64 > segEnd) return [128, 128, 128];
+          for (let k = 0; k < 64; k++) qt[ZIGZAG[k]] = data[p++];
+        } else if (prec === 1) {
+          if (p + 128 > segEnd) return [128, 128, 128];
+          for (let k = 0; k < 64; k++) {
+            qt[ZIGZAG[k]] = data[p] << 8 | data[p + 1];
+            p += 2;
+          }
+        } else {
+          return [128, 128, 128];
+        }
+        qTables[id] = qt;
+      }
+    } else if (marker === 196) {
+      let p = segStart;
+      while (p < segEnd) {
+        if (p + 17 > segEnd) return [128, 128, 128];
+        const info = data[p++];
+        const cls = info >>> 4;
+        const id = info & 15;
+        if (cls !== 0 && cls !== 1 || id > 3) return [128, 128, 128];
+        const counts = data.subarray(p, p + 16);
+        p += 16;
+        let total = 0;
+        for (let i = 0; i < 16; i++) total += counts[i];
+        if (p + total > segEnd) return [128, 128, 128];
+        const vals = data.slice(p, p + total);
+        p += total;
+        const table = buildHuffTable(counts, vals);
+        if (cls === 0) dcTables[id] = table;
+        else acTables[id] = table;
+      }
+    } else if (marker === 221) {
+      if (segLen !== 4) return [128, 128, 128];
+      restartInterval = data[segStart] << 8 | data[segStart + 1];
+    } else if (marker === 192 || marker === 193 || marker === 194) {
+      if (segLen < 8) return [128, 128, 128];
+      progressive = marker === 194;
+      const precision = data[segStart];
+      if (precision !== 8) return [128, 128, 128];
+      height = data[segStart + 1] << 8 | data[segStart + 2];
+      width = data[segStart + 3] << 8 | data[segStart + 4];
+      const numComp = data[segStart + 5];
+      if (width <= 0 || height <= 0 || BigInt(width) * BigInt(height) > MAX_PIXELS_BIG || numComp !== 1 && numComp !== 3 || segLen !== 8 + numComp * 3) {
+        return [128, 128, 128];
+      }
+      components.length = 0;
+      maxH = 1;
+      maxV = 1;
+      for (let i = 0; i < numComp; i++) {
+        const cid = data[segStart + 6 + i * 3];
+        const hv = data[segStart + 7 + i * 3];
+        const qId = data[segStart + 8 + i * 3];
+        const h = hv >>> 4;
+        const v = hv & 15;
+        if (h < 1 || h > 4 || v < 1 || v > 4 || qId > 3) return [128, 128, 128];
+        if (h > maxH) maxH = h;
+        if (v > maxV) maxV = v;
+        components.push({
+          id: cid,
+          h,
+          v,
+          qId,
+          blocksX: 0,
+          blocksY: 0,
+          coeffs: new Int32Array(0),
+          pixels: new Uint8Array(0),
+          dcPred: 0
+        });
+      }
+      mcusX = Math.ceil(width / (maxH * 8));
+      mcusY = Math.ceil(height / (maxV * 8));
+      for (const comp of components) {
+        comp.blocksX = mcusX * comp.h;
+        comp.blocksY = mcusY * comp.v;
+        const totalBlocks = comp.blocksX * comp.blocksY;
+        if (BigInt(totalBlocks) * 64n > MAX_PIXELS_BIG * 4n) return [128, 128, 128];
+        comp.coeffs = new Int32Array(totalBlocks * 64);
+      }
+    } else if (marker === 218) {
+      if (components.length === 0 || segLen < 6) return [128, 128, 128];
+      const ns = data[segStart];
+      if (ns < 1 || ns > components.length || segLen !== 6 + ns * 2) return [128, 128, 128];
+      const scanComps = [];
+      for (let i = 0; i < ns; i++) {
+        const cs = data[segStart + 1 + i * 2];
+        const tdta = data[segStart + 2 + i * 2];
+        const comp = components.find((c) => c.id === cs);
+        if (!comp) return [128, 128, 128];
+        scanComps.push({ comp, dcId: tdta >>> 4, acId: tdta & 15 });
+      }
+      const ss = data[segStart + 1 + ns * 2];
+      const se = data[segStart + 2 + ns * 2];
+      const ahal = data[segStart + 3 + ns * 2];
+      const ah = ahal >>> 4;
+      const al = ahal & 15;
+      let scanPos = segEnd;
+      let bitBuf = 0;
+      let bitCnt = 0;
+      let hitMarker = false;
+      let eobRun = 0;
+      const resetScanState = () => {
+        bitBuf = 0;
+        bitCnt = 0;
+        hitMarker = false;
+        eobRun = 0;
+        for (const sc of scanComps) sc.comp.dcPred = 0;
+      };
+      resetScanState();
+      const nextBit = () => {
+        if (bitCnt === 0) {
+          if (hitMarker || scanPos >= n) return 0;
+          const b = data[scanPos++];
+          if (b === 255) {
+            if (scanPos >= n) {
+              hitMarker = true;
+              return 0;
+            }
+            const b2 = data[scanPos];
+            if (b2 === 0) {
+              scanPos++;
+            } else {
+              hitMarker = true;
+              scanPos--;
+              return 0;
+            }
+          }
+          bitBuf = b;
+          bitCnt = 8;
+        }
+        bitCnt--;
+        return bitBuf >>> bitCnt & 1;
+      };
+      const receiveBits = (count2) => {
+        let v = 0;
+        for (let i = 0; i < count2; i++) {
+          v = v << 1 | nextBit();
+        }
+        return v;
+      };
+      const receiveExtend = (count2) => {
+        if (count2 === 0) return 0;
+        const v = receiveBits(count2);
+        return v < 1 << count2 - 1 ? v + (-1 << count2) + 1 : v;
+      };
+      const decodeHuff = (table) => {
+        if (!table) throw new Error("missing Huffman table");
+        let code = nextBit();
+        let len = 1;
+        while (len <= 16 && code > table.maxCode[len]) {
+          code = code << 1 | nextBit();
+          len++;
+        }
+        if (len > 16) throw new Error("bad Huffman code");
+        return table.vals[code + table.valOffset[len]];
+      };
+      const consumeRestartIfDue = (mcuCount) => {
+        if (restartInterval > 0 && mcuCount > 0 && mcuCount % restartInterval === 0) {
+          bitBuf = 0;
+          bitCnt = 0;
+          hitMarker = false;
+          eobRun = 0;
+          for (const sc of scanComps) sc.comp.dcPred = 0;
+          while (scanPos + 1 < n && data[scanPos] === 255 && data[scanPos + 1] === 255) {
+            scanPos++;
+          }
+          if (scanPos + 1 < n && data[scanPos] === 255 && data[scanPos + 1] >= 208 && data[scanPos + 1] <= 215) {
+            scanPos += 2;
+          }
+        }
+      };
+      const decodeBlock = (sc, blockIdx) => {
+        const base = blockIdx * 64;
+        const coeffs = sc.comp.coeffs;
+        if (!progressive) {
+          const t = decodeHuff(dcTables[sc.dcId]);
+          const diff = receiveExtend(t);
+          sc.comp.dcPred += diff;
+          coeffs[base] = sc.comp.dcPred;
+          let k = 1;
+          while (k < 64) {
+            const rs = decodeHuff(acTables[sc.acId]);
+            const r = rs >>> 4;
+            const s = rs & 15;
+            if (s === 0) {
+              if (r === 15) {
+                k += 16;
+                continue;
+              }
+              break;
+            }
+            k += r;
+            if (k >= 64) break;
+            coeffs[base + ZIGZAG[k]] = receiveExtend(s);
+            k++;
+          }
+        } else if (ss === 0) {
+          if (ah === 0) {
+            const t = decodeHuff(dcTables[sc.dcId]);
+            const diff = receiveExtend(t);
+            sc.comp.dcPred += diff;
+            coeffs[base] = sc.comp.dcPred << al;
+          } else if (nextBit() !== 0) {
+            coeffs[base] |= 1 << al;
+          }
+        } else if (ah === 0) {
+          if (eobRun > 0) {
+            eobRun--;
+            return;
+          }
+          let k = ss;
+          while (k <= se) {
+            const rs = decodeHuff(acTables[sc.acId]);
+            const r = rs >>> 4;
+            const s = rs & 15;
+            if (s === 0) {
+              if (r === 15) {
+                k += 16;
+                continue;
+              }
+              eobRun = (1 << r) + (r > 0 ? receiveBits(r) : 0) - 1;
+              break;
+            }
+            k += r;
+            if (k > se) break;
+            coeffs[base + ZIGZAG[k]] = receiveExtend(s) << al;
+            k++;
+          }
+        } else {
+          const p1 = 1 << al;
+          const m1 = -1 << al;
+          let k = ss;
+          if (eobRun === 0) {
+            while (k <= se) {
+              const rs = decodeHuff(acTables[sc.acId]);
+              let r = rs >>> 4;
+              const s = rs & 15;
+              let newCoeff = 0;
+              if (s !== 0) {
+                newCoeff = nextBit() !== 0 ? p1 : m1;
+              } else if (r !== 15) {
+                eobRun = (1 << r) + (r > 0 ? receiveBits(r) : 0);
+                break;
+              }
+              while (k <= se) {
+                const zIdx = base + ZIGZAG[k];
+                if (coeffs[zIdx] !== 0) {
+                  if (nextBit() !== 0 && (coeffs[zIdx] & p1) === 0) {
+                    coeffs[zIdx] += coeffs[zIdx] >= 0 ? p1 : m1;
+                  }
+                } else {
+                  if (r === 0) break;
+                  r--;
+                }
+                k++;
+              }
+              if (newCoeff !== 0 && k <= se) {
+                coeffs[base + ZIGZAG[k]] = newCoeff;
+              }
+              k++;
+            }
+          }
+          if (eobRun > 0) {
+            while (k <= se) {
+              const zIdx = base + ZIGZAG[k];
+              if (coeffs[zIdx] !== 0 && nextBit() !== 0 && (coeffs[zIdx] & p1) === 0) {
+                coeffs[zIdx] += coeffs[zIdx] >= 0 ? p1 : m1;
+              }
+              k++;
+            }
+            eobRun--;
+          }
+        }
+      };
+      try {
+        if (ns === 1) {
+          const sc = scanComps[0];
+          const comp = sc.comp;
+          const blocksW = Math.ceil(width / (maxH / comp.h * 8));
+          const blocksH = Math.ceil(height / (maxV / comp.v * 8));
+          let mcuIdx = 0;
+          for (let by = 0; by < blocksH; by++) {
+            for (let bx = 0; bx < blocksW; bx++) {
+              consumeRestartIfDue(mcuIdx++);
+              decodeBlock(sc, by * comp.blocksX + bx);
+            }
+          }
+        } else {
+          let mcuIdx = 0;
+          for (let my = 0; my < mcusY; my++) {
+            for (let mx = 0; mx < mcusX; mx++) {
+              consumeRestartIfDue(mcuIdx++);
+              for (const sc of scanComps) {
+                const comp = sc.comp;
+                for (let vy = 0; vy < comp.v; vy++) {
+                  for (let hx = 0; hx < comp.h; hx++) {
+                    const bx = mx * comp.h + hx;
+                    const by = my * comp.v + vy;
+                    decodeBlock(sc, by * comp.blocksX + bx);
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        return [128, 128, 128];
+      }
+      pos = scanPos;
+      continue;
+    }
+    pos = segEnd;
+  }
+  if (width <= 0 || height <= 0 || components.length === 0) {
+    return [128, 128, 128];
+  }
+  for (const comp of components) {
+    const qt = qTables[comp.qId];
+    if (!qt) return [128, 128, 128];
+    const stride = comp.blocksX * 8;
+    comp.pixels = new Uint8Array(stride * comp.blocksY * 8);
+    for (let by = 0; by < comp.blocksY; by++) {
+      for (let bx = 0; bx < comp.blocksX; bx++) {
+        const blockIdx = by * comp.blocksX + bx;
+        idctIslow(comp.coeffs, blockIdx * 64, qt, comp.pixels, stride, by * 8 * stride + bx * 8);
+      }
+    }
+  }
+  const count = width * height;
+  if (components.length === 1) {
+    const c0 = components[0];
+    const stride = c0.blocksX * 8;
+    let sumG2 = 0;
+    for (let y = 0; y < height; y++) {
+      const row = y * stride;
+      for (let x = 0; x < width; x++) {
+        sumG2 += c0.pixels[row + x];
+      }
+    }
+    const avg = Math.floor(sumG2 / count);
+    return [avg, avg, avg];
+  }
+  const isRgb = !hasJfif && (adobeTransform === 0 || adobeTransform === null && components[0].id === 82 && components[1].id === 71 && components[2].id === 66);
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const c0 = sampleComponent(components[0], x, y, maxH, maxV, width, height);
+      const c1 = sampleComponent(components[1], x, y, maxH, maxV, width, height);
+      const c2 = sampleComponent(components[2], x, y, maxH, maxV, width, height);
+      if (isRgb) {
+        sumR += c0;
+        sumG += c1;
+        sumB += c2;
+      } else {
+        const cb = c1 - 128;
+        const cr = c2 - 128;
+        let r = c0 + (91881 * cr + 32768 >> 16);
+        let g = c0 - (22554 * cb + 46802 * cr + 32768 >> 16);
+        let b = c0 + (116130 * cb + 32768 >> 16);
+        if (r < 0) r = 0;
+        else if (r > 255) r = 255;
+        if (g < 0) g = 0;
+        else if (g > 255) g = 255;
+        if (b < 0) b = 0;
+        else if (b > 255) b = 255;
+        sumR += r;
+        sumG += g;
+        sumB += b;
+      }
+    }
+  }
+  return [Math.floor(sumR / count), Math.floor(sumG / count), Math.floor(sumB / count)];
+}
+function averageTextureRgb(imageBytes) {
+  try {
+    if (imageBytes.length >= 8 && imageBytes[0] === 137 && imageBytes[1] === 80 && imageBytes[2] === 78 && imageBytes[3] === 71) {
+      const grey16 = tryPngGrey16AverageRgb(imageBytes);
+      if (grey16 !== null) return grey16;
+      const { width, height, rgba } = decodePngRgba(imageBytes);
+      const count = width * height;
+      if (count <= 0 || rgba.length !== count * 4) return [128, 128, 128];
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        sr += rgba[i];
+        sg += rgba[i + 1];
+        sb += rgba[i + 2];
+      }
+      return [Math.floor(sr / count), Math.floor(sg / count), Math.floor(sb / count)];
+    }
+    if (imageBytes.length >= 3 && imageBytes[0] === 255 && imageBytes[1] === 216 && imageBytes[2] === 255) {
+      return decodeJpegAverageRgb(imageBytes);
+    }
+    return [128, 128, 128];
+  } catch {
+    return [128, 128, 128];
+  }
+}
+
+// src/vff-writer/uv.ts
+var IDENTITY_MATRIX2 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+var T_UV_COORDS = 1e4;
+var T_UV_EMPTY = 14e3;
+var T_UV_FRONT = 10001;
+var T_UV_BACK = 10002;
+var T_UV_SIDE = 10003;
+var T_UV_FLAGS = 10004;
+var T_UV_MATRIX = 10005;
+var T_UV_OFFSET = 10006;
+var T_UV_PINS = 10007;
+function faceUvBasis2(normal) {
+  const nx = Number(normal[0]);
+  const ny = Number(normal[1]);
+  const nz = Number(normal[2]);
+  const cx = -ny;
+  const cy = nx;
+  const length = Math.sqrt(cx * cx + cy * cy);
+  if (length < 1e-3) {
+    const xr2 = [nz >= 0 ? 1 : -1, 0, 0];
+    const yr2 = [0, 1, 0];
+    return [xr2, yr2];
+  }
+  const xr = [cx / length, cy / length, 0];
+  const yr = [
+    ny * xr[2] - nz * xr[1],
+    nz * xr[0] - nx * xr[2],
+    nx * xr[1] - ny * xr[0]
+  ];
+  return [xr, yr];
+}
+function invert3(matrix) {
+  const [a, b, c, d, e, f, g, h, i] = matrix.map(Number);
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+  if (Math.abs(det) < 1e-15) {
+    throw new Error("texture placement is degenerate (singular matrix)");
+  }
+  return [
+    (e * i - f * h) / det + 0,
+    (c * h - b * i) / det + 0,
+    (b * f - c * e) / det + 0,
+    (f * g - d * i) / det + 0,
+    (a * i - c * g) / det + 0,
+    (c * d - a * f) / det + 0,
+    (d * h - e * g) / det + 0,
+    (b * g - a * h) / det + 0,
+    (a * e - b * d) / det + 0
+  ];
+}
+function solveAffine(points, values) {
+  if (points.length !== 3 || values.length !== 3) {
+    throw new Error("texture positioning needs exactly 3 (point, uv) pairs");
+  }
+  const [[x0, y0], [x1, y1], [x2, y2]] = points;
+  const det = x0 * (y1 - y2) - y0 * (x1 - x2) + (x1 * y2 - x2 * y1);
+  if (Math.abs(det) < 1e-15) {
+    throw new Error("texture pins must not be collinear");
+  }
+  const [v0, v1, v2] = values.map(Number);
+  const a = (v0 * (y1 - y2) - y0 * (v1 - v2) + (v1 * y2 - v2 * y1)) / det;
+  const b = (x0 * (v1 - v2) - v0 * (x1 - x2) + (x1 * v2 - x2 * v1)) / det;
+  const c = (x0 * (y1 * v2 - y2 * v1) - y0 * (x1 * v2 - x2 * v1) + v0 * (x1 * y2 - x2 * y1)) / det;
+  return [a + 0, b + 0, c + 0];
+}
+function uvMatrixFromPins(pins, normal, tileWidth, tileHeight) {
+  if (!Number.isFinite(tileWidth) || !Number.isFinite(tileHeight)) {
+    throw new Error("a textured material needs a finite applied size");
+  }
+  if (Math.abs(tileWidth) < 1e-12 || Math.abs(tileHeight) < 1e-12) {
+    throw new Error("a textured material needs a non-zero applied size");
+  }
+  if (pins.length !== 3) {
+    throw new Error("texture positioning needs exactly 3 (point, uv) pairs");
+  }
+  for (const pair of pins) {
+    if (!Array.isArray(pair) || pair.length !== 2 || !Array.isArray(pair[0]) || pair[0].length !== 3 || !Array.isArray(pair[1]) || pair[1].length !== 2) {
+      throw new Error("texture positioning needs (point3, (u, v)) pairs");
+    }
+    const [point, uv] = pair;
+    if (!point.every((v) => Number.isFinite(Number(v))) || !uv.every((v) => Number.isFinite(Number(v)))) {
+      throw new Error("texture pins must contain only finite numbers");
+    }
+  }
+  if (!normal.every((v) => Number.isFinite(Number(v)))) {
+    throw new Error("face normal must contain only finite numbers");
+  }
+  const [xr, yr] = faceUvBasis2(normal);
+  const planePoints = [];
+  for (const [point] of pins) {
+    const x = sum3(Number(point[0]) * xr[0], Number(point[1]) * xr[1], Number(point[2]) * xr[2]);
+    const y = sum3(Number(point[0]) * yr[0], Number(point[1]) * yr[1], Number(point[2]) * yr[2]);
+    planePoints.push([x, y]);
+  }
+  const qx = pins.map(([, [u]]) => Number(u) * tileWidth);
+  const qy = pins.map(([, [, v]]) => Number(v) * tileHeight);
+  const [a, b, e] = solveAffine(planePoints, qx);
+  const [c, d, f] = solveAffine(planePoints, qy);
+  return invert3([a, c, 0, b, d, 0, e, f, 1]);
+}
+function sideRecord(matrix, positioned) {
+  return new VffRecord(T_UV_SIDE, new Uint8Array(0), [
+    record(T_UV_FLAGS, u32(positioned ? 1 : 0)),
+    record(T_UV_MATRIX, f64s(matrix.map(Number))),
+    record(T_UV_OFFSET, f64s([0, 0, 0])),
+    record(T_UV_PINS, new Uint8Array(0))
+  ]);
+}
+function uvAttribute(front, back) {
+  const hasFront = front != null;
+  const hasBack = back != null;
+  return new VffRecord(T_UV_COORDS, new Uint8Array(0), [
+    record(T_UV_EMPTY, new Uint8Array(0)),
+    new VffRecord(T_UV_FRONT, new Uint8Array(0), [sideRecord(hasFront ? front : IDENTITY_MATRIX2, hasFront)]),
+    new VffRecord(T_UV_BACK, new Uint8Array(0), [sideRecord(hasBack ? back : IDENTITY_MATRIX2, hasBack)])
+  ]);
+}
+
+// src/vff-writer/template.ts
+var T_DOCUMENT2 = 500;
+var T_NEXT_ID2 = 501;
+var T_ENTITIES2 = 502;
+var T_MATERIALS2 = 503;
+var T_LAYERS2 = 504;
+var T_DEFINITIONS2 = 505;
+var T_ENTITY_BASE2 = 1500;
+var T_ENTITY_ID2 = 1502;
+var T_DRAWING2 = 2e3;
+var T_FRONT_MATERIAL = 2001;
+var T_LAYER_REF = 2002;
+var T_FLAGS2 = 2003;
+var T_VERTICES = 5001;
+var T_EDGES = 5002;
+var T_FACES = 5003;
+var T_COMPONENTS = 5004;
+var T_CURVES = 5014;
+var T_ARC_CURVES = 5015;
+var T_TEXTS = 5016;
+var T_DIMENSIONS = 5017;
+var T_SECTION_PLANES = 5011;
+var T_GUIDE_LINES = 5009;
+var T_GUIDE_POINTS = 5010;
+var T_ACTIVE_SECTION = 5012;
+var T_ORDER = 5006;
+var T_RELATIONSHIPS2 = 5019;
+var T_FLAGS_CONTAINER2 = 5023;
+var T_BOUNDS = 5024;
+var T_EMPTY2 = 5022;
+var T_VERTEX = 2500;
+var T_POINT = 2501;
+var T_EDGE = 3e3;
+var T_EDGE_START = 3001;
+var T_EDGE_END = 3002;
+var T_EDGE_CURVE = 3003;
+var T_FACE = 3500;
+var T_PLANE = 3501;
+var T_LOOPS = 3502;
+var T_BACK_MATERIAL = 3503;
+var T_LOOP = 4500;
+var T_LOOP_EDGES = 4501;
+var T_EDGE_USE = 4e3;
+var T_EDGE_USE_ID = 4001;
+var T_EDGE_USE_FORWARD = 4002;
+var T_MATERIAL2 = 13e3;
+var T_MATERIAL_OWNER2 = 13002;
+var T_MATERIAL_EMPTY2 = 13003;
+var T_MATERIAL_NAME2 = 13004;
+var T_MATERIAL_LIST2 = 12501;
+var T_MATERIAL_SECTION2 = 12500;
+var T_LAYER2 = 15500;
+var T_LAYER_NAME2 = 15501;
+var T_LAYER_HIDDEN2 = 15502;
+var T_LAYER_MATERIAL2 = 15503;
+var T_LAYER_TAIL2 = 15504;
+var T_LAYER_LIST2 = 15001;
+var T_LAYER_SECTION2 = 15e3;
+var T_GROUPS = 5005;
+var T_GROUP = 7500;
+var T_CURVE = 19e3;
+var T_CURVE_COUNT = 19001;
+var T_CURVE_FLAG = 19002;
+var T_CURVE_FIRST = 19003;
+var T_CURVE_LAST = 19004;
+var T_ARC_CURVE = 19500;
+var T_ARC_FRAME = 19501;
+var T_TEXT = 22e3;
+var T_TEXT_STRING = 22001;
+var T_TEXT_EMPTY = 22015;
+var T_TEXT_ZERO_A = 22002;
+var T_TEXT_ZERO_B = 22003;
+var T_TEXT_ANCHOR = 22004;
+var T_TEXT_VECTOR = 22005;
+var T_TEXT_ONE = 22006;
+var T_TEXT_UP = 22007;
+var T_TEXT_ZERO = 22008;
+var T_TEXT_FONT = 22009;
+var T_TEXT_ARROW = 22010;
+var T_TEXT_LEADER_FLAG_A = 22011;
+var T_TEXT_LEADER_FLAG = 22012;
+var T_TEXT_LEADER_TYPE = 22013;
+var T_TEXT_SCREEN = 22014;
+var T_DIMENSION = 23500;
+var T_DIMENSION_HEAD = 23e3;
+var T_DIMENSION_HEAD_EMPTY = 23001;
+var T_DIMENSION_FONT = 23002;
+var T_DIMENSION_HEAD_FLAG = 23003;
+var T_DIMENSION_HEAD_ARROW = 23004;
+var T_DIM_START = 23501;
+var T_DIM_END = 23502;
+var T_DIM_NORMAL = 23503;
+var T_DIM_XAXIS = 23504;
+var T_DIM_ONE = 23505;
+var T_DIM_OFFSET = 23506;
+var T_DIM_ZERO = 23507;
+var T_DIM_ARROW = 23508;
+var T_CONNECTION = 21e3;
+var T_CONNECTION_TYPE = 21001;
+var T_CONNECTION_POINT = 21002;
+var T_CONNECTION_REF_A = 21003;
+var T_CONNECTION_REF_B = 21004;
+var T_CONNECTION_REF = 21500;
+var T_CONNECTION_VERTEX = 21501;
+var T_CONNECTION_PATH = 21502;
+var T_SECTION = 17500;
+var T_SECTION_PLANE = 17501;
+var T_SECTION_NAME = 17502;
+var T_SECTION_SYMBOL = 17503;
+var T_ANNOTATION_BASE = 17e3;
+var T_GUIDE_LINE = 17001;
+var T_GUIDE_BODY = 17002;
+var T_GUIDE_STIPPLE = 17003;
+var T_GUIDE_POINT = 17004;
+var T_GUIDE_POSITION = 17005;
+var T_GUIDE_ANCHOR = 17006;
+var T_GUIDE_TAIL = 17007;
+var T_RENDERING2 = 507;
+var T_SHADOWS2 = 516;
+var T_AXES2 = 508;
+var T_STYLES2 = 518;
+var T_CAMERA_EYE2 = 13501;
+var T_CAMERA_TARGET2 = 13502;
+var T_CAMERA_UP2 = 13503;
+var T_CAMERA_CLIP_NEAR2 = 13504;
+var T_CAMERA_CLIP_FAR2 = 13505;
+var T_CAMERA_PERSPECTIVE2 = 13506;
+var T_CAMERA_HEIGHT2 = 13507;
+var T_CAMERA_FOV2 = 13508;
+var T_CAMERA_ASPECT_RATIO2 = 13509;
+var T_CAMERA_FOV_IS_HEIGHT2 = 13510;
+var T_CAMERA_WINDOW_FLAG2 = 13511;
+var T_CAMERA_DESCRIPTION2 = 13512;
+var T_CAMERA_IMAGE_WIDTH2 = 13513;
+var T_CAMERA_IS_2D2 = 13514;
+var T_CAMERA_SCALE_2D2 = 13515;
+var T_CAMERA_CENTER_2D_X2 = 13516;
+var T_CAMERA_CENTER_2D_Y2 = 13517;
+var T_CAMERA_TAIL_FLAG2 = 13518;
+var T_PAGE_SELECTED = 28002;
+var T_PAGE_NAME = 28501;
+var T_PAGE_PROPERTIES = 29001;
+var T_PAGE_CAMERA = 29002;
+var T_PAGE_STYLE = 29004;
+var T_PAGE_RENDERING = 29005;
+var T_PAGE_SHADOWS = 29006;
+var T_PAGE_AXES = 29007;
+var T_PAGE_HIDDEN_LAYERS = 29008;
+var T_PAGE_ANIMATION = 29010;
+var T_PAGE_DISPLAY_NAME = 29011;
+var T_PAGE_TRANSITION = 29012;
+var T_PAGE_DELAY = 29013;
+var T_PAGE_THUMBNAIL_FLAG = 29015;
+var T_PAGE_FLAGS_EMPTY = 29003;
+var T_PAGE_STYLE_FLAGS = 29019;
+var T_PAGE_EMPTY_A = 29017;
+var T_PAGE_EMPTY_B = 29009;
+var T_PAGE_ENV_IBL = 31503;
+var T_PAGE_ENV_DRAW = 31504;
+var T_PAGE_ENV_ROTATION = 31505;
+var T_PAGE_ENV_REFLECTION = 31506;
+var T_PAGE_ENV_SKY_EXPOSURE = 31507;
+var T_PAGE_ENV_AO_ENABLE = 31508;
+var T_PAGE_ENV_AO_DISTANCE = 31509;
+var T_PAGE_ENV_AO_INTENSITY = 31510;
+var T_ATTR_LIST2 = 14001;
+var T_ATTR_SET2 = 14002;
+var T_ATTR_DICT2 = 14003;
+var T_ATTR_EMPTY2 = 14e3;
+var T_ATTR_NAME2 = 14004;
+var T_ATTR_ENTRIES2 = 14005;
+var T_ATTR_KEY2 = 14006;
+var T_ATTR_TRAILER2 = 14007;
+var T_VALUE2 = 14500;
+var T_VALUE_INT2 = 14503;
+var T_VALUE_DOUBLE2 = 14505;
+var T_VALUE_BOOL2 = 14506;
+var T_VALUE_TIME = 14508;
+var T_VALUE_STRING2 = 14509;
+var T_VALUE_ARRAY = 14510;
+var T_VALUE_LENGTH = 14511;
+var T_VALUE_POINT3D = 14516;
+var T_VALUE_VECTOR3D = 14517;
+var T_CAMERA_MODEL2 = 506;
+var T_PAGES_MODEL2 = 519;
+var T_CAMERA2 = 13500;
+var T_PAGE_LIST2 = 28e3;
+var T_PAGE_ITEMS2 = 28001;
+var T_PAGE = 29e3;
+var T_PAGE_BASE = 28500;
+var T_DEFINITION = 5500;
+var T_DEFINITION_CONTAINER2 = 5e3;
+var T_DEFINITION_GUID = 5501;
+var T_DEFINITION_NAME = 5502;
+var T_DEFINITION_DESCRIPTION = 5503;
+var T_DEFINITION_SOURCE = 5504;
+var T_DEFINITION_TIMESTAMP = 5505;
+var T_DEFINITION_FLAG = 5506;
+var T_DEFINITION_KIND = 5507;
+var T_DEFINITION_THUMBNAIL = 5509;
+var T_DEFINITION_BEHAVIOUR2 = 7e3;
+var T_DEFINITION_ALWAYS_FACE_CAMERA2 = 7005;
+var T_DEFINITION_SHADOWS_FACE_SUN2 = 7006;
+var T_DEFINITION_LIST2 = 6001;
+var T_DEFINITION_SECTION2 = 6e3;
+var T_THUMBNAIL = 9500;
+var T_THUMBNAIL_CAMERA = 9501;
+var T_INSTANCE = 6500;
+var T_INSTANCE_NAME = 6501;
+var T_INSTANCE_TRANSFORM = 6502;
+var T_INSTANCE_DEFINITION = 6503;
+var T_INSTANCE_GUID = 6504;
+var T_RELATIONSHIP_GROUP2 = 25503;
+var T_RELATIONSHIP_LIST2 = 25504;
+var T_META2 = 100;
+var T_META_GUID2 = 102;
+var T_META_HISTORY2 = 120;
+var T_META_HISTORY_INNER2 = 200;
+var T_META_HISTORY_ENTRY2 = 201;
+var T_META_HISTORY_ITEM2 = 202;
+var T_META_HISTORY_TIME2 = 204;
+var MODEL_CONTAINERS = /* @__PURE__ */ new Set([
+  T_DOCUMENT2,
+  T_NEXT_ID2,
+  1e3,
+  T_ENTITIES2,
+  T_MATERIALS2,
+  T_MATERIAL_SECTION2,
+  T_MATERIAL_LIST2,
+  T_MATERIAL2,
+  T_ENTITY_BASE2,
+  T_LAYERS2,
+  T_LAYER_SECTION2,
+  T_LAYER_LIST2,
+  T_LAYER2,
+  T_DEFINITIONS2,
+  T_DEFINITION_SECTION2,
+  T_DEFINITION_LIST2,
+  T_DEFINITION_CONTAINER2,
+  T_CAMERA_MODEL2,
+  T_CAMERA2,
+  T_PAGES_MODEL2,
+  T_PAGE_LIST2,
+  T_PAGE_ITEMS2,
+  T_PAGE,
+  T_PAGE_BASE,
+  T_VERTICES,
+  T_EDGES,
+  T_FACES,
+  T_COMPONENTS,
+  T_GROUPS,
+  T_CURVES,
+  T_ARC_CURVES,
+  T_TEXTS,
+  T_DIMENSIONS,
+  T_SECTION_PLANES,
+  T_GUIDE_LINES,
+  T_GUIDE_POINTS,
+  T_RELATIONSHIPS2
+]);
+var META_CONTAINERS = /* @__PURE__ */ new Set([
+  T_META2,
+  T_META_HISTORY2,
+  T_META_HISTORY_INNER2,
+  T_META_HISTORY_ENTRY2,
+  T_META_HISTORY_ITEM2
+]);
+var POOL_TAGS = [
+  T_VERTICES,
+  T_CURVES,
+  T_ARC_CURVES,
+  T_EDGES,
+  T_FACES,
+  T_COMPONENTS,
+  T_GROUPS,
+  T_GUIDE_LINES,
+  T_GUIDE_POINTS,
+  T_SECTION_PLANES,
+  T_TEXTS,
+  T_DIMENSIONS
+];
+var POOL_TAG_SET = new Set(POOL_TAGS);
+function entityBase(entityId, attributes) {
+  const children = [];
+  if (entityId !== null) {
+    children.push(record(T_ENTITY_ID2, varint(entityId)));
+  }
+  if (attributes != null) {
+    children.push(attributes);
+  }
+  return new VffRecord(T_ENTITY_BASE2, new Uint8Array(0), children);
+}
+function drawingRecord(entityId, material, layer, flags = 6, attributes) {
+  const children = [entityBase(entityId, attributes)];
+  if (material) {
+    children.push(record(T_FRONT_MATERIAL, varint(material)));
+  }
+  if (layer) {
+    children.push(record(T_LAYER_REF, varint(layer)));
+  }
+  if (flags) {
+    children.push(record(T_FLAGS2, u8(flags)));
+  }
+  return new VffRecord(T_DRAWING2, new Uint8Array(0), children);
+}
+function materialRecord(entityId, name, owner, attributes) {
+  return new VffRecord(T_MATERIAL2, new Uint8Array(0), [
+    entityBase(entityId, attributes),
+    record(T_MATERIAL_NAME2, utf8Encode(name)),
+    record(T_MATERIAL_OWNER2, u8(owner)),
+    record(T_MATERIAL_EMPTY2, new Uint8Array(0))
+  ]);
+}
+function definitionThumbnail() {
+  const camera = new VffRecord(T_CAMERA2, new Uint8Array(0), [
+    record(T_CAMERA_EYE2, f64s(DEFAULT_VFF_THUMBNAIL_CAMERA_EYE)),
+    record(T_CAMERA_TARGET2, f64s(DEFAULT_VFF_THUMBNAIL_CAMERA_TARGET)),
+    record(T_CAMERA_UP2, f64s(DEFAULT_VFF_THUMBNAIL_CAMERA_UP)),
+    record(T_CAMERA_CLIP_NEAR2, f64s([0])),
+    record(T_CAMERA_CLIP_FAR2, f64s([0])),
+    record(T_CAMERA_PERSPECTIVE2, u8(1)),
+    record(T_CAMERA_FOV2, f64s([DEFAULT_VFF_THUMBNAIL_CAMERA_FOV])),
+    record(T_CAMERA_HEIGHT2, f64s([DEFAULT_VFF_THUMBNAIL_CAMERA_ORTHO_HEIGHT])),
+    record(T_CAMERA_ASPECT_RATIO2, f64s([0])),
+    record(T_CAMERA_FOV_IS_HEIGHT2, u8(1)),
+    record(T_CAMERA_WINDOW_FLAG2, u8(0)),
+    record(T_CAMERA_DESCRIPTION2, new Uint8Array(0)),
+    record(T_CAMERA_IMAGE_WIDTH2, f64s([0])),
+    record(T_CAMERA_IS_2D2, u8(0)),
+    record(T_CAMERA_SCALE_2D2, f64s([DEFAULT_VFF_THUMBNAIL_CAMERA_SCALE_2D])),
+    record(T_CAMERA_CENTER_2D_X2, f64s([0])),
+    record(T_CAMERA_CENTER_2D_Y2, f64s([0])),
+    record(T_CAMERA_TAIL_FLAG2, u8(0))
+  ]);
+  return new VffRecord(T_DEFINITION_THUMBNAIL, new Uint8Array(0), [
+    new VffRecord(T_THUMBNAIL, new Uint8Array(0), [
+      new VffRecord(T_THUMBNAIL_CAMERA, new Uint8Array(0), [camera])
+    ])
+  ]);
+}
+function definitionRecord(container, name, guid, timestamp, kind = 0, alwaysFacesCamera = false, shadowsFaceSun = false) {
+  const behaviour = new VffRecord(T_DEFINITION_BEHAVIOUR2, new Uint8Array(0), [
+    record(7001, u32(0)),
+    record(7002, u32(0)),
+    record(7003, u8(0)),
+    record(7004, u8(0)),
+    record(T_DEFINITION_ALWAYS_FACE_CAMERA2, u8(alwaysFacesCamera ? 1 : 0)),
+    record(T_DEFINITION_SHADOWS_FACE_SUN2, u8(shadowsFaceSun ? 1 : 0))
+  ]);
+  return new VffRecord(T_DEFINITION, new Uint8Array(0), [
+    container,
+    record(T_DEFINITION_GUID, guid),
+    record(T_DEFINITION_NAME, utf8Encode(name)),
+    record(T_DEFINITION_DESCRIPTION, new Uint8Array(0)),
+    record(T_DEFINITION_SOURCE, new Uint8Array(0)),
+    record(T_DEFINITION_FLAG, u8(0)),
+    record(T_DEFINITION_KIND, u32(kind)),
+    record(T_DEFINITION_TIMESTAMP, u32(timestamp)),
+    behaviour,
+    definitionThumbnail()
+  ]);
+}
+function emptyRelationships() {
+  return new VffRecord(T_RELATIONSHIPS2, new Uint8Array(0), [
+    new VffRecord(T_RELATIONSHIP_GROUP2, new Uint8Array(0), [
+      record(T_RELATIONSHIP_LIST2, new Uint8Array(0))
+    ])
+  ]);
+}
+function newIdListTag(ids) {
+  return record(T_ORDER, idList(ids));
+}
+function decodeIdList(payload) {
+  const ids = [];
+  let pos = 0;
+  while (pos < payload.length) {
+    const width = payload[pos];
+    if (width < 1 || width > 8 || pos + 1 + width > payload.length) {
+      throw new Error("malformed entity order list");
+    }
+    ids.push(readVarint(payload.subarray(pos + 1, pos + 1 + width)));
+    pos += 1 + width;
+  }
+  return ids;
+}
+function identityOf(rec) {
+  if (rec.tag !== T_ENTITY_BASE2) return null;
+  const identifier = rec.child(T_ENTITY_ID2);
+  return identifier === null ? null : readVarint(identifier.payload);
+}
+function findEntityId(rec) {
+  if (rec.children === null) return null;
+  for (const child of rec.children) {
+    const id = identityOf(child);
+    if (id !== null) return id;
+  }
+  return null;
+}
+function encodeStringChecked(text, context) {
+  try {
+    return utf8Encode(text);
+  } catch {
+    throw new SkpWriteError(`${context} contains an unpaired UTF-16 surrogate`);
+  }
+}
+function attributeValueRecord(value, depth = 0) {
+  if (depth > 64) {
+    throw new SkpWriteError("attribute array nesting exceeds maximum depth");
+  }
+  const children = [];
+  if (value === null) {
+  } else if (typeof value === "boolean") {
+    children.push(record(T_VALUE_BOOL2, u8(value ? 1 : 0)));
+  } else if (typeof value === "string") {
+    children.push(record(T_VALUE_STRING2, encodeStringChecked(value, "attribute string")));
+  } else if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new SkpWriteError("attribute Float values must be finite");
+    }
+    if (Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31) {
+      children.push(record(T_VALUE_INT2, i32(value)));
+    } else {
+      children.push(record(T_VALUE_DOUBLE2, f64s([value])));
+    }
+  } else if (isTypedAttributeValue(value)) {
+    switch (value.kind) {
+      case "null":
+        break;
+      case "bool":
+        children.push(record(T_VALUE_BOOL2, u8(value.value ? 1 : 0)));
+        break;
+      case "int32":
+        if (!Number.isInteger(value.value) || value.value < -(2 ** 31) || value.value >= 2 ** 31) {
+          throw new SkpWriteError("attribute integers must fit a signed 32-bit value");
+        }
+        children.push(record(T_VALUE_INT2, i32(value.value)));
+        break;
+      case "double":
+        if (!Number.isFinite(value.value)) {
+          throw new SkpWriteError("attribute Float values must be finite");
+        }
+        children.push(record(T_VALUE_DOUBLE2, f64s([value.value])));
+        break;
+      case "time":
+        if (!Number.isInteger(value.value) || value.value < 0 || value.value >= 2 ** 32) {
+          throw new SkpWriteError("Timestamp must be in [0, 2**32)");
+        }
+        children.push(record(T_VALUE_TIME, u32(value.value)));
+        break;
+      case "length":
+        if (!Number.isFinite(value.value)) {
+          throw new SkpWriteError("attribute Length values must be finite");
+        }
+        children.push(record(T_VALUE_LENGTH, f64s([value.value])));
+        break;
+      case "string":
+        children.push(record(T_VALUE_STRING2, encodeStringChecked(value.value, "attribute string")));
+        break;
+      case "point3d": {
+        const coords = value.value.map(Number);
+        if (coords.length !== 3 || !coords.every(Number.isFinite)) {
+          throw new SkpWriteError("attribute Point3d values must be finite");
+        }
+        children.push(record(T_VALUE_POINT3D, f64s(coords)));
+        break;
+      }
+      case "vector3d": {
+        const coords = value.value.map(Number);
+        if (coords.length !== 3 || !coords.every(Number.isFinite)) {
+          throw new SkpWriteError("attribute Vector3d values must be finite");
+        }
+        children.push(record(T_VALUE_VECTOR3D, f64s(coords)));
+        break;
+      }
+      case "array":
+        children.push(
+          new VffRecord(
+            T_VALUE_ARRAY,
+            new Uint8Array(0),
+            value.items.map((el) => attributeValueRecord(el, depth + 1))
+          )
+        );
+        break;
+      default:
+        throw new SkpWriteError(`unsupported attribute value type: ${value.kind}`);
+    }
+  } else if (Array.isArray(value)) {
+    children.push(
+      new VffRecord(
+        T_VALUE_ARRAY,
+        new Uint8Array(0),
+        value.map((el) => attributeValueRecord(el, depth + 1))
+      )
+    );
+  } else {
+    throw new SkpWriteError(`unsupported attribute value type: ${typeof value}`);
+  }
+  return new VffRecord(T_VALUE2, new Uint8Array(0), children);
+}
+function attributeDictionaryRecord(name, entries) {
+  const pairs = [];
+  for (const [key, val] of Object.entries(entries)) {
+    pairs.push(record(T_ATTR_KEY2, encodeStringChecked(String(key), "attribute key")));
+    pairs.push(attributeValueRecord(val, 0));
+  }
+  return new VffRecord(T_ATTR_DICT2, new Uint8Array(0), [
+    record(T_ATTR_EMPTY2, new Uint8Array(0)),
+    record(T_ATTR_NAME2, encodeStringChecked(name, "attribute dictionary name")),
+    new VffRecord(T_ATTR_ENTRIES2, new Uint8Array(0), pairs),
+    record(T_ATTR_TRAILER2, u32(0))
+  ]);
+}
+function attributeContainerRecord(attributeDicts, uv) {
+  const dicts = attributeDicts ?? [];
+  if (uv == null && dicts.length === 0) return null;
+  const children = dicts.map(([name, entries]) => attributeDictionaryRecord(name, entries));
+  if (uv != null) {
+    children.push(uv);
+  }
+  return new VffRecord(1501, new Uint8Array(0), [
+    new VffRecord(T_ATTR_LIST2, new Uint8Array(0), [
+      new VffRecord(T_ATTR_SET2, new Uint8Array(0), children)
+    ])
+  ]);
+}
+function xmlNumber(value) {
+  const text = value.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+  return text || "0";
+}
+function pbrBlock(xScale, yScale) {
+  return `    <mat:pbrMR xScale="${xmlNumber(xScale)}" yScale="${xmlNumber(yScale)}">
+      <mat:enable_metalness>0</mat:enable_metalness>
+      <mat:enable_roughness>0</mat:enable_roughness>
+      <mat:enable_normal>0</mat:enable_normal>
+      <mat:enable_occlusion>0</mat:enable_occlusion>
+      <mat:metallicFactor>1</mat:metallicFactor>
+      <mat:roughnessFactor>1</mat:roughnessFactor>
+      <mat:normalMapStyle>1</mat:normalMapStyle>
+      <mat:normalScale>1</mat:normalScale>
+      <mat:occlusionStrength>1</mat:occlusionStrength>
+      <mat:baseColorFactor>4294967295</mat:baseColorFactor>
+    </mat:pbrMR>
+`;
+}
+function validateXmlName(name, kind) {
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code >= 55296 && code <= 56319) {
+      if (i + 1 >= name.length || name.charCodeAt(i + 1) < 56320 || name.charCodeAt(i + 1) > 57343) {
+        throw new SkpWriteError(`${kind} name contains a character XML cannot hold: unpaired surrogate`);
+      }
+      i++;
+      continue;
+    }
+    if (code >= 56320 && code <= 57343) {
+      throw new SkpWriteError(`${kind} name contains a character XML cannot hold: unpaired surrogate`);
+    }
+    const ch = name[i];
+    if (code < 32 && ch !== "	" && ch !== "\n" && ch !== "\r" || code === 65534 || code === 65535) {
+      throw new SkpWriteError(`${kind} name contains a character XML cannot hold: ${JSON.stringify(ch)}`);
+    }
+  }
+}
+function packedAverage(rgb) {
+  const [red, green, blue] = rgb;
+  return (255 << 24 | (blue & 255) << 16 | (green & 255) << 8 | red & 255) >>> 0;
+}
+function materialXml(name, rgb = [255, 255, 255], options = {}) {
+  validateXmlName(name, "material");
+  const red = Math.max(0, Math.min(255, Math.trunc(rgb[0])));
+  const green = Math.max(0, Math.min(255, Math.trunc(rgb[1])));
+  const blue = Math.max(0, Math.min(255, Math.trunc(rgb[2])));
+  const promo = options.layerColor ? "0" : "2";
+  const clampedOpacity = Math.min(Math.max(Number(options.opacity ?? 1), 0), 1);
+  const [transAttr, useTrans] = clampedOpacity >= 1 ? ["0.5", "0"] : [xmlNumber(1 - clampedOpacity), "1"];
+  let typeAttr;
+  let hasTexture;
+  let block;
+  if (!options.texture) {
+    typeAttr = "0";
+    hasTexture = "0";
+    block = pbrBlock(1, 1);
+  } else {
+    const width = Number(options.texture.width);
+    const height = Number(options.texture.height);
+    const filename = String(options.texture.filename);
+    const basename = String(options.texture.basename);
+    validateXmlName(filename, "texture file");
+    validateXmlName(basename, "texture file");
+    const packed = packedAverage([red, green, blue]);
+    typeAttr = "1";
+    hasTexture = "1";
+    block = `    <mat:texture textureFilename="${escapeXmlAttr(filename)}" xScale="${xmlNumber(width)}" yScale="${xmlNumber(height)}" avgColor="${packed}">
+      <mat:images>
+        <mat:image id="1" path="./${escapeXmlAttr(basename)}" file_name="${escapeXmlAttr(basename)}"/>
+      </mat:images>
+    </mat:texture>
+` + pbrBlock(width, height);
+  }
+  const text = `<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<materialDocument xmlns="http://sketchup.google.com/schemas/sketchup/1.0/material" xmlns:mat="http://sketchup.google.com/schemas/sketchup/1.0/material">
+  <mat:material name="${escapeXmlAttr(name)}" type="${typeAttr}" workflow="0" colorRed="${red}" colorGreen="${green}" colorBlue="${blue}" colorizeType="0" trans="${transAttr}" useTrans="${useTrans}" pbrPromoState="${promo}" hasTexture="${hasTexture}">
+` + block + "  </mat:material>\n</materialDocument>\n";
+  return utf8Encode(text);
+}
+var FOLDER_MAX_LENGTH = 80;
+var FOLDER_UNSAFE_CHARS = '*<>:|?/\\"	\n\r';
+function sanitizeFolder(name) {
+  const chars = Array.from(name);
+  const mapped = chars.map((ch) => FOLDER_UNSAFE_CHARS.includes(ch) ? "_" : ch).join("");
+  return mapped || "_";
+}
+function truncateFolder(folder) {
+  let chars = Array.from(folder);
+  while (chars.length > FOLDER_MAX_LENGTH) {
+    chars = chars.slice(0, Math.floor(2 * chars.length / 3));
+    if (chars.length === FOLDER_MAX_LENGTH) {
+      chars = chars.slice(0, Math.floor(2 * chars.length / 3));
+    }
+  }
+  return chars.join("") || "_";
+}
+function materialFolderFor(name, taken) {
+  const base = truncateFolder(sanitizeFolder(name));
+  if (!taken.has(base.toLowerCase())) {
+    return base;
+  }
+  const stripped = name.replace(/^[A-Za-z]:/, "");
+  const fallback = truncateFolder(sanitizeFolder(stripped));
+  let counter = 1;
+  while (taken.has(`${fallback}_${counter}`.toLowerCase())) {
+    counter += 1;
+  }
+  return `${fallback}_${counter}`;
+}
+function isBlankDocumentVff(val) {
+  return typeof val === "object" && val !== null && !(val instanceof Uint8Array) && "modelDat" in val && "metaDat" in val && "entries" in val;
+}
+var Template = class _Template {
+  constructor(source, options) {
+    this.guidCounter = 0;
+    this.byName = /* @__PURE__ */ new Map();
+    this.sections = /* @__PURE__ */ new Map();
+    this.layers = /* @__PURE__ */ new Map();
+    this.layerIds = /* @__PURE__ */ new Map();
+    this.layerNames = /* @__PURE__ */ new Map();
+    this.materials = /* @__PURE__ */ new Map();
+    this.materialIds = /* @__PURE__ */ new Map();
+    this.materialNames = /* @__PURE__ */ new Map();
+    this.textureSizes = /* @__PURE__ */ new Map();
+    this.materialFolders = [];
+    this.materialFolderKeys = /* @__PURE__ */ new Set();
+    this.defaultLayerId = null;
+    this.defaultLayerColor = [
+      DEFAULT_VFF_NEW_LAYER_COLOR_RGB[0],
+      DEFAULT_VFF_NEW_LAYER_COLOR_RGB[1],
+      DEFAULT_VFF_NEW_LAYER_COLOR_RGB[2]
+    ];
+    this.thumbnailPng = null;
+    this.fontId = null;
+    this.styleId = null;
+    this.scenes = [];
+    this.camera = null;
+    this.definitions = [];
+    this.newEntries = [];
+    this.entryNames = /* @__PURE__ */ new Set();
+    this.options = { ...options ?? {} };
+    if (isBlankDocumentVff(source)) {
+      this.initFromBlankDocument(source);
+      return;
+    }
+    const zipOffset = findSubarray2(source, ZIP_LOCAL);
+    if (zipOffset < 0) {
+      throw new Error("not a VFF file: no embedded ZIP archive");
+    }
+    const hOffset = headerOffset(source);
+    this.header = source.slice(0, zipOffset);
+    this.entries = entriesOf(source);
+    for (const entry of this.entries) {
+      this.byName.set(entry.name, entry);
+    }
+    const modelEntry = this.byName.get("model.dat");
+    if (!modelEntry) {
+      throw new Error("template has no model.dat");
+    }
+    const top = parseRecords(modelEntry.data, MODEL_CONTAINERS);
+    if (top.length !== 1 || top[0].tag !== T_DOCUMENT2) {
+      throw new Error("template model.dat is not a single 0x01f4 document");
+    }
+    this.document = top[0];
+    for (const child of this.document.children ?? []) {
+      if (!this.sections.has(child.tag)) {
+        this.sections.set(child.tag, child);
+      }
+    }
+    for (const required of [T_NEXT_ID2, T_ENTITIES2, T_MATERIALS2, T_LAYERS2, T_DEFINITIONS2]) {
+      if (!this.sections.has(required)) {
+        throw new Error(
+          `template is missing the 0x${required.toString(16).padStart(4, "0")} section this writer edits`
+        );
+      }
+    }
+    this.headerOffset = hOffset;
+    this.nextId = this.readNextId();
+    for (const entry of this.entries) {
+      if (entry.name.startsWith("materials/") && entry.name.endsWith("/material.xml")) {
+        const folder = entry.name.split("/")[1];
+        this.materialFolders.push(folder);
+        this.materialFolderKeys.add(folder.toLowerCase());
+      }
+    }
+    this.readLayers();
+    this.readMaterials();
+    const firstLayer = this.layers.values().next();
+    this.defaultLayerId = firstLayer.done ? null : firstLayer.value;
+    this.fontId = this.readFontId();
+    this.styleId = this.readStyleId();
+    this.definitions = this.readDefinitions();
+    this.entryNames = new Set(this.byName.keys());
+  }
+  initFromBlankDocument(doc) {
+    this.header = doc.header.slice();
+    this.headerOffset = doc.headerVffOffset;
+    this.entries = [...doc.entries];
+    for (const entry of this.entries) {
+      this.byName.set(entry.name, entry);
+    }
+    const top = parseRecords(doc.modelDat, MODEL_CONTAINERS);
+    this.document = top[0];
+    for (const child of this.document.children ?? []) {
+      if (!this.sections.has(child.tag)) {
+        this.sections.set(child.tag, child);
+      }
+    }
+    this.nextId = doc.initialNextId;
+    this.layers.set(doc.defaultLayerName, doc.defaultLayerId);
+    this.layerIds.set(doc.defaultLayerId, doc.defaultLayerName);
+    this.layerNames.set(doc.defaultLayerName.toLowerCase(), doc.defaultLayerName);
+    this.materialFolders = [doc.defaultLayerMaterialFolder];
+    this.materialFolderKeys = /* @__PURE__ */ new Set([doc.defaultLayerMaterialFolder.toLowerCase()]);
+    this.defaultLayerId = doc.defaultLayerId;
+    this.defaultLayerColor = [
+      doc.defaultNewLayerRgb[0],
+      doc.defaultNewLayerRgb[1],
+      doc.defaultNewLayerRgb[2]
+    ];
+    this.thumbnailPng = doc.thumbnailPng;
+    this.fontId = doc.defaultFontId;
+    this.styleId = doc.defaultStyleId;
+    this.entryNames = new Set(this.byName.keys());
+  }
+  static fromBlankDocument(doc, options) {
+    return new _Template(doc, options);
+  }
+  guidBytes() {
+    const seed = this.options.guidSeed;
+    if (seed === void 0) {
+      const bytes = new Uint8Array(16);
+      if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+        crypto.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+      }
+      bytes[7] = bytes[7] & 15 | 64;
+      bytes[8] = bytes[8] & 63 | 128;
+      return bytes;
+    }
+    let state = (Math.trunc(seed) >>> 0 ^ Math.imul(this.guidCounter, 2654435769) >>> 0) >>> 0;
+    this.guidCounter += 1;
+    const out = new Uint8Array(16);
+    const view = new DataView(out.buffer);
+    for (let i = 0; i < 4; i++) {
+      state = (state ^ state << 13 >>> 0) >>> 0;
+      state = (state ^ state >>> 17) >>> 0;
+      state = (state ^ state << 5 >>> 0) >>> 0;
+      view.setUint32(i * 4, state >>> 0, true);
+    }
+    return out;
+  }
+  modelGuidBytes() {
+    const supplied = this.options.modelGuid;
+    if (supplied !== void 0) {
+      if (typeof supplied === "string") {
+        const hex = supplied.replace(/-/g, "");
+        if (hex.length !== 32 || !/^[0-9a-fA-F]{32}$/.test(hex)) {
+          throw new Error("invalid modelGuid hex string");
+        }
+        const out = new Uint8Array(16);
+        for (let i = 0; i < 16; i++) {
+          out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+      }
+      return supplied.slice();
+    }
+    return this.guidBytes();
+  }
+  saveTime() {
+    return this.options.saveTime !== void 0 ? Math.trunc(this.options.saveTime) : Math.floor(Date.now() / 1e3);
+  }
+  definitionTime() {
+    return this.options.definitionTime !== void 0 ? Math.trunc(this.options.definitionTime) : Math.floor(Date.now() / 1e3);
+  }
+  readDefinitions() {
+    const section = this.sections.get(T_DEFINITIONS2);
+    if (!section) return [];
+    const wrapper = section.child(T_DEFINITION_SECTION2);
+    const listing = wrapper?.child(T_DEFINITION_LIST2) ?? null;
+    if (!listing || listing.children === null) return [];
+    const out = [];
+    for (const def of listing.children) {
+      if (def.tag !== T_DEFINITION) continue;
+      let parts;
+      try {
+        parts = parseRecords(def.payload, [T_DEFINITION_CONTAINER2, T_DRAWING2, T_ENTITY_BASE2]);
+      } catch {
+        continue;
+      }
+      const container = parts.find((p) => p.tag === T_DEFINITION_CONTAINER2) ?? null;
+      const drawing = container && container.children !== null ? container.child(T_DRAWING2) : null;
+      const id = drawing ? findEntityId(drawing) : null;
+      const nameNode = parts.find((p) => p.tag === T_DEFINITION_NAME) ?? null;
+      const kindNode = parts.find((p) => p.tag === T_DEFINITION_KIND) ?? null;
+      const boundsNode = container && container.children !== null ? container.child(T_BOUNDS) : null;
+      let bounds = null;
+      if (boundsNode && boundsNode.payload.length === 48) {
+        const bv = new DataView(
+          boundsNode.payload.buffer,
+          boundsNode.payload.byteOffset,
+          boundsNode.payload.byteLength
+        );
+        bounds = [];
+        for (let i = 0; i < 6; i++) bounds.push(bv.getFloat64(i * 8, true));
+      }
+      out.push({
+        id,
+        name: nameNode ? utf8Decode(nameNode.payload) : "",
+        isGroup: kindNode !== null && readVarint(kindNode.payload) === 1,
+        bounds
+      });
+    }
+    return out;
+  }
+  allocId() {
+    const value = this.nextId;
+    this.nextId += 1;
+    return value;
+  }
+  readNextId() {
+    const section = this.sections.get(T_NEXT_ID2);
+    const wrapper = section.child(1e3);
+    if (!wrapper) throw new Error("template has no next-id record");
+    const value = wrapper.child(1001);
+    if (!value) throw new Error("template has an empty next-id record");
+    return readVarint(value.payload);
+  }
+  materialList() {
+    const section = this.sections.get(T_MATERIALS2);
+    const wrapper = section.child(T_MATERIAL_SECTION2);
+    if (!wrapper || wrapper.children === null) {
+      throw new Error("template materials section is malformed");
+    }
+    let entries = wrapper.child(T_MATERIAL_LIST2);
+    if (!entries) {
+      entries = new VffRecord(T_MATERIAL_LIST2, new Uint8Array(0), []);
+      wrapper.children.push(entries);
+    }
+    if (entries.children === null) {
+      entries.children = [];
+    }
+    return entries;
+  }
+  layerList() {
+    const section = this.sections.get(T_LAYERS2);
+    const wrapper = section.child(T_LAYER_SECTION2);
+    if (!wrapper || wrapper.children === null) {
+      throw new Error("template layers section is malformed");
+    }
+    let entries = wrapper.child(T_LAYER_LIST2);
+    if (!entries) {
+      entries = new VffRecord(T_LAYER_LIST2, new Uint8Array(0), []);
+      wrapper.children.push(entries);
+    }
+    if (entries.children === null) {
+      entries.children = [];
+    }
+    return entries;
+  }
+  definitionList() {
+    const section = this.sections.get(T_DEFINITIONS2);
+    const wrapper = section.child(T_DEFINITION_SECTION2);
+    if (!wrapper || wrapper.children === null) {
+      throw new Error("template definitions section is malformed");
+    }
+    let entries = wrapper.child(T_DEFINITION_LIST2);
+    if (!entries) {
+      entries = new VffRecord(T_DEFINITION_LIST2, new Uint8Array(0), []);
+      wrapper.children.push(entries);
+    }
+    if (entries.children === null) {
+      entries.children = [];
+    }
+    return entries;
+  }
+  readLayers() {
+    for (const layer of this.layerList().children ?? []) {
+      if (layer.tag !== T_LAYER2) continue;
+      const id = findEntityId(layer);
+      const nameNode = layer.child(T_LAYER_NAME2);
+      if (id === null || nameNode === null) continue;
+      const name = utf8Decode(nameNode.payload);
+      if (!this.layers.has(name)) {
+        this.layers.set(name, id);
+      }
+      this.layerIds.set(id, name);
+      if (!this.layerNames.has(name.toLowerCase())) {
+        this.layerNames.set(name.toLowerCase(), name);
+      }
+    }
+  }
+  materialXmlName(folder) {
+    const entry = this.byName.get(`materials/${folder}/material.xml`);
+    if (!entry) return folder;
+    try {
+      const xmlText = utf8Decode(entry.data, true);
+      const parsed = parseMaterialXml(xmlText);
+      if (parsed && parsed.name && parsed.name !== "unknown") {
+        return parsed.name;
+      }
+    } catch {
+    }
+    return folder;
+  }
+  readMaterials() {
+    for (const mat of this.materialList().children ?? []) {
+      if (mat.tag !== T_MATERIAL2) continue;
+      const id = findEntityId(mat);
+      const folderNode = mat.child(T_MATERIAL_NAME2);
+      if (id === null || folderNode === null) continue;
+      const folder = utf8Decode(folderNode.payload);
+      const name = this.materialXmlName(folder);
+      this.materialIds.set(id, name);
+      this.materials.set(name, id);
+      if (!this.materialNames.has(name.toLowerCase())) {
+        this.materialNames.set(name.toLowerCase(), name);
+      }
+    }
+  }
+  uniqueMaterialName(name) {
+    if (this.materials.has(name)) return name;
+    if (this.materialNames.has(name.toLowerCase())) {
+      let counter = 1;
+      while (this.materialNames.has(`${name}${counter}`.toLowerCase())) {
+        counter += 1;
+      }
+      return `${name}${counter}`;
+    }
+    return name;
+  }
+  addMaterial(name, rgb, opacity = 1, attributeDicts = []) {
+    validateXmlName(name, "material");
+    const existing = this.materials.get(name);
+    if (existing !== void 0) return existing;
+    const attrRec = attributeContainerRecord(attributeDicts);
+    const uniqueName = this.uniqueMaterialName(name);
+    const folder = materialFolderFor(uniqueName, this.materialFolderKeys);
+    const xml = materialXml(uniqueName, rgb, { opacity });
+    const id = this.allocId();
+    this.materialList().children.push(materialRecord(id, folder, 0, attrRec));
+    this.materialIds.set(id, uniqueName);
+    this.materialFolders.push(folder);
+    this.materialFolderKeys.add(folder.toLowerCase());
+    this.materials.set(uniqueName, id);
+    this.materialNames.set(uniqueName.toLowerCase(), uniqueName);
+    this.addEntry(`materials/${folder}/material.xml`, xml);
+    return id;
+  }
+  addTextureMaterial(name, image, imageName, width, height, opacity, averageRgb, textureFilename, attributeDicts = []) {
+    validateXmlName(name, "material");
+    const existing = this.materials.get(name);
+    if (existing !== void 0) return existing;
+    if (width <= 0 || height <= 0) {
+      throw new SkpWriteError("a texture's applied size must be positive");
+    }
+    const attrRec = attributeContainerRecord(attributeDicts);
+    const uniqueName = this.uniqueMaterialName(name);
+    const folder = materialFolderFor(uniqueName, this.materialFolderKeys);
+    const xml = materialXml(uniqueName, averageRgb, {
+      opacity,
+      texture: {
+        width: Number(width),
+        height: Number(height),
+        filename: textureFilename,
+        basename: imageName
+      }
+    });
+    const id = this.allocId();
+    this.materialList().children.push(materialRecord(id, folder, 0, attrRec));
+    this.materialIds.set(id, uniqueName);
+    this.materialFolders.push(folder);
+    this.materialFolderKeys.add(folder.toLowerCase());
+    this.materials.set(uniqueName, id);
+    this.materialNames.set(uniqueName.toLowerCase(), uniqueName);
+    this.textureSizes.set(id, [Number(width), Number(height)]);
+    this.addEntry(`materials/${folder}/${imageName}`, image, 0);
+    this.addEntry(`materials/${folder}/material.xml`, xml);
+    return id;
+  }
+  addLayer(name, color, hidden = false, attributeDicts = []) {
+    validateXmlName(name, "tag");
+    const exact = this.layers.get(name);
+    if (exact !== void 0) return exact;
+    const ciCanonical = this.layerNames.get(name.toLowerCase());
+    if (ciCanonical !== void 0) {
+      return this.layers.get(ciCanonical);
+    }
+    const attrRec = attributeContainerRecord(attributeDicts);
+    const colour = color ?? this.defaultLayerColor;
+    const xml = materialXml(`Layer_${name}`, colour, { layerColor: true });
+    const id = this.allocId();
+    const materialId = this.allocId();
+    const folder = materialFolderFor(`Layer_${name}`, this.materialFolderKeys);
+    this.materialFolders.push(folder);
+    this.materialFolderKeys.add(folder.toLowerCase());
+    const layer = new VffRecord(T_LAYER2, new Uint8Array(0), [
+      entityBase(id, attrRec),
+      record(T_LAYER_NAME2, utf8Encode(name)),
+      record(T_LAYER_HIDDEN2, u8(hidden ? 1 : 0)),
+      new VffRecord(T_LAYER_MATERIAL2, new Uint8Array(0), [materialRecord(materialId, folder, 1)]),
+      record(T_LAYER_TAIL2, u32(0))
+    ]);
+    this.layerList().children.push(layer);
+    this.layers.set(name, id);
+    this.layerIds.set(id, name);
+    this.layerNames.set(name.toLowerCase(), name);
+    this.addEntry(`materials/${folder}/material.xml`, xml);
+    return id;
+  }
+  addDefinition(container, name, containerId, kind = 0, options = {}) {
+    const def = definitionRecord(
+      container,
+      name,
+      options.guid ?? this.guidBytes(),
+      this.definitionTime(),
+      kind,
+      Boolean(options.alwaysFacesCamera),
+      Boolean(options.shadowsFaceSun)
+    );
+    this.definitionList().children.push(def);
+    return containerId;
+  }
+  addEntry(name, data, flag = 6) {
+    if (this.entryNames.has(name)) {
+      throw new Error(`archive entry already exists: ${name}`);
+    }
+    this.entryNames.add(name);
+    this.newEntries.push(new ZipEntry(name, data, flag));
+  }
+  metaBytes() {
+    const metaEntry = this.byName.get("meta/meta.dat");
+    if (!metaEntry) {
+      throw new Error("template has no meta/meta.dat");
+    }
+    const records = parseRecords(metaEntry.data, META_CONTAINERS);
+    if (records.length !== 1 || records[0].tag !== T_META2) {
+      throw new Error("template meta.dat is not a single 0x0064 record");
+    }
+    const root = records[0];
+    const guid = root.child(T_META_GUID2);
+    if (!guid) {
+      throw new Error("template meta.dat has no model GUID");
+    }
+    guid.payload = this.modelGuidBytes();
+    const history = root.child(T_META_HISTORY2);
+    if (history) {
+      const wrappers = history.child(T_META_HISTORY_INNER2);
+      const entries = wrappers ? wrappers.child(T_META_HISTORY_ENTRY2) : null;
+      const items = entries ? entries.childrenWith(T_META_HISTORY_ITEM2) : [];
+      if (items.length > 0) {
+        const stamp = items[items.length - 1].child(T_META_HISTORY_TIME2);
+        if (stamp) {
+          stamp.payload = u32(this.saveTime() >>> 0);
+        }
+      }
+    }
+    return encodeRecords(records);
+  }
+  get rootContainer() {
+    const section = this.sections.get(T_ENTITIES2);
+    const container = section.child(T_DEFINITION_CONTAINER2);
+    if (!container || container.children === null) {
+      throw new Error("template model has no root entity container");
+    }
+    return container;
+  }
+  readFontId() {
+    const section = this.sections.get(509);
+    if (!section) return null;
+    let nodes;
+    try {
+      nodes = parseRecords(section.payload, [2e4, 20001, 20500, T_ENTITY_BASE2]);
+    } catch {
+      return null;
+    }
+    for (const wrapper of nodes) {
+      if (wrapper.tag !== 2e4 || wrapper.children === null) continue;
+      for (const pool of wrapper.children) {
+        if (pool.tag !== 20001 || pool.children === null) continue;
+        for (const font of pool.children) {
+          if (font.tag === 20500) {
+            const id = findEntityId(font);
+            if (id !== null) return id;
+          }
+        }
+      }
+    }
+    return null;
+  }
+  readStyleId() {
+    const section = this.sections.get(T_STYLES2);
+    if (!section) return null;
+    let nodes;
+    try {
+      nodes = parseRecords(section.payload, [27e3, 27001, 27500, T_ENTITY_BASE2]);
+    } catch {
+      return null;
+    }
+    for (const wrapper of nodes) {
+      if (wrapper.tag !== 27e3 || wrapper.children === null) continue;
+      for (const pool of wrapper.children) {
+        if (pool.tag !== 27001 || pool.children === null) continue;
+        for (const style of pool.children) {
+          if (style.tag === 27500) {
+            return findEntityId(style);
+          }
+        }
+      }
+    }
+    return null;
+  }
+  static orthogonalUp(up, direction) {
+    const length = hypot3(direction[0], direction[1], direction[2]);
+    if (!Number.isFinite(length)) {
+      throw new SkpWriteError("scene camera values must be finite numbers");
+    }
+    if (length === 0) {
+      throw new SkpWriteError("scene camera eye and target coincide");
+    }
+    const d = [direction[0] / length, direction[1] / length, direction[2] / length];
+    const dot = sum3(up[0] * d[0], up[1] * d[1], up[2] * d[2]);
+    const projected = [up[0] - dot * d[0], up[1] - dot * d[1], up[2] - dot * d[2]];
+    const plen = hypot3(projected[0], projected[1], projected[2]);
+    if (!Number.isFinite(plen)) {
+      throw new SkpWriteError("scene camera values must be finite numbers");
+    }
+    if (plen < 1e-9) {
+      throw new SkpWriteError("scene up vector is zero or parallel to the view direction");
+    }
+    return [projected[0] / plen, projected[1] / plen, projected[2] / plen];
+  }
+  static defaultUp(eye, target) {
+    const direction = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+    const length = hypot3(direction[0], direction[1], direction[2]);
+    if (!Number.isFinite(length) || length === 0) {
+      throw new SkpWriteError("scene camera values must be finite numbers");
+    }
+    const d = [direction[0] / length, direction[1] / length, direction[2] / length];
+    const up = Math.abs(d[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1];
+    return _Template.orthogonalUp(up, direction);
+  }
+  addScene(name, eye, target, up, options) {
+    if (!name) {
+      throw new SkpWriteError("a scene needs a name");
+    }
+    if (this.scenes.some((s) => s.name === name)) {
+      throw new SkpWriteError(`a scene named ${JSON.stringify(name)} already exists`);
+    }
+    if (!(options.fov > 0 && options.fov < 180)) {
+      throw new SkpWriteError("scene field of view must be between 0 and 180 degrees");
+    }
+    if (options.orthoHeight <= 0) {
+      throw new SkpWriteError("scene ortho_height must be positive");
+    }
+    for (const id of options.hiddenLayers) {
+      if (!this.layerIds.has(id)) {
+        throw new SkpWriteError(`unknown layer handle: ${id}`);
+      }
+    }
+    const e = [Number(eye[0]), Number(eye[1]), Number(eye[2])];
+    const t = [Number(target[0]), Number(target[1]), Number(target[2])];
+    const direction = [t[0] - e[0], t[1] - e[1], t[2] - e[2]];
+    if (direction[0] === 0 && direction[1] === 0 && direction[2] === 0) {
+      throw new SkpWriteError("scene camera eye and target coincide");
+    }
+    const corrected = up == null ? _Template.defaultUp(e, t) : _Template.orthogonalUp([Number(up[0]), Number(up[1]), Number(up[2])], direction);
+    const dedupHidden = Array.from(new Set(options.hiddenLayers));
+    this.scenes.push({
+      name,
+      eye: e,
+      target: t,
+      up: corrected,
+      perspective: Boolean(options.perspective),
+      fov: Number(options.fov),
+      orthoHeight: Number(options.orthoHeight),
+      hiddenLayers: dedupHidden
+    });
+  }
+  setCamera(eye, target, up, options = {}) {
+    const e = [Number(eye[0]), Number(eye[1]), Number(eye[2])];
+    const t = [Number(target[0]), Number(target[1]), Number(target[2])];
+    const direction = [t[0] - e[0], t[1] - e[1], t[2] - e[2]];
+    const corrected = up == null ? _Template.defaultUp(e, t) : _Template.orthogonalUp([Number(up[0]), Number(up[1]), Number(up[2])], direction);
+    this.camera = {
+      eye: e,
+      target: t,
+      up: corrected,
+      perspective: Boolean(options.perspective ?? true),
+      fov: Number(options.fov ?? 35),
+      orthoHeight: Number(options.orthoHeight ?? 200)
+    };
+  }
+  cameraTemplate() {
+    const section = this.sections.get(T_CAMERA_MODEL2);
+    if (!section) {
+      throw new SkpWriteError("the template has no camera section");
+    }
+    let camera = section.child(T_CAMERA2);
+    if (!camera && section.payload.length > 0) {
+      try {
+        const nodes = parseRecords(section.payload, [T_CAMERA2]);
+        camera = nodes.find((n) => n.tag === T_CAMERA2) ?? null;
+      } catch {
+        camera = null;
+      }
+    }
+    if (!camera || camera.children === null) {
+      throw new SkpWriteError("the template camera record is malformed");
+    }
+    return camera;
+  }
+  cameraRecord(camera) {
+    const tmpl = this.cameraTemplate();
+    const replacements = /* @__PURE__ */ new Map([
+      [T_CAMERA_EYE2, f64s(camera.eye)],
+      [T_CAMERA_TARGET2, f64s(camera.target)],
+      [T_CAMERA_UP2, f64s(camera.up)],
+      [T_CAMERA_PERSPECTIVE2, u8(camera.perspective ? 1 : 0)],
+      [T_CAMERA_FOV2, f64s([camera.fov])],
+      [T_CAMERA_HEIGHT2, f64s([camera.orthoHeight])]
+    ]);
+    const children = (tmpl.children ?? []).map((child) => {
+      const repl = replacements.get(child.tag);
+      return new VffRecord(child.tag, repl ?? child.payload);
+    });
+    return new VffRecord(T_CAMERA2, new Uint8Array(0), children);
+  }
+  buildPages() {
+    if (this.scenes.length === 0) return null;
+    const section = this.sections.get(T_PAGES_MODEL2);
+    if (!section) return null;
+    if (section.children === null) {
+      try {
+        section.children = parseRecords(section.payload, [
+          T_PAGE_LIST2,
+          T_PAGE_ITEMS2,
+          T_PAGE,
+          T_PAGE_BASE
+        ]);
+      } catch {
+        section.children = [];
+      }
+      section.payload = new Uint8Array(0);
+    }
+    let listRecord = section.child(T_PAGE_LIST2);
+    if (!listRecord) {
+      listRecord = new VffRecord(T_PAGE_LIST2, new Uint8Array(0), [
+        new VffRecord(T_PAGE_ITEMS2, new Uint8Array(0), [])
+      ]);
+      section.children.push(listRecord);
+    }
+    if (listRecord.children === null) {
+      listRecord.children = [];
+    }
+    let items = listRecord.child(T_PAGE_ITEMS2);
+    if (!items) {
+      items = new VffRecord(T_PAGE_ITEMS2, new Uint8Array(0), []);
+      listRecord.children.push(items);
+    }
+    if (items.children === null) {
+      items.children = [];
+    }
+    const pageIds = [];
+    for (const existing of items.children) {
+      const base = existing.child(T_PAGE_BASE);
+      const id = base ? findEntityId(base) : null;
+      if (id !== null) pageIds.push(id);
+    }
+    const stylePayload = this.styleId !== null ? varint(this.styleId) : new Uint8Array(0);
+    const renderingPayload = this.sections.get(T_RENDERING2).value();
+    const shadowsPayload = this.sections.get(T_SHADOWS2).value();
+    const axesPayload = this.sections.get(T_AXES2).value();
+    for (const scene of this.scenes) {
+      const pageId = this.allocId();
+      const hiddenParts = [];
+      for (const layer of scene.hiddenLayers) {
+        const v = varint(layer);
+        const run = new Uint8Array(1 + v.length);
+        run[0] = v.length;
+        run.set(v, 1);
+        hiddenParts.push(run);
+      }
+      const hiddenPayload = concatBytes(hiddenParts);
+      const page = new VffRecord(T_PAGE, new Uint8Array(0), [
+        new VffRecord(T_PAGE_BASE, new Uint8Array(0), [
+          entityBase(pageId),
+          record(T_PAGE_NAME, utf8Encode(scene.name))
+        ]),
+        record(T_PAGE_PROPERTIES, u32(1 | 2 | 4 | 8 | 32)),
+        new VffRecord(T_PAGE_CAMERA, new Uint8Array(0), [this.cameraRecord(scene)]),
+        record(T_PAGE_FLAGS_EMPTY, new Uint8Array(0)),
+        record(T_PAGE_STYLE, stylePayload),
+        record(T_PAGE_RENDERING, renderingPayload),
+        record(T_PAGE_SHADOWS, shadowsPayload),
+        new VffRecord(T_PAGE_STYLE_FLAGS, new Uint8Array(0), [
+          record(T_PAGE_ENV_IBL, u8(0)),
+          record(T_PAGE_ENV_DRAW, u8(0)),
+          record(T_PAGE_ENV_ROTATION, f32(0)),
+          record(T_PAGE_ENV_REFLECTION, f32(1)),
+          record(T_PAGE_ENV_SKY_EXPOSURE, f32(1)),
+          record(T_PAGE_ENV_AO_ENABLE, u8(0)),
+          record(T_PAGE_ENV_AO_DISTANCE, f32(0)),
+          record(T_PAGE_ENV_AO_INTENSITY, f32(0))
+        ]),
+        record(T_PAGE_AXES, axesPayload),
+        record(T_PAGE_HIDDEN_LAYERS, hiddenPayload),
+        record(T_PAGE_EMPTY_A, new Uint8Array(0)),
+        record(T_PAGE_EMPTY_B, new Uint8Array(0)),
+        record(T_PAGE_ANIMATION, u8(1)),
+        record(T_PAGE_DISPLAY_NAME, utf8Encode(scene.name)),
+        record(T_PAGE_TRANSITION, f64s([-1])),
+        record(T_PAGE_DELAY, f64s([-1])),
+        record(T_PAGE_THUMBNAIL_FLAG, u8(1))
+      ]);
+      items.children.push(page);
+      pageIds.push(pageId);
+    }
+    if (pageIds.length > 0) {
+      const selected = listRecord.child(T_PAGE_SELECTED);
+      if (!selected) {
+        listRecord.children.push(record(T_PAGE_SELECTED, varint(pageIds[0])));
+      } else {
+        selected.payload = varint(pageIds[0]);
+      }
+    }
+    return section;
+  }
+  patchModelCamera() {
+    const cam = this.camera ?? {
+      eye: [DEFAULT_VFF_CAMERA_EYE[0], DEFAULT_VFF_CAMERA_EYE[1], DEFAULT_VFF_CAMERA_EYE[2]],
+      target: [
+        DEFAULT_VFF_CAMERA_TARGET[0],
+        DEFAULT_VFF_CAMERA_TARGET[1],
+        DEFAULT_VFF_CAMERA_TARGET[2]
+      ],
+      up: [DEFAULT_VFF_CAMERA_UP[0], DEFAULT_VFF_CAMERA_UP[1], DEFAULT_VFF_CAMERA_UP[2]],
+      perspective: DEFAULT_VFF_CAMERA_PERSPECTIVE,
+      fov: DEFAULT_VFF_CAMERA_FOV,
+      orthoHeight: DEFAULT_VFF_CAMERA_ORTHO_HEIGHT
+    };
+    const section = this.sections.get(T_CAMERA_MODEL2);
+    if (!section) return;
+    section.children = [this.cameraRecord(cam)];
+    section.payload = new Uint8Array(0);
+  }
+  build() {
+    this.buildPages();
+    if (this.camera !== null) {
+      this.patchModelCamera();
+    }
+    const nextSection = this.sections.get(T_NEXT_ID2);
+    nextSection.children = [
+      new VffRecord(1e3, new Uint8Array(0), [record(1001, varint(this.nextId))])
+    ];
+    const modelDat = this.document.encode();
+    if (modelDat.length > 4294967295) {
+      throw new Error("model.dat is too large to write");
+    }
+    const meta = this.metaBytes();
+    const entries = [];
+    let thumbnails = [];
+    const materials = [];
+    const others = [];
+    for (const entry of this.entries) {
+      if (entry.name === "model.dat" || entry.name === "meta/meta.dat") continue;
+      if (entry.name === "meta/model_thumbnail.png" || entry.name === "meta/preview_thumbnail.png") {
+        thumbnails.push(new ZipEntry(entry.name, entry.data, 0));
+      } else if (entry.name.startsWith("materials/")) {
+        materials.push(entry);
+      } else {
+        others.push(entry);
+      }
+    }
+    if (thumbnails.length < 2) {
+      const fallbackPng = this.thumbnailPng ?? buildPlainPng();
+      const existing = new Set(thumbnails.map((e) => e.name));
+      for (const fallback of ["meta/model_thumbnail.png", "meta/preview_thumbnail.png"]) {
+        if (!existing.has(fallback)) {
+          thumbnails.push(new ZipEntry(fallback, fallbackPng, 0));
+        }
+      }
+    }
+    thumbnails = [
+      thumbnails.find((e) => e.name === "meta/model_thumbnail.png"),
+      thumbnails.find((e) => e.name === "meta/preview_thumbnail.png")
+    ];
+    entries.push(...thumbnails);
+    entries.push(new ZipEntry("meta/meta.dat", meta, 6));
+    entries.push(...materials);
+    entries.push(...this.newEntries);
+    entries.push(...others);
+    entries.push(new ZipEntry("model.dat", modelDat, 6));
+    return buildSkp(this.header, entries);
+  }
+};
+function vertexMapKey(point) {
+  return `${point[0] + 0}|${point[1] + 0}|${point[2] + 0}`;
+}
+function edgeMapKey(a, b) {
+  return a <= b ? `${a}_${b}` : `${b}_${a}`;
+}
+function boxCorners(bounds) {
+  const [minX, minY, minZ, maxX, maxY, maxZ] = bounds;
+  const out = [];
+  for (const x of [minX, maxX]) {
+    for (const y of [minY, maxY]) {
+      for (const z of [minZ, maxZ]) {
+        out.push([x, y, z]);
+      }
+    }
+  }
+  return out;
+}
+function transformPoint13(point, matrix132) {
+  const [x, y, z] = point;
+  return [
+    matrix132[0] * x + matrix132[1] * y + matrix132[2] * z + matrix132[9],
+    matrix132[3] * x + matrix132[4] * y + matrix132[5] * z + matrix132[10],
+    matrix132[6] * x + matrix132[7] * y + matrix132[8] * z + matrix132[11]
+  ];
+}
+var EntityEditor = class _EntityEditor {
+  constructor(template, options = {}) {
+    this.vertices = /* @__PURE__ */ new Map();
+    this.edges = /* @__PURE__ */ new Map();
+    this.order = [];
+    this.bounds = null;
+    this.activeSection = null;
+    this.pools = /* @__PURE__ */ new Map();
+    this.template = template;
+    this.fresh = options.container == null;
+    this.containerId = options.containerId ?? null;
+    this.container = options.container ?? _EntityEditor.blankContainer(this.containerId, attributeContainerRecord(options.attributes));
+    for (const child of this.container.children ?? []) {
+      if (POOL_TAG_SET.has(child.tag) && child.children !== null) {
+        this.pools.set(child.tag, child);
+      }
+    }
+    this.existingOrderList = this.readOrder();
+    this.existingOrderSet = new Set(this.existingOrderList);
+  }
+  static blankContainer(containerId, attributes) {
+    return new VffRecord(T_DEFINITION_CONTAINER2, new Uint8Array(0), [
+      drawingRecord(containerId, null, null, 6, attributes),
+      new VffRecord(T_EMPTY2, new Uint8Array(0), []),
+      emptyRelationships(),
+      record(T_FLAGS_CONTAINER2, u8(0))
+    ]);
+  }
+  readOrder() {
+    const order = this.container.child(T_ORDER);
+    if (!order || order.children !== null) return [];
+    try {
+      return decodeIdList(order.payload);
+    } catch {
+      return [];
+    }
+  }
+  pool(tag) {
+    let p = this.pools.get(tag);
+    if (!p) {
+      p = new VffRecord(tag, new Uint8Array(0), []);
+      this.pools.set(tag, p);
+    }
+    return p;
+  }
+  extendBounds(point) {
+    if (this.bounds === null) {
+      this.bounds = [point[0], point[1], point[2], point[0], point[1], point[2]];
+      return;
+    }
+    const b = this.bounds;
+    if (point[0] < b[0]) b[0] = point[0];
+    if (point[1] < b[1]) b[1] = point[1];
+    if (point[2] < b[2]) b[2] = point[2];
+    if (point[0] > b[3]) b[3] = point[0];
+    if (point[1] > b[4]) b[4] = point[1];
+    if (point[2] > b[5]) b[5] = point[2];
+  }
+  addVertex(point) {
+    const coords = [Number(point[0]), Number(point[1]), Number(point[2])];
+    const key = vertexMapKey(coords);
+    const existing = this.vertices.get(key);
+    if (existing !== void 0) return existing;
+    const id = this.template.allocId();
+    const vertex = new VffRecord(T_VERTEX, new Uint8Array(0), [
+      entityBase(id),
+      record(T_POINT, f64s(coords))
+    ]);
+    this.pool(T_VERTICES).children.push(vertex);
+    this.vertices.set(key, id);
+    this.extendBounds(coords);
+    return id;
+  }
+  addEdge(start, end, layer, options = {}) {
+    const key = edgeMapKey(start, end);
+    const existing = this.edges.get(key);
+    if (existing !== void 0) {
+      const [id2, storedStart] = existing;
+      return [id2, storedStart === start];
+    }
+    const id = this.template.allocId();
+    const children = [
+      drawingRecord(id, null, layer ?? null, options.flags ?? 6),
+      record(T_EDGE_START, varint(start)),
+      record(T_EDGE_END, varint(end))
+    ];
+    if (options.curve != null) {
+      children.push(record(T_EDGE_CURVE, varint(options.curve)));
+    }
+    this.pool(T_EDGES).children.push(new VffRecord(T_EDGE, new Uint8Array(0), children));
+    this.edges.set(key, [id, start]);
+    this.order.push(id);
+    return [id, true];
+  }
+  uvPlacement(pins, material, normal) {
+    const size = material != null ? this.template.textureSizes.get(material) : void 0;
+    const [tileWidth, tileHeight] = size ?? [1, 1];
+    try {
+      return uvMatrixFromPins(pins, normal, tileWidth, tileHeight);
+    } catch (err) {
+      throw new SkpWriteError(err.message);
+    }
+  }
+  faceAttributeBlock(attributes, frontUv, backUv, material, backMaterial, normal) {
+    let uvCoords = null;
+    if (frontUv != null || backUv != null) {
+      const frontMatrix = frontUv == null ? null : this.uvPlacement(frontUv, material, normal);
+      const backMatrix = backUv == null ? null : this.uvPlacement(backUv, backMaterial, normal);
+      uvCoords = uvAttribute(frontMatrix, backMatrix);
+    }
+    return attributeContainerRecord(attributes, uvCoords);
+  }
+  validateFaceAttributes(attributes, frontUv, backUv, material, backMaterial, normal) {
+    this.faceAttributeBlock(attributes, frontUv, backUv, material, backMaterial, normal);
+  }
+  addFace(points, options = {}) {
+    const outer = points.map((p) => [
+      Number(p[0]),
+      Number(p[1]),
+      Number(p[2])
+    ]);
+    if (outer.length < 3) {
+      throw new Error("a face needs at least three points");
+    }
+    const normal = unitNormal(newellNormal(outer));
+    const planeD = -(normal[0] * outer[0][0] + normal[1] * outer[0][1] + normal[2] * outer[0][2]);
+    const rings = [outer];
+    for (const hole of options.holes ?? []) {
+      let ring = hole.map((p) => [
+        Number(p[0]),
+        Number(p[1]),
+        Number(p[2])
+      ]);
+      if (ring.length < 3) {
+        throw new Error("a hole needs at least three points");
+      }
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i];
+        const b = ring[(i + 1) % ring.length];
+        if (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]) {
+          throw new Error("a face ring has a repeated adjacent point");
+        }
+      }
+      const holeNormal = newellNormal(ring);
+      if (holeNormal[0] * normal[0] + holeNormal[1] * normal[1] + holeNormal[2] * normal[2] > 0) {
+        ring = [...ring].reverse();
+      }
+      rings.push(ring);
+    }
+    for (let i = 0; i < outer.length; i++) {
+      const a = outer[i];
+      const b = outer[(i + 1) % outer.length];
+      if (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]) {
+        throw new Error("a face ring has a repeated adjacent point");
+      }
+    }
+    const attributeBlock = this.faceAttributeBlock(
+      options.attributes,
+      options.frontUv,
+      options.backUv,
+      options.material,
+      options.backMaterial,
+      normal
+    );
+    const edgeFlags2 = options.edgeFlags ?? 6;
+    const loops = [];
+    for (const ring of rings) {
+      const uses = [];
+      for (let i = 0; i < ring.length; i++) {
+        const start = this.addVertex(ring[i]);
+        const end = this.addVertex(ring[(i + 1) % ring.length]);
+        const [edgeId, forward] = this.addEdge(start, end, options.layer ?? null, {
+          flags: edgeFlags2
+        });
+        uses.push(
+          new VffRecord(T_EDGE_USE, new Uint8Array(0), [
+            record(T_EDGE_USE_ID, varint(edgeId)),
+            record(T_EDGE_USE_FORWARD, u8(forward ? 0 : 1))
+          ])
+        );
+      }
+      loops.push(
+        new VffRecord(T_LOOP, new Uint8Array(0), [
+          new VffRecord(T_LOOP_EDGES, new Uint8Array(0), uses)
+        ])
+      );
+    }
+    const id = this.template.allocId();
+    const flags = 6 | (options.hidden ? 1 : 0);
+    const children = [
+      drawingRecord(id, options.material ?? null, options.layer ?? null, flags, attributeBlock),
+      record(T_PLANE, f64s([...normal, planeD])),
+      new VffRecord(T_LOOPS, new Uint8Array(0), loops)
+    ];
+    if (options.backMaterial) {
+      children.push(record(T_BACK_MATERIAL, varint(options.backMaterial)));
+    }
+    this.pool(T_FACES).children.push(new VffRecord(T_FACE, new Uint8Array(0), children));
+    this.order.push(id);
+    return id;
+  }
+  addInstance(definitionContainerId, matrix132, options = {}) {
+    const attrRec = attributeContainerRecord(options.attributes);
+    const nameBytes = encodeStringChecked(options.name ?? "", "instance name");
+    const id = this.template.allocId();
+    const flags = 6 | (options.hidden ? 1 : 0);
+    const instance = new VffRecord(T_INSTANCE, new Uint8Array(0), [
+      drawingRecord(id, options.material ?? null, options.layer ?? null, flags, attrRec),
+      record(T_INSTANCE_NAME, nameBytes),
+      record(T_INSTANCE_TRANSFORM, f64s(matrix132)),
+      record(T_INSTANCE_DEFINITION, varint(definitionContainerId)),
+      record(T_INSTANCE_GUID, this.template.guidBytes())
+    ]);
+    this.pool(T_COMPONENTS).children.push(instance);
+    this.order.push(id);
+    if (options.definitionBounds != null) {
+      for (const corner of boxCorners(options.definitionBounds)) {
+        this.extendBounds(transformPoint13(corner, matrix132));
+      }
+    }
+    return id;
+  }
+  addGroup(definitionContainerId, matrix132, options = {}) {
+    const attrRec = attributeContainerRecord(options.attributes);
+    const nameBytes = encodeStringChecked(options.name ?? "", "group name");
+    const id = this.template.allocId();
+    const flags = 6 | (options.hidden ? 1 : 0);
+    const instance = new VffRecord(T_INSTANCE, new Uint8Array(0), [
+      drawingRecord(id, options.material ?? null, options.layer ?? null, flags, attrRec),
+      record(T_INSTANCE_NAME, nameBytes),
+      record(T_INSTANCE_TRANSFORM, f64s(matrix132)),
+      record(T_INSTANCE_DEFINITION, varint(definitionContainerId)),
+      record(T_INSTANCE_GUID, this.template.guidBytes())
+    ]);
+    this.pool(T_GROUPS).children.push(new VffRecord(T_GROUP, new Uint8Array(0), [instance]));
+    this.order.push(id);
+    if (options.definitionBounds != null) {
+      for (const corner of boxCorners(options.definitionBounds)) {
+        this.extendBounds(transformPoint13(corner, matrix132));
+      }
+    }
+    return id;
+  }
+  fontIdOrThrow() {
+    if (this.template.fontId === null) {
+      throw new SkpWriteError("the template has no font record to reference");
+    }
+    return this.template.fontId;
+  }
+  static connectionRecord(point, vertexId) {
+    if (vertexId == null) {
+      if (point == null) {
+        throw new Error("a free connection needs a point");
+      }
+      return new VffRecord(T_CONNECTION, new Uint8Array(0), [
+        record(T_CONNECTION_TYPE, u32(1)),
+        record(T_CONNECTION_POINT, f64s([Number(point[0]), Number(point[1]), Number(point[2])])),
+        new VffRecord(T_CONNECTION_REF_A, new Uint8Array(0), [
+          new VffRecord(T_CONNECTION_REF, new Uint8Array(0), [
+            record(T_CONNECTION_PATH, new Uint8Array(0))
+          ])
+        ]),
+        new VffRecord(T_CONNECTION_REF_B, new Uint8Array(0), [
+          new VffRecord(T_CONNECTION_REF, new Uint8Array(0), [
+            record(T_CONNECTION_PATH, new Uint8Array(0))
+          ])
+        ])
+      ]);
+    }
+    const ref = new VffRecord(T_CONNECTION_REF, new Uint8Array(0), [
+      record(T_CONNECTION_VERTEX, varint(vertexId)),
+      record(T_CONNECTION_PATH, new Uint8Array(0))
+    ]);
+    return new VffRecord(T_CONNECTION, new Uint8Array(0), [
+      record(T_CONNECTION_TYPE, u32(2)),
+      record(T_CONNECTION_POINT, f64s([0, 0, 0])),
+      new VffRecord(T_CONNECTION_REF_A, new Uint8Array(0), [ref]),
+      new VffRecord(T_CONNECTION_REF_B, new Uint8Array(0), [
+        new VffRecord(T_CONNECTION_REF, new Uint8Array(0), [
+          record(T_CONNECTION_PATH, new Uint8Array(0))
+        ])
+      ])
+    ]);
+  }
+  addText(text, point, labelPoint, options = {}) {
+    const fontId = this.fontIdOrThrow();
+    const textBytes = encodeStringChecked(text, "addText");
+    const id = this.template.allocId();
+    const anchor = [Number(point[0]), Number(point[1]), Number(point[2])];
+    const label = [Number(labelPoint[0]), Number(labelPoint[1]), Number(labelPoint[2])];
+    const [sx, sy] = options.screenPosition ?? [0, 0];
+    const item = new VffRecord(T_TEXT, new Uint8Array(0), [
+      drawingRecord(id, null, options.layer ?? null, 6 | (options.hidden ? 1 : 0)),
+      record(T_TEXT_STRING, textBytes),
+      record(T_TEXT_EMPTY, new Uint8Array(0)),
+      record(T_TEXT_ZERO_A, f64s([Number(sx)])),
+      record(T_TEXT_ZERO_B, f64s([Number(sy)])),
+      new VffRecord(T_TEXT_ANCHOR, new Uint8Array(0), [_EntityEditor.connectionRecord(anchor)]),
+      record(T_TEXT_VECTOR, f64s(label)),
+      record(T_TEXT_ONE, u8(1)),
+      record(T_TEXT_UP, f64s([0, 0, 1])),
+      record(T_TEXT_ZERO, u8(0)),
+      record(T_TEXT_FONT, varint(fontId)),
+      record(T_TEXT_ARROW, u32(options.arrowType ?? 3)),
+      record(T_TEXT_LEADER_FLAG_A, u32(1)),
+      record(T_TEXT_LEADER_FLAG, u8(options.displayLeader ?? true ? 1 : 0)),
+      record(T_TEXT_LEADER_TYPE, u32(options.leaderType ?? 2)),
+      record(T_TEXT_SCREEN, u32(options.screenPosition != null ? 1 : 0))
+    ]);
+    this.pool(T_TEXTS).children.push(item);
+    this.order.push(id);
+    return id;
+  }
+  addDimension(p1, p2, normal, xaxis, offset, options = {}) {
+    const fontId = this.fontIdOrThrow();
+    const textBytes = encodeStringChecked(options.text ?? "", "addDimension");
+    const id = this.template.allocId();
+    const item = new VffRecord(T_DIMENSION, new Uint8Array(0), [
+      new VffRecord(T_DIMENSION_HEAD, new Uint8Array(0), [
+        drawingRecord(id, null, options.layer ?? null, 6 | (options.hidden ? 1 : 0)),
+        record(T_DIMENSION_HEAD_EMPTY, textBytes),
+        record(T_DIMENSION_FONT, varint(fontId)),
+        record(T_DIMENSION_HEAD_FLAG, u8(0)),
+        record(T_DIMENSION_HEAD_ARROW, u32(3))
+      ]),
+      new VffRecord(T_DIM_START, new Uint8Array(0), [_EntityEditor.connectionRecord(p1)]),
+      new VffRecord(T_DIM_END, new Uint8Array(0), [_EntityEditor.connectionRecord(p2)]),
+      record(T_DIM_NORMAL, f64s([Number(normal[0]), Number(normal[1]), Number(normal[2])])),
+      record(T_DIM_XAXIS, f64s([Number(xaxis[0]), Number(xaxis[1]), Number(xaxis[2])])),
+      record(T_DIM_ONE, u32(1)),
+      record(T_DIM_ZERO, f64s([0])),
+      record(T_DIM_OFFSET, f64s([Number(offset)])),
+      record(T_DIM_ARROW, u32(3))
+    ]);
+    this.pool(T_DIMENSIONS).children.push(item);
+    this.order.push(id);
+    return id;
+  }
+  addGuideLine(point, direction, startParam, endParam, options = {}) {
+    const p = [Number(point[0]), Number(point[1]), Number(point[2])];
+    const d = [Number(direction[0]), Number(direction[1]), Number(direction[2])];
+    const id = this.template.allocId();
+    const item = new VffRecord(T_GUIDE_LINE, new Uint8Array(0), [
+      new VffRecord(T_ANNOTATION_BASE, new Uint8Array(0), [
+        drawingRecord(id, null, options.layer ?? null, 6 | (options.hidden ? 1 : 0))
+      ]),
+      record(T_GUIDE_BODY, f64s([...p, ...d, Number(startParam), Number(endParam)])),
+      record(T_GUIDE_STIPPLE, u16(65535))
+    ]);
+    this.pool(T_GUIDE_LINES).children.push(item);
+    this.order.push(id);
+    return id;
+  }
+  addGuidePoint(position, options = {}) {
+    const p = [
+      Number(position[0]),
+      Number(position[1]),
+      Number(position[2])
+    ];
+    const id = this.template.allocId();
+    const item = new VffRecord(T_GUIDE_POINT, new Uint8Array(0), [
+      new VffRecord(T_ANNOTATION_BASE, new Uint8Array(0), [
+        drawingRecord(id, null, options.layer ?? null, 6 | (options.hidden ? 1 : 0))
+      ]),
+      record(T_GUIDE_POSITION, f64s(p)),
+      record(T_GUIDE_ANCHOR, f64s([0, 0, 0])),
+      record(T_GUIDE_TAIL, u8(0))
+    ]);
+    this.pool(T_GUIDE_POINTS).children.push(item);
+    this.order.push(id);
+    this.extendBounds(p);
+    return id;
+  }
+  addSectionPlane(point, normal, options = {}) {
+    const p = [Number(point[0]), Number(point[1]), Number(point[2])];
+    const n = [Number(normal[0]), Number(normal[1]), Number(normal[2])];
+    const nlen = hypot3(n[0], n[1], n[2]);
+    if (nlen === 0) {
+      throw new SkpWriteError("addSectionPlane: normal must be nonzero");
+    }
+    const a = n[0] / nlen;
+    const b = n[1] / nlen;
+    const c = n[2] / nlen;
+    const d = -(a * p[0] + b * p[1] + c * p[2]);
+    if (!Number.isFinite(d)) {
+      throw new SkpWriteError("addSectionPlane: section plane offset must be finite");
+    }
+    const nameBytes = encodeStringChecked(options.name ?? "", "addSectionPlane name");
+    const symbolBytes = encodeStringChecked(options.symbol ?? "", "addSectionPlane symbol");
+    const id = this.template.allocId();
+    const flags = 6 | (options.hidden ? 1 : 0) | (options.locked ? 32 : 0);
+    const item = new VffRecord(T_SECTION, new Uint8Array(0), [
+      drawingRecord(id, null, options.layer ?? null, flags),
+      record(T_SECTION_PLANE, f64s([a, b, c, d])),
+      record(T_SECTION_NAME, nameBytes),
+      record(T_SECTION_SYMBOL, symbolBytes)
+    ]);
+    this.pool(T_SECTION_PLANES).children.push(item);
+    this.order.push(id);
+    if (options.active) {
+      this.activeSection = id;
+    }
+    return id;
+  }
+  addCurveEdges(points, options = {}) {
+    if (points.length < 2) {
+      throw new Error("a curve needs at least two points");
+    }
+    const closed = Boolean(options.closed);
+    const coordinates = points.map((p) => [
+      Number(p[0]),
+      Number(p[1]),
+      Number(p[2])
+    ]);
+    const count = closed ? coordinates.length : coordinates.length - 1;
+    const tempIds = /* @__PURE__ */ new Map();
+    let nextTemp = -1;
+    const vertexId = (point) => {
+      const k = vertexMapKey(point);
+      const existing = this.vertices.get(k);
+      if (existing !== void 0) return existing;
+      let tmp = tempIds.get(k);
+      if (tmp === void 0) {
+        tmp = nextTemp;
+        nextTemp -= 1;
+        tempIds.set(k, tmp);
+      }
+      return tmp;
+    };
+    const simulated = new Set(this.edges.keys());
+    const segNew = [];
+    for (let i = 0; i < count; i++) {
+      const start = coordinates[i % coordinates.length];
+      const end = coordinates[(i + 1) % coordinates.length];
+      if (start[0] === end[0] && start[1] === end[1] && start[2] === end[2]) {
+        throw new Error("a curve has a repeated adjacent point");
+      }
+      const key = edgeMapKey(vertexId(start), vertexId(end));
+      if (simulated.has(key)) {
+        segNew.push(false);
+      } else {
+        simulated.add(key);
+        segNew.push(true);
+      }
+    }
+    let runs = [];
+    let current = [];
+    for (let i = 0; i < segNew.length; i++) {
+      if (segNew[i]) {
+        current.push(i);
+      } else if (current.length > 0) {
+        runs.push(current);
+        current = [];
+      }
+    }
+    if (current.length > 0) runs.push(current);
+    if (closed && runs.length >= 2 && runs[0][0] === 0 && runs[runs.length - 1][runs[runs.length - 1].length - 1] === count - 1) {
+      runs = [[...runs[runs.length - 1], ...runs[0]], ...runs.slice(1, -1)];
+    }
+    runs = runs.filter((r) => r.length >= 2);
+    const curveForSeg = /* @__PURE__ */ new Map();
+    const runCurves = [];
+    for (const run of runs) {
+      const curveId = this.template.allocId();
+      let frame = options.arcFrame ? [...options.arcFrame] : null;
+      if (frame !== null && !(run.length === count && run[0] === 0)) {
+        const center = frame.slice(0, 3);
+        const normal = frame.slice(3, 6);
+        const offset = frame[6];
+        const xAxis = frame.slice(7, 10);
+        const yAxis = frame.slice(10, 13);
+        const radius = frame[13];
+        const startAngle = frame[14];
+        const endAngle = frame[15];
+        const sweep = endAngle - startAngle;
+        const first = run[0];
+        let a0 = startAngle + sweep * (first / count);
+        let a1 = startAngle + sweep * ((first + run.length) / count);
+        if (closed && first + run.length > count) {
+          a0 -= 2 * Math.PI;
+          a1 -= 2 * Math.PI;
+        }
+        frame = [...center, ...normal, offset, ...xAxis, ...yAxis, radius, a0, a1];
+      }
+      runCurves.push([curveId, run, frame]);
+      for (const idx of run) {
+        curveForSeg.set(idx, curveId);
+      }
+    }
+    const edges = [];
+    const runEdges = /* @__PURE__ */ new Map();
+    for (const [curveId] of runCurves) {
+      runEdges.set(curveId, []);
+    }
+    const flags = options.flags ?? 6;
+    for (let i = 0; i < count; i++) {
+      const start = this.addVertex(coordinates[i % coordinates.length]);
+      const end = this.addVertex(coordinates[(i + 1) % coordinates.length]);
+      const curveId = curveForSeg.get(i) ?? null;
+      const [edgeId] = this.addEdge(start, end, options.layer ?? null, { flags, curve: curveId });
+      edges.push(edgeId);
+      if (curveId !== null) {
+        runEdges.get(curveId).push(edgeId);
+      }
+    }
+    const firstCurve = runCurves.length > 0 ? runCurves[0][0] : 0;
+    for (const [curveId, _run, frame] of runCurves) {
+      const curveEdges = runEdges.get(curveId);
+      const curveRecord = new VffRecord(T_CURVE, new Uint8Array(0), [
+        entityBase(curveId),
+        record(T_CURVE_COUNT, u32(curveEdges.length)),
+        record(T_CURVE_FLAG, u8(0)),
+        record(T_CURVE_FIRST, varint(curveEdges[0])),
+        record(T_CURVE_LAST, varint(curveEdges[curveEdges.length - 1]))
+      ]);
+      if (frame !== null) {
+        this.pool(T_ARC_CURVES).children.push(
+          new VffRecord(T_ARC_CURVE, new Uint8Array(0), [
+            curveRecord,
+            record(T_ARC_FRAME, f64s(frame))
+          ])
+        );
+      } else {
+        this.pool(T_CURVES).children.push(curveRecord);
+      }
+    }
+    return [firstCurve, edges];
+  }
+  addModelAttributes(attributeDicts) {
+    if (attributeDicts.length === 0) return;
+    const drawing = (this.container.children ?? []).find((c) => c.tag === T_DRAWING2) ?? null;
+    if (!drawing) {
+      throw new Error("the model container has no drawing element");
+    }
+    const entityRecords = parseRecords(drawing.value(), [
+      T_ENTITY_BASE2,
+      1501,
+      T_ATTR_LIST2,
+      T_ATTR_SET2,
+      T_ATTR_DICT2
+    ]);
+    const entity = entityRecords.find((c) => c.tag === T_ENTITY_BASE2) ?? null;
+    if (!entity) {
+      throw new Error("the model drawing element is malformed");
+    }
+    if (entity.children === null) {
+      entity.children = [];
+    }
+    const existing = entity.child(1501);
+    if (!existing) {
+      const created = attributeContainerRecord(attributeDicts);
+      if (created) entity.children.push(created);
+      drawing.children = entityRecords;
+      drawing.payload = new Uint8Array(0);
+      return;
+    }
+    let attributeSet = null;
+    for (const candidate of existing.children ?? []) {
+      if (candidate.tag === T_ATTR_LIST2) {
+        attributeSet = candidate.child(T_ATTR_SET2);
+        if (attributeSet !== null) break;
+      }
+    }
+    if (attributeSet === null) {
+      attributeSet = new VffRecord(T_ATTR_SET2, new Uint8Array(0), []);
+      existing.children = [
+        new VffRecord(T_ATTR_LIST2, new Uint8Array(0), [attributeSet]),
+        ...existing.children ?? []
+      ];
+    }
+    const children = attributeSet.children ?? [];
+    for (const [name, entries] of attributeDicts) {
+      const replacement = attributeDictionaryRecord(name, entries);
+      const targetName = utf8Encode(name);
+      let replaced = false;
+      for (let i = 0; i < children.length; i++) {
+        const current = children[i];
+        if (current.tag !== T_ATTR_DICT2) continue;
+        const nameNode = current.child(T_ATTR_NAME2);
+        if (nameNode !== null && nameNode.payload.length === targetName.length && nameNode.payload.every((b, idx) => b === targetName[idx])) {
+          children[i] = replacement;
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) {
+        children.push(replacement);
+      }
+    }
+    attributeSet.children = children;
+    drawing.children = entityRecords;
+    drawing.payload = new Uint8Array(0);
+  }
+  finalize() {
+    const children = [];
+    const existing = this.container.children ?? [];
+    let drawing = existing.find((c) => c.tag === T_DRAWING2) ?? null;
+    if (!drawing) {
+      drawing = drawingRecord(this.containerId);
+    }
+    children.push(drawing);
+    for (const tag of POOL_TAGS) {
+      const pool = this.pools.get(tag);
+      if (pool) children.push(pool);
+    }
+    const ahead = [];
+    const trailing = [];
+    let existingActive = null;
+    for (const child of existing) {
+      if (POOL_TAG_SET.has(child.tag) || child.tag === T_DRAWING2 || child.tag === T_ORDER || child.tag === T_FLAGS_CONTAINER2 || child.tag === T_BOUNDS || child.tag === T_ACTIVE_SECTION) {
+        if (child.tag === T_ACTIVE_SECTION) {
+          existingActive = child;
+        }
+        continue;
+      }
+      if (child.tag === T_RELATIONSHIPS2) {
+        trailing.push(child);
+      } else {
+        ahead.push(child);
+      }
+    }
+    children.push(...ahead);
+    const mergedOrder = [
+      ...this.existingOrderList,
+      ...this.order.filter((id) => !this.existingOrderSet.has(id))
+    ];
+    if (mergedOrder.length > 0) {
+      children.push(newIdListTag(mergedOrder));
+    }
+    if (this.activeSection !== null) {
+      children.push(record(T_ACTIVE_SECTION, varint(this.activeSection)));
+    } else if (existingActive !== null) {
+      children.push(existingActive);
+    }
+    children.push(...trailing);
+    const flagsRecord = this.container.child(T_FLAGS_CONTAINER2);
+    if (this.fresh) {
+      children.push(record(T_FLAGS_CONTAINER2, u8(1)));
+    } else if (flagsRecord !== null) {
+      children.push(flagsRecord);
+    }
+    const oldBounds = this.container.child(T_BOUNDS);
+    if (this.fresh || oldBounds !== null) {
+      let bounds = this.bounds;
+      if (oldBounds !== null && oldBounds.payload.length === 48) {
+        const bv = new DataView(
+          oldBounds.payload.buffer,
+          oldBounds.payload.byteOffset,
+          oldBounds.payload.byteLength
+        );
+        const values = [];
+        for (let i = 0; i < 6; i++) values.push(bv.getFloat64(i * 8, true));
+        if (bounds === null) {
+          bounds = values;
+        } else {
+          bounds = [
+            Math.min(values[0], bounds[0]),
+            Math.min(values[1], bounds[1]),
+            Math.min(values[2], bounds[2]),
+            Math.max(values[3], bounds[3]),
+            Math.max(values[4], bounds[4]),
+            Math.max(values[5], bounds[5])
+          ];
+        }
+      }
+      if (bounds === null) {
+        bounds = [0, 0, 0, 0, 0, 0];
+      }
+      children.push(record(T_BOUNDS, f64s(bounds)));
+    }
+    this.container.children = children;
+    return this.container;
+  }
+};
+
+// src/create-vff.ts
+var DEFAULT_VFF_TEMPLATE = {
+  readBytes() {
+    return buildBlankVff().data;
+  }
+};
+var VffCurveHandle = class {
+  constructor(points, curveId, edgeIds = []) {
+    this.points = points;
+    this.curveId = curveId;
+    this.edgeIds = edgeIds;
+  }
+};
+function computeIntegrityWord(data) {
+  try {
+    const view = toUint8ArrayView(data);
+    const offset = findSubarray2(view, ZIP_LOCAL);
+    if (offset < 0) {
+      throw new Error("not a VFF file: no embedded ZIP archive");
+    }
+    return integrityWord(readZip(view, offset));
+  } catch (err) {
+    throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+  }
+}
+function readStoredIntegrityWord(data) {
+  try {
+    return storedIntegrityWord(toUint8ArrayView(data));
+  } catch (err) {
+    throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+  }
+}
+function checkIntegrity(data) {
+  try {
+    return verifyIntegrity(toUint8ArrayView(data));
+  } catch (err) {
+    throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+  }
+}
+var CLINE_INFINITE2 = 1e30;
+var DEFAULT_DIMENSION_OFFSET = 10;
+function validatedRgba(rgba, fieldLabel = "rgba") {
+  if (!Array.isArray(rgba) && !ArrayBuffer.isView(rgba)) {
+    throw new SkpWriteError(`${fieldLabel} must be 3 or 4 integers in 0-255`);
+  }
+  const full = rgba.length === 3 ? [rgba[0], rgba[1], rgba[2], 255] : Array.from(rgba);
+  if (full.length !== 4 || !full.every((ch) => typeof ch === "number" && Number.isInteger(ch) && ch >= 0 && ch <= 255)) {
+    throw new SkpWriteError(`${fieldLabel} must be 3 or 4 integers in 0-255`);
+  }
+  return [full[0], full[1], full[2], full[3]];
+}
+function imageExtension(image) {
+  if (image.length >= 8 && image[0] === 137 && image[1] === 80 && image[2] === 78 && image[3] === 71 && image[4] === 13 && image[5] === 10 && image[6] === 26 && image[7] === 10) {
+    return "png";
+  }
+  if (image.length >= 3 && image[0] === 255 && image[1] === 216 && image[2] === 255) {
+    return "jpg";
+  }
+  throw new SkpWriteError(
+    "unrecognized image format - only PNG and JPEG textures are supported (detected from the file's own magic bytes, not any extension)"
+  );
+}
+function textureEntryName(rawName) {
+  const name = rawName.replace(/\//g, "_").replace(/\\/g, "_").replace(/"/g, "_");
+  if (name === "." || name === "..") {
+    throw new SkpWriteError("a texture image name cannot be '.' or '..'");
+  }
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code >= 55296 && code <= 56319) {
+      if (i + 1 >= name.length || name.charCodeAt(i + 1) < 56320 || name.charCodeAt(i + 1) > 57343) {
+        throw new SkpWriteError(
+          `texture file name contains a character a ZIP entry cannot hold: ${JSON.stringify(name[i])}`
+        );
+      }
+      i++;
+      continue;
+    }
+    if (code < 32 || code >= 56320 && code <= 57343) {
+      throw new SkpWriteError(
+        `texture file name contains a character a ZIP entry cannot hold: ${JSON.stringify(name[i])}`
+      );
+    }
+  }
+  return name || "texture";
+}
+function pathBasename(filePath) {
+  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  return slash >= 0 ? filePath.slice(slash + 1) : filePath;
+}
+function randomUuidLeBytes() {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = bytes[6] & 15 | 64;
+  bytes[8] = bytes[8] & 63 | 128;
+  const order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) out[i] = bytes[order[i]];
+  return out;
+}
+function archiveUuidBytes(value) {
+  if (!value) {
+    return randomUuidLeBytes();
+  }
+  let hex;
+  if (value.length === 32) {
+    hex = value;
+  } else if (value.length === 36 && value[8] === "-" && value[13] === "-" && value[18] === "-" && value[23] === "-") {
+    hex = value.slice(0, 8) + value.slice(9, 13) + value.slice(14, 18) + value.slice(19, 23) + value.slice(24);
+  } else {
+    throw new SkpWriteError("GUID must contain 32 hex digits or use 8-4-4-4-12 notation");
+  }
+  if (!/^[0-9a-fA-F]{32}$/.test(hex)) {
+    throw new SkpWriteError("GUID contains a non-hex digit");
+  }
+  const raw = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    raw[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  const order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) out[i] = raw[order[i]];
+  return out;
+}
+function resolveVffAttributeDicts(attributes, attributeDictName = "attributes", attributeDicts) {
+  const hasAttributes = attributes !== void 0 && Object.keys(attributes).length > 0;
+  const hasAttributeDicts = attributeDicts !== void 0 && attributeDicts.length > 0;
+  if (hasAttributes && hasAttributeDicts) {
+    throw new SkpWriteError("pass either attributes/attributeDictName or attributeDicts, not both");
+  }
+  if (hasAttributes) {
+    return [[attributeDictName, attributes]];
+  }
+  if (attributeDicts !== void 0 && attributeDicts.length > 0) {
+    return attributeDicts.map(([name, entries]) => [name, entries]);
+  }
+  return [];
+}
+function toPoint32(p, label = "point") {
+  if (p == null || typeof p !== "object" || typeof p.length !== "number" || p.length !== 3) {
+    throw new SkpWriteError(`${label} points must be (x, y, z) triples`);
+  }
+  const arr = p;
+  return [Number(arr[0]), Number(arr[1]), Number(arr[2])];
+}
+function finitePoint32(p, caller) {
+  if (p == null || typeof p !== "object" || typeof p.length !== "number" || p.length !== 3) {
+    throw new SkpWriteError(`${caller}: expected a 3-element point or vector`);
+  }
+  const arr = p;
+  const pt = [Number(arr[0]), Number(arr[1]), Number(arr[2])];
+  if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) {
+    throw new SkpWriteError(`${caller}: coordinates must be finite`);
+  }
+  return pt;
+}
+function pointsList(points, label) {
+  const out = [];
+  for (const point of points) {
+    const coords = toPoint32(point, label);
+    if (!Number.isFinite(coords[0]) || !Number.isFinite(coords[1]) || !Number.isFinite(coords[2])) {
+      throw new SkpWriteError(`${label} point coordinate must be finite, got ${JSON.stringify(coords)}`);
+    }
+    out.push(coords);
+  }
+  return out;
+}
+function normalizedCurveVector(vector) {
+  const pt = toPoint32(vector, "curve normal");
+  const length = Math.sqrt(sum3(pt[0] * pt[0], pt[1] * pt[1], pt[2] * pt[2]));
+  if (!Number.isFinite(length) || length < 1e-12) {
+    throw new SkpWriteError("a curve normal must not be the zero vector");
+  }
+  return [pt[0] / length, pt[1] / length, pt[2] / length];
+}
+function cross32(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0]
+  ];
+}
+function circleBasis2(normal) {
+  const seed = Math.abs(normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const dot = sum3(seed[0] * normal[0], seed[1] * normal[1], seed[2] * normal[2]);
+  const uRaw = [
+    seed[0] - dot * normal[0],
+    seed[1] - dot * normal[1],
+    seed[2] - dot * normal[2]
+  ];
+  const uLen = Math.sqrt(sum3(uRaw[0] * uRaw[0], uRaw[1] * uRaw[1], uRaw[2] * uRaw[2]));
+  const u = [uRaw[0] / uLen, uRaw[1] / uLen, uRaw[2] / uLen];
+  const wRaw = cross32(normal, u);
+  const wLen = Math.sqrt(sum3(wRaw[0] * wRaw[0], wRaw[1] * wRaw[1], wRaw[2] * wRaw[2]));
+  const w = [wRaw[0] / wLen, wRaw[1] / wLen, wRaw[2] / wLen];
+  return [u, w];
+}
+function buildCirclePoints(centre, numSegments, radius, u, w) {
+  const pts = [];
+  for (let i = 0; i < numSegments; i++) {
+    const angle = 2 * Math.PI * i / numSegments;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    pts.push([
+      centre[0] + radius * (c * u[0] + s * w[0]),
+      centre[1] + radius * (c * u[1] + s * w[1]),
+      centre[2] + radius * (c * u[2] + s * w[2])
+    ]);
+  }
+  return pts;
+}
+function buildArcPoints(centre, numSegments, radius, u, w, startAngle, endAngle) {
+  const pts = [];
+  for (let i = 0; i <= numSegments; i++) {
+    const angle = startAngle + (endAngle - startAngle) * i / numSegments;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    pts.push([
+      centre[0] + radius * (c * u[0] + s * w[0]),
+      centre[1] + radius * (c * u[1] + s * w[1]),
+      centre[2] + radius * (c * u[2] + s * w[2])
+    ]);
+  }
+  return pts;
+}
+function computeCurvePoints(center, normal, radius, numSegments, startAngle, endAngle) {
+  if (!Number.isInteger(numSegments) || numSegments < 3 || numSegments > 255) {
+    throw new SkpWriteError(`num_segments must be between 3 and 255, got ${numSegments}`);
+  }
+  const centre = toPoint32(center, "curve centre");
+  if (!centre.every(Number.isFinite)) {
+    throw new SkpWriteError("a curve centre must contain only finite numbers");
+  }
+  const r = Number(radius);
+  if (!Number.isFinite(r)) {
+    throw new SkpWriteError("a curve radius must be finite");
+  }
+  const unitNormal2 = normalizedCurveVector(normal);
+  const [u, w] = circleBasis2(unitNormal2);
+  let points;
+  if (startAngle === void 0 || endAngle === void 0) {
+    points = buildCirclePoints(centre, numSegments, r, u, w);
+  } else {
+    const sa = Number(startAngle);
+    const ea = Number(endAngle);
+    if (!Number.isFinite(sa) || !Number.isFinite(ea)) {
+      throw new SkpWriteError("arc angles must contain only finite numbers");
+    }
+    points = buildArcPoints(centre, numSegments, r, u, w, sa, ea);
+  }
+  for (const pt of points) {
+    if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) {
+      throw new SkpWriteError(
+        "curve points overflowed to a non-finite coordinate; use a smaller centre, radius or angle"
+      );
+    }
+  }
+  return { centre, unitNormal: unitNormal2, u, w, points };
+}
+function buildArcFrame(center, normal, radius, u, w, startAngle, endAngle) {
+  const offset = -(normal[0] * center[0] + normal[1] * center[1] + normal[2] * center[2]);
+  return [
+    center[0],
+    center[1],
+    center[2],
+    normal[0],
+    normal[1],
+    normal[2],
+    offset,
+    radius * u[0],
+    radius * u[1],
+    radius * u[2],
+    radius * w[0],
+    radius * w[1],
+    radius * w[2],
+    radius,
+    startAngle,
+    endAngle
+  ];
+}
+function planeFromPolygon2(points) {
+  const n = points.length;
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  for (let i = 0; i < n; i++) {
+    const [x0, y0, z0] = points[i];
+    const [x1, y1, z1] = points[(i + 1) % n];
+    nx += (y0 - y1) * (z0 + z1);
+    ny += (z0 - z1) * (x0 + x1);
+    nz += (x0 - x1) * (y0 + y1);
+  }
+  const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (length < 1e-9) {
+    throw new SkpWriteError("face points are collinear or degenerate; cannot compute a plane");
+  }
+  nx /= length;
+  ny /= length;
+  nz /= length;
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const p of points) {
+    cx += p[0];
+    cy += p[1];
+    cz += p[2];
+  }
+  cx /= n;
+  cy /= n;
+  cz /= n;
+  const d = nx * cx + ny * cy + nz * cz;
+  let span = 0;
+  for (let axis = 0; axis < 3; axis++) {
+    let minV = Infinity;
+    let maxV = -Infinity;
+    for (const p of points) {
+      if (p[axis] < minV) minV = p[axis];
+      if (p[axis] > maxV) maxV = p[axis];
+    }
+    if (maxV - minV > span) span = maxV - minV;
+  }
+  const tol = Math.max(span, 1) * 1e-6;
+  for (const p of points) {
+    const dist = nx * p[0] + ny * p[1] + nz * p[2] - d;
+    if (Math.abs(dist) > tol) {
+      throw new SkpWriteError(
+        `face points are not coplanar (point ${JSON.stringify(p)} is ${Math.abs(dist)} units off the fitted plane) - openskp only supports planar faces`
+      );
+    }
+  }
+  return [nx, ny, nz, d];
+}
+function isCoplanar2(points) {
+  const n = points.length;
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  for (let i = 0; i < n; i++) {
+    const [x0, y0, z0] = points[i];
+    const [x1, y1, z1] = points[(i + 1) % n];
+    nx += (y0 - y1) * (z0 + z1);
+    ny += (z0 - z1) * (x0 + x1);
+    nz += (x0 - x1) * (y0 + y1);
+  }
+  const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (length < 1e-9) {
+    throw new SkpWriteError("face points are collinear or degenerate; cannot compute a plane");
+  }
+  nx /= length;
+  ny /= length;
+  nz /= length;
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const p of points) {
+    cx += p[0];
+    cy += p[1];
+    cz += p[2];
+  }
+  cx /= n;
+  cy /= n;
+  cz /= n;
+  const d = nx * cx + ny * cy + nz * cz;
+  let span = 0;
+  for (let axis = 0; axis < 3; axis++) {
+    let minV = Infinity;
+    let maxV = -Infinity;
+    for (const p of points) {
+      if (p[axis] < minV) minV = p[axis];
+      if (p[axis] > maxV) maxV = p[axis];
+    }
+    if (maxV - minV > span) span = maxV - minV;
+  }
+  const tol = Math.max(span, 1) * 1e-6;
+  return points.every((p) => Math.abs(nx * p[0] + ny * p[1] + nz * p[2] - d) <= tol);
+}
+function edgeFlags(hidden, soft, smooth) {
+  return 6 | (hidden ? 1 : 0) | (soft ? 8 : 0) | (smooth ? 16 : 0);
+}
+function rotationMatrix3x32(axis, angleRadians) {
+  const length = Math.sqrt(axis[0] ** 2 + axis[1] ** 2 + axis[2] ** 2);
+  if (length < 1e-9) {
+    throw new SkpWriteError("rotation axis must not be the zero vector");
+  }
+  const x = axis[0] / length;
+  const y = axis[1] / length;
+  const z = axis[2] / length;
+  const c = Math.cos(angleRadians);
+  const s = Math.sin(angleRadians);
+  const t = 1 - c;
+  return [
+    t * x * x + c,
+    t * x * y - s * z,
+    t * x * z + s * y,
+    t * x * y + s * z,
+    t * y * y + c,
+    t * y * z - s * x,
+    t * x * z - s * y,
+    t * y * z + s * x,
+    t * z * z + c
+  ];
+}
+function unpackRotation(rotation) {
+  if (rotation === void 0) return void 0;
+  if (Array.isArray(rotation)) {
+    const [rawAxis, rawAngle] = rotation;
+    const axis = toPoint32(rawAxis, "rotation axis");
+    const angleRadians = Number(rawAngle);
+    return { axis, angleRadians };
+  }
+  const rot = rotation;
+  return { axis: toPoint32(rot.axis, "rotation axis"), angleRadians: Number(rot.angleRadians) };
+}
+function matrix13(translation = [0, 0, 0], matrix3x3, rotation) {
+  if (matrix3x3 !== void 0 && rotation !== void 0) {
+    throw new SkpWriteError(
+      "pass at most one of matrix3x3/rotation - rotation is just a convenience for matrix3x3"
+    );
+  }
+  let resolved = matrix3x3;
+  if (rotation !== void 0) {
+    const { axis, angleRadians } = unpackRotation(rotation);
+    if (!axis.every(Number.isFinite) || !Number.isFinite(angleRadians)) {
+      throw new SkpWriteError("rotation axis and angle must contain only finite numbers");
+    }
+    resolved = rotationMatrix3x32(axis, angleRadians);
+  }
+  if (resolved === void 0) {
+    resolved = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  } else {
+    if (!Array.isArray(resolved) && !ArrayBuffer.isView(resolved)) {
+      throw new SkpWriteError("matrix3x3 must be nine finite numbers");
+    }
+    const flat = [];
+    for (const item of resolved) {
+      if (Array.isArray(item)) {
+        for (const sub of item) flat.push(Number(sub));
+      } else {
+        flat.push(Number(item));
+      }
+    }
+    if (flat.length !== 9) {
+      throw new SkpWriteError("matrix3x3 must be nine finite numbers");
+    }
+    if (!flat.every(Number.isFinite)) {
+      throw new SkpWriteError("matrix3x3 must contain only finite numbers");
+    }
+    resolved = flat;
+  }
+  const tx = toPoint32(translation, "translation");
+  if (!tx.every(Number.isFinite)) {
+    throw new SkpWriteError("translation must contain only finite numbers");
+  }
+  return [...resolved, tx[0], tx[1], tx[2], 1];
+}
+function checkNoUnpairedSurrogate(text, label) {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 55296 && code <= 56319) {
+      if (i + 1 >= text.length || text.charCodeAt(i + 1) < 56320 || text.charCodeAt(i + 1) > 57343) {
+        throw new SkpWriteError(`${label} contains an unpaired UTF-16 surrogate`);
+      }
+      i++;
+    } else if (code >= 56320 && code <= 57343) {
+      throw new SkpWriteError(`${label} contains an unpaired UTF-16 surrogate`);
+    }
+  }
+}
+function validateSectionNames(name, symbol) {
+  if (typeof name !== "string") {
+    throw new SkpWriteError("addSectionPlane: name must be a string");
+  }
+  if (typeof symbol !== "string") {
+    throw new SkpWriteError("addSectionPlane: symbol must be a string");
+  }
+  checkNoUnpairedSurrogate(name, "addSectionPlane: name");
+  checkNoUnpairedSurrogate(symbol, "addSectionPlane: symbol");
+}
+function validateDimensionText2(text) {
+  if (typeof text !== "string") {
+    throw new SkpWriteError("addDimension: text must be a string");
+  }
+  checkNoUnpairedSurrogate(text, "addDimension: text");
+  if (text.length >= 4294967295) {
+    throw new SkpWriteError("string too long to encode");
+  }
+  return text;
+}
+function prepareTextParams(text, point, leader, options) {
+  if (typeof text !== "string") {
+    throw new SkpWriteError("addText: text must be a string");
+  }
+  checkNoUnpairedSurrogate(text, "addText: text");
+  if (text.length >= 4294967295) {
+    throw new SkpWriteError("string too long to encode");
+  }
+  const p = finitePoint32(point, "addText");
+  const lb = finitePoint32(leader, "addText");
+  const rawLeaderType = options.leaderType ?? 2;
+  const arrowType = options.arrowType ?? 3;
+  if (typeof rawLeaderType !== "number" || !Number.isInteger(rawLeaderType) || rawLeaderType < 0 || rawLeaderType > 2 || typeof arrowType !== "number" || !Number.isInteger(arrowType) || arrowType < 0 || arrowType > 4) {
+    throw new SkpWriteError("addText invalid leader or arrow type");
+  }
+  let screen = null;
+  if (options.screenPosition !== void 0) {
+    const sp = options.screenPosition;
+    if (sp == null || typeof sp !== "object" || typeof sp.length !== "number" || sp.length !== 2) {
+      throw new SkpWriteError("addText screenPosition must have 2 elements");
+    }
+    const sx = Number(sp[0]);
+    const sy = Number(sp[1]);
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx < 0 || sx > 1 || sy < 0 || sy > 1) {
+      throw new SkpWriteError("addText screen position must be between zero and one");
+    }
+    screen = [sx, sy];
+  }
+  const effLeaderType = options.screenPosition !== void 0 ? 0 : rawLeaderType === 0 ? 2 : rawLeaderType;
+  const effDisplayLeader = Boolean(options.displayLeader ?? true) && (options.screenPosition !== void 0 || rawLeaderType !== 0);
+  return {
+    point: p,
+    labelPoint: lb,
+    screen,
+    leaderType: effLeaderType,
+    arrowType,
+    displayLeader: effDisplayLeader
+  };
+}
+function prepareDimensionParams(p1, p2, offsetOrVector, offsetVectorOption) {
+  if (offsetVectorOption !== void 0 && offsetOrVector !== void 0) {
+    throw new SkpWriteError("pass either offset or offsetVector, not both");
+  }
+  let vec = offsetVectorOption;
+  let scalar = DEFAULT_DIMENSION_OFFSET;
+  if (offsetOrVector !== void 0) {
+    if (Array.isArray(offsetOrVector)) {
+      vec = offsetOrVector;
+      scalar = 0;
+    } else if (typeof offsetOrVector === "number") {
+      scalar = offsetOrVector;
+    } else {
+      throw new SkpWriteError(`invalid dimension offset: ${JSON.stringify(offsetOrVector)}`);
+    }
+  }
+  const k1 = finitePoint32(p1, "addDimension");
+  const k2 = finitePoint32(p2, "addDimension");
+  if (vec !== void 0) {
+    const ov = finitePoint32(vec, "addDimension");
+    if (k1[0] === k2[0] && k1[1] === k2[1] && k1[2] === k2[2]) {
+      throw new SkpWriteError("addDimension endpoints coincide");
+    }
+    const dx = k2[0] - k1[0];
+    const dy = k2[1] - k1[1];
+    const dz = k2[2] - k1[2];
+    const length = hypot3(dx, dy, dz);
+    if (!Number.isFinite(length) || length === 0) {
+      throw new SkpWriteError("addDimension segment length must be finite and nonzero");
+    }
+    const xaxis = [dx / length, dy / length, dz / length];
+    const nx = xaxis[1] * ov[2] - xaxis[2] * ov[1];
+    const ny = xaxis[2] * ov[0] - xaxis[0] * ov[2];
+    const nz = xaxis[0] * ov[1] - xaxis[1] * ov[0];
+    scalar = hypot3(nx, ny, nz);
+    if (!Number.isFinite(scalar)) {
+      throw new SkpWriteError("addDimension offset must be finite");
+    }
+    let normal;
+    if (scalar > 0) {
+      normal = [nx / scalar, ny / scalar, nz / scalar];
+    } else {
+      const seed = Math.abs(xaxis[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+      const cx = xaxis[1] * seed[2] - xaxis[2] * seed[1];
+      const cy = xaxis[2] * seed[0] - xaxis[0] * seed[2];
+      const cz = xaxis[0] * seed[1] - xaxis[1] * seed[0];
+      const clen = hypot3(cx, cy, cz);
+      normal = [cx / clen, cy / clen, cz / clen];
+    }
+    return { a: k1, b: k2, normal, xaxis, scalar };
+  }
+  if (!Number.isFinite(scalar)) {
+    throw new SkpWriteError("addDimension coordinates must be finite");
+  }
+  if (k1[0] === k2[0] && k1[1] === k2[1] && k1[2] === k2[2]) {
+    throw new SkpWriteError("addDimension endpoints coincide");
+  }
+  return {
+    a: k1,
+    b: k2,
+    normal: [0, 0, 1],
+    xaxis: [1, 0, 0],
+    scalar
+  };
+}
+function resolveConstructionLineParams2(point, point2, direction) {
+  const p = finitePoint32(point, "addConstructionLine");
+  if (point2 === void 0 === (direction === void 0)) {
+    throw new SkpWriteError("addConstructionLine: pass exactly one of point2 or direction");
+  }
+  if (point2 !== void 0) {
+    const p2 = finitePoint32(point2, "addConstructionLine");
+    const dx = p2[0] - p[0];
+    const dy = p2[1] - p[1];
+    const dz = p2[2] - p[2];
+    const length = hypot3(dx, dy, dz);
+    if (!Number.isFinite(length) || length === 0) {
+      throw new SkpWriteError("addConstructionLine: point and point2 coincide");
+    }
+    return [p, [dx / length, dy / length, dz / length], 0, length];
+  }
+  const d = finitePoint32(direction, "addConstructionLine");
+  const dlen = hypot3(d[0], d[1], d[2]);
+  if (!Number.isFinite(dlen) || dlen === 0) {
+    throw new SkpWriteError("addConstructionLine: direction must be finite and nonzero");
+  }
+  return [p, [d[0] / dlen, d[1] / dlen, d[2] / dlen], -CLINE_INFINITE2, CLINE_INFINITE2];
+}
+function defaultUpClassic(eye, target) {
+  const dx = target[0] - eye[0];
+  const dy = target[1] - eye[1];
+  const dz = target[2] - eye[2];
+  const n = Math.sqrt(sum3(dx * dx, dy * dy, dz * dz));
+  if (n === 0) {
+    throw new SkpWriteError("scene camera eye and target coincide");
+  }
+  const d0 = dx / n;
+  const d1 = dy / n;
+  const d2 = dz / n;
+  const ux = -d2 * d0;
+  const uy = -d2 * d1;
+  const uz = 1 - d2 * d2;
+  const un = Math.sqrt(sum3(ux * ux, uy * uy, uz * uz));
+  if (un < 1e-9) {
+    return [0, 1, 0];
+  }
+  return [ux / un, uy / un, uz / un];
+}
+var VffComponentDefinitionBuilder = class {
+  /** @internal */
+  constructor(builder, name, init = {}) {
+    /** @internal */
+    this._children = /* @__PURE__ */ new Set();
+    this.closed = false;
+    this.placedInstanceId = null;
+    this._builder = builder;
+    this.name = name;
+    this.kind = init.kind ?? 0;
+    this.owner = init.owner ?? null;
+    this.parent = init.parent ?? null;
+    this.placement = init.placement ?? null;
+    this.alwaysFacesCamera = init.alwaysFacesCamera ?? false;
+    this.shadowsFaceSun = init.shadowsFaceSun ?? false;
+    this.guid = init.guid ?? null;
+    builder._openDefinitions.add(this);
+    if (this.parent !== null) {
+      this.parent._children.add(this);
+    }
+    this.containerId = builder._template.allocId();
+    this._editor = new EntityEditor(builder._template, {
+      containerId: this.containerId,
+      attributes: init.attributeDicts
+    });
+  }
+  ensureOpen() {
+    if (this.closed) {
+      throw new SkpWriteError("this definition is already closed");
+    }
+  }
+  /** @internal */
+  get _isClosed() {
+    return this.closed;
+  }
+  /** Persistent entity ID of the closed definition's container (`0x1388`). */
+  get id() {
+    if (!this.closed) {
+      throw new SkpWriteError("definition is still open");
+    }
+    return this.containerId;
+  }
+  /** Compatibility alias matching classic `ComponentDefinitionBuilder.slot`. */
+  get slot() {
+    return this.id;
+  }
+  /** Entity ID of the group placement created when a {@link VffGroupBuilder} closes, or `null`. */
+  get instanceId() {
+    return this.placedInstanceId;
+  }
+  /** Whether this definition is flagged as a group (`kind === 1`). */
+  get isGroup() {
+    return this.kind === 1;
+  }
+  /** Definition-local `[minX, minY, minZ, maxX, maxY, maxZ]` bounds accumulated so far, or `null`. */
+  get bounds() {
+    return this._editor.bounds;
+  }
+  addFace(points, options = {}) {
+    this.ensureOpen();
+    this._builder._addFaceTo(this._editor, points, options);
+  }
+  addCircle(center, normal, radius, optionsOrSegments = {}) {
+    this.ensureOpen();
+    const opts = typeof optionsOrSegments === "number" ? { numSegments: optionsOrSegments } : optionsOrSegments;
+    this._builder._addCircleTo(this._editor, center, normal, radius, opts);
+  }
+  addArc(center, normal, radius, startAngle, endAngle, optionsOrSegments = {}) {
+    this.ensureOpen();
+    const opts = typeof optionsOrSegments === "number" ? { numSegments: optionsOrSegments } : optionsOrSegments;
+    this._builder._addArcTo(this._editor, center, normal, radius, startAngle, endAngle, opts);
+  }
+  addPolyline(points, options = {}) {
+    this.ensureOpen();
+    this._builder._addPolylineTo(this._editor, points, options);
+  }
+  addText(text, point, leaderOrOptions, maybeOptions) {
+    this.ensureOpen();
+    let leader = [15, 15, 15];
+    let options = {};
+    if (Array.isArray(leaderOrOptions)) {
+      leader = leaderOrOptions;
+      options = maybeOptions ?? {};
+    } else if (leaderOrOptions !== void 0) {
+      options = leaderOrOptions;
+    }
+    this._builder._addTextTo(this._editor, text, point, leader, options);
+  }
+  addDimension(p1, p2, offsetOrOptions, maybeOptions) {
+    this.ensureOpen();
+    this._builder._addDimensionTo(this._editor, p1, p2, offsetOrOptions, maybeOptions);
+  }
+  addConstructionLine(point, options = {}) {
+    this.ensureOpen();
+    this._builder._addConstructionLineTo(this._editor, point, options);
+  }
+  addConstructionPoint(position, options = {}) {
+    this.ensureOpen();
+    this._builder._addConstructionPointTo(this._editor, position, options);
+  }
+  addSectionPlane(point, normal, options = {}) {
+    this.ensureOpen();
+    this._builder._addSectionPlaneTo(this._editor, point, normal, options, false);
+  }
+  addInstance(definition, options = {}) {
+    this.ensureOpen();
+    if (definition === this) {
+      throw new SkpWriteError(
+        `component definition ${JSON.stringify(this.name)} cannot nest an instance of itself`
+      );
+    }
+    this._builder._checkPlacement(
+      definition,
+      options.translation ?? [0, 0, 0],
+      options.matrix3x3,
+      options.rotation,
+      options.material,
+      options.layer
+    );
+    const resolvedAttrs = resolveVffAttributeDicts(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    this._editor.addInstance(
+      definition.id,
+      matrix13(options.translation ?? [0, 0, 0], options.matrix3x3, options.rotation),
+      {
+        definitionBounds: definition.bounds,
+        name: options.name ?? definition.name,
+        material: options.material ?? null,
+        layer: options.layer ?? null,
+        hidden: options.hidden ?? false,
+        attributes: resolvedAttrs
+      }
+    );
+  }
+  addGroupInstance(definition, options = {}) {
+    this.ensureOpen();
+    if (definition === this) {
+      throw new SkpWriteError(
+        `component definition ${JSON.stringify(this.name)} cannot nest a group instance of itself`
+      );
+    }
+    this._builder._checkPlacement(
+      definition,
+      options.translation ?? [0, 0, 0],
+      options.matrix3x3,
+      options.rotation,
+      options.material,
+      options.layer
+    );
+    const resolvedAttrs = resolveVffAttributeDicts(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    this._editor.addGroup(
+      definition.id,
+      matrix13(options.translation ?? [0, 0, 0], options.matrix3x3, options.rotation),
+      {
+        definitionBounds: definition.bounds,
+        name: options.name ?? definition.name,
+        material: options.material ?? null,
+        layer: options.layer ?? null,
+        hidden: options.hidden ?? false,
+        attributes: resolvedAttrs
+      }
+    );
+  }
+  addGroup(arg1, arg2, arg3) {
+    this.ensureOpen();
+    return this._builder._startGroupIn(this._editor, this, arg1, arg2, arg3);
+  }
+  /** Finalize this definition (and place its group instance if it is a {@link VffGroupBuilder}). */
+  close() {
+    if (!this.closed) {
+      if (this._children.size > 0) {
+        const child = this._children.values().next().value;
+        throw new SkpWriteError(
+          `component definition ${JSON.stringify(this.name)} has an open group or definition ${JSON.stringify(child.name)} - close it before closing ${JSON.stringify(this.name)}`
+        );
+      }
+      if (this.parent !== null && this.parent.closed) {
+        throw new SkpWriteError(
+          `component definition ${JSON.stringify(this.parent.name)} is already closed - cannot close ${JSON.stringify(this.name)} after it`
+        );
+      }
+      this._editor.finalize();
+      this._builder._template.addDefinition(
+        this._editor.container,
+        this.name,
+        this.containerId,
+        this.kind,
+        {
+          guid: this.guid,
+          alwaysFacesCamera: this.alwaysFacesCamera,
+          shadowsFaceSun: this.shadowsFaceSun
+        }
+      );
+      this.closed = true;
+      this._builder._openDefinitions.delete(this);
+      if (this.parent !== null) {
+        this.parent._children.delete(this);
+      }
+      if (this.placement !== null && this.owner !== null) {
+        const p = this.placement;
+        this.placedInstanceId = this.owner.addGroup(
+          this.containerId,
+          matrix13(p.translation, p.matrix3x3, p.rotation),
+          {
+            definitionBounds: this.bounds,
+            name: p.name,
+            material: p.material ?? null,
+            layer: p.layer ?? null,
+            hidden: p.hidden,
+            attributes: p.attributes
+          }
+        );
+      }
+    }
+    return this;
+  }
+};
+var VffGroupBuilder = class extends VffComponentDefinitionBuilder {
+  /** @internal */
+  constructor(builder, name, owner, placement, parent = null) {
+    const definitionName = builder._uniqueDefinitionName(name || "Group");
+    super(builder, definitionName, {
+      kind: 1,
+      owner,
+      placement: { ...placement, name: definitionName },
+      parent
+    });
+  }
+};
+function isBlankDocumentVff2(value) {
+  return value !== null && typeof value === "object" && "modelDat" in value && "metaDat" in value && "entries" in value && value.modelDat instanceof Uint8Array;
+}
+function isReadableTemplate(value) {
+  return value !== null && typeof value === "object" && typeof value.readBytes === "function";
+}
+function isBinaryInput(value) {
+  return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+}
+function isVffTemplateSource(value) {
+  return typeof value === "string" || isBinaryInput(value) || isBlankDocumentVff2(value) || isReadableTemplate(value);
+}
+var VffBuilder = class {
+  constructor(template, options = {}) {
+    /** @internal */
+    this._openDefinitions = /* @__PURE__ */ new Set();
+    let source;
+    if (template == null) {
+      source = buildBlankVff();
+    } else if (isBlankDocumentVff2(template)) {
+      source = template;
+    } else if (isReadableTemplate(template)) {
+      source = template.readBytes();
+    } else if (isBinaryInput(template)) {
+      source = toUint8ArrayView(template);
+    } else if (typeof template === "string") {
+      if (typeof process === "undefined" || !process.versions || !process.versions.node) {
+        throw new SkpWriteError(
+          "reading a VFF template from a file path is only supported in Node.js - pass bytes instead"
+        );
+      }
+      try {
+        const fs = nodeFs();
+        const buf = fs.readFileSync(template);
+        source = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      } catch (err) {
+        throw new SkpWriteError(
+          `cannot read VFF template ${JSON.stringify(template)}: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    } else {
+      throw new SkpWriteError("invalid VFF template source");
+    }
+    try {
+      this._template = new Template(source, options);
+      this._root = new EntityEditor(this._template, {
+        container: this._template.rootContainer
+      });
+    } catch (err) {
+      if (err instanceof SkpWriteError) {
+        throw new SkpWriteError(`cannot use VFF template: ${err.message}`);
+      }
+      throw new SkpWriteError(
+        `cannot use VFF template: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    this.materialsByName = new Map(this._template.materials);
+    this.layersByName = new Map(this._template.layers);
+    this.definitionNames = /* @__PURE__ */ new Set();
+    for (const def of this._template.definitions) {
+      if (def.name) {
+        this.definitionNames.add(def.name.toLowerCase());
+      }
+    }
+  }
+  /** @internal */
+  _uniqueDefinitionName(name) {
+    const lower = name.toLowerCase();
+    if (!this.definitionNames.has(lower)) {
+      this.definitionNames.add(lower);
+      return name;
+    }
+    let counter = 1;
+    while (this.definitionNames.has(`${name}#${counter}`.toLowerCase())) {
+      counter += 1;
+    }
+    const unique = `${name}#${counter}`;
+    this.definitionNames.add(unique.toLowerCase());
+    return unique;
+  }
+  // -- Appearance (materials & tags) --
+  addMaterial(name, rgba, opacityOrOptions) {
+    const existing = this.materialsByName.get(name);
+    if (existing !== void 0) return existing;
+    const [red, green, blue] = validatedRgba(rgba, "rgba");
+    const opts = typeof opacityOrOptions === "number" ? { opacity: opacityOrOptions } : opacityOrOptions ?? {};
+    const resolved = resolveVffAttributeDicts(
+      opts.attributes,
+      opts.attributeDictName ?? "attributes",
+      opts.attributeDicts
+    );
+    const alpha = opts.opacity === void 0 ? 1 : Number(opts.opacity);
+    if (!Number.isFinite(alpha)) {
+      throw new SkpWriteError("material opacity must be finite");
+    }
+    let id;
+    try {
+      id = this._template.addMaterial(name, [red, green, blue], alpha, resolved);
+    } catch (err) {
+      if (err instanceof SkpWriteError) throw err;
+      throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+    }
+    this.materialsByName.set(name, id);
+    return id;
+  }
+  addTextureMaterial(name, imageSource, arg3, arg4, arg5, arg6, arg7) {
+    const existing = this.materialsByName.get(name);
+    if (existing !== void 0) return existing;
+    let opts = {};
+    let appliedWidth;
+    let appliedHeight;
+    let opacity;
+    let texturePathArg;
+    if (typeof arg3 === "object" && arg3 !== null) {
+      opts = arg3;
+      appliedWidth = opts.appliedWidth !== void 0 ? opts.appliedWidth : opts.width !== void 0 && opts.width > 0 ? opts.width : void 0;
+      appliedHeight = opts.appliedHeight ?? opts.height;
+      opacity = opts.opacity;
+    } else if (typeof imageSource === "string") {
+      appliedWidth = typeof arg3 === "number" ? arg3 : void 0;
+      appliedHeight = arg4;
+      opacity = typeof arg5 === "number" ? arg5 : void 0;
+      if (typeof arg6 === "object" && arg6 !== null) {
+        opts = arg6;
+      } else if (arg7 !== void 0) {
+        opts = arg7;
+      }
+      if (appliedWidth === void 0) appliedWidth = opts.appliedWidth;
+      if (appliedHeight === void 0) appliedHeight = opts.appliedHeight;
+      if (opacity === void 0) opacity = opts.opacity;
+    } else if (typeof arg3 === "string" || arg3 === void 0) {
+      texturePathArg = arg3;
+      appliedHeight = arg4;
+      appliedWidth = arg5;
+      if (typeof arg6 === "number") {
+        opacity = arg6;
+        opts = arg7 ?? {};
+      } else if (typeof arg6 === "object" && arg6 !== null) {
+        opts = arg6;
+      } else {
+        opts = arg7 ?? {};
+      }
+      if (appliedWidth === void 0) appliedWidth = opts.appliedWidth;
+      if (appliedHeight === void 0) appliedHeight = opts.appliedHeight;
+      if (opacity === void 0) opacity = opts.opacity;
+    } else if (typeof arg3 === "number") {
+      appliedWidth = arg3;
+      appliedHeight = arg4;
+      opacity = arg5;
+      if (typeof arg6 === "object" && arg6 !== null) {
+        opts = arg6;
+      }
+    }
+    const resolved = resolveVffAttributeDicts(
+      opts.attributes,
+      opts.attributeDictName ?? "attributes",
+      opts.attributeDicts
+    );
+    let imageBytes;
+    let sourceName;
+    let storedFilename;
+    if (typeof imageSource === "string") {
+      const fs = nodeFs();
+      const p = nodePath();
+      const buf = fs.readFileSync(imageSource);
+      imageBytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      const ext = imageExtension(imageBytes);
+      const base = p ? p.basename(imageSource) : pathBasename(imageSource);
+      sourceName = opts.imageName || base || `texture.${ext}`;
+      storedFilename = opts.filename !== void 0 ? opts.filename : imageSource;
+    } else {
+      imageBytes = toUint8ArrayView(imageSource);
+      const ext = imageExtension(imageBytes);
+      if (texturePathArg !== void 0 && texturePathArg.length > 0) {
+        sourceName = opts.imageName || pathBasename(texturePathArg) || `texture.${ext}`;
+        storedFilename = opts.filename !== void 0 ? opts.filename : texturePathArg;
+      } else {
+        sourceName = opts.imageName || `texture.${ext}`;
+        storedFilename = opts.filename !== void 0 ? opts.filename : sourceName;
+      }
+    }
+    return this._registerTextureMaterial(
+      name,
+      imageBytes,
+      sourceName,
+      storedFilename,
+      appliedWidth,
+      appliedHeight,
+      opacity,
+      opts.averageColor,
+      resolved
+    );
+  }
+  /** Register a PNG/JPEG-textured material from bytes in memory using an options object. */
+  addTextureMaterialBytes(name, imageBytes, options = {}) {
+    const existing = this.materialsByName.get(name);
+    if (existing !== void 0) return existing;
+    if (!isBinaryInput(imageBytes)) {
+      throw new SkpWriteError("imageBytes must be bytes-like");
+    }
+    const raw = toUint8ArrayView(imageBytes);
+    if (raw.length === 0) {
+      throw new SkpWriteError(`empty texture image bytes for material: ${name}`);
+    }
+    const resolved = resolveVffAttributeDicts(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    const ext = imageExtension(raw);
+    const defaultName = `${name}.${ext}`;
+    const sourceName = options.imageName || defaultName;
+    const storedFilename = options.filename !== void 0 ? options.filename : defaultName;
+    const appliedWidth = options.appliedWidth !== void 0 ? options.appliedWidth : options.width !== void 0 && options.width > 0 ? options.width : void 0;
+    const appliedHeight = options.appliedHeight ?? options.height;
+    return this._registerTextureMaterial(
+      name,
+      raw,
+      sourceName,
+      storedFilename,
+      appliedWidth,
+      appliedHeight,
+      options.opacity,
+      options.averageColor,
+      resolved
+    );
+  }
+  _registerTextureMaterial(name, imageBytes, sourceName, storedFilename, appliedWidth, appliedHeight, opacity, averageColor, attributeDicts) {
+    const entryName = textureEntryName(sourceName);
+    const width = appliedWidth === void 0 ? 1 : Number(appliedWidth);
+    const height = appliedHeight === void 0 ? 1 : Number(appliedHeight);
+    if (!Number.isFinite(width) || !Number.isFinite(height)) {
+      throw new SkpWriteError("a texture's applied size must be finite");
+    }
+    if (width <= 0 || height <= 0) {
+      throw new SkpWriteError("a texture's applied size must be positive");
+    }
+    const alpha = opacity === void 0 ? 1 : Number(opacity);
+    if (!Number.isFinite(alpha)) {
+      throw new SkpWriteError("texture opacity must be finite");
+    }
+    let average;
+    if (averageColor !== void 0) {
+      const [r, g, b] = validatedRgba(averageColor, "averageColor");
+      average = [r, g, b];
+    } else {
+      average = averageTextureRgb(imageBytes);
+    }
+    let id;
+    try {
+      id = this._template.addTextureMaterial(
+        name,
+        imageBytes,
+        entryName,
+        width,
+        height,
+        alpha,
+        average,
+        storedFilename,
+        attributeDicts
+      );
+    } catch (err) {
+      if (err instanceof SkpWriteError) throw err;
+      throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+    }
+    this.materialsByName.set(name, id);
+    return id;
+  }
+  /** Register a tag (layer) and return its handle. */
+  addLayer(name, optionsOrColor) {
+    const existing = this.layersByName.get(name);
+    if (existing !== void 0) return existing;
+    const opts = Array.isArray(optionsOrColor) || ArrayBuffer.isView(optionsOrColor) ? { color: optionsOrColor } : optionsOrColor ?? {};
+    let rgb = null;
+    if (opts.color !== void 0) {
+      const [r, g, b] = validatedRgba(opts.color, "color");
+      rgb = [r, g, b];
+    }
+    const resolved = resolveVffAttributeDicts(
+      opts.attributes,
+      opts.attributeDictName ?? "attributes",
+      opts.attributeDicts
+    );
+    let id;
+    try {
+      id = this._template.addLayer(name, rgb, Boolean(opts.hidden ?? false), resolved);
+    } catch (err) {
+      if (err instanceof SkpWriteError) throw err;
+      throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+    }
+    this.layersByName.set(name, id);
+    return id;
+  }
+  // -- Handle & placement validation --
+  /** @internal */
+  _validateMaterial(material) {
+    if (material && !this._template.materialIds.has(material)) {
+      throw new SkpWriteError(`unknown material handle: ${material}`);
+    }
+  }
+  /** @internal */
+  _validateLayer(layer) {
+    if (layer && !this._template.layerIds.has(layer)) {
+      throw new SkpWriteError(`unknown layer handle: ${layer}`);
+    }
+  }
+  /** @internal */
+  _checkPlacement(definition, translation, matrix3x3, rotation, material, layer) {
+    if (!(definition instanceof VffComponentDefinitionBuilder)) {
+      throw new SkpWriteError("this needs a component definition builder");
+    }
+    if (definition._builder !== this) {
+      throw new SkpWriteError("the definition belongs to a different builder");
+    }
+    if (!definition._isClosed) {
+      throw new SkpWriteError("close the definition before placing instances");
+    }
+    this._validateMaterial(material);
+    this._validateLayer(layer);
+    matrix13(translation, matrix3x3, rotation);
+  }
+  // -- Geometry --
+  /** @internal */
+  _writeCircleCurve(editor, center, normal, radius, numSegments, flags = 6) {
+    const { centre, unitNormal: unitNormal2, u, w, points } = computeCurvePoints(
+      center,
+      normal,
+      radius,
+      numSegments
+    );
+    const frame = buildArcFrame(centre, unitNormal2, Number(radius), u, w, 0, 2 * Math.PI);
+    try {
+      const [curveId, edges] = editor.addCurveEdges(points, {
+        closed: true,
+        arcFrame: frame,
+        flags
+      });
+      return new VffCurveHandle(points, curveId, edges);
+    } catch (err) {
+      if (err instanceof SkpWriteError) throw err;
+      throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+    }
+  }
+  /** @internal */
+  _addCircleTo(editor, center, normal, radius, options) {
+    this._validateMaterial(options.material);
+    this._validateMaterial(options.backMaterial);
+    this._validateLayer(options.layer);
+    const resolvedAttributes = resolveVffAttributeDicts(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    const numSegments = options.numSegments ?? 24;
+    const { unitNormal: unitNormal2, points } = computeCurvePoints(center, normal, radius, numSegments);
+    const rawHoles = options.holes ?? [];
+    const rings = rawHoles.map(
+      (hole) => pointsList(hole instanceof VffCurveHandle ? hole.points : hole, "hole")
+    );
+    for (const ring of rings) {
+      if (ring.length < 3) {
+        throw new SkpWriteError("a hole needs at least 3 points");
+      }
+    }
+    const [nx, ny, nz, planeD] = planeFromPolygon2(points);
+    let span = 0;
+    for (let axis = 0; axis < 3; axis++) {
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (const p of points) {
+        if (p[axis] < minV) minV = p[axis];
+        if (p[axis] > maxV) maxV = p[axis];
+      }
+      if (maxV - minV > span) span = maxV - minV;
+    }
+    const tolerance = Math.max(span, 1) * 1e-6;
+    for (const ring of rings) {
+      for (const pt of ring) {
+        const distance = nx * pt[0] + ny * pt[1] + nz * pt[2] - planeD;
+        if (Math.abs(distance) > tolerance) {
+          throw new SkpWriteError(
+            `hole point ${JSON.stringify(pt)} is ${Math.abs(distance)} units off the face's own plane - a hole must lie on the same plane as the outer boundary`
+          );
+        }
+      }
+    }
+    editor.validateFaceAttributes(
+      resolvedAttributes,
+      options.frontUv ?? null,
+      options.backUv ?? null,
+      options.material ?? null,
+      options.backMaterial ?? null,
+      unitNormal2
+    );
+    const curve = this._writeCircleCurve(editor, center, normal, radius, numSegments);
+    this._addFaceToWithResolvedAttrs(
+      editor,
+      curve.points,
+      {
+        material: options.material,
+        layer: options.layer,
+        backMaterial: options.backMaterial,
+        hidden: options.hidden ?? false,
+        softEdges: false,
+        smoothEdges: false,
+        hiddenEdges: false,
+        frontUv: options.frontUv,
+        backUv: options.backUv,
+        autoTriangulate: false,
+        holes: rawHoles
+      },
+      resolvedAttributes
+    );
+  }
+  /** @internal */
+  _addArcTo(editor, center, normal, radius, startAngle, endAngle, options) {
+    const numSegments = options.numSegments ?? 24;
+    if (!Number.isInteger(numSegments) || numSegments < 3 || numSegments > 255) {
+      throw new SkpWriteError(`num_segments must be between 3 and 255, got ${numSegments}`);
+    }
+    if (Number(startAngle) === Number(endAngle)) {
+      throw new SkpWriteError(
+        "start_angle and end_angle must differ - use addCircle for a full circle"
+      );
+    }
+    const { centre, unitNormal: unitNormal2, u, w, points } = computeCurvePoints(
+      center,
+      normal,
+      radius,
+      numSegments,
+      Number(startAngle),
+      Number(endAngle)
+    );
+    const frame = buildArcFrame(
+      centre,
+      unitNormal2,
+      Number(radius),
+      u,
+      w,
+      Number(startAngle),
+      Number(endAngle)
+    );
+    try {
+      editor.addCurveEdges(points, {
+        arcFrame: frame,
+        flags: edgeFlags(
+          options.hiddenEdges ?? false,
+          options.softEdges ?? false,
+          options.smoothEdges ?? false
+        )
+      });
+    } catch (err) {
+      if (err instanceof SkpWriteError) throw err;
+      throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+    }
+  }
+  /** @internal */
+  _addPolylineTo(editor, points, options) {
+    this._validateLayer(options.layer);
+    const vertices = pointsList(points, "polyline");
+    if (vertices.length < 2) {
+      throw new SkpWriteError("a polyline needs at least 2 points");
+    }
+    try {
+      editor.addCurveEdges(vertices, {
+        closed: options.closed ?? false,
+        layer: options.layer ?? null,
+        flags: edgeFlags(
+          options.hiddenEdges ?? false,
+          options.softEdges ?? false,
+          options.smoothEdges ?? false
+        )
+      });
+    } catch (err) {
+      if (err instanceof SkpWriteError) throw err;
+      throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+    }
+  }
+  /** @internal */
+  _addFaceTo(editor, points, options) {
+    const resolved = resolveVffAttributeDicts(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    this._addFaceToWithResolvedAttrs(editor, points, options, resolved);
+  }
+  _addFaceToWithResolvedAttrs(editor, points, options, attributes) {
+    this._validateMaterial(options.material);
+    this._validateMaterial(options.backMaterial);
+    this._validateLayer(options.layer);
+    const outer = pointsList(points, "face");
+    if (outer.length < 3) {
+      throw new SkpWriteError("a face needs at least 3 points");
+    }
+    const rawHoles = options.holes ?? [];
+    const rings = rawHoles.map(
+      (hole) => pointsList(hole instanceof VffCurveHandle ? hole.points : hole, "hole")
+    );
+    for (const ring of rings) {
+      if (ring.length < 3) {
+        throw new SkpWriteError("a hole needs at least 3 points");
+      }
+    }
+    const flags = edgeFlags(
+      options.hiddenEdges ?? false,
+      options.softEdges ?? false,
+      options.smoothEdges ?? false
+    );
+    const autoTriangulate = options.autoTriangulate ?? false;
+    if (autoTriangulate && (options.frontUv !== void 0 || options.backUv !== void 0)) {
+      throw new SkpWriteError(
+        "autoTriangulate cannot be combined with frontUv/backUv positioning"
+      );
+    }
+    if (rings.length > 0 || !autoTriangulate) {
+      const [nx, ny, nz, planeD] = planeFromPolygon2(outer);
+      let span = 0;
+      for (let axis = 0; axis < 3; axis++) {
+        let minV = Infinity;
+        let maxV = -Infinity;
+        for (const p of outer) {
+          if (p[axis] < minV) minV = p[axis];
+          if (p[axis] > maxV) maxV = p[axis];
+        }
+        if (maxV - minV > span) span = maxV - minV;
+      }
+      const tolerance = Math.max(span, 1) * 1e-6;
+      for (const ring of rings) {
+        for (const pt of ring) {
+          const distance = nx * pt[0] + ny * pt[1] + nz * pt[2] - planeD;
+          if (Math.abs(distance) > tolerance) {
+            throw new SkpWriteError(
+              `hole point ${JSON.stringify(pt)} is ${Math.abs(distance)} units off the face's own plane - a hole must lie on the same plane as the outer boundary`
+            );
+          }
+        }
+      }
+    }
+    const coplanar = isCoplanar2(outer);
+    if (rings.length > 0 || !autoTriangulate || outer.length === 3 || coplanar) {
+      try {
+        editor.addFace(outer, {
+          material: options.material ?? null,
+          layer: options.layer ?? null,
+          backMaterial: options.backMaterial ?? null,
+          hidden: options.hidden ?? false,
+          holes: rings,
+          edgeFlags: flags,
+          frontUv: options.frontUv ?? null,
+          backUv: options.backUv ?? null,
+          attributes
+        });
+      } catch (err) {
+        if (err instanceof SkpWriteError) throw err;
+        throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    for (let i = 1; i < outer.length - 1; i++) {
+      const triangle = [outer[0], outer[i], outer[i + 1]];
+      try {
+        editor.addFace(triangle, {
+          material: options.material ?? null,
+          layer: options.layer ?? null,
+          backMaterial: options.backMaterial ?? null,
+          hidden: options.hidden ?? false,
+          edgeFlags: flags,
+          frontUv: options.frontUv ?? null,
+          backUv: options.backUv ?? null,
+          attributes
+        });
+      } catch (err) {
+        if (err instanceof SkpWriteError) throw err;
+        throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+  addFace(points, options = {}) {
+    this._addFaceTo(this._root, points, options);
+  }
+  addCircleCurve(center, normal, radius, optionsOrSegments = {}) {
+    const opts = typeof optionsOrSegments === "number" ? { numSegments: optionsOrSegments } : optionsOrSegments;
+    return this._writeCircleCurve(
+      this._root,
+      center,
+      normal,
+      radius,
+      opts.numSegments ?? 24,
+      edgeFlags(
+        opts.hiddenEdges ?? false,
+        opts.softEdges ?? false,
+        opts.smoothEdges ?? false
+      )
+    );
+  }
+  addCircle(center, normal, radius, optionsOrSegments = {}) {
+    const opts = typeof optionsOrSegments === "number" ? { numSegments: optionsOrSegments } : optionsOrSegments;
+    this._addCircleTo(this._root, center, normal, radius, opts);
+  }
+  addArc(center, normal, radius, startAngle, endAngle, optionsOrSegments = {}) {
+    const opts = typeof optionsOrSegments === "number" ? { numSegments: optionsOrSegments } : optionsOrSegments;
+    this._addArcTo(this._root, center, normal, radius, startAngle, endAngle, opts);
+  }
+  addPolyline(points, options = {}) {
+    this._addPolylineTo(this._root, points, options);
+  }
+  addComponentDefinition(name, buildOrOptions, maybeOptions) {
+    const buildFn = typeof buildOrOptions === "function" ? buildOrOptions : void 0;
+    const opts = (typeof buildOrOptions === "function" ? maybeOptions : buildOrOptions) ?? {};
+    const guidBytes = archiveUuidBytes(opts.guid);
+    const resolved = resolveVffAttributeDicts(
+      opts.attributes,
+      opts.attributeDictName ?? "attributes",
+      opts.attributeDicts
+    );
+    const def = new VffComponentDefinitionBuilder(this, this._uniqueDefinitionName(name), {
+      kind: opts.isGroup ? 1 : 0,
+      alwaysFacesCamera: opts.alwaysFacesCamera ?? false,
+      shadowsFaceSun: opts.shadowsFaceSun ?? false,
+      guid: guidBytes,
+      attributeDicts: resolved
+    });
+    if (buildFn !== void 0) {
+      buildFn(def);
+      def.close();
+    }
+    return def;
+  }
+  /** @internal */
+  _startGroupIn(owner, parent, arg1, arg2, arg3) {
+    let name;
+    let buildFn;
+    let opts = {};
+    if (typeof arg1 === "function") {
+      buildFn = arg1;
+      opts = arg2 ?? {};
+      name = opts.name;
+    } else if (typeof arg1 === "string") {
+      name = arg1;
+      if (typeof arg2 === "function") {
+        buildFn = arg2;
+        opts = arg3 ?? {};
+      } else {
+        opts = arg2 ?? {};
+      }
+    } else if (arg1 !== void 0) {
+      opts = arg1;
+      name = opts.name;
+    }
+    this._validateMaterial(opts.material);
+    this._validateLayer(opts.layer);
+    const translation = opts.translation ?? [0, 0, 0];
+    if (parent === null) {
+      matrix13(translation, opts.matrix3x3, opts.rotation);
+    }
+    const resolved = resolveVffAttributeDicts(
+      opts.attributes,
+      opts.attributeDictName ?? "attributes",
+      opts.attributeDicts
+    );
+    const grp = new VffGroupBuilder(
+      this,
+      name,
+      owner,
+      {
+        translation,
+        matrix3x3: opts.matrix3x3,
+        rotation: opts.rotation,
+        material: opts.material,
+        layer: opts.layer,
+        hidden: opts.hidden ?? false,
+        attributes: resolved
+      },
+      parent
+    );
+    if (buildFn !== void 0) {
+      buildFn(grp);
+      grp.close();
+    }
+    return grp;
+  }
+  addGroup(arg1, arg2, arg3) {
+    return this._startGroupIn(this._root, null, arg1, arg2, arg3);
+  }
+  addInstance(definition, options = {}) {
+    this._checkPlacement(
+      definition,
+      options.translation ?? [0, 0, 0],
+      options.matrix3x3,
+      options.rotation,
+      options.material,
+      options.layer
+    );
+    const resolved = resolveVffAttributeDicts(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    this._root.addInstance(
+      definition.id,
+      matrix13(options.translation ?? [0, 0, 0], options.matrix3x3, options.rotation),
+      {
+        definitionBounds: definition.bounds,
+        name: options.name ?? definition.name,
+        material: options.material ?? null,
+        layer: options.layer ?? null,
+        hidden: options.hidden ?? false,
+        attributes: resolved
+      }
+    );
+  }
+  addGroupInstance(definition, options = {}) {
+    this._checkPlacement(
+      definition,
+      options.translation ?? [0, 0, 0],
+      options.matrix3x3,
+      options.rotation,
+      options.material,
+      options.layer
+    );
+    const resolved = resolveVffAttributeDicts(
+      options.attributes,
+      options.attributeDictName ?? "attributes",
+      options.attributeDicts
+    );
+    this._root.addGroup(
+      definition.id,
+      matrix13(options.translation ?? [0, 0, 0], options.matrix3x3, options.rotation),
+      {
+        definitionBounds: definition.bounds,
+        name: options.name ?? definition.name,
+        material: options.material ?? null,
+        layer: options.layer ?? null,
+        hidden: options.hidden ?? false,
+        attributes: resolved
+      }
+    );
+  }
+  // -- Annotations --
+  /** @internal */
+  _addTextTo(editor, text, point, leader, options) {
+    this._validateLayer(options.layer);
+    const prepared = prepareTextParams(text, point, leader, options);
+    editor.addText(text, prepared.point, prepared.labelPoint, {
+      leaderType: prepared.leaderType,
+      arrowType: prepared.arrowType,
+      screenPosition: prepared.screen,
+      displayLeader: prepared.displayLeader,
+      layer: options.layer ?? null,
+      hidden: options.hidden ?? false
+    });
+  }
+  addText(text, point, leaderOrOptions, maybeOptions) {
+    let leader = [15, 15, 15];
+    let options = {};
+    if (Array.isArray(leaderOrOptions)) {
+      leader = leaderOrOptions;
+      options = maybeOptions ?? {};
+    } else if (leaderOrOptions !== void 0) {
+      options = leaderOrOptions;
+    }
+    this._addTextTo(this._root, text, point, leader, options);
+  }
+  /** @internal */
+  _addDimensionTo(editor, p1, p2, offsetOrOptions, maybeOptions) {
+    let offsetOrVector;
+    let options = {};
+    if (typeof offsetOrOptions === "number" || Array.isArray(offsetOrOptions)) {
+      offsetOrVector = offsetOrOptions;
+      options = maybeOptions ?? {};
+    } else if (offsetOrOptions !== void 0) {
+      options = offsetOrOptions;
+    }
+    this._validateLayer(options.layer);
+    const text = validateDimensionText2(options.text ?? "");
+    const prepared = prepareDimensionParams(p1, p2, offsetOrVector, options.offsetVector);
+    editor.addDimension(
+      prepared.a,
+      prepared.b,
+      prepared.normal,
+      prepared.xaxis,
+      prepared.scalar,
+      {
+        layer: options.layer ?? null,
+        hidden: options.hidden ?? false,
+        text
+      }
+    );
+  }
+  addDimension(p1, p2, offsetOrOptions, maybeOptions) {
+    this._addDimensionTo(this._root, p1, p2, offsetOrOptions, maybeOptions);
+  }
+  /** @internal */
+  _addConstructionLineTo(editor, point, options) {
+    this._validateLayer(options.layer);
+    const [p, dir, startParam, endParam] = resolveConstructionLineParams2(
+      point,
+      options.point2,
+      options.direction
+    );
+    editor.addGuideLine(p, dir, startParam, endParam, {
+      layer: options.layer ?? null,
+      hidden: options.hidden ?? false
+    });
+  }
+  addConstructionLine(point, options = {}) {
+    this._addConstructionLineTo(this._root, point, options);
+  }
+  /** @internal */
+  _addConstructionPointTo(editor, position, options) {
+    this._validateLayer(options.layer);
+    const p = finitePoint32(position, "addConstructionPoint");
+    try {
+      editor.addGuidePoint(p, {
+        layer: options.layer ?? null,
+        hidden: options.hidden ?? false
+      });
+    } catch (err) {
+      if (err instanceof SkpWriteError) throw err;
+      throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+    }
+  }
+  addConstructionPoint(position, options = {}) {
+    this._addConstructionPointTo(this._root, position, options);
+  }
+  /** @internal */
+  _addSectionPlaneTo(editor, point, normal, options, allowActive) {
+    this._validateLayer(options.layer);
+    const p = finitePoint32(point, "addSectionPlane");
+    const n = finitePoint32(normal, "addSectionPlane");
+    if (n[0] === 0 && n[1] === 0 && n[2] === 0) {
+      throw new SkpWriteError("addSectionPlane: normal must be nonzero");
+    }
+    const name = options.name !== void 0 ? options.name : "";
+    const symbol = options.symbol !== void 0 ? options.symbol : "";
+    validateSectionNames(name, symbol);
+    editor.addSectionPlane(p, n, {
+      name,
+      symbol,
+      layer: options.layer ?? null,
+      hidden: options.hidden ?? false,
+      locked: options.locked ?? false,
+      active: allowActive ? options.active ?? false : false
+    });
+  }
+  addSectionPlane(point, normal, options = {}) {
+    this._addSectionPlaneTo(this._root, point, normal, options, true);
+  }
+  // -- Scenes, camera, & document settings --
+  validateCamera(eye, target, up, perspective, fov, orthoHeight) {
+    const e = toPoint32(eye, "camera eye");
+    const t = toPoint32(target, "camera target");
+    const uInput = up !== void 0 ? toPoint32(up, "camera up") : void 0;
+    const nums = [
+      ...e,
+      ...t,
+      Number(fov),
+      Number(orthoHeight),
+      ...uInput ?? []
+    ];
+    if (!nums.every(Number.isFinite)) {
+      throw new SkpWriteError("scene camera values must be finite numbers");
+    }
+    const d = [t[0] - e[0], t[1] - e[1], t[2] - e[2]];
+    if (!d.every(Number.isFinite)) {
+      throw new SkpWriteError("scene camera values must be finite numbers");
+    }
+    if (d[0] === 0 && d[1] === 0 && d[2] === 0) {
+      throw new SkpWriteError("scene camera eye and target coincide");
+    }
+    const corrected = uInput === void 0 ? defaultUpClassic(e, t) : uInput;
+    const cx = d[1] * corrected[2] - d[2] * corrected[1];
+    const cy = d[2] * corrected[0] - d[0] * corrected[2];
+    const cz = d[0] * corrected[1] - d[1] * corrected[0];
+    if (hypot3(cx, cy, cz) <= 1e-9 * hypot3(d[0], d[1], d[2]) * Math.max(hypot3(corrected[0], corrected[1], corrected[2]), 1e-300)) {
+      throw new SkpWriteError("scene up vector is zero or parallel to the view direction");
+    }
+    const f = Number(fov);
+    if (!(f > 0 && f < 180)) {
+      throw new SkpWriteError("scene field of view must be between 0 and 180 degrees");
+    }
+    const oh = Number(orthoHeight);
+    if (oh <= 0) {
+      throw new SkpWriteError("scene ortho_height must be positive");
+    }
+    return {
+      eye: e,
+      target: t,
+      up: corrected,
+      perspective: Boolean(perspective),
+      fov: f,
+      orthoHeight: oh
+    };
+  }
+  /** Add a scene (saved page with camera and hidden tags) without altering the model start camera. */
+  addScene(name, eye, target, upOrOptions, maybeOptions) {
+    let up;
+    let opts = {};
+    if (Array.isArray(upOrOptions)) {
+      up = upOrOptions;
+      opts = maybeOptions ?? {};
+    } else if (upOrOptions !== void 0) {
+      opts = upOrOptions;
+      up = opts.up;
+    }
+    if (typeof name !== "string" || name.length === 0) {
+      throw new SkpWriteError("a scene needs a name");
+    }
+    checkNoUnpairedSurrogate(name, "scene name");
+    if (name.length >= 255) {
+      throw new SkpWriteError("scene name too long to encode (255 char limit)");
+    }
+    if (this._template.scenes.some((s) => s.name === name)) {
+      throw new SkpWriteError(`a scene named ${JSON.stringify(name)} already exists`);
+    }
+    const hidden = Array.from(new Set(opts.hiddenLayers ?? []));
+    const known = new Set(this.layersByName.values());
+    const unknown = hidden.filter((h) => !known.has(h));
+    if (unknown.length > 0) {
+      throw new SkpWriteError(
+        `hidden_layers has handles addLayer never returned: ${JSON.stringify(unknown)}`
+      );
+    }
+    const cam = this.validateCamera(
+      eye,
+      target,
+      up,
+      opts.perspective ?? true,
+      opts.fov ?? 35,
+      opts.orthoHeight ?? 200
+    );
+    this._template.addScene(name, cam.eye, cam.target, cam.up, {
+      perspective: cam.perspective,
+      fov: cam.fov,
+      orthoHeight: cam.orthoHeight,
+      hiddenLayers: hidden
+    });
+  }
+  /** Set the model's start view camera (`0x01FA > 0x34BC`). */
+  setCamera(eye, target, upOrOptions, maybeOptions) {
+    let up;
+    let opts = {};
+    if (Array.isArray(upOrOptions)) {
+      up = upOrOptions;
+      opts = maybeOptions ?? {};
+    } else if (upOrOptions !== void 0) {
+      opts = upOrOptions;
+      up = opts.up;
+    }
+    const cam = this.validateCamera(
+      eye,
+      target,
+      up,
+      opts.perspective ?? true,
+      opts.fov ?? 35,
+      opts.orthoHeight ?? 200
+    );
+    this._template.setCamera(cam.eye, cam.target, cam.up, {
+      perspective: cam.perspective,
+      fov: cam.fov,
+      orthoHeight: cam.orthoHeight
+    });
+  }
+  /** Set the file/model UUID (`meta/meta.dat` `0x0066`); accepts 32 hex digits or 8-4-4-4-12. */
+  setGuid(guid) {
+    this._template.options.modelGuid = archiveUuidBytes(guid);
+  }
+  /** Accept default document settings (`lengthUnit = 0`, `lengthPrecision = 3`); other values throw `SkpWriteError`. */
+  setDocumentOptions(options = {}) {
+    const lengthUnit = options.lengthUnit ?? 0;
+    const lengthPrecision = options.lengthPrecision ?? 3;
+    const hasStyleItems = options.styleItems instanceof Map ? options.styleItems.size > 0 : options.styleItems !== void 0 && Object.keys(options.styleItems).length > 0;
+    if (lengthUnit !== 0 || lengthPrecision !== 3 || hasStyleItems) {
+      throw new SkpWriteError("VFF document options are not supported by the VFF writer yet");
+    }
+  }
+  /** Attach or update named attribute dictionaries on the model root entity container. */
+  setModelAttributes(attributes, attributeDictName = "attributes", attributeDicts) {
+    this._root.addModelAttributes(
+      resolveVffAttributeDicts(attributes, attributeDictName, attributeDicts)
+    );
+  }
+  // -- Output --
+  /** Encode and return the finished VFF `.skp` bytes. */
+  toBytes() {
+    if (this._openDefinitions.size > 0) {
+      const openBuilder = this._openDefinitions.values().next().value;
+      throw new SkpWriteError(
+        `component definition ${JSON.stringify(openBuilder.name)} is still open - close it before saving the file`
+      );
+    }
+    this._root.finalize();
+    try {
+      return this._template.build();
+    } catch (err) {
+      if (err instanceof SkpWriteError) throw err;
+      throw new SkpWriteError(err instanceof Error ? err.message : String(err));
+    }
+  }
+  /** Write the finished VFF `.skp` file to `path` (Node.js only). */
+  save(path) {
+    if (typeof process === "undefined" || !process.versions || !process.versions.node) {
+      throw new Error(
+        "VffBuilder.save is only supported in Node.js environments - use toBytes() elsewhere"
+      );
+    }
+    const fs = nodeFs();
+    fs.writeFileSync(path, Buffer.from(this.toBytes()));
+  }
+};
+var SkpVffBuilder = VffBuilder;
+function createVff(templateOrOptions, maybeOptions) {
+  let template;
+  let opts = {};
+  if (templateOrOptions !== void 0) {
+    if (isVffTemplateSource(templateOrOptions)) {
+      template = templateOrOptions;
+      opts = maybeOptions ?? {};
+    } else {
+      opts = templateOrOptions;
+      template = opts.template;
+    }
+  }
+  const internalOpts = {};
+  if (opts.guidSeed !== void 0) internalOpts.guidSeed = opts.guidSeed;
+  if (opts.saveTime !== void 0) internalOpts.saveTime = opts.saveTime;
+  if (opts.definitionTime !== void 0) internalOpts.definitionTime = opts.definitionTime;
+  if (opts.modelGuid !== void 0) {
+    internalOpts.modelGuid = typeof opts.modelGuid === "string" ? archiveUuidBytes(opts.modelGuid) : opts.modelGuid;
+  }
+  const builder = new VffBuilder(template, internalOpts);
+  const resolvedModelAttrs = resolveVffAttributeDicts(
+    opts.attributes,
+    opts.attributeDictName ?? "attributes",
+    opts.attributeDicts
+  );
+  if (resolvedModelAttrs.length > 0) {
+    builder._root.addModelAttributes(resolvedModelAttrs);
+  }
+  return builder;
+}
+
+// src/edit.ts
+function resolveReplayAttributeDicts(typedDicts, plainDicts) {
+  if (typedDicts && typedDicts.length > 0) {
+    return typedDicts.map(([dname, entries]) => [dname, { ...entries }]);
+  }
+  if (plainDicts && Object.keys(plainDicts).length > 0) {
+    return encodeClassicAttrDicts(Object.entries(plainDicts)).map(([dname, entries]) => {
+      const rec = {};
+      for (const [k, v] of entries) rec[k] = v;
+      return [dname, rec];
+    });
+  }
+  return [];
+}
+function readFileToBytes(path) {
+  if (typeof process === "undefined" || !process.versions || !process.versions.node) {
+    throw new SkpWriteError(
+      "a file-path source for openExisting is only supported in Node.js environments - pass a Uint8Array or ArrayBuffer instead"
+    );
+  }
+  const fs = nodeFs();
+  return fs.readFileSync(path);
 }
 function openExisting(source) {
-  const buffer = typeof source === "string" ? readFileToArrayBuffer(source) : source;
-  const head = new Uint8Array(buffer, 0, Math.min(512, buffer.byteLength));
+  const bytes = typeof source === "string" ? readFileToBytes(source) : toUint8ArrayView(source);
+  const head = bytes.subarray(0, Math.min(512, bytes.length));
   if (!isLegacy(head)) {
     throw new SkpWriteError(
       `${typeof source === "string" ? JSON.stringify(source) : "the given buffer"} is not a legacy-format (SketchUp 2013-2020) .skp file - create.ts only ever writes that format, so only a legacy-format source file can be rebuilt through it (see edit.ts's own module docstring for why an arbitrary existing file cannot simply be patched)`
     );
   }
-  const model = parseSkp(buffer);
+  const model = parseSkp(bytes);
   const warnings = [];
-  const builder = create();
+  const defaults = extractClassicDefaults(bytes, model);
+  const builder = new SkpBuilder(buildBlankV17(defaults), defaults.hasModelGuid);
   const materialSlots = replayMaterials(builder, model, warnings);
-  const layerSlots = /* @__PURE__ */ new Map();
+  const layer0Slot = builder._registerBuiltInLayer0();
+  const layerSlots = /* @__PURE__ */ new Map([["Layer0", layer0Slot]]);
   for (const layer of model.layers) {
-    layerSlots.set(layer.name, builder.addLayer(layer.name, { color: [layer.color.r, layer.color.g, layer.color.b], hidden: layer.hidden }));
+    if (layer.name === "Layer0") continue;
+    layerSlots.set(
+      layer.name,
+      builder.addLayer(layer.name, {
+        color: [layer.color.r, layer.color.g, layer.color.b],
+        hidden: layer.hidden,
+        attributeDicts: resolveReplayAttributeDicts(layer.typedAttributeDictionaries, layer.attributeDictionaries)
+      })
+    );
   }
   const defBuilders = /* @__PURE__ */ new Map();
   for (const defId of definitionOrder(model)) {
@@ -14344,9 +31195,18 @@ function openExisting(source) {
       warnings.push(`${context}: skipped (no replayable geometry)`);
       continue;
     }
-    const db = builder.addComponentDefinition(defn.name, (d) => {
-      replayBody(d, defn, model, materialSlots, layerSlots, warnings, context, defBuilders);
-    });
+    const db = builder.addComponentDefinition(
+      defn.name,
+      (d) => {
+        replayBody(d, defn, model, materialSlots, layerSlots, warnings, context, defBuilders);
+      },
+      {
+        attributeDicts: resolveReplayAttributeDicts(defn.typedAttributeDictionaries, defn.attributeDictionaries),
+        isGroup: defn.isGroup,
+        alwaysFacesCamera: defn.alwaysFacesCamera,
+        shadowsFaceSun: defn.shadowsFaceSun
+      }
+    );
     defBuilders.set(defId, db);
   }
   replayBody(builder, model.root, model, materialSlots, layerSlots, warnings, "root", defBuilders);
@@ -14360,9 +31220,14 @@ function openExisting(source) {
 function replayMaterials(builder, model, warnings) {
   const slots = /* @__PURE__ */ new Map();
   for (const mat of model.materials) {
+    const attributeDicts = resolveReplayAttributeDicts(mat.typedAttributeDictionaries, mat.attributeDictionaries);
     let slot;
     if (mat.texture !== null && mat.texture.data !== null) {
-      slot = builder.addTextureMaterial(mat.name, mat.texture.data, mat.texture.filename || "texture", 1);
+      const appH = mat.texture.height || 1;
+      const appW = mat.texture.width || 1;
+      slot = builder.addTextureMaterial(mat.name, mat.texture.data, mat.texture.filename, appH, appW, void 0, {
+        attributeDicts
+      });
       if (mat.colorized) {
         warnings.push(`material ${JSON.stringify(mat.name)}: colorized tint not reproduced (base texture only)`);
       }
@@ -14370,7 +31235,9 @@ function replayMaterials(builder, model, warnings) {
       if (mat.texture !== null) {
         warnings.push(`material ${JSON.stringify(mat.name)}: texture image data missing - replayed as solid color`);
       }
-      slot = builder.addMaterial(mat.name, [mat.color.r, mat.color.g, mat.color.b, mat.color.a]);
+      slot = builder.addMaterial(mat.name, [mat.color.r, mat.color.g, mat.color.b, mat.color.a], {
+        attributeDicts
+      });
     }
     slots.set(mat, slot);
   }
@@ -14415,6 +31282,22 @@ function edgeById(defn) {
   for (const e of defn.edges) m.set(e.id, e);
   return m;
 }
+function isReplayableConstructionLine(cl) {
+  if (cl.start !== null && cl.end !== null) {
+    const dx = cl.end[0] - cl.start[0];
+    const dy = cl.end[1] - cl.start[1];
+    const dz = cl.end[2] - cl.start[2];
+    const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    return Number.isFinite(length) && length > 0;
+  }
+  if (cl.start === null && cl.end === null) {
+    if (!cl.point.every(Number.isFinite)) return false;
+    const [dx, dy, dz] = cl.direction;
+    const dlen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    return Number.isFinite(dlen) && dlen > 0;
+  }
+  return false;
+}
 function definitionHasContent(defn, defBuilders) {
   const edges = edgeMap(defn);
   for (const face of defn.faces) {
@@ -14424,6 +31307,8 @@ function definitionHasContent(defn, defBuilders) {
   for (const inst of defn.instances) {
     if (defBuilders.has(inst.refIdx)) return true;
   }
+  if (defn.constructionPoints.length > 0) return true;
+  if (defn.constructionLines.some(isReplayableConstructionLine)) return true;
   return false;
 }
 function replayBody(target, defn, model, materialSlots, layerSlots, warnings, context, defBuilders) {
@@ -14435,6 +31320,36 @@ function replayBody(target, defn, model, materialSlots, layerSlots, warnings, co
   }
   for (const inst of defn.instances) {
     replayInstance(target, inst, defBuilders, materialSlots, layerSlots, model, warnings, context);
+  }
+  for (const cp of defn.constructionPoints) {
+    const cpLayer = cp.layer ? layerSlots.get(cp.layer) : void 0;
+    try {
+      target.addConstructionPoint(cp.position, { layer: cpLayer, hidden: cp.hidden });
+    } catch (e) {
+      if (e instanceof SkpWriteError) {
+        warnings.push(`${context}: construction point skipped (${e.message})`);
+      } else {
+        throw e;
+      }
+    }
+  }
+  for (const cl of defn.constructionLines) {
+    const clLayer = cl.layer ? layerSlots.get(cl.layer) : void 0;
+    try {
+      if (cl.start !== null && cl.end !== null) {
+        target.addConstructionLine(cl.start, { point2: cl.end, layer: clLayer, hidden: cl.hidden });
+      } else if (cl.start === null && cl.end === null) {
+        target.addConstructionLine(cl.point, { direction: cl.direction, layer: clLayer, hidden: cl.hidden });
+      } else {
+        warnings.push(`${context}: half-bounded construction line skipped`);
+      }
+    } catch (e) {
+      if (e instanceof SkpWriteError) {
+        warnings.push(`${context}: construction line skipped (${e.message})`);
+      } else {
+        throw e;
+      }
+    }
   }
 }
 function replayFace(target, face, edges, edgesById, vertexById, model, materialSlots, warnings, context) {
@@ -14475,7 +31390,8 @@ function replayFace(target, face, edges, edgesById, vertexById, model, materialS
       hiddenEdges,
       frontUv,
       backUv,
-      holes
+      holes,
+      attributeDicts: resolveReplayAttributeDicts(face.typedAttributeDictionaries, face.attributeDictionaries)
     });
   } catch (exc) {
     if (exc instanceof SkpWriteError) {
@@ -14534,23 +31450,32 @@ function replayInstance(target, inst, defBuilders, materialSlots, layerSlots, mo
   const translation = inst.matrix.length >= 12 ? inst.matrix.slice(9, 12) : [0, 0, 0];
   const material = materialSlot(inst.materialId, model, materialSlots);
   const layer = inst.layer ? layerSlots.get(inst.layer) : void 0;
+  let attributeDicts = resolveReplayAttributeDicts(inst.typedAttributeDictionaries, inst.attributeDictionaries);
+  if (attributeDicts.length === 0 && Object.keys(inst.properties).length > 0) {
+    attributeDicts = [["dynamic_attributes", { ...inst.properties }]];
+  }
+  const isGroup = Boolean(inst.isGroup || model.definitions.get(inst.refIdx)?.isGroup);
+  const placementOpts = {
+    // inst.name unconditionally, not `inst.name || undefined` - an
+    // explicit empty string is a real, valid instance name (SketchUp
+    // shows the definition's own name in the Outliner as a UI-level
+    // fallback only, without storing it) - `|| undefined` would omit
+    // it, letting addInstance's own default silently substitute the
+    // definition's name instead.
+    name: inst.name,
+    translation,
+    matrix3x3,
+    material,
+    layer,
+    hidden: inst.hidden,
+    attributeDicts
+  };
   try {
-    target.addInstance(defBuilder, {
-      // inst.name unconditionally, not `inst.name || undefined` - an
-      // explicit empty string is a real, valid instance name (SketchUp
-      // shows the definition's own name in the Outliner as a UI-level
-      // fallback only, without storing it) - `|| undefined` would omit
-      // it, letting addInstance's own default silently substitute the
-      // definition's name instead.
-      name: inst.name,
-      translation,
-      matrix3x3,
-      material,
-      layer,
-      hidden: inst.hidden,
-      attributes: Object.keys(inst.properties).length > 0 ? inst.properties : void 0,
-      attributeDictName: "dynamic_attributes"
-    });
+    if (isGroup) {
+      target.addGroupInstance(defBuilder, placementOpts);
+    } else {
+      target.addInstance(defBuilder, placementOpts);
+    }
   } catch (exc) {
     if (exc instanceof SkpWriteError) {
       warnings.push(`${context}: instance ${JSON.stringify(inst.name)} skipped (${exc.message})`);
@@ -14563,7 +31488,7 @@ function replayInstance(target, inst, defBuilders, materialSlots, layerSlots, mo
 // src/index.ts
 function parseToRaw(buffer, options) {
   const t0 = Date.now();
-  const data = new Uint8Array(buffer);
+  const data = toUint8ArrayView(buffer);
   emitLog(options, "info", `Parsing buffer (${data.length} bytes)`);
   if (!(data.length >= 4 && data[0] === 255 && data[1] === 254 && data[2] === 255 && data[3] === 14)) {
     throw new SkpParseError("Not a valid SketchUp file (bad header magic)", { stage: "header" });
@@ -14590,6 +31515,7 @@ function parseToRaw(buffer, options) {
   const layerHidden = /* @__PURE__ */ new Map();
   const materialsMap = /* @__PURE__ */ new Map();
   const materialsByFolder = /* @__PURE__ */ new Map();
+  const rawMaterialEntries = [];
   for (const [name, xmlBytes] of Object.entries(materialFiles)) {
     const lowerName = name.toLowerCase();
     if (lowerName.endsWith("material.xml") && lowerName.startsWith("materials/")) {
@@ -14611,7 +31537,8 @@ function parseToRaw(buffer, options) {
               filename: resolved.filename,
               width: parsedMat.xScale,
               height: parsedMat.yScale,
-              data: resolved.data
+              data: resolved.data,
+              ...parsedMat.avgColor !== null ? { avgColor: parsedMat.avgColor } : {}
             };
           }
           const matObj = {
@@ -14627,14 +31554,11 @@ function parseToRaw(buffer, options) {
             colorized: parsedMat.colorized,
             colorizeType: parsedMat.colorizeType
           };
-          materialsMap.set(parsedMat.name, matObj);
-          if (folderName) {
-            materialsByFolder.set(folderName, matObj);
-          }
-          if (parsedMat.name.startsWith("Layer_")) {
-            layerColors.set(parsedMat.name.slice(6), [parsedMat.r, parsedMat.g, parsedMat.b]);
-            layerHidden.set(parsedMat.name.slice(6), false);
-          }
+          rawMaterialEntries.push([
+            folderName,
+            matObj,
+            [parsedMat.r, parsedMat.g, parsedMat.b]
+          ]);
         }
       } catch (e) {
         emitLog(options, "debug", `Failed to parse material.xml ${name}: ${e.message}`);
@@ -14643,17 +31567,23 @@ function parseToRaw(buffer, options) {
   }
   const styles = [];
   for (const [name, xmlBytes] of Object.entries(materialFiles)) {
-    const lowerName = name.toLowerCase();
-    if (lowerName.startsWith("styles/") && lowerName.endsWith("style.xml")) {
+    if (name.startsWith("styles/") && name.endsWith("style.xml")) {
       try {
         const decoder = new TextDecoder("utf-8");
         const xmlText = decoder.decode(xmlBytes);
         const parsedStyle = parseStyleXml(xmlText);
         if (parsedStyle) {
+          const folder = name.length > 17 ? name.slice(7, -10) : "";
           styles.push({
             name: parsedStyle.name,
+            description: parsedStyle.description,
             frontColor: parsedStyle.frontColor,
-            backColor: parsedStyle.backColor
+            backColor: parsedStyle.backColor,
+            items: parsedStyle.items,
+            folder,
+            active: false,
+            workingCopy: false,
+            modified: false
           });
         }
       } catch (e) {
@@ -14662,6 +31592,7 @@ function parseToRaw(buffer, options) {
     }
   }
   const layerIdToName = /* @__PURE__ */ new Map();
+  const layerFolderToName = /* @__PURE__ */ new Map();
   const materialIdToName = /* @__PURE__ */ new Map();
   function collectMaterialIds(nodes) {
     for (const el of nodes) {
@@ -14696,20 +31627,90 @@ function parseToRaw(buffer, options) {
   const defsDict = /* @__PURE__ */ new Map();
   const rootBuilder = new GeometryBuilder();
   const vertexPositions = /* @__PURE__ */ new Map();
-  const instanceWorld = /* @__PURE__ */ new Map();
+  const layerStyles = /* @__PURE__ */ new Map();
+  const lineStyles = /* @__PURE__ */ new Map();
   let pageNode = null;
+  let camera = null;
+  let currentStyle = { folder: "", workingCopy: "", modified: false };
+  let modelAttributeDictionaries = {};
+  function parseFlatRecords(buf) {
+    const out = [];
+    let p = 0;
+    while (p + 6 <= buf.length) {
+      const b0 = buf[p].toString(16).toUpperCase().padStart(2, "0");
+      const b1 = buf[p + 1].toString(16).toUpperCase().padStart(2, "0");
+      const sz = readU32(buf, p + 2);
+      p += 6;
+      if (sz > buf.length - p) break;
+      out.push([b0 + b1, buf.subarray(p, p + sz)]);
+      p += sz;
+    }
+    return out;
+  }
+  function parseCurrentStyleCatalog(catalog) {
+    const findField = (entry, wanted) => {
+      for (const [t, v] of parseFlatRecords(entry)) {
+        if (t === wanted) return v;
+      }
+      return null;
+    };
+    const listed = [];
+    let currentId = null;
+    const out = { folder: "", workingCopy: "", modified: false };
+    const utf8 = new TextDecoder("utf-8");
+    for (const [tag, value] of parseFlatRecords(catalog)) {
+      if (tag === "7969") {
+        for (const [t, entry] of parseFlatRecords(value)) {
+          if (t !== "6C6B") continue;
+          const nm = findField(entry, "6F6B");
+          const ids = findField(entry, "DC05");
+          const eid = ids ? findField(ids, "DE05") : null;
+          if (nm && eid) listed.push([eid, utf8.decode(nm)]);
+        }
+      } else if (tag === "7A69") {
+        currentId = value;
+      } else if (tag === "7C69") {
+        out.modified = value.length > 0 && value[0] !== 0;
+      } else if (tag === "7B69") {
+        for (const [t, entry] of parseFlatRecords(value)) {
+          if (t === "6C6B") {
+            const nm = findField(entry, "6F6B");
+            if (nm) out.workingCopy = utf8.decode(nm);
+          }
+        }
+      }
+    }
+    if (currentId) {
+      for (const [eid, fname] of listed) {
+        if (eid.length === currentId.length && eid.every((b, idx) => b === currentId[idx])) {
+          out.folder = fname;
+        }
+      }
+    }
+    return out;
+  }
   for (const { index, total, node: el } of iterTopLevelLazy(modelData, 0, modelData.length)) {
     try {
-      collectLayers([el], layerIdToName, options, layerHidden);
+      collectLayers([el], layerIdToName, options, layerHidden, layerStyles, layerFolderToName);
+      collectLineStyles([el], lineStyles);
       collectMaterialIds([el]);
       collectDefs([el], defsDict, options);
       scanVertexPositions(el, vertexPositions);
-      scanInstanceTransforms(el, instanceWorld);
       if (pageNode === null) {
         pageNode = findPageNode(el);
       }
+      if (el.tag === "FA01") {
+        const cam = parseViewCamera(el.payload);
+        if (cam !== null) camera = cam;
+      }
+      if (el.tag === "0602") {
+        for (const [t, catalog] of parseFlatRecords(el.payload)) {
+          if (t === "7869") currentStyle = parseCurrentStyleCatalog(catalog);
+        }
+      }
       if (el.tag === "F601") {
         extractGeometryFromNodes(el.children, rootBuilder, options);
+        modelAttributeDictionaries = entityAttributeDictionaries(el.children, options);
       }
     } catch (e) {
       throw new SkpParseError(`Failed while processing top-level record: ${e.message}`, {
@@ -14730,6 +31731,33 @@ function parseToRaw(buffer, options) {
     "info",
     `Parse complete: ${defsDict.size} defs (${((Date.now() - t0) / 1e3).toFixed(2)}s)`
   );
+  for (const s of styles) {
+    s.active = currentStyle.folder.length > 0 && s.folder === currentStyle.folder;
+    s.modified = s.active && currentStyle.modified;
+    s.workingCopy = currentStyle.workingCopy.length > 0 && s.folder === currentStyle.workingCopy;
+  }
+  const layerLineStyles = /* @__PURE__ */ new Map();
+  for (const [layerName, sid] of layerStyles.entries()) {
+    const lsName = lineStyles.get(sid);
+    if (lsName !== void 0) {
+      layerLineStyles.set(layerName, lsName);
+    }
+  }
+  const realMaterialFolders = new Set(materialIdToName.values());
+  for (const [folderName, matObj, rgb] of rawMaterialEntries) {
+    if ((layerFolderToName.has(folderName) || matObj.name.startsWith("Layer_")) && !realMaterialFolders.has(folderName)) {
+      const tagName = layerFolderToName.get(folderName) ?? matObj.name.slice(6);
+      layerColors.set(tagName, rgb);
+      if (!layerHidden.has(tagName)) {
+        layerHidden.set(tagName, false);
+      }
+    } else {
+      materialsMap.set(matObj.name, matObj);
+      if (folderName) {
+        materialsByFolder.set(folderName, matObj);
+      }
+    }
+  }
   if (!layerIdToName.has(1)) {
     layerIdToName.set(1, "Layer0");
   }
@@ -14739,6 +31767,8 @@ function parseToRaw(buffer, options) {
   if (!layerHidden.has("Layer0")) {
     layerHidden.set("Layer0", false);
   }
+  const vffDimensions = [];
+  assignVffAnnotations(modelData, vertexPositions, rootBuilder, defsDict, vffDimensions);
   defsDict.set("ROOT", {
     guid: "ROOT",
     name: "ROOT_MODEL",
@@ -14746,6 +31776,7 @@ function parseToRaw(buffer, options) {
     isGroup: false,
     alwaysFacesCamera: false,
     shadowsFaceSun: false,
+    attributeDictionaries: modelAttributeDictionaries,
     builder: rootBuilder
   });
   return {
@@ -14753,15 +31784,58 @@ function parseToRaw(buffer, options) {
     units,
     layerColors,
     layerHidden,
+    layerLineStyles,
     layerIdToName,
     pages: parsePages(pageNode),
-    dimensions: parseDimensions(modelData, vertexPositions, instanceWorld),
+    camera,
+    dimensions: vffDimensions,
     materialIdToName,
     materialsMap,
     materialsByFolder,
     styles,
-    defsDict
+    faceColors: modelFaceColors2(modelData),
+    colorByTag: modelColorByTag2(modelData),
+    modelAttributeDictionaries,
+    defsDict,
+    unreadRootEntities: 0
   };
+}
+var FACE_FRONT_TAG = [92, 115, 4, 0, 0, 0];
+var FACE_BACK_TAG = [93, 115, 4, 0, 0, 0];
+function modelFaceColors2(modelData) {
+  for (let at = 0; at + 20 <= modelData.length; at++) {
+    if (modelData[at] === FACE_FRONT_TAG[0] && modelData[at + 1] === FACE_FRONT_TAG[1] && modelData[at + 2] === FACE_FRONT_TAG[2] && modelData[at + 3] === FACE_FRONT_TAG[3] && modelData[at + 4] === FACE_FRONT_TAG[4] && modelData[at + 5] === FACE_FRONT_TAG[5] && modelData[at + 10] === FACE_BACK_TAG[0] && modelData[at + 11] === FACE_BACK_TAG[1] && modelData[at + 12] === FACE_BACK_TAG[2] && modelData[at + 13] === FACE_BACK_TAG[3] && modelData[at + 14] === FACE_BACK_TAG[4] && modelData[at + 15] === FACE_BACK_TAG[5]) {
+      return [
+        [modelData[at + 6], modelData[at + 7], modelData[at + 8]],
+        [modelData[at + 16], modelData[at + 17], modelData[at + 18]]
+      ];
+    }
+  }
+  return null;
+}
+function modelColorByTag2(modelData) {
+  const view = new DataView(modelData.buffer, modelData.byteOffset, modelData.byteLength);
+  for (let at = 0; at + 12 <= modelData.length; at++) {
+    if (modelData[at] === 251 && modelData[at + 1] === 1 && modelData[at + 6] === 60 && modelData[at + 7] === 115) {
+      const outerLen = view.getUint32(at + 2, true);
+      const innerLen = view.getUint32(at + 8, true);
+      if (outerLen >= 6 && outerLen - 6 === innerLen && at + 12 + innerLen <= modelData.length) {
+        let p = at + 12;
+        const end = p + innerLen;
+        while (p + 6 <= end) {
+          const tag = view.getUint16(p, true);
+          const sz = view.getUint32(p + 2, true);
+          p += 6;
+          if (sz > end - p) break;
+          if (tag === 29511 && sz === 1 && modelData[p] <= 1) {
+            return modelData[p] === 1;
+          }
+          p += sz;
+        }
+      }
+    }
+  }
+  return false;
 }
 function parseSkp(buffer, options) {
   return buildModelFromParsed(parseToRaw(buffer, options));
@@ -14772,56 +31846,16 @@ function buildScene(buffer, options) {
 function buildInstancedScene(buffer, options) {
   return buildInstancedSceneFromParsed(parseToRaw(buffer, options), options);
 }
-function createGlb2(json, binaryBuffer) {
-  let jsonString = JSON.stringify(json);
-  const jsonRemainder = jsonString.length % 4;
-  if (jsonRemainder !== 0) {
-    jsonString += " ".repeat(4 - jsonRemainder);
-  }
-  const jsonBuffer = new TextEncoder().encode(jsonString);
-  let paddedBinaryBuffer = binaryBuffer;
-  const binaryRemainder = binaryBuffer.length % 4;
-  if (binaryRemainder !== 0) {
-    const padLength = 4 - binaryRemainder;
-    paddedBinaryBuffer = new Uint8Array(binaryBuffer.length + padLength);
-    paddedBinaryBuffer.set(binaryBuffer);
-  }
-  const totalLength = 12 + 8 + jsonBuffer.length + 8 + paddedBinaryBuffer.length;
-  const glb = new Uint8Array(totalLength);
-  const view = new DataView(glb.buffer);
-  view.setUint32(0, 1179937895, true);
-  view.setUint32(4, 2, true);
-  view.setUint32(8, totalLength, true);
-  view.setUint32(12, jsonBuffer.length, true);
-  view.setUint32(16, 1313821514, true);
-  glb.set(jsonBuffer, 20);
-  const binHeaderOffset = 20 + jsonBuffer.length;
-  view.setUint32(binHeaderOffset, paddedBinaryBuffer.length, true);
-  view.setUint32(binHeaderOffset + 4, 5130562, true);
-  glb.set(paddedBinaryBuffer, binHeaderOffset + 8);
-  return glb;
-}
-function stripTextureRefs2(materials) {
-  let needsCopy = false;
-  for (const mat of materials) {
-    if (mat?.pbrMetallicRoughness?.baseColorTexture) {
-      needsCopy = true;
-      break;
-    }
-  }
-  if (!needsCopy) return materials;
-  return materials.map((mat) => {
-    const pbr = mat?.pbrMetallicRoughness;
-    if (!pbr?.baseColorTexture) return mat;
-    const restPbr = { ...pbr };
-    delete restPbr.baseColorTexture;
-    return { ...mat, pbrMetallicRoughness: restPbr };
-  });
-}
 function toGLB(scene, options) {
   const prims = scene.glbPrimitives || [];
-  const gltfMaterials = scene.gltfMaterials || [];
-  const sceneTextures = options?.textures ? scene.textures || [] : [];
+  const rawMaterials = scene.gltfMaterials || [];
+  const { textures: sceneTextures, materials } = resolveGltfTextures(
+    scene.textures || [],
+    rawMaterials,
+    Boolean(options?.textures),
+    options?.onLog,
+    options?.imageCodec
+  );
   const encodedIndices = prims.map((prim) => encodeIndices(prim.indices));
   let totalBinaryLength = 0;
   for (let i = 0; i < prims.length; i++) {
@@ -14992,7 +32026,7 @@ function toGLB(scene, options) {
       }
     ] : [],
     meshes: gltfMeshes,
-    materials: sceneTextures.length > 0 ? gltfMaterials : stripTextureRefs2(gltfMaterials),
+    materials,
     buffers: [
       {
         byteLength: totalBinaryLength
@@ -15007,7 +32041,7 @@ function toGLB(scene, options) {
       // REPEAT / REPEAT
     } : {}
   };
-  return createGlb2(gltfJson, binaryBuffer);
+  return createGlb(gltfJson, binaryBuffer);
 }
 function toJSON(model, scene) {
   const serializeInstance = (inst) => ({
@@ -15048,13 +32082,22 @@ function toJSON(model, scene) {
     color: m.color,
     transparency: m.transparency
   }));
+  const serializeAttributeDictionaries = (dicts) => {
+    const out = {};
+    if (!dicts) return out;
+    for (const [dictName, entries] of Object.entries(dicts)) {
+      out[dictName] = { ...entries };
+    }
+    return out;
+  };
   const serializeInstanceNode = (node) => {
     return {
       name: node.name,
       definition_name: node.definitionName,
       layer: node.layer,
       position_mm: node.positionMm,
-      properties: node.properties,
+      properties: { ...node.properties },
+      attribute_dictionaries: serializeAttributeDictionaries(node.attributeDictionaries),
       children: node.children.map(serializeInstanceNode)
     };
   };
@@ -15063,7 +32106,8 @@ function toJSON(model, scene) {
     definition_name: m.definitionName,
     layer: m.layer,
     position_mm: m.positionMm,
-    properties: m.properties,
+    properties: { ...m.properties },
+    attribute_dictionaries: serializeAttributeDictionaries(m.attributeDictionaries),
     path: m.path
   });
   const meshIndexObj = {};
@@ -15096,8 +32140,8 @@ var SkpFile = class _SkpFile {
   }
   static open(filePath) {
     if (typeof process !== "undefined" && process.versions && process.versions.node) {
-      const fs = require("fs");
-      const path = require("path");
+      const fs = nodeFs();
+      const path = nodePath();
       if (!fs.existsSync(filePath)) {
         throw new Error(`File not found: ${filePath}`);
       }
@@ -15105,9 +32149,7 @@ var SkpFile = class _SkpFile {
       if (ext.toLowerCase() !== ".skp") {
         throw new Error(`Expected a .skp file, got: ${ext}`);
       }
-      const buffer = fs.readFileSync(filePath);
-      const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
-      return new _SkpFile(arrayBuffer);
+      return new _SkpFile(fs.readFileSync(filePath));
     } else {
       throw new Error("SkpFile.open is only supported in Node.js environment");
     }
@@ -15150,19 +32192,55 @@ var SkpFile = class _SkpFile {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   ComponentDefinitionBuilder,
+  DEFAULT_VFF_TEMPLATE,
   METRES_TO_INCHES,
+  METRES_TO_MM,
+  PAGE_USE_AXES,
+  PAGE_USE_CAMERA,
+  PAGE_USE_HIDDEN,
+  PAGE_USE_HIDDEN_GEOMETRY,
+  PAGE_USE_HIDDEN_LAYERS,
+  PAGE_USE_HIDDEN_OBJECTS,
+  PAGE_USE_RENDERING_OPTIONS,
+  PAGE_USE_SECTION_PLANES,
+  PAGE_USE_SHADOW_INFO,
   PROGRESS_INTERVAL,
   SkpBuilder,
   SkpFile,
   SkpParseError,
+  SkpVffBuilder,
   SkpWriteError,
+  VffBuilder,
+  VffComponentDefinitionBuilder,
+  VffCurveHandle,
+  VffGroupBuilder,
+  attrArray,
+  attrBool,
+  attrByte,
+  attrColor,
+  attrDouble,
+  attrFloat,
+  attrInt32,
+  attrLength,
+  attrNull,
+  attrPoint3d,
+  attrShort,
+  attrString,
+  attrTime,
+  attrVector3d,
+  buildBlankVff,
   buildInstancedScene,
   buildModelFromParsed,
+  buildPagesFromRaw,
+  buildPlainPng,
   buildScene,
   buildSceneFromParsed,
+  checkIntegrity,
   classifyElement,
   computeFaceUv,
+  computeIntegrityWord,
   create,
+  createVff,
   emitLog,
   emitProgress,
   exportDXF,
@@ -15174,11 +32252,17 @@ var SkpFile = class _SkpFile {
   faceUvBasis,
   fromFragments,
   generateIFCGUID,
+  getSurfacePrimitives,
   isDrawableEdge,
+  isTypedAttributeValue,
+  looseEdgeRuns,
   openExisting,
+  pageCaptureFlags,
   parseSkp,
+  readStoredIntegrityWord,
   resolveMaterialFromMaps,
   sniffImageMime,
+  stepText,
   toDXF,
   toFragments,
   toGLB,

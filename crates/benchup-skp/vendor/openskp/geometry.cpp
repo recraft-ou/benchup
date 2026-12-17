@@ -149,7 +149,8 @@ static bool is_prop_container_tag(const std::string& t) {
 // AA38 is a native boolean: one byte, 0/1. It was not in that table, but a
 // SketchUp 2024 file with `face.set_attribute("d", "k", true)` stores exactly
 // that (`A438 { AA38 01 }`); it used to decode as Null. Length keeps its own
-// kind so it can be written back as a Length. No time_t tag has been seen.
+// kind so it can be written back as a Length. AC38 is a time (u32 Unix seconds,
+// the counterpart of the classic type 9), kept as an integer like there.
 //
 // Python's SkpModel.Instance.attribute_dictionaries keeps these native
 // types (`int`/`float`/`None`/3-tuple/list). C++ used to decode AND
@@ -183,6 +184,9 @@ static ParsedAttribute decode_a438_value(const ByteBuffer& p, size_t a, size_t z
   if (tag == "A738" && sz - sa == 4) {
     return ParsedAttribute::from_integer(read_i32(p, sa));
   }
+  if (tag == "AC38" && sz - sa == 4) {
+    return ParsedAttribute::from_integer(static_cast<std::int64_t>(read_u32(p, sa)));
+  }
   if ((tag == "B438" || tag == "B538") && sz - sa == 24) {
     return ParsedAttribute::from_vec({read_f64(p, sa), read_f64(p, sa + 8), read_f64(p, sa + 16)});
   }
@@ -212,14 +216,14 @@ static void extract_attribute_dictionaries(const ByteBuffer& p, ParsedAttrDictio
   std::function<void(size_t, size_t, ParsedAttrDict&, int)> extract_entries;
   extract_entries = [&](size_t a, size_t z, ParsedAttrDict& entries, int depth) {
     if (depth > kMaxTlvDepth) throw_tlv_too_deep("B536", a);
-    std::string key;
+    std::optional<std::string> key;
     for (auto& [tag, span] : parse_flat_spans(p, a, z)) {
       auto [sa, sz] = span;
       if (tag == "B636") {
         key = std::string(reinterpret_cast<const char*>(p.data() + sa), sz - sa);
-      } else if (tag == "A438" && !key.empty()) {
-        entries[key] = decode_a438_value(p, sa, sz);
-        key.clear();
+      } else if (tag == "A438" && key.has_value()) {
+        entries[*key] = decode_a438_value(p, sa, sz);
+        key.reset();
       } else if (is_prop_container_tag(tag)) {
         extract_entries(sa, sz, entries, depth + 1);
       }
@@ -274,7 +278,10 @@ void collect_geometry(const std::vector<TlvNode>& es, GeometryBuilder& b) {
         for (auto& z : e.children)
           if (z.tag == "D007")
             for (auto& w : z.children)
-              if (w.tag == "D307" && !w.payload.empty()) b.edge_flags[*id] = w.payload[0];
+              if (w.tag == "D307" && !w.payload.empty())
+                b.edge_flags[*id] = w.payload[0];
+              else if (w.tag == "D207" && !w.payload.empty())
+                b.edge_layers[*id] = std::to_string(parse_varint(w.payload, 0, w.payload.size()));
         // BB0B = the parent Curve's entity id (Edge#curve).
         auto* bb = find_node(e.children, "BB0B");
         if (bb && !bb->payload.empty()) {
@@ -459,13 +466,13 @@ void collect_layers(const std::vector<TlvNode>& ns, std::map<EntityId, std::stri
 }
 
 void collect_layers(const std::vector<TlvNode>& ns, std::map<EntityId, std::string>& out,
-                    std::map<std::string, bool>& hidden,
-                    std::map<std::string, EntityId>& style_ids) {
+                    std::map<std::string, bool>& hidden, std::map<std::string, EntityId>& style_ids,
+                    std::map<std::string, std::string>* folder_to_name) {
   for (auto& e : ns) {
     if (e.tag == "993A") {
       for (auto& c : e.children)
         if (c.tag == "8C3C") {
-          const TlvNode *d = nullptr, *n = nullptr, *h = nullptr, *s = nullptr;
+          const TlvNode *d = nullptr, *n = nullptr, *h = nullptr, *s = nullptr, *m = nullptr;
           for (auto& x : c.children) {
             if (x.tag == "DC05")
               d = &x;
@@ -473,22 +480,30 @@ void collect_layers(const std::vector<TlvNode>& ns, std::map<EntityId, std::stri
               n = &x;
             else if (x.tag == "8E3C")
               h = &x;
-            else if (x.tag == "903C")
+            else if (x.tag == "913C")
               s = &x;
+            else if (x.tag == "8F3C")
+              m = &x;
           }
           if (d && n && !d->payload.empty()) {
             const std::string name = text(n->payload);
             out[dc_id(d->payload)] = name;
+            if (folder_to_name && m && !m->payload.empty()) {
+              for (auto& rec : parse_flat(m->payload))
+                if (rec.first == "C832")
+                  for (auto& inner : parse_flat(rec.second))
+                    if (inner.first == "CC32") (*folder_to_name)[text(inner.second)] = name;
+            }
             if (h && !h->payload.empty()) hidden[name] = h->payload[0] == 1;
-            if (s && s->payload.size() >= 4) {
-              const auto sid = read_u32(s->payload, 0);
-              if (sid) style_ids[name] = static_cast<EntityId>(sid);
+            if (s && !s->payload.empty()) {
+              const auto sid = dc_id(s->payload);
+              if (sid) style_ids[name] = sid;
             }
           }
         }
       continue;
     }
-    collect_layers(e.children, out, hidden, style_ids);
+    collect_layers(e.children, out, hidden, style_ids, folder_to_name);
   }
 }
 
@@ -563,7 +578,9 @@ void collect_definitions(const std::vector<TlvNode>& ns, std::map<EntityId, RawD
           d.is_group = kind == 1;
         } else if (c.tag == "581B")
           for (auto& v : parse_flat(c.payload)) {
-            if (v.first == "5D1B" && !v.second.empty())
+            if (v.first == "5A1B" && v.second.size() == 4)
+              d.no_scale_mask = read_u32(v.second, 0);
+            else if (v.first == "5D1B" && !v.second.empty())
               d.always_faces_camera = parse_varint(v.second, 0, v.second.size()) == 1;
             else if (v.first == "5E1B" && !v.second.empty())
               d.shadows_face_sun = parse_varint(v.second, 0, v.second.size()) == 1;

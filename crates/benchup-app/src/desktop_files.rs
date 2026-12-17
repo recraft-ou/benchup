@@ -71,6 +71,9 @@ pub fn convert_command() -> Option<Result<(), String>> {
 }
 /// Same document as File > Import into an empty model, then Save, without a preview.
 fn convert_skp(input: &std::path::Path, output: &std::path::Path) -> Result<(), String> {
+    crate::interchange::check_import_size(
+        std::fs::metadata(input).map_err(|e| e.to_string())?.len(),
+    )?;
     let bytes = std::fs::read(input).map_err(|e| e.to_string())?;
     let name = input
         .file_stem()
