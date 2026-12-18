@@ -2752,12 +2752,12 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool) {
             }
         }
         if snapshot == "species-woods" {
-            // Three 15 x 15 cm members, 60 cm long, with the generic wood and the two species
+            // Five 15 x 15 cm members, 60 cm long, with the generic wood and the four species
             // woods, grain along x, seen from above one end: end grain and long grain of each.
             use stock_settings::{Stock, WoodType};
             app = BenchUpApp::with_document(Document::default(), None, true);
             app.doc.display.grid = false;
-            let kinds = [WoodType::Unspecified, WoodType::Sugi, WoodType::Hinoki];
+            let kinds = [WoodType::Unspecified, WoodType::Sugi, WoodType::Hinoki, WoodType::Pine, WoodType::Spruce];
             app.general_settings.stock.wood = kinds
                 .into_iter()
                 .map(|wood_type| Stock { wood_type, ..Default::default() })
@@ -2792,7 +2792,8 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool) {
                 app.doc.model.set_grain_direction(part, Some(DVec3::X)).unwrap();
             }
             let distance = std::env::var("QA_DISTANCE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.85);
-            app.doc.camera.target = DVec3::new(0.12, 0.22, 0.075);
+            let target_y = std::env::var("QA_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(0.52);
+            app.doc.camera.target = DVec3::new(0.12, target_y, 0.075);
             app.doc.camera.distance = distance;
             let angle = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
             app.doc.camera.yaw = angle("QA_YAW", std::f64::consts::FRAC_PI_2 * 0.35);

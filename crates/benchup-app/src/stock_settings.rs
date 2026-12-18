@@ -23,10 +23,14 @@ pub(super) enum WoodType {
     Sugi,
     /// Japanese cypress, ringed like the Mokume dataset's hinoki samples.
     Hinoki,
+    /// Scots pine, ringed like a CC0 scan of a Dalarna wall log (see `species` below).
+    Pine,
+    /// Norway spruce: a PROVISIONAL look until measured on real spruce photos.
+    Spruce,
 }
 
 impl WoodType {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::Unspecified,
         Self::SolidWood,
         Self::Plywood,
@@ -38,6 +42,8 @@ impl WoodType {
         Self::Other,
         Self::Sugi,
         Self::Hinoki,
+        Self::Pine,
+        Self::Spruce,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -53,6 +59,8 @@ impl WoodType {
             Self::Other => tr!("stock_settings.other"),
             Self::Sugi => "Sugi (Japanese cedar)",
             Self::Hinoki => "Hinoki (Japanese cypress)",
+            Self::Pine => "Scots pine",
+            Self::Spruce => "Norway spruce",
         }
     }
 
@@ -63,6 +71,8 @@ impl WoodType {
         match self {
             Self::Sugi => 1,
             Self::Hinoki => 2,
+            Self::Pine => 3,
+            Self::Spruce => 4,
             _ => 0,
         }
     }
@@ -78,6 +88,9 @@ impl WoodType {
             // Mean colour of the sugi / hinoki samples' end-grain faces (sRGB).
             Self::Sugi => ([169, 131, 109], 0.84),
             Self::Hinoki => ([203, 170, 152], 0.84),
+            // Pine: mean of the scan's ring-averaged colour. Spruce: a guess (pale, creamy).
+            Self::Pine => ([199, 171, 130], 0.84),
+            Self::Spruce => ([223, 204, 168], 0.84),
             _ => ([199, 156, 105], 0.84),
         }
     }
@@ -704,9 +717,12 @@ mod tests {
     fn species_ids_are_unique_stable_and_below_the_sentinel_value() {
         // The id rides in the low nibble of a shader byte whose full values mean "glue" and
         // "guide": 15 is reserved, and saved projects only keep the wood type, not the id.
-        assert_eq!([WoodType::Sugi.species(), WoodType::Hinoki.species()], [1, 2]);
+        assert_eq!(
+            [WoodType::Sugi, WoodType::Hinoki, WoodType::Pine, WoodType::Spruce].map(WoodType::species),
+            [1, 2, 3, 4]
+        );
         let ids: Vec<u8> = WoodType::ALL.iter().map(|kind| kind.species()).filter(|id| *id != 0).collect();
-        assert_eq!(ids.len(), 2);
+        assert_eq!(ids.len(), 4);
         assert!(WoodType::ALL.iter().all(|kind| kind.species() < 15));
         assert_eq!(WoodType::Unspecified.species(), 0);
         assert_eq!(WoodType::Plywood.species(), 0);

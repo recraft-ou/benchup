@@ -143,12 +143,21 @@ struct Species {
     heart: f32,    // darkening of the heartwood band
     sap: f32,      // lightening of the outermost sapwood
     sap_radius: f32, // radius where the sapwood begins
+    band: f32,     // half width of the dark band at each ring boundary (fraction of a ring)
+    warm: f32,     // how much the dark band turns orange (0 none, 1 as measured on pine)
 }
 fn species_params(id: u32) -> Species {
     switch id {
-        case 1u: { return Species(0.012, 0.007, 0.05, 0.28, 0.09, 0.12, 0.085); }   // sugi
-        case 2u: { return Species(0.0040, 0.0026, 0.04, 0.20, 0.07, 0.10, 0.085); } // hinoki
-        default: { return Species(0.0097, 0.0097, 1.0, 0.0, 0.0, 0.0, 1.0); }
+        case 1u: { return Species(0.012, 0.007, 0.05, 0.28, 0.09, 0.12, 0.085, 0.04, 0.0); }   // sugi
+        case 2u: { return Species(0.0040, 0.0026, 0.04, 0.20, 0.07, 0.10, 0.085, 0.04, 0.0); } // hinoki
+        // Scots pine: measured on a CC0 600 dpi scan of a 14 cm Dalarna wall log (about 2000
+        // rings): 1.0-1.2 mm rings, a broad latewood band (about 25% of a ring, 0.75 x the
+        // ring mean at the boundary, turning orange), heartwood darker, outer sapwood paler.
+        case 3u: { return Species(0.0012, 0.0010, 0.04, 0.30, 0.10, 0.10, 0.060, 0.14, 1.0); }
+        // Norway spruce: PROVISIONAL, not measured. Pale, creamy, with finer rings and a modest
+        // latewood band; no heartwood colour. Replace with numbers from real spruce photos.
+        case 4u: { return Species(0.0020, 0.0012, 0.05, 0.16, 0.0, 0.04, 0.070, 0.10, 0.5); }
+        default: { return Species(0.0097, 0.0097, 1.0, 0.0, 0.0, 0.0, 1.0, 0.04, 0.0); }
     }
 }
 // Ring width at the radius r, and the ring phase (radians): the integral of 2 pi / width.
@@ -251,10 +260,12 @@ fn finish_color_with_derivatives(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finis
     }
     let ring = sin(phase);
     var latewood = smoothstep(0.33, 0.96, ring);
+    var late_profile = 0.0;
     if species != 0u {
-        // The thin dark line sits on the ring boundary, where the phase is a multiple of 2 pi.
+        // The dark band is centred on the ring boundary, where the phase is a multiple of 2 pi.
         let across = abs(fract(phase / 6.2831853 + 0.5) - 0.5);
-        latewood = (1.0 - smoothstep(0.0, 0.04, across)) * sp.line / 0.15;
+        late_profile = 1.0 - smoothstep(0.0, sp.band, across);
+        latewood = late_profile * sp.line / 0.15;
     }
     let pores = sin(phase * 3.0 + 0.62 * sin(p.x * 79.0 + p.y * 113.0));
     // Rings are up to ~5x denser near a knot, so widen the footprint there.
@@ -267,7 +278,8 @@ fn finish_color_with_derivatives(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finis
     let fine_px = grain_px * 9.5;
     // A species wood has its real rings only: no second, finer ring system.
     let fine_amount = select(0.0, 1.0, species == 0u);
-    let ring_offset = select(0.0, 0.052, species == 0u);
+    // Species with a broad latewood band have a paler earlywood plateau between the bands.
+    let ring_offset = select(sp.line * 0.2 * smoothstep(0.04, 0.1, sp.band), 0.052, species == 0u);
     let grain = (ring_offset - 0.15 * latewood) * (1.0 - smoothstep(0.38, 2.5, grain_px))
         + fine_amount * (0.02 - 0.07 * fine_late) * (1.0 - smoothstep(0.38, 2.5, fine_px))
         + pores * 0.023 * (1.0 - smoothstep(0.17, 0.8, grain_px));
@@ -281,7 +293,8 @@ fn finish_color_with_derivatives(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finis
     let scratches = (smoothstep(0.74, 1.0, sin(scratch_phase)) - 0.12) * 0.087
         * (1.0 - smoothstep(0.38, 2.0, scratch_px));
     // Paint and varnish films lower finish.x, which also hides the knot shading.
-    let tint = select(vec3<f32>(1.0), species_tint(sp, radius), species != 0u);
+    let warm = mix(vec3<f32>(1.0), vec3<f32>(1.10, 0.99, 0.86), late_profile * sp.warm);
+    let tint = select(vec3<f32>(1.0), species_tint(sp, radius) * warm, species != 0u);
     let diffuse = rgb * mix(vec3<f32>(1.0), tint, finish.x) * (1.0 + grain * finish.x - scratches * finish.y) * mix(1.0, field.shade, finish.x);
     return min(vec3<f32>(alpha), mix(diffuse, vec3<f32>(alpha), finish.w));
 }
