@@ -2713,9 +2713,12 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool) {
             "compact",
             "axis-in-front",
             "axis-behind",
+            "species-woods",
         ]
         .into_iter()
         .map(str::to_owned)
+        // QA_SNAPSHOT=<name> renders only that snapshot.
+        .filter(|name| std::env::var("QA_SNAPSHOT").map_or(true, |only| only == *name))
         .collect()
     };
     let mut previous_audit: Option<(String, Vec<u8>)> = None;
@@ -2747,6 +2750,53 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool) {
                     .add_edge(corners[i], corners[(i + 1) % 4])
                     .unwrap();
             }
+        }
+        if snapshot == "species-woods" {
+            // Three 15 x 15 cm members, 60 cm long, with the generic wood and the two species
+            // woods, grain along x, seen from above one end: end grain and long grain of each.
+            use stock_settings::{Stock, WoodType};
+            app = BenchUpApp::with_document(Document::default(), None, true);
+            app.doc.display.grid = false;
+            let kinds = [WoodType::Unspecified, WoodType::Sugi, WoodType::Hinoki];
+            app.general_settings.stock.wood = kinds
+                .into_iter()
+                .map(|wood_type| Stock { wood_type, ..Default::default() })
+                .collect();
+            for (index, stock) in app.general_settings.stock.wood.clone().into_iter().enumerate() {
+                let before = app.doc.model.root_entities();
+                let y = index as f64 * 0.22;
+                app.doc
+                    .model
+                    .draw_polyline(
+                        &[
+                            DVec3::new(0., y, 0.),
+                            DVec3::new(0.6, y, 0.),
+                            DVec3::new(0.6, y + 0.15, 0.),
+                            DVec3::new(0., y + 0.15, 0.),
+                            DVec3::new(0., y, 0.),
+                        ],
+                        false,
+                    )
+                    .unwrap();
+                let face = *app.doc.model.faces.keys().max().unwrap();
+                app.doc.model.push_pull(face, 0.15).unwrap();
+                let created: std::collections::BTreeSet<u64> = app
+                    .doc
+                    .model
+                    .root_entities()
+                    .difference(&before)
+                    .copied()
+                    .collect();
+                let part = app.doc.model.make_object(&created, false, "Member").unwrap();
+                app.doc.model.objects.get_mut(&part).unwrap().stock_material_id = Some(stock.id);
+                app.doc.model.set_grain_direction(part, Some(DVec3::X)).unwrap();
+            }
+            let distance = std::env::var("QA_DISTANCE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.85);
+            app.doc.camera.target = DVec3::new(0.12, 0.22, 0.075);
+            app.doc.camera.distance = distance;
+            let angle = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+            app.doc.camera.yaw = angle("QA_YAW", std::f64::consts::FRAC_PI_2 * 0.35);
+            app.doc.camera.pitch = angle("QA_PITCH", 0.5);
         }
         if snapshot == "modeled" {
             app.doc.name = "Courtyard study".into();
@@ -6625,7 +6675,7 @@ fn materials_section_assigns_catalog_material_as_an_undoable_document_edit() {
         egui::Modifiers::NONE,
     );
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    text_position(&output, "Test oak (19 × 89 × 2440 mm)");
+    text_position(&output, "Test oak");
     assert_eq!(h.app.doc.model, before_search);
     assert_eq!(h.app.stock_material_filter, "TeSt oak");
     h.key(Key::Enter);

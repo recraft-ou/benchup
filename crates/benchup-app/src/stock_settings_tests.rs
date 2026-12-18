@@ -159,7 +159,7 @@ fn typing_only_filters_and_enter_assigns_the_single_result() {
     assert!(
         labels
             .iter()
-            .any(|(text, _)| text == "Red oak board (19 × 89 × 2440 mm)")
+            .any(|(text, _)| text == "Red oak board")
     );
     assert!(
         !labels

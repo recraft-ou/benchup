@@ -38,7 +38,7 @@ impl BenchUpApp {
                     for stock in &self.general_settings.stock.wood {
                         if ui
                             .selectable_label(chosen == Some(stock.id), stock_label(stock))
-                            .on_hover_text(stock.wood_type.label())
+                            .on_hover_text(stock.size_text())
                             .clicked()
                         {
                             self.sketch_stock_id = Some(stock.id);
@@ -286,11 +286,5 @@ impl BenchUpApp {
 }
 
 fn stock_label(stock: &stock_settings::Stock) -> String {
-    tr!(
-        "stock_settings.mm",
-        stock.name,
-        stock.thickness_mm,
-        stock.width_mm,
-        stock.length_mm
-    )
+    stock.display_name()
 }

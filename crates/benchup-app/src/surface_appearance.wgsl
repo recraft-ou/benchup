@@ -127,6 +127,45 @@ fn wood_field(p: vec3<f32>, center: vec2<f32>) -> WoodField {
     return WoodField(t * KNOT_UNIT, shade, weight);
 }
 
+// Species woods (0 = the generic procedural wood above and below; the id rides in the low
+// nibble of finish.z, see `Wood::species` in surface_appearance.rs). Measured on single
+// cubes of the Mokume dataset (Larsson et al., SIGGRAPH 2025, MIT; sugi SG01, hinoki H01),
+// whose cube size is not known yet: the ring widths below ASSUME a 5 cm cube. What the
+// photographs show, and the model follows: the ring width falls from the pith to the bark
+// (inner -> outer, relaxing with `falloff`), colour hardly varies across a ring except for
+// a thin dark line at the ring boundary, and the colour drifts with the radius: the
+// heartwood is a little darker, the outermost sapwood pale.
+struct Species {
+    inner: f32,    // ring width at the pith (metres)
+    outer: f32,    // ring width far from the pith
+    falloff: f32,  // radius over which the width settles to `outer`
+    line: f32,     // darkness of the thin line at each ring boundary
+    heart: f32,    // darkening of the heartwood band
+    sap: f32,      // lightening of the outermost sapwood
+    sap_radius: f32, // radius where the sapwood begins
+}
+fn species_params(id: u32) -> Species {
+    switch id {
+        case 1u: { return Species(0.012, 0.007, 0.05, 0.28, 0.09, 0.12, 0.085); }   // sugi
+        case 2u: { return Species(0.0040, 0.0026, 0.04, 0.20, 0.07, 0.10, 0.085); } // hinoki
+        default: { return Species(0.0097, 0.0097, 1.0, 0.0, 0.0, 0.0, 1.0); }
+    }
+}
+// Ring width at the radius r, and the ring phase (radians): the integral of 2 pi / width.
+fn species_ring_width(sp: Species, r: f32) -> f32 {
+    return sp.outer + (sp.inner - sp.outer) * exp(-r / sp.falloff);
+}
+fn species_ring_phase(sp: Species, r: f32) -> f32 {
+    return 6.2831853 / sp.outer * (r + sp.falloff * log(species_ring_width(sp, r) / sp.inner));
+}
+// Colour factor of the heartwood / sapwood drift, slightly redder where it is darker.
+fn species_tint(sp: Species, r: f32) -> vec3<f32> {
+    let heart = smoothstep(0.0, 0.04, r) * (1.0 - smoothstep(sp.sap_radius - 0.02, sp.sap_radius, r));
+    let sap = smoothstep(sp.sap_radius - 0.01, sp.sap_radius + 0.02, r);
+    let level = 1.0 - sp.heart * heart + sp.sap * sap;
+    return vec3<f32>(level + 0.2 * sp.heart * heart, level, level - 0.25 * sp.heart * heart);
+}
+
 fn finish_color(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finish: vec4<f32>) -> vec3<f32> {
     return finish_color_with_derivatives(rgb, alpha, p, finish, dpdx(p.xy), dpdy(p.xy), fwidth(p));
 }
@@ -202,31 +241,48 @@ fn finish_color_with_derivatives(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finis
     var field = WoodField(length(p.yz - center), 1.0, 0.0);
     if finish.x > 0.0 { field = wood_field(p, center); }
     let radius = field.t;
-    let phase = radius * 650.0 + 0.8 * sin(radius * 83.0);
+    let species = (u32(round(finish.z * 255.0)) & 15u);
+    let sp = species_params(species);
+    var phase = radius * 650.0 + 0.8 * sin(radius * 83.0);
+    var ring_frequency = 650.0;
+    if species != 0u {
+        phase = species_ring_phase(sp, radius) + 0.35 * sin(radius * 83.0);
+        ring_frequency = 6.2831853 / species_ring_width(sp, radius);
+    }
     let ring = sin(phase);
-    let latewood = smoothstep(0.33, 0.96, ring);
+    var latewood = smoothstep(0.33, 0.96, ring);
+    if species != 0u {
+        // The thin dark line sits on the ring boundary, where the phase is a multiple of 2 pi.
+        let across = abs(fract(phase / 6.2831853 + 0.5) - 0.5);
+        latewood = (1.0 - smoothstep(0.0, 0.04, across)) * sp.line / 0.15;
+    }
     let pores = sin(phase * 3.0 + 0.62 * sin(p.x * 79.0 + p.y * 113.0));
     // Rings are up to ~5x denser near a knot, so widen the footprint there.
-    let grain_px = dot(footprint, vec3<f32>(170.0, 650.0, 650.0)) * (1.0 + 4.0 * field.weight);
+    let grain_px = dot(footprint, vec3<f32>(170.0, ring_frequency, ring_frequency)) * (1.0 + 4.0 * field.weight);
     // Annual rings: ~100 over a 126 mm radius (1.26 mm each, slightly uneven).
     // They are far too fine to see from a distance, so the coarse ring bands
     // above carry the look and the fine rings fade in only when zoomed in.
     let fine_phase = radius * 5000.0 + 0.5 * sin(radius * 1900.0) + 2.0 * sin(radius * 141.0);
     let fine_late = smoothstep(0.33, 0.96, sin(fine_phase));
     let fine_px = grain_px * 9.5;
-    let grain = (0.052 - 0.15 * latewood) * (1.0 - smoothstep(0.38, 2.5, grain_px))
-        + (0.02 - 0.07 * fine_late) * (1.0 - smoothstep(0.38, 2.5, fine_px))
+    // A species wood has its real rings only: no second, finer ring system.
+    let fine_amount = select(0.0, 1.0, species == 0u);
+    let ring_offset = select(0.0, 0.052, species == 0u);
+    let grain = (ring_offset - 0.15 * latewood) * (1.0 - smoothstep(0.38, 2.5, grain_px))
+        + fine_amount * (0.02 - 0.07 * fine_late) * (1.0 - smoothstep(0.38, 2.5, fine_px))
         + pores * 0.023 * (1.0 - smoothstep(0.17, 0.8, grain_px));
     // Coarser sanding leaves deeper, wider traces. Fade detail once it is
     // smaller than a pixel so it does not shimmer while the camera moves.
-    let frequency = mix(315.0, 2650.0, finish.z);
+    // finish.z carries the sanding frequency in its high nibble and the species in its low one.
+    let frequency = mix(315.0, 2650.0, f32(u32(round(finish.z * 255.0)) >> 4u) / 15.0);
     let scratch_axis = p.y + p.z * 0.68 + p.x * 0.045;
     let scratch_phase = scratch_axis * frequency + sin(p.x * 64.0 + p.z * 48.0);
     let scratch_px = dot(footprint, vec3<f32>(0.045, 1.0, 0.68)) * frequency;
     let scratches = (smoothstep(0.74, 1.0, sin(scratch_phase)) - 0.12) * 0.087
         * (1.0 - smoothstep(0.38, 2.0, scratch_px));
     // Paint and varnish films lower finish.x, which also hides the knot shading.
-    let diffuse = rgb * (1.0 + grain * finish.x - scratches * finish.y) * mix(1.0, field.shade, finish.x);
+    let tint = select(vec3<f32>(1.0), species_tint(sp, radius), species != 0u);
+    let diffuse = rgb * mix(vec3<f32>(1.0), tint, finish.x) * (1.0 + grain * finish.x - scratches * finish.y) * mix(1.0, field.shade, finish.x);
     return min(vec3<f32>(alpha), mix(diffuse, vec3<f32>(alpha), finish.w));
 }
 

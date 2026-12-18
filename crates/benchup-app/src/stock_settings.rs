@@ -19,10 +19,14 @@ pub(super) enum WoodType {
     Hardboard,
     Veneer,
     Other,
+    /// Japanese cedar, ringed like the Mokume dataset's sugi samples (see `species` below).
+    Sugi,
+    /// Japanese cypress, ringed like the Mokume dataset's hinoki samples.
+    Hinoki,
 }
 
 impl WoodType {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::Unspecified,
         Self::SolidWood,
         Self::Plywood,
@@ -32,6 +36,8 @@ impl WoodType {
         Self::Hardboard,
         Self::Veneer,
         Self::Other,
+        Self::Sugi,
+        Self::Hinoki,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -45,6 +51,19 @@ impl WoodType {
             Self::Hardboard => tr!("stock_settings.hardboard"),
             Self::Veneer => tr!("stock_settings.veneer"),
             Self::Other => tr!("stock_settings.other"),
+            Self::Sugi => "Sugi (Japanese cedar)",
+            Self::Hinoki => "Hinoki (Japanese cypress)",
+        }
+    }
+
+    /// Which species ring model the wood shader uses: 0 is the generic procedural wood, the
+    /// others are measured on Mokume dataset samples (the ids are fixed: they ride in the
+    /// low nibble of the per-vertex finish byte `surface_appearance` packs, 15 is reserved).
+    pub(super) fn species(self) -> u8 {
+        match self {
+            Self::Sugi => 1,
+            Self::Hinoki => 2,
+            _ => 0,
         }
     }
 
@@ -56,6 +75,9 @@ impl WoodType {
             Self::Particleboard => ([181, 149, 111], 0.0),
             Self::Osb => ([198, 164, 115], 0.0),
             Self::Hardboard => ([139, 100, 68], 0.0),
+            // Mean colour of the sugi / hinoki samples' end-grain faces (sRGB).
+            Self::Sugi => ([169, 131, 109], 0.84),
+            Self::Hinoki => ([203, 170, 152], 0.84),
             _ => ([199, 156, 105], 0.84),
         }
     }
@@ -318,6 +340,23 @@ impl Settings {
 }
 
 impl Stock {
+    /// What a stock picker lists and shows as the selection: the name followed by the wood type
+    /// or species when there is one ("Wood stock · Sugi (Japanese cedar)"). The sizes are not part
+    /// of it: they are shown on hover and still found by a search (`size_text`).
+    pub(super) fn display_name(&self) -> String {
+        match self.wood_type {
+            WoodType::Unspecified | WoodType::Other => self.name.clone(),
+            kind => format!("{} · {}", self.name, kind.label()),
+        }
+    }
+
+    pub(super) fn size_text(&self) -> String {
+        tr!(
+            "stock_settings.mm",
+            self.name, self.thickness_mm, self.width_mm, self.length_mm
+        )
+    }
+
     pub(super) fn definition(&self) -> benchup_core::StockMaterial {
         benchup_core::StockMaterial {
             name: self.name.clone(),
@@ -534,6 +573,9 @@ const MATERIAL_RESULTS_SCROLL_KEY: &str = "entity/material/results";
 struct MaterialChoice {
     id: benchup_core::MaterialId,
     label: String,
+    /// What a search matches: the label and, for catalog stock, its sizes.
+    search_text: String,
+    tooltip: Option<String>,
 }
 
 fn material_choices(
@@ -548,23 +590,27 @@ fn material_choices(
     let mut listed = BTreeSet::new();
     for stock in wood {
         listed.insert(stock.id);
+        let label = stock.display_name();
+        let sizes = stock.size_text();
         choices.push(MaterialChoice {
             id: stock.id,
-            label: tr!(
-                "stock_settings.mm",
-                stock.name, stock.thickness_mm, stock.width_mm, stock.length_mm
-            ),
+            search_text: format!("{label} {sizes}"),
+            label,
+            tooltip: Some(sizes),
         });
     }
     for (id, material) in project_materials {
         if !listed.contains(id) {
+            let label = tr!("stock_settings.project_material", material.name);
             choices.push(MaterialChoice {
                 id: *id,
-                label: tr!("stock_settings.project_material", material.name),
+                search_text: label.clone(),
+                label,
+                tooltip: None,
             });
         }
     }
-    choices.retain(|choice| super::searchable_selector::matches_query(&choice.label, query));
+    choices.retain(|choice| super::searchable_selector::matches_query(&choice.search_text, query));
     choices
 }
 
@@ -589,7 +635,12 @@ pub(super) fn material_selector(
     choices.extend(
         material_choices(wood, project_materials, "")
             .into_iter()
-            .map(|choice| Choice::new(Some(choice.id), choice.label)),
+            .map(|choice| {
+                let mut entry = Choice::new(Some(choice.id), choice.label);
+                entry.search_text = choice.search_text;
+                entry.tooltip = choice.tooltip;
+                entry
+            }),
     );
     SearchableSelector {
         id_salt: egui::IdSalt::new("entity_stock_material"),
@@ -620,6 +671,45 @@ mod tests {
             let saved = serde_json::to_string(&stock).unwrap();
             assert_eq!(serde_json::from_str::<Stock>(&saved).unwrap(), stock);
         }
+    }
+
+    #[test]
+    fn pickers_name_the_species_and_keep_the_sizes_out_of_the_list_but_searchable() {
+        let sugi = Stock {
+            name: "Wood stock".into(),
+            wood_type: WoodType::Sugi,
+            thickness_mm: 105.,
+            width_mm: 105.,
+            length_mm: 3000.,
+            ..Default::default()
+        };
+        let plain = Stock {
+            name: "Plank".into(),
+            ..Default::default()
+        };
+        assert_eq!(sugi.display_name(), "Wood stock · Sugi (Japanese cedar)");
+        assert_eq!(plain.display_name(), "Plank");
+        assert_eq!(Stock { wood_type: WoodType::Other, ..plain.clone() }.display_name(), "Plank");
+        assert_eq!(Stock { wood_type: WoodType::Plywood, ..plain.clone() }.display_name(), format!("Plank · {}", WoodType::Plywood.label()));
+        let wood = [sugi.clone(), plain];
+        let none = Default::default();
+        let by = |query| material_choices(&wood, &none, query).into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(by("sugi"), vec![sugi.id]);
+        assert_eq!(by("105 3000"), vec![sugi.id]);
+        let choices = material_choices(&wood, &none, "");
+        assert!(!choices[0].label.contains('×') && choices[0].tooltip.as_deref().is_some_and(|t| t.contains("105 × 105 × 3000")));
+    }
+
+    #[test]
+    fn species_ids_are_unique_stable_and_below_the_sentinel_value() {
+        // The id rides in the low nibble of a shader byte whose full values mean "glue" and
+        // "guide": 15 is reserved, and saved projects only keep the wood type, not the id.
+        assert_eq!([WoodType::Sugi.species(), WoodType::Hinoki.species()], [1, 2]);
+        let ids: Vec<u8> = WoodType::ALL.iter().map(|kind| kind.species()).filter(|id| *id != 0).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(WoodType::ALL.iter().all(|kind| kind.species() < 15));
+        assert_eq!(WoodType::Unspecified.species(), 0);
+        assert_eq!(WoodType::Plywood.species(), 0);
     }
 
     #[test]

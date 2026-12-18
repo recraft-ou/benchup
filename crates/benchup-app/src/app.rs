@@ -4060,29 +4060,29 @@ impl BenchUpApp {
         let mut assign = false;
         ui.add_enabled_ui(!self.doc.model.selection_locked(&self.selected), |ui| {
             ui.text_label(tr!("app.stock_material"));
-            let label = if mixed {
-                tr!("app.mixed")
+            let label: String = if mixed {
+                tr!("app.mixed").to_owned()
             } else if let Some(id) = first {
                 self.general_settings
                     .stock
                     .wood
                     .iter()
                     .find(|stock| stock.id == id)
-                    .map(|stock| stock.name.as_str())
+                    .map(stock_settings::Stock::display_name)
                     .or_else(|| {
                         self.doc
                             .model
                             .stock_materials
                             .get(&id)
-                            .map(|material| material.name.as_str())
+                            .map(|material| material.name.clone())
                     })
-                    .unwrap_or(tr!("app.missing_material"))
+                    .unwrap_or_else(|| tr!("app.missing_material").to_owned())
             } else {
-                tr!("app.unassigned")
+                tr!("app.unassigned").to_owned()
             };
             assign = stock_settings::material_selector(
                 ui,
-                label,
+                &label,
                 &mut chosen,
                 &self.general_settings.stock.wood,
                 &self.doc.model.stock_materials,
