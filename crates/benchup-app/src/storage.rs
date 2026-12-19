@@ -158,7 +158,6 @@ pub fn save(doc: &Document) -> Result<(), String> {
         use std::io::Write;
         let mut out = std::fs::File::create(&temporary).map_err(|e| e.to_string())?;
         out.write_all(json.as_bytes())
-            .and_then(|_| out.sync_all())
             .map_err(|e| e.to_string())?;
     }
     std::fs::rename(temporary, file).map_err(|e| e.to_string())?;
@@ -183,7 +182,6 @@ pub fn save_edits(doc: &Document) -> Result<(), String> {
         let mut output = std::fs::File::create(&temporary).map_err(|e| e.to_string())?;
         output
             .write_all(json.as_bytes())
-            .and_then(|_| output.sync_all())
             .map_err(|e| e.to_string())?;
     }
     std::fs::rename(temporary, file).map_err(|e| e.to_string())?;
@@ -201,7 +199,6 @@ pub fn save_selection(doc: &Document) -> Result<(), String> {
         let mut output = std::fs::File::create(&temporary).map_err(|e| e.to_string())?;
         output
             .write_all(json.as_bytes())
-            .and_then(|_| output.sync_all())
             .map_err(|e| e.to_string())?;
     }
     std::fs::rename(temporary, file).map_err(|e| e.to_string())

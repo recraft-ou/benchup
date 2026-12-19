@@ -562,6 +562,9 @@ pub struct BenchUpApp {
     shortcut_filter: String,
     notice: Option<(String, f64)>,
     dirty_since: Option<f64>,
+    /// The view moved since the last autosave. Navigation must not rewrite the
+    /// project on every pause, so this is only flushed with the next real save.
+    camera_unsaved: bool,
     save_error: Option<String>,
     storage_recovery: bool,
     gpu_ready: bool,
@@ -776,6 +779,7 @@ impl BenchUpApp {
                 )
             }),
             dirty_since: None,
+            camera_unsaved: false,
             save_error: None,
             storage_recovery: recovery,
             gpu_ready,
@@ -841,8 +845,9 @@ impl BenchUpApp {
         }
         self.document_model.revision()
     }
-    fn camera_changed(&mut self, ctx: &egui::Context) {
-        self.changed_without_geometry(ctx);
+    fn camera_changed(&mut self, _ctx: &egui::Context) {
+        self.project.modified = true;
+        self.camera_unsaved = true;
     }
     /// Cameras and image shader settings do not invalidate retained scene
     /// geometry. The document remains authoritative for their current values.
@@ -7524,6 +7529,7 @@ impl BenchUpApp {
         match storage::save_edits(&self.doc) {
             Ok(()) => {
                 self.dirty_since = None;
+                self.camera_unsaved = false;
                 if !storage::is_pending() {
                     self.save_error = None;
                     self.storage_recovery = false;
@@ -7540,6 +7546,7 @@ impl BenchUpApp {
         match storage::save(&self.doc) {
             Ok(()) => {
                 self.dirty_since = None;
+                self.camera_unsaved = false;
                 if !storage::is_pending() {
                     self.save_error = None;
                     self.storage_recovery = false;
@@ -7721,12 +7728,12 @@ impl eframe::App for BenchUpApp {
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.save_inspector_preferences(storage);
-        if self.sync_selection() || self.dirty_since.is_some() {
+        if self.sync_selection() || self.dirty_since.is_some() || self.camera_unsaved {
             self.persist();
         }
     }
     fn on_exit(&mut self) {
-        if self.sync_selection() || self.dirty_since.is_some() {
+        if self.sync_selection() || self.dirty_since.is_some() || self.camera_unsaved {
             self.persist();
         }
         let ctx = egui::Context::default();

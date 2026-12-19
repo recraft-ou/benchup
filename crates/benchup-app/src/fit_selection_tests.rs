@@ -92,3 +92,12 @@ fn keyboard_view_actions_fit_the_selection_or_the_model_and_zoom_in_steps() {
         assert!(h.app.doc.camera.distance > zoomed_in, "- zooms out (reverse wheel {reverse})");
     }
 }
+
+#[test]
+fn navigating_the_view_does_not_start_an_autosave_but_is_remembered_for_the_next_save() {
+    let mut h = Harness::new();
+    h.app.zoom_step(&h.ctx, true);
+    assert!(h.app.project.modified);
+    assert!(h.app.dirty_since.is_none(), "orbit, pan and zoom must not schedule disk writes");
+    assert!(h.app.camera_unsaved);
+}
