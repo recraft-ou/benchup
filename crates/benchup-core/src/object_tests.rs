@@ -512,6 +512,7 @@ fn material_ids_survive_rename_copy_paste_and_document_round_trip() {
     let definition = StockMaterial {
         name: "Oak".into(),
         dimensions: [190, 890, 24400],
+        species: None,
     };
     model.stock_materials.insert(id, definition.clone());
     model.objects.get_mut(&object).unwrap().stock_material_id = Some(id);
@@ -559,6 +560,7 @@ fn old_inline_assignments_migrate_once_without_guessing_between_duplicate_names(
     let legacy = StockMaterial {
         name: "Oak".into(),
         dimensions: [190, 890, 24400],
+        species: None,
     };
     model.objects.get_mut(&object).unwrap().stock_material = Some(legacy.clone());
     let id = MaterialId::new_v4();

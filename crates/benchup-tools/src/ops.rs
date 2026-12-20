@@ -99,6 +99,8 @@ const TOOLS: &[(&str, bool)] = &[
     ("get_object", false),
     ("get_selection", false),
     ("list_stock_materials", false),
+    ("list_wood_species", false),
+    ("find_identical_objects", false),
     ("check_model", false),
     ("get_cut_list", false),
     ("get_guide", false),
@@ -106,6 +108,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("measure_space", false),
     ("find_surfaces", false),
     ("create_stock_material", true),
+    ("set_stock_species", true),
     ("create_board", true),
     ("create_copy", true),
     ("create_profile_board", true),
@@ -136,6 +139,8 @@ const TOOLS: &[(&str, bool)] = &[
     ("set_grain", true),
     ("group", true),
     ("ungroup", true),
+    ("make_unique", true),
+    ("replace_with_instance", true),
     ("tag", true),
     ("paint", true),
     ("erase", true),
@@ -270,9 +275,15 @@ pub fn definitions() -> Vec<ToolDefinition> {
         def("check_model", "Look for problems before building: boards passing through others or overlapping without a joint, joints that cannot be cut, look reversed or lost a board, thickness that does not match the material, open solids, loose geometry, boards without material. passed is true when there are no errors or warnings (ok only says the check ran). Run it after a change. With only_new, it reports only the problems that the earlier calls of this batch (or session turn) introduced, so a dry-run batch ending with check_model{only_new:true} ignores problems that were already there.", json!({"only_new": {"type": "boolean"}}), &[]),
         def("get_cut_list", "Cut list: boards grouped by material and blank size (length along the grain x width x thickness, mm) with quantities, and area totals per material.", json!({}), &[]),
         def("get_guide", "Conventions, workflow and woodworking recipes for building furniture with these tools. Read it before the first change.", json!({}), &[]),
-        def("create_stock_material", "Add a stock material (sheet or board) to this project and return its id for material_id. Sizes in mm; length runs along the grain.",
-            json!({"name": text(), "thickness_mm": number(), "width_mm": number(), "length_mm": number()}),
+        def("list_wood_species", "Wood species a stock material can name (key, label, other names, and whether the viewport has a ring model for it). Pass a key or any listed name as species.", json!({}), &[]),
+        def("create_stock_material", "Add a stock material (sheet or board) to this project and return its id for material_id. Sizes in mm; length runs along the grain. Give species (see list_wood_species) to say what wood it is: boards of that stock are drawn as that wood and keep the species in the project.",
+            json!({"name": text(), "thickness_mm": number(), "width_mm": number(), "length_mm": number(),
+                "species": {"type": "string", "description": "key or name from list_wood_species, e.g. pine, oak, ash"}}),
             &["name", "thickness_mm", "width_mm", "length_mm"]),
+        def("set_stock_species", "Set (or with null clear) the wood species of a stock material that belongs to this project, such as stock made with create_stock_material. Stock listed in the app's Settings > Stock keeps the wood type set there.",
+            json!({"material_id": {"type": "string", "format": "uuid", "description": "id from list_stock_materials or create_stock_material"},
+                "species": {"type": ["string", "null"], "description": "key or name from list_wood_species, or null"}}),
+            &["material_id", "species"]),
         def("create_board", "Create one rectangular board as a named group. origin_mm is the minimum corner; size_mm is [x, y, z] extents. Prefer this over drawing. Returns the board id in created[0].",
             json!({"name": text(), "origin_mm": vec3(), "size_mm": vec3(),
                 "material_id": {"type": "string", "format": "uuid", "description": "id from list_stock_materials or create_stock_material"},
@@ -295,9 +306,10 @@ pub fn definitions() -> Vec<ToolDefinition> {
         def("push_pull", "Extrude a face outward by distance_mm (see get_object for face ids). Negative cuts into the part; cutting by the full thickness removes that material. Works on faces inside groups without enter_object. Returns the moved face as face_id and everything it made in created.",
             json!({"face_id": id(), "distance_mm": number()}), &["face_id", "distance_mm"]),
         def("rename", "Rename an object.", json!({"id": id(), "name": text()}), &["id", "name"]),
-        def("set_material", "Assign a stock material to objects, or null to clear.",
+        def("set_material", "Assign a stock material to objects, or null to clear. Or give species (see list_wood_species) instead of material_id: each object gets a stock of that wood sized to the object, an existing one when its name, size and species match, otherwise a new one (material_ids in the result).",
             json!({"ids": ids(), "material_id": {"type": ["string", "null"], "format": "uuid",
-                "description": "id from list_stock_materials or create_stock_material"}}), &["ids", "material_id"]),
+                "description": "id from list_stock_materials or create_stock_material"},
+                "species": {"type": "string", "description": "key or name from list_wood_species, e.g. ash; instead of material_id"}}), &["ids"]),
         def("set_grain", "Set the grain direction of objects along a world axis, or null to clear (\"id\" for one object is accepted too).",
             json!({"ids": ids(), "axis": {"type": ["string", "null"], "enum": ["x", "y", "z", null]}}), &["ids", "axis"]),
         def("group", "Group entities into one object, or make that object a component. Several ids become ONE group or component; for linked copies, make one component and use create_copy. Faces bring their edges along. Member ids change: the group is created[0] and its objects are listed in members.",
@@ -335,6 +347,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     ];
     list.extend(more::definitions());
     list.extend(solids::definitions());
+    list.extend(components::definitions());
     list.extend(imports::definitions());
     list.extend(images::definitions());
     list
@@ -368,6 +381,13 @@ struct StockArgs {
     thickness_mm: f64,
     width_mm: f64,
     length_mm: f64,
+    species: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StockSpeciesArgs {
+    material_id: MaterialId,
+    species: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -512,6 +532,7 @@ struct RenameArgs {
 struct MaterialArgs {
     ids: Vec<u64>,
     material_id: Option<MaterialId>,
+    species: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -888,18 +909,39 @@ fn create_stock_material(model: &mut Model, env: &mut ToolEnv, a: StockArgs) -> 
         }
         *slot = (value * 10.).round() as u64;
     }
-    if let Some((id, _)) = model.stock_materials.iter().chain(env.catalog.iter()).find(|(_, m)| m.name == name && m.dimensions == tenths) {
+    let species = a.species.as_deref().map(species_key).transpose()?;
+    if let Some((id, _)) = model.stock_materials.iter().chain(env.catalog.iter()).find(|(_, m)| m.name == name && m.dimensions == tenths && m.species == species) {
         let mut done = Done::default();
         done.extra.insert("material_id".into(), json!(id));
         done.extra.insert("note".into(), json!("A material with this name and size already exists; reusing it."));
         return Ok(done);
     }
     let id = MaterialId::new_v4();
-    let material = StockMaterial { name, dimensions: tenths };
+    let material = StockMaterial { name, dimensions: tenths, species };
     model.stock_materials.insert(id, material.clone());
     env.catalog.insert(id, material);
     let mut done = Done::default();
     done.extra.insert("material_id".into(), json!(id));
+    Ok(done)
+}
+/// The key of the species a caller named, or a failure that lists what is known.
+fn species_key(name: &str) -> Result<String, Fail> {
+    benchup_core::wood_species::find(name).map(|s| s.key.to_owned()).ok_or_else(|| {
+        let keys: Vec<_> = benchup_core::wood_species::ALL.iter().map(|s| s.key).collect();
+        fail(format!("unknown wood species '{name}'"), format!("Use one of: {}. See list_wood_species.", keys.join(", ")))
+    })
+}
+fn set_stock_species(model: &mut Model, env: &mut ToolEnv, a: StockSpeciesArgs) -> Res {
+    let mut material = find_material(model, env, a.material_id)?;
+    material.species = a.species.as_deref().map(species_key).transpose()?;
+    let rendered = material.species.as_deref().and_then(benchup_core::wood_species::find).is_none_or(|s| s.has_look());
+    model.stock_materials.insert(a.material_id, material.clone());
+    env.catalog.insert(a.material_id, material);
+    let mut done = Done::default();
+    done.extra.insert("material_id".into(), json!(a.material_id));
+    if !rendered {
+        done.extra.insert("note".into(), json!("Recorded. This species has no ring model yet, so it is drawn as generic wood."));
+    }
     Ok(done)
 }
 fn push_pull(model: &mut Model, a: PushPullArgs) -> Res {
@@ -955,8 +997,14 @@ fn rename(model: &mut Model, a: RenameArgs) -> Res {
     model.objects.get_mut(&id).ok_or("missing object")?.name = name;
     Ok(modified(&BTreeSet::from([id])))
 }
-fn set_material(model: &mut Model, env: &ToolEnv, a: MaterialArgs) -> Res {
+fn set_material(model: &mut Model, env: &mut ToolEnv, a: MaterialArgs) -> Res {
     let set = objects(model, &a.ids, true)?;
+    if let Some(name) = &a.species {
+        if a.material_id.is_some() {
+            return Err(fail("give material_id or species, not both", "species finds or creates a stock of that wood sized to each object; material_id names a stock you already have."));
+        }
+        return set_species_material(model, env, set, species_key(name)?);
+    }
     if let Some(id) = a.material_id {
         find_material(model, env, id)?;
     }
@@ -964,6 +1012,37 @@ fn set_material(model: &mut Model, env: &ToolEnv, a: MaterialArgs) -> Res {
         assign_material(model, env, *id, a.material_id)?;
     }
     Ok(modified(&set))
+}
+/// Assigns each object a stock of this species, sized to the object's own extents (thickness <= width <= length,
+/// along the grain): an existing stock with that name, size and species is reused, otherwise one is created.
+fn set_species_material(model: &mut Model, env: &mut ToolEnv, set: BTreeSet<u64>, species: String) -> Res {
+    let label = benchup_core::wood_species::find(&species).map_or(species.clone(), |s| s.label.to_owned());
+    let mut ids = Vec::new();
+    for object in &set {
+        let (lo, hi) = model.selection_bounds(&BTreeSet::from([*object])).ok_or_else(|| fail(format!("object {object} has no size"), "Pick a solid object."))?;
+        let mut extents = (hi - lo).to_array().map(|v| (v * 10_000.).round() as u64); // metres -> tenths of a millimetre
+        extents.sort_unstable();
+        let found = model
+            .stock_materials
+            .iter()
+            .chain(env.catalog.iter())
+            .find(|(_, m)| m.name == label && m.dimensions == extents && m.species.as_deref() == Some(species.as_str()))
+            .map(|(id, _)| *id);
+        let id = found.unwrap_or_else(|| {
+            let id = MaterialId::new_v4();
+            let material = StockMaterial { name: label.clone(), dimensions: extents, species: Some(species.clone()) };
+            model.stock_materials.insert(id, material.clone());
+            env.catalog.insert(id, material);
+            id
+        });
+        assign_material(model, env, *object, Some(id))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let mut done = modified(&set);
+    done.extra.insert("material_ids".into(), json!(ids));
+    Ok(done)
 }
 fn set_grain(model: &mut Model, a: GrainArgs) -> Res {
     let set = objects(model, &a.ids, true)?;
@@ -1423,6 +1502,9 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
             read(scene::summary_with(model, &shared, &env.catalog, scene::SCENE_BUDGET, &filter))
         }
         "find_objects" => find_objects(model, parse(arguments)?),
+        "find_identical_objects" => read(components::find_identical(model, parse(arguments)?)?),
+        "make_unique" => components::make_unique(model, parse(arguments)?),
+        "replace_with_instance" => components::replace_with_instance(model, parse(arguments)?),
         "get_object" => {
             let a: IdArg = parse(arguments)?;
             read(scene::describe(model, a.id).ok_or_else(|| fail(format!("unknown id {}", a.id), "Call get_scene or find_objects."))?)
@@ -1437,6 +1519,14 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
                 "selection": live,
                 "objects": live.iter().filter_map(|id| scene::object_entry(model, *id)).collect::<Vec<_>>(),
             }))
+        }
+        "list_wood_species" => {
+            parse::<Empty>(arguments)?;
+            let species: Vec<_> = benchup_core::wood_species::ALL
+                .iter()
+                .map(|s| json!({"key": s.key, "label": s.label, "aliases": s.aliases, "rendered": s.has_look()}))
+                .collect();
+            read(json!({"species": species}))
         }
         "list_stock_materials" => {
             parse::<Empty>(arguments)?;
@@ -1463,6 +1553,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
             read(json!({"guide": crate::GUIDE}))
         }
         "create_stock_material" => create_stock_material(model, env, parse(arguments)?),
+        "set_stock_species" => set_stock_species(model, env, parse(arguments)?),
         "move_to" => move_to(model, parse(arguments)?),
         "create_board" => create_board(model, env, parse(arguments)?),
         "create_copy" => create_copy(model, parse(arguments)?),
@@ -1567,7 +1658,7 @@ const CREATING: &[&str] = &["add_image", "create_board", "create_copy", "create_
 /// Editing tools that open the group around their targets by themselves.
 const AUTO_SCOPE: &[&str] = &[
     "move", "move_to", "rotate", "scale", "resize_board", "rename", "set_material", "set_grain",
-    "group", "ungroup", "tag", "paint", "erase", "add_joint", "create_copy", "change_thickness", "distribute",
+    "group", "ungroup", "make_unique", "replace_with_instance", "tag", "paint", "erase", "add_joint", "create_copy", "change_thickness", "distribute",
     "add_profile", "remove_profile", "set_finish", "merge_faces", "clean_aligned_vertices", "weld_vertices", "union", "intersect", "trim", "split", "mirror", "split_by_plane",
 ];
 
@@ -1832,6 +1923,8 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
 mod more;
 #[path = "ops_solids.rs"]
 mod solids;
+#[path = "ops_components.rs"]
+mod components;
 #[path = "ops_import.rs"]
 mod imports;
 #[path = "ops_images.rs"]

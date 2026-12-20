@@ -1222,6 +1222,7 @@ mod tests {
         object.stock_material = Some(crate::StockMaterial {
             name: "Oak".into(),
             dimensions: [400, 1000, 3000],
+            species: None,
         });
         let peer_source = model.copy_entities(&BTreeSet::from([members[0]]));
         let peer = *model

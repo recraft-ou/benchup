@@ -19,6 +19,11 @@ pub struct StockMaterial {
     pub name: String,
     /// Thickness, width and length in tenths of a millimetre.
     pub dimensions: [u64; 3],
+    /// Wood species key (see `wood_species`), when the stock is a known wood. The app's
+    /// purchasing catalog is authoritative for the stock it lists; this carries the
+    /// species of stock that only the project knows, such as stock an agent created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub species: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -813,6 +818,28 @@ impl Model {
         self.vertices.retain(|id, _| used.contains(id));
         self.sync_dimensions();
         Some(id)
+    }
+    /// Gives a component instance a definition of its own: edits to it stop reaching the
+    /// instances it was linked to, and theirs stop reaching it. Returns the new definition,
+    /// or `None` when `id` is not a component instance.
+    pub fn make_unique(&mut self, id: u64) -> Option<uuid::Uuid> {
+        if self.edit_context.is_some() {
+            return self.edit_in_context(|model| Ok(model.make_unique(id))).unwrap_or(None);
+        }
+        let object = self.objects.get_mut(&id)?;
+        if !matches!(object.kind, ObjectKind::Component { .. }) {
+            return None;
+        }
+        let definition = uuid::Uuid::new_v4();
+        object.kind = ObjectKind::Component { definition };
+        Some(definition)
+    }
+    /// How many component instances (this one included) share `id`'s definition; 0 for anything else.
+    pub fn linked_instances(&self, id: u64) -> usize {
+        match self.objects.get(&id).map(|o| &o.kind) {
+            Some(kind @ ObjectKind::Component { .. }) => self.objects.values().filter(|o| &o.kind == kind).count(),
+            _ => 0,
+        }
     }
     /// Release one level, preserving nested groups and component instances.
     /// Explodes objects into their contents. An exploded board is no longer a

@@ -25,6 +25,7 @@ fn search_matches_names_and_sizes_and_keeps_project_only_materials() {
             benchup_core::StockMaterial {
                 name: "Old catalog name".into(),
                 dimensions: [190, 890, 24400],
+                species: None,
             },
         ),
         (
@@ -32,6 +33,7 @@ fn search_matches_names_and_sizes_and_keeps_project_only_materials() {
             benchup_core::StockMaterial {
                 name: "Walnut offcut".into(),
                 dimensions: [190, 890, 24400],
+                species: None,
             },
         ),
     ]);

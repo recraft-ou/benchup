@@ -6684,6 +6684,7 @@ fn materials_section_assigns_catalog_material_as_an_undoable_document_edit() {
     let assigned = benchup_core::StockMaterial {
         name: "Test oak".into(),
         dimensions: [190, 890, 24400],
+        species: None,
     };
     assert_eq!(
         h.app.doc.model.objects[&object].stock_material_id,

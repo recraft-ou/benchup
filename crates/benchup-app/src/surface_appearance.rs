@@ -42,7 +42,7 @@ impl Layer {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Wood {
     color: [u8; 3],
     grain: f32,
@@ -59,6 +59,22 @@ impl Default for Wood {
             species: 0,
         }
     }
+}
+
+/// The look of stock only the project knows (its definition names a wood species, e.g. stock an
+/// agent created); stock listed in the app's catalog takes its look from the catalog instead.
+fn project_wood(model: &Model, id: MaterialId) -> Wood {
+    model
+        .stock_materials
+        .get(&id)
+        .and_then(|stock| stock.species.as_deref())
+        .and_then(benchup_core::wood_species::find)
+        .and_then(|species| stock_settings::WoodType::from_species(species.shader_id))
+        .map(|wood_type| {
+            let (color, grain) = wood_type.appearance();
+            Wood { color, grain, species: wood_type.species() }
+        })
+        .unwrap_or_default()
 }
 
 #[derive(PartialEq)]
@@ -419,7 +435,11 @@ impl<'a> Materials<'a> {
             let mut stock_owner = object;
             let wood = loop {
                 if let Some(id) = stock_owner.stock_material_id {
-                    break catalog.wood.get(&id).copied().unwrap_or_default();
+                    break catalog
+                        .wood
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_else(|| project_wood(self.model, id));
                 }
                 if let Some(legacy) = &stock_owner.stock_material {
                     break catalog.legacy_wood.get(legacy).copied().unwrap_or_default();
@@ -619,6 +639,40 @@ mod tests {
             render(&recipe, &gel_catalog).color,
             render(&recipe, &Catalog::new(&changed, &recipe)).color
         );
+    }
+
+    #[test]
+    fn project_stock_naming_a_species_is_drawn_as_that_wood() {
+        use benchup_core::StockMaterial;
+        let mut model = Model::default();
+        let stock = |species: Option<&str>| StockMaterial {
+            name: "Log".into(),
+            dimensions: [1524, 2200, 65000],
+            species: species.map(Into::into),
+        };
+        let (pine, oak, plain, unlisted) = (MaterialId::new_v4(), MaterialId::new_v4(), MaterialId::new_v4(), MaterialId::new_v4());
+        model.stock_materials.insert(pine, stock(Some("pine")));
+        model.stock_materials.insert(oak, stock(Some("oak")));
+        model.stock_materials.insert(plain, stock(None));
+        let (want_color, want_grain) = stock_settings::WoodType::Pine.appearance();
+        let wood = project_wood(&model, pine);
+        assert_eq!((wood.color, wood.grain, wood.species), (want_color, want_grain, 3));
+        // No ring model yet (oak), no species, or no definition at all: generic wood.
+        for id in [oak, plain, unlisted] {
+            assert_eq!(project_wood(&model, id), Wood::default());
+        }
+    }
+
+    #[test]
+    fn every_species_with_a_ring_model_has_a_wood_type_and_back() {
+        use stock_settings::WoodType;
+        for species in benchup_core::wood_species::ALL.iter().filter(|s| s.has_look()) {
+            let wood_type = WoodType::from_species(species.shader_id).unwrap_or_else(|| panic!("{} has no wood type", species.key));
+            assert_eq!(wood_type.species(), species.shader_id);
+        }
+        for wood_type in WoodType::ALL.into_iter().filter(|w| w.species() != 0) {
+            assert!(benchup_core::wood_species::by_shader_id(wood_type.species()).is_some(), "{wood_type:?} is missing from the species table");
+        }
     }
 
     #[test]

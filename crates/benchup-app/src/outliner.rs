@@ -992,6 +992,7 @@ mod tests {
         let stock = benchup_core::StockMaterial {
             name: "Pine".into(),
             dimensions: [190, 890, 24000],
+            species: None,
         };
         let material_id = benchup_core::MaterialId::new_v4();
         model.stock_materials.insert(material_id, stock.clone());

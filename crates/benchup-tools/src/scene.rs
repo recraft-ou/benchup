@@ -316,7 +316,11 @@ pub fn stock_list(
     all.into_iter()
         .map(|(id, stock)| {
             let [t, w, l] = stock.dimensions.map(|tenths| tenths as f64 / 10.);
-            json!({"id": id, "name": stock.name, "thickness_mm": t, "width_mm": w, "length_mm": l})
+            let mut entry = json!({"id": id, "name": stock.name, "thickness_mm": t, "width_mm": w, "length_mm": l});
+            if let Some(species) = &stock.species {
+                entry["species"] = json!(species);
+            }
+            entry
         })
         .collect()
 }
@@ -696,6 +700,23 @@ fn ray_hits(origin: DVec3, direction: DVec3, [a, b, c]: &[DVec3; 3]) -> bool {
         return false;
     }
     e2.dot(q) / det > 1e-9
+}
+
+/// A face's outward normal, a point on it (its centre, or a point inside a concave face), its area
+/// in square metres and its number of boundary vertices, unrounded: for comparing parts.
+pub fn face_geometry(model: &Model, id: u64) -> Option<(DVec3, DVec3, f64, usize)> {
+    let face = model.faces.get(&id)?;
+    let n = faces::plane(model, &face.vertices)?.normal * outward_sign(model, id);
+    // The area-weighted centroid of the triangles: the same however the face is turned or cut into triangles.
+    let triangles = model.face_triangles(face);
+    let total: f64 = triangles.iter().map(triangle_area).sum();
+    let center = if total > 0. {
+        triangles.iter().map(|t| (t[0] + t[1] + t[2]) / 3. * triangle_area(t)).sum::<DVec3>() / total
+    } else {
+        model.face_center(face)?
+    };
+    let vertices = face.vertices.len() + face.holes.iter().map(Vec::len).sum::<usize>();
+    Some((n, center, model.face_area(face), vertices))
 }
 
 /// A face as listed by get_object: id, normal, facing, center and area.

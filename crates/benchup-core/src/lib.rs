@@ -24,6 +24,7 @@ pub mod measurements;
 pub mod modeling;
 pub mod follow_me;
 pub mod objects;
+pub mod wood_species;
 mod reparent;
 pub mod selection;
 pub mod solids;

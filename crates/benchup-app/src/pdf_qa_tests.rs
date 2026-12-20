@@ -31,6 +31,7 @@ fn all_pdf_exports_use_the_standard_header_and_keep_content_below_it() {
     let material = benchup_core::StockMaterial {
         name: "Walnut".into(),
         dimensions: [190, 1400, 24000],
+        species: None,
     };
     let plan = CuttingPlan {
         groups: vec![CutGroup {

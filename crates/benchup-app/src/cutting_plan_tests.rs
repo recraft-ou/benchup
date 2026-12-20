@@ -4,6 +4,7 @@ fn material() -> benchup_core::StockMaterial {
     benchup_core::StockMaterial {
         name: "Catalog oak".into(),
         dimensions: [1000, 12200, 24400],
+        species: None,
     }
 }
 
@@ -833,6 +834,7 @@ fn stock_pdf_includes_colored_coded_diagrams_and_uses_the_selected_kerf() {
             material: benchup_core::StockMaterial {
                 name: "Oak board".into(),
                 dimensions: [380, 890, 10000],
+                species: None,
             },
             dimensions: [380, 890, 5000],
             rectangular: true,
@@ -1015,6 +1017,7 @@ fn assigned_stock_rejects_cuts_that_exceed_thickness_or_width() {
                 material: benchup_core::StockMaterial {
                     name: "Narrow stock".into(),
                     dimensions: [380, 890, 10000],
+                    species: None,
                 },
                 dimensions,
                 rectangular,

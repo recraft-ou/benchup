@@ -54,7 +54,7 @@ fn create_board_converts_millimetres_to_metres() {
 fn create_board_applies_material_grain_and_tag() {
     let (mut model, mut env) = (Model::default(), ToolEnv::default());
     let material = benchup_core::MaterialId::new_v4();
-    env.catalog.insert(material, StockMaterial { name: "Oak 19".into(), dimensions: [190, 890, 24400] });
+    env.catalog.insert(material, StockMaterial { name: "Oak 19".into(), dimensions: [190, 890, 24400], species: None });
     let id = ok(&mut model, &mut env, "create_board", json!({
         "name": "Leg", "origin_mm": [0, 0, 0], "size_mm": [40, 40, 700],
         "material_id": material.to_string(), "grain_axis": "z", "tag": "Legs"})).created[0];
@@ -190,7 +190,7 @@ fn naming_material_grain_tag_paint_and_erase() {
     assert_eq!(model.objects[&a].name, "Shelf");
     assert!(err(&mut model, &mut env, "rename", json!({"id": a, "name": "  "})).contains("name"));
     let material = benchup_core::MaterialId::new_v4();
-    env.catalog.insert(material, StockMaterial { name: "Pine".into(), dimensions: [190, 890, 24400] });
+    env.catalog.insert(material, StockMaterial { name: "Pine".into(), dimensions: [190, 890, 24400], species: None });
     ok(&mut model, &mut env, "set_material", json!({"ids": [a, b], "material_id": material.to_string()}));
     assert_eq!(model.objects[&b].stock_material_id, Some(material));
     let listed = ok(&mut model, &mut env, "list_stock_materials", json!({})).result;
@@ -1062,4 +1062,173 @@ fn small_conveniences_from_the_last_round() {
     assert_eq!(drawn.result["faces"][0]["center_mm"], json!([50.0, 650.0, 0.0]));
     let check = ok(&mut model, &mut env, "check_model", json!({})).result;
     assert_eq!(check["passed"], true, "loose geometry is only info: {check}");
+}
+
+#[test]
+fn stock_names_its_wood_species_and_lists_the_known_ones() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let species = ok(&mut model, &mut env, "list_wood_species", json!({})).result;
+    let keys: Vec<_> = species["species"].as_array().unwrap().iter().map(|s| s["key"].as_str().unwrap()).collect();
+    assert!(keys.contains(&"pine") && keys.contains(&"oak") && keys.contains(&"ash"));
+    let rendered = |key: &str| species["species"].as_array().unwrap().iter().find(|s| s["key"] == key).unwrap()["rendered"].as_bool().unwrap();
+    assert!(rendered("pine") && !rendered("oak"));
+
+    // A name in any case or language resolves to the key and rides with the project's definition.
+    let made = ok(&mut model, &mut env, "create_stock_material", json!({"name": "Log", "thickness_mm": 152.4, "width_mm": 220, "length_mm": 6500, "species": "Furu"}));
+    let id: benchup_core::MaterialId = serde_json::from_value(made.result["material_id"].clone()).unwrap();
+    assert_eq!(model.stock_materials[&id].species.as_deref(), Some("pine"));
+    let listed = ok(&mut model, &mut env, "list_stock_materials", json!({})).result;
+    assert_eq!(listed["materials"][0]["species"], "pine");
+
+    // The same name and size with another species is another stock, with the same species it is reused.
+    let again = ok(&mut model, &mut env, "create_stock_material", json!({"name": "Log", "thickness_mm": 152.4, "width_mm": 220, "length_mm": 6500, "species": "pine"}));
+    assert_eq!(again.result["material_id"], made.result["material_id"]);
+    let other = ok(&mut model, &mut env, "create_stock_material", json!({"name": "Log", "thickness_mm": 152.4, "width_mm": 220, "length_mm": 6500, "species": "oak"}));
+    assert_ne!(other.result["material_id"], made.result["material_id"]);
+
+    let refused = run(&mut model, &mut env, "create_stock_material", json!({"name": "X", "thickness_mm": 10, "width_mm": 10, "length_mm": 10, "species": "mahogany"}));
+    assert!(!refused.ok && !refused.mutated);
+    assert!(refused.result["error"].as_str().unwrap().contains("mahogany"));
+    assert!(refused.result["hint"].as_str().unwrap().contains("pine"), "the hint lists the known species");
+}
+
+#[test]
+fn set_stock_species_changes_and_clears_the_species() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let made = ok(&mut model, &mut env, "create_stock_material", json!({"name": "Dowel", "thickness_mm": 32, "width_mm": 35, "length_mm": 400}));
+    let id: benchup_core::MaterialId = serde_json::from_value(made.result["material_id"].clone()).unwrap();
+    assert_eq!(model.stock_materials[&id].species, None);
+    let set = ok(&mut model, &mut env, "set_stock_species", json!({"material_id": id.to_string(), "species": "ash"}));
+    assert_eq!(model.stock_materials[&id].species.as_deref(), Some("ash"));
+    assert!(set.result["note"].as_str().unwrap().contains("generic"));
+    assert_eq!(env.catalog[&id].species.as_deref(), Some("ash"));
+    ok(&mut model, &mut env, "set_stock_species", json!({"material_id": id.to_string(), "species": "pine"}));
+    assert!(ok(&mut model, &mut env, "set_stock_species", json!({"material_id": id.to_string(), "species": null})).result.get("note").is_none());
+    assert_eq!(model.stock_materials[&id].species, None);
+    assert!(err(&mut model, &mut env, "set_stock_species", json!({"material_id": id.to_string(), "species": "nonsense"})).contains("nonsense"));
+}
+
+#[test]
+fn set_material_by_species_finds_or_creates_stock_sized_to_each_object() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let a = board(&mut model, &mut env, "Dowel A", [0., 0., 0.], [32., 35., 255.]);
+    let b = board(&mut model, &mut env, "Dowel B", [100., 0., 0.], [35., 255., 32.]);
+    let c = board(&mut model, &mut env, "Plank", [200., 0., 0.], [100., 20., 500.]);
+    let done = ok(&mut model, &mut env, "set_material", json!({"ids": [a, b, c], "species": "ash"}));
+    // Both dowels have the same extents whichever way they lie: one stock, thickness <= width <= length.
+    let ids = done.result["material_ids"].as_array().unwrap();
+    assert_eq!(ids.len(), 2);
+    let stock_a = model.object_stock_material(&model.objects[&a]).unwrap().clone();
+    assert_eq!((stock_a.name.as_str(), stock_a.dimensions, stock_a.species.as_deref()), ("Ash", [320, 350, 2550], Some("ash")));
+    assert_eq!(model.objects[&a].stock_material_id, model.objects[&b].stock_material_id);
+    assert_eq!(model.object_stock_material(&model.objects[&c]).unwrap().dimensions, [200, 1000, 5000]);
+    // Asking again reuses the stock instead of adding another.
+    let before = model.stock_materials.len();
+    ok(&mut model, &mut env, "set_material", json!({"ids": [a], "species": "Ask"}));
+    assert_eq!(model.stock_materials.len(), before);
+    // Another species is another stock; material_id and species together, or an unknown species, are refused.
+    ok(&mut model, &mut env, "set_material", json!({"ids": [a], "species": "oak"}));
+    assert_eq!(model.object_stock_material(&model.objects[&a]).unwrap().species.as_deref(), Some("oak"));
+    let id = benchup_core::MaterialId::new_v4();
+    assert!(err(&mut model, &mut env, "set_material", json!({"ids": [a], "species": "oak", "material_id": id.to_string()})).contains("not both"));
+    assert!(err(&mut model, &mut env, "set_material", json!({"ids": [a], "species": "mahogany"})).contains("mahogany"));
+}
+
+#[test]
+fn identical_parts_become_linked_instances_and_can_be_made_unique_again() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let a = board(&mut model, &mut env, "Log 1", [0., 0., 0.], [1000., 150., 220.]);
+    let b = board(&mut model, &mut env, "Log 2", [0., 0., 300.], [1000., 150., 220.]);
+    let c = board(&mut model, &mut env, "Log 3", [0., 0., 600.], [1000., 150., 220.]);
+    let other = board(&mut model, &mut env, "Short", [0., 0., 900.], [800., 150., 220.]);
+
+    // Three of the four are the same part, whichever way they are named or where they stand.
+    let found = ok(&mut model, &mut env, "find_identical_objects", json!({})).result;
+    assert_eq!(found["different_parts"], 2);
+    let groups = found["identical_groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["count"], 3);
+
+    // A plain group cannot be a source, a component can.
+    let refused = err(&mut model, &mut env, "replace_with_instance", json!({"ids": [b, c], "source_id": a}));
+    assert!(refused.contains("not a component"));
+    let wrapped = ok(&mut model, &mut env, "group", json!({"ids": [a], "name": "Log", "component": true}));
+    let source = wrapped.created[0];
+    let done = ok(&mut model, &mut env, "replace_with_instance", json!({"ids": [b, c, other], "source_id": source}));
+    assert_eq!(done.created.len(), 2);
+    assert_eq!(done.erased, vec![b, c]);
+    let skipped = done.result["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0]["id"], other);
+    assert!(model.objects.contains_key(&other), "a different part is left alone");
+    assert_eq!(model.linked_instances(source), 3);
+    let first = done.created[0];
+    assert_eq!(model.objects[&first].name, "Log 2");
+    let (low, _) = model.selection_bounds(&BTreeSet::from([first])).unwrap();
+    assert!((low.z - 0.3).abs() < 1e-9, "the instance stands where the log stood");
+
+    // Making one unique unlinks only that one; asking again says it is already alone.
+    let unique = ok(&mut model, &mut env, "make_unique", json!({"ids": [first]}));
+    assert_eq!(unique.result["made_unique"], json!([first]));
+    assert_eq!(model.linked_instances(first), 1);
+    assert_eq!(model.linked_instances(source), 2);
+    let again = ok(&mut model, &mut env, "make_unique", json!({"ids": [first]}));
+    assert_eq!(again.result["already_unique"], json!([first]));
+    assert!(err(&mut model, &mut env, "make_unique", json!({"ids": [other]})).contains("component"));
+}
+
+#[test]
+fn turned_and_stretched_parts_are_found_in_their_modes() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let outline = json!([[0, 0], [300, 0], [300, 100], [100, 100], [100, 300], [0, 300]]);
+    let l_plate = |model: &mut Model, env: &mut ToolEnv, name: &str, at: [f64; 3]| {
+        ok(model, env, "create_profile_board", json!({"name": name, "plane": "xy", "origin_mm": at, "thickness_mm": 50, "points": outline})).created[0]
+    };
+    let a = l_plate(&mut model, &mut env, "L", [0., 0., 0.]);
+    let _b = l_plate(&mut model, &mut env, "L moved", [1000., 0., 0.]);
+    let c = l_plate(&mut model, &mut env, "L turned", [2000., 0., 0.]);
+    let d = l_plate(&mut model, &mut env, "L stretched", [3000., 0., 0.]);
+    ok(&mut model, &mut env, "rotate", json!({"ids": [c], "pivot_mm": [2150., 150., 25.], "axis": "z", "degrees": 90}));
+    ok(&mut model, &mut env, "resize_board", json!({"id": d, "size_mm": [450, 300, 50]}));
+    let count_in_group_of_first = |model: &mut Model, env: &mut ToolEnv, mode: &str| -> (u64, usize) {
+        let found = ok(model, env, "find_identical_objects", json!({"mode": mode})).result;
+        let parts = found["different_parts"].as_u64().unwrap();
+        let biggest = found["identical_groups"].as_array().unwrap().iter().map(|g| g["count"].as_u64().unwrap() as usize).max().unwrap_or(1);
+        (parts, biggest)
+    };
+    assert_eq!(count_in_group_of_first(&mut model, &mut env, "moved"), (3, 2), "only the moved one matches");
+    assert_eq!(count_in_group_of_first(&mut model, &mut env, "rotated"), (2, 3), "the turned one joins");
+    assert_eq!(count_in_group_of_first(&mut model, &mut env, "scaled"), (1, 4), "the stretched one joins too");
+    let scaled = ok(&mut model, &mut env, "find_identical_objects", json!({"mode": "scaled"})).result;
+    let check = scaled["identical_groups"][0]["volume_check"].as_array().unwrap();
+    assert!(check.iter().all(|c| c["consistent"] == true), "volumes agree with the scale factors: {check:?}");
+
+    // Replacing turns the instance to fit: the turned L gets a linked instance lying the same way.
+    let wrapped = ok(&mut model, &mut env, "group", json!({"ids": [a], "name": "L part", "component": true}));
+    let source = wrapped.created[0];
+    let before = model.selection_bounds(&BTreeSet::from([c])).unwrap();
+    let refused = err(&mut model, &mut env, "replace_with_instance", json!({"ids": [c, d], "source_id": source}));
+    assert!(refused.contains("nothing was replaced"), "a turned part needs mode rotated and a stretched one is never replaced");
+    let done = ok(&mut model, &mut env, "replace_with_instance", json!({"ids": [c, d], "source_id": source, "mode": "rotated"}));
+    let instance = done.created[0];
+    assert_eq!(done.created.len(), 1);
+    assert!(done.result["skipped"].as_array().unwrap().iter().any(|s| s["id"] == d));
+    let after = model.selection_bounds(&BTreeSet::from([instance])).unwrap();
+    assert!((after.0 - before.0).length() < 1e-6 && (after.1 - before.1).length() < 1e-6, "the instance fills the place of the turned part");
+    assert_eq!(model.linked_instances(source), 2);
+    assert_eq!(model.objects[&instance].name, "L turned");
+}
+
+#[test]
+fn find_identical_objects_without_ids_compares_the_members_of_the_entered_group() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let a = board(&mut model, &mut env, "One", [0., 0., 0.], [500., 100., 50.]);
+    let b = board(&mut model, &mut env, "Two", [0., 300., 0.], [500., 100., 50.]);
+    let wrapper = ok(&mut model, &mut env, "group", json!({"ids": [a, b], "name": "Pair", "component": false})).created[0];
+    let top = ok(&mut model, &mut env, "find_identical_objects", json!({})).result;
+    assert_eq!(top["different_parts"], 1, "at the top level there is only the wrapper");
+    ok(&mut model, &mut env, "enter_object", json!({"id": wrapper}));
+    let inside = ok(&mut model, &mut env, "find_identical_objects", json!({})).result;
+    assert_eq!(inside["different_parts"], 1);
+    assert_eq!(inside["identical_groups"][0]["count"], 2, "inside the wrapper the two boards are the same part");
 }

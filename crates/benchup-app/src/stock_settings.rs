@@ -30,7 +30,7 @@ pub(super) enum WoodType {
 }
 
 impl WoodType {
-    const ALL: [Self; 13] = [
+    pub(super) const ALL: [Self; 13] = [
         Self::Unspecified,
         Self::SolidWood,
         Self::Plywood,
@@ -75,6 +75,11 @@ impl WoodType {
             Self::Spruce => 4,
             _ => 0,
         }
+    }
+
+    /// The wood type whose ring model has this shader id (`species` is the inverse).
+    pub(super) fn from_species(id: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|wood| id != 0 && wood.species() == id)
     }
 
     pub(super) fn appearance(self) -> ([u8; 3], f32) {
@@ -375,6 +380,7 @@ impl Stock {
             name: self.name.clone(),
             dimensions: [self.thickness_mm, self.width_mm, self.length_mm]
                 .map(crate::cutting_layout::tenths),
+            species: None,
         }
     }
 }

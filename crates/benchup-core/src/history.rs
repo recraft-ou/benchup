@@ -945,6 +945,7 @@ mod tests {
         let old = crate::StockMaterial {
             name: "Oak".into(),
             dimensions: [190, 890, 24400],
+            species: None,
         };
         let before = doc.model.clone();
         doc.model.stock_materials.insert(id, old.clone());
@@ -952,6 +953,7 @@ mod tests {
         let latest = crate::StockMaterial {
             name: "Renamed oak".into(),
             dimensions: [190, 1400, 24400],
+            species: None,
         };
         let catalog = BTreeMap::from([(id, latest.clone())]);
         doc.model.stock_materials.insert(id, latest.clone());
