@@ -79,7 +79,7 @@ fn face_anchors_obey_edge_face_center_and_axis_preferences() {
         h.app.snap_to_edge = false;
         let (_, snap) = hover_anchor(&mut h, near_edge);
         assert_eq!(snap.kind, Inference::OnFace);
-        assert!(snap.point.distance(near_edge) < 1e-6);
+        assert!(snap.point.distance(near_edge) < POINTER_EPSILON);
         let center = DVec3::new(2., 2., 0.);
         assert_eq!(hover_anchor(&mut h, center).1.kind, Inference::FaceCenter);
         h.app.snap_to_face_center = false;
@@ -94,7 +94,7 @@ fn face_anchors_obey_edge_face_center_and_axis_preferences() {
         h.app.doc.snap_to_axes = false;
         let (_, snap) = hover_anchor(&mut h, near_edge);
         assert_eq!(snap.kind, Inference::Plane);
-        assert!(snap.point.distance(near_edge) < 1e-6);
+        assert!(snap.point.distance(near_edge) < POINTER_EPSILON);
     }
 }
 

@@ -13,7 +13,7 @@ pub(super) struct Input {
     text: String,
     units: benchup_core::UnitSettings,
     display: benchup_core::DisplaySettings,
-    snapping: [bool; 7],
+    snapping: [bool; 8],
     spacing: f64,
     reference: Option<(DVec3, DVec3)>,
 }
@@ -38,7 +38,8 @@ impl Input {
                 app.snap_to_edge,
                 app.snap_to_face,
                 app.snap_to_face_center,
-                app.doc.display.guides,
+                app.snap_to_measurements,
+                app.snap_to_guide,
             ],
             spacing: grid::configured_spacing(&app.doc.camera, &app.doc.display),
             reference: app.modeling.as_ref().map(|edit| (edit.center, edit.anchor)),

@@ -148,12 +148,7 @@ impl Benchmark {
                 app.set_tool(Tool::Scale);
             }
             if let Some(id) = self.editing_connection {
-                let members = app.doc.model.connections[&id].members;
-                app.selected = members.into_iter().collect();
-                app.open_joinery(ctx);
-                assert!(app.joinery.open, "Could not open the Wood Joinery editor");
-                app.set_tool(Tool::Orbit);
-                sidebar::set_section_open(ctx, "connections/wood_joinery", true);
+                assert!(app.open_saved_joint(id, ctx), "Could not open the Joinery editor");
             }
             let adapter = frame.wgpu_render_state().map(|render| {
                 let info = render.adapter.get_info();
@@ -206,7 +201,7 @@ impl Benchmark {
                 }
             });
             if self.editing_connection.is_some() {
-                assert!(app.joinery.open, "The editor closed during its benchmark");
+                assert!(app.joinery_edit_members().is_some(), "The editor closed during its benchmark");
                 assert!(
                     app.joinery_geometry
                         .result

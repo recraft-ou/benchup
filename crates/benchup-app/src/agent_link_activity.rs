@@ -45,15 +45,17 @@ impl Activity {
 
     fn for_tool(name: &str) -> Self {
         match name {
-            "get_scene" | "get_object" | "get_selection" | "list_stock_materials" | "list_wood_species" | "find_identical_objects" | "get_guide" | "measure_space" => Self::Reading,
+            "get_scene" | "get_object" | "get_selection" | "list_stock_materials" | "list_stock_catalog" | "list_wood_species" | "find_identical_objects" | "get_guide" | "measure_space" => Self::Reading,
             "find_objects" | "find_surfaces" => Self::Finding,
             "create_board" | "create_profile_board" | "create_copy" | "draw_polyline" | "add_dimension" | "add_text" | "add_image" => Self::Creating,
             "move" | "move_to" | "rotate" | "scale" | "resize_board" | "push_pull" | "rename" | "group" | "ungroup"
             | "tag" | "split_face" | "merge_faces" | "change_thickness" | "distribute" | "union" | "intersect" | "trim" | "split"
             | "mirror"
             | "split_by_plane" => Self::Updating,
-            "create_stock_material" | "set_material" | "set_grain" | "paint" | "set_finish" => Self::Materials,
-            "add_joint" | "remove_joint" | "flip_joint" | "set_joint" | "add_profile" | "remove_profile" => Self::Joints,
+            "create_stock_material" | "set_material" | "set_grain" | "set_cut_allowance" | "paint" | "set_finish"
+            | "set_stock_price" | "set_finish_product" => Self::Materials,
+            "add_joint" | "remove_joint" | "flip_joint" | "set_joint" | "add_profile" | "remove_profile"
+            | "apply_glue" | "set_glue" | "remove_glue" => Self::Joints,
             "erase" => Self::Deleting,
             "select" | "enter_object" | "exit_to_root" => Self::Selecting,
             "check_model" => Self::Checking,

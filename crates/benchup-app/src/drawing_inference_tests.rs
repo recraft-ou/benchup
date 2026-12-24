@@ -358,6 +358,38 @@ fn unlocked_shapes_acquire_all_local_axes_and_preserve_explicit_plane_locks() {
 }
 
 #[test]
+fn a_shape_started_on_a_face_switches_between_visible_axes() {
+    let mut h = Harness::new();
+    let corners = [
+        DVec3::new(-10., -10., 0.),
+        DVec3::new(10., -10., 0.),
+        DVec3::new(10., 10., 0.),
+        DVec3::new(-10., 10., 0.),
+    ];
+    for i in 0..4 {
+        h.app.doc.model.add_edge(corners[i], corners[(i + 1) % 4]).unwrap();
+    }
+    h.app.set_tool(Tool::Rectangle);
+    h.click(h.at(DVec3::ZERO));
+    let drawing = h.app.drawing.as_ref().unwrap();
+    assert!(drawing.on_surface);
+    let origin = drawing.origin;
+    for axis in [Axis::X, Axis::Z, Axis::Y, Axis::Z] {
+        let target = origin + axis.vector() * 3.;
+        hover(&mut h, target);
+        let snap = h.app.snap.unwrap();
+        assert_eq!(snap.kind, Inference::Axis(axis));
+        assert!(snap.point.distance(target) < 1e-5);
+        let drawing = h.app.drawing.as_ref().unwrap();
+        assert!((target - origin).dot(drawing.normal).abs() < 1e-7);
+    }
+    hover(&mut h, origin - DVec3::Z * 3.);
+    let snap = h.app.snap.unwrap();
+    assert_ne!(snap.kind, Inference::Axis(Axis::Z));
+    assert!((snap.point.z - origin.z).abs() < 1e-7);
+}
+
+#[test]
 fn unlocked_shapes_restore_the_starting_plane_after_leaving_a_snap() {
     for tool in [Tool::Rectangle, Tool::Circle, Tool::Polygon, Tool::Freehand] {
         // Exercise local axes, exact geometry, and acquired reference axes.
@@ -563,7 +595,7 @@ fn hovered_endpoints_midpoints_and_edges_supply_axis_references() {
 
 #[test]
 fn every_drawing_tool_can_align_the_first_point_from_hovered_geometry() {
-    for tool in Tool::DRAWING.into_iter().chain([Tool::Sketch]) {
+    for tool in Tool::DRAWING {
         for axis in [Axis::X, Axis::Y, Axis::Z] {
             let mut h = Harness::new();
             let point = DVec3::new(2., 3., 2.);

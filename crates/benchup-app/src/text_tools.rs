@@ -52,7 +52,10 @@ impl BenchUpApp {
             }
         } else {
             // Text must still attach to geometry when geometry snapping is off.
-            if !self.doc.snap_to_geometry {
+            let annotation_snap = self.snap.is_some_and(|snap| {
+                matches!(snap.kind, Inference::GuidePoint | Inference::OnGuide)
+            });
+            if !self.doc.snap_to_geometry && !annotation_snap {
                 self.snap = benchup_core::inference::infer_with_targets(
                     &self.doc.model,
                     &self.doc.camera,
@@ -75,7 +78,7 @@ impl BenchUpApp {
             }
             // Leader text starts on geometry, not on the drawing plane.
             if let Some(snap) = self.snap {
-                if !(self.snap_to_measurements && matches!(snap.kind, Inference::GuidePoint | Inference::OnGuide))
+                if !annotation_snap
                     && !self.picking_cache.contains_geometry_point(&self.doc.model,
                     &self.face_cache, &self.entity_cache, &self.doc.camera,
                     dv(self.viewport.size()), snap.point)

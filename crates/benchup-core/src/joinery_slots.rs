@@ -4,14 +4,15 @@
 use super::*;
 
 pub(super) fn fits(stock: &JointStock, settings: &JointSettings) -> bool {
-    fits_bounds(stock.geometry, stock.bounds, settings)
+    fits_bounds(stock.options(), settings)
 }
 
-pub(super) fn fits_bounds(geometry: JoineryOverlap, bounds: [(DVec3, DVec3); 2], settings: &JointSettings) -> bool {
+pub(super) fn fits_bounds(options: JoineryOptions, settings: &JointSettings) -> bool {
     if !settings.valid() {
         return false;
     }
-    let (lo, hi) = geometry.bounds;
+    let (lo, hi) = options.overlap().bounds;
+    let bounds = options.board_bounds();
     let (d, u) = (settings.depth_axis, settings.width_axis);
     let v = 3 - d - u;
     let center = (lo + hi) * 0.5;
@@ -19,8 +20,9 @@ pub(super) fn fits_bounds(geometry: JoineryOverlap, bounds: [(DVec3, DVec3); 2],
     if settings.pocket_thickness + 2. * allowance >= hi[v] - lo[v] - EPS {
         return false;
     }
-    if matches!(settings.kind, JointKind::Biscuit | JointKind::Domino) {
-        if (settings.pocket_width + 2. * allowance) * settings.pocket_count as f64
+    if matches!(settings.kind, JointKind::Biscuit | JointKind::Domino | JointKind::Dowel) {
+        let width = if settings.kind == JointKind::Dowel { settings.pocket_thickness } else { settings.pocket_width };
+        if (width + 2. * allowance) * settings.pocket_count as f64
             >= hi[u] - lo[u] - EPS
         {
             return false;
@@ -35,9 +37,18 @@ pub(super) fn fits_bounds(geometry: JoineryOverlap, bounds: [(DVec3, DVec3); 2],
             return false;
         }
     }
-    let forward = joint_direction(bounds[0], bounds[1], lo, hi, d).unwrap_or(
-        bounds[0].0[d] + bounds[0].1[d] <= bounds[1].0[d] + bounds[1].1[d],
-    );
+    let forward = options.forward(d);
+    if settings.kind == JointKind::PocketScrew {
+        let angle = 15_f64.to_radians();
+        let diameter = settings.pocket_thickness;
+        if diameter*2.2*settings.pocket_count as f64 >= hi[u]-lo[u] ||
+            center[v] - settings.pocket_depth * angle.sin() - diameter*0.5 - allowance <= bounds[1].0[v] {
+            return false;
+        }
+        let run = (bounds[0].1[v]-center[v])/angle.tan();
+        let available = if forward {center[d]-bounds[0].0[d]} else {bounds[0].1[d]-center[d]};
+        if run + diameter >= available { return false; }
+    }
     bounds.iter().enumerate().all(|(i, bounds)| {
         if settings.kind == JointKind::Groove && i == 0 {
             return true;
@@ -53,7 +64,7 @@ pub(super) fn fits_bounds(geometry: JoineryOverlap, bounds: [(DVec3, DVec3); 2],
 
 /// Extrude a convex ring along a stock axis, orienting every face outward in
 /// world coordinates (also handles axis permutations and rotated boards).
-fn extrusion(
+pub(super) fn extrusion(
     ring: &[DVec3],
     axis: usize,
     low: f64,
@@ -77,10 +88,15 @@ fn extrusion(
     };
     let bottom = layer(low);
     let top = layer(high);
-    let center = bottom.iter().chain(&top).copied().sum::<DVec3>() / (2 * ring.len()) as f64;
+    capped_layers(bottom,top,frame)
+}
+
+fn capped_layers(bottom: Vec<DVec3>, top: Vec<DVec3>, frame: Frame) -> Result<Vec<Polygon>, &'static str> {
+    let n = bottom.len();
+    let center = bottom.iter().chain(&top).copied().sum::<DVec3>() / (2 * n) as f64;
     let mut faces = vec![bottom.clone(), top.clone()];
-    for i in 0..ring.len() {
-        let j = (i + 1) % ring.len();
+    for i in 0..n {
+        let j = (i + 1) % n;
         faces.push(vec![bottom[i], bottom[j], top[j], top[i]]);
     }
     faces
@@ -97,13 +113,61 @@ fn extrusion(
         .collect()
 }
 
+/// A 15° stepped drill enters the broad face of the first board. Its pilot
+/// crosses the seam while the screw-head seat stays in the first board.
+enum ScrewGeometry { Entry, Pilot, Insert }
+
+fn screw_tools(options: JoineryOptions, frame: Frame, s: &JointSettings, mode: ScrewGeometry) -> Result<Vec<Vec<Polygon>>, &'static str> {
+    let (lo,hi) = options.geometry.bounds;
+    let (d,u) = (s.depth_axis,s.width_axis);
+    let v = 3-d-u;
+    let angle = 15_f64.to_radians();
+    let mut axis = DVec3::ZERO;
+    axis[d] = if options.forward(d) { angle.cos() } else { -angle.cos() };
+    axis[v] = -angle.sin();
+    let lateral = DVec3::AXES[u];
+    let normal = axis.cross(lateral);
+    let radius = s.pocket_thickness * 0.5;
+    let counter = radius * 2.2;
+    let mut tools = Vec::new();
+    for i in 0..s.pocket_count {
+        let mut seam = (lo+hi)*0.5;
+        seam[u] = lo[u]+(hi[u]-lo[u])*(i as f64+0.5)/s.pocket_count as f64;
+        let entry = (options.bounds[0].1[v]-seam[v]+counter) / angle.sin();
+        let cylinder = |start: f64,end: f64,r: f64| {
+            let ring = |dist: f64| (0..20).map(|n| {
+                let theta = std::f64::consts::TAU*n as f64/20.;
+                let point = seam + axis*dist + (lateral*theta.cos()+normal*theta.sin())*r;
+                frame.local(options.geometry.frame.world(point))
+            }).collect();
+            capped_layers(ring(start),ring(end),frame)
+        };
+        // Separate the cutters at the seat so each removes material exactly once.
+        let seat = -s.pocket_thickness*1.5;
+        match mode {
+            ScrewGeometry::Entry => {
+                tools.push(cylinder(-entry, seat, counter)?);
+                tools.push(cylinder(seat, s.pocket_depth, radius)?);
+            }
+            ScrewGeometry::Pilot => tools.push(cylinder(-radius, s.pocket_depth, radius + s.clearance)?),
+            ScrewGeometry::Insert => {
+                let head = cylinder(seat - radius, seat + radius * 0.25, radius * 1.75)?;
+                let shaft = cylinder(seat, s.pocket_depth, radius)?;
+                tools.push(csg::apply(head, shaft, Boolean::Union, frame.epsilon)?);
+            }
+        }
+    }
+    Ok(tools)
+}
+
 fn pocket(
-    stock: &JointStock,
+    geometry: JoineryOverlap,
+    frame: Frame,
     settings: &JointSettings,
     index: u32,
     clearance: f64,
 ) -> Result<Vec<Polygon>, &'static str> {
-    let (lo, hi) = stock.geometry.bounds;
+    let (lo, hi) = geometry.bounds;
     let (d, u) = (settings.depth_axis, settings.width_axis);
     let v = 3 - d - u;
     let mut center = (lo + hi) * 0.5;
@@ -134,13 +198,13 @@ fn pocket(
                 v,
                 center[v] - half_thickness,
                 center[v] + half_thickness,
-                stock.geometry.frame,
-                stock.frame,
+                geometry.frame,
+                frame,
             )
         }
-        JointKind::Domino => {
+        JointKind::Domino | JointKind::Dowel => {
             // Rounded-end mortise: semicircular ends in the width/thickness plane.
-            let straight = half_width - half_thickness;
+            let straight = if settings.kind == JointKind::Dowel { 0. } else { half_width - half_thickness };
             for side in [-1., 1.] {
                 for i in 0..=8 {
                     let theta = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * i as f64 / 8.;
@@ -155,8 +219,8 @@ fn pocket(
                 d,
                 center[d] - depth,
                 center[d] + depth,
-                stock.geometry.frame,
-                stock.frame,
+                geometry.frame,
+                frame,
             )
         }
         JointKind::Groove | JointKind::LooseTongue => {
@@ -166,11 +230,25 @@ fn pocket(
             l[v] = center[v] - half_thickness;
             h[v] = center[v] + half_thickness;
             prism(
-                box_points(l, h).map(|p| stock.geometry.frame.world(p)),
-                stock.frame,
+                box_points(l, h).map(|p| geometry.frame.world(p)),
+                frame,
             )
         }
         _ => unreachable!(),
+    }
+}
+
+pub(super) fn loose_connectors(options: JoineryOptions, frame: Frame, settings: &JointSettings) -> Result<Vec<Vec<Polygon>>, &'static str> {
+    if !fits_bounds(options, settings) {
+        return Ok(Vec::new());
+    }
+    match settings.kind {
+        JointKind::PocketScrew => screw_tools(options, frame, settings, ScrewGeometry::Insert),
+        JointKind::Biscuit | JointKind::Domino | JointKind::Dowel | JointKind::LooseTongue => {
+            let count = if settings.kind == JointKind::LooseTongue { 1 } else { settings.pocket_count };
+            (0..count).map(|index| pocket(options.geometry, frame, settings, index, 0.)).collect()
+        }
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -203,11 +281,18 @@ fn cut_box(stock: &JointStock, settings: &JointSettings, incoming: &[Polygon], m
     // Confirm the incoming shell is still the complete rectangular stock.
     let frame_scale = stock.frame.world(DVec3::X).distance(stock.frame.world(DVec3::ZERO));
     if (csg::volume(incoming).abs() * frame_scale.powi(3) - expected).abs() > expected * 1e-8 { return None; }
-    let seam = (lo[d] + hi[d]) * 0.5;
+    let seam = if stock.contact_axis.is_some() {
+        if lower { b[d] } else { a[d] }
+    } else {
+        (lo[d] + hi[d]) * 0.5
+    };
     if lower { b[d] = seam; } else { a[d] = seam; }
     let mut shell = prism(box_points(a, b).map(|p| stock.geometry.frame.world(p)), stock.frame).ok()?;
     let face_index = shell.iter().position(|face| face.vertices.iter().all(|p| (local(*p)[d] - seam).abs() <= EPS))?;
-    let opening_face = shell.remove(face_index);
+    let mut opening_face = shell.remove(face_index);
+    if stock.contact_axis.is_some() {
+        opening_face.color = colors[2 * d + usize::from(lower)];
+    }
     for face in &mut shell {
         let points: Vec<_> = face.vertices.iter().copied().map(local).collect();
         let (original_a, original_b) = stock.bounds[member];
@@ -286,41 +371,44 @@ pub(super) fn cut(
     let (lo, hi) = stock.geometry.bounds;
     let d = settings.depth_axis;
     let seam = (lo[d] + hi[d]) * 0.5;
-    let forward = joint_direction(stock.bounds[0], stock.bounds[1], lo, hi, d).unwrap_or(
-        stock.bounds[0].0[d] + stock.bounds[0].1[d] <= stock.bounds[1].0[d] + stock.bounds[1].1[d],
-    );
+    let forward = stock.options().forward(d);
     for (i, solid) in solids.iter_mut().enumerate() {
-        let rounded = matches!(settings.kind, JointKind::Biscuit | JointKind::Domino);
+        let rounded = matches!(settings.kind, JointKind::Biscuit | JointKind::Domino | JointKind::Dowel);
         let count = if rounded { settings.pocket_count } else { 1 };
-        let tools = (0..count).map(|index| pocket(stock, settings, index,
-            if i == 1 { settings.clearance } else { 0. })).collect::<Result<Vec<_>, _>>()?;
+        let tools = if settings.kind == JointKind::PocketScrew {
+            let mode = if i == 0 { ScrewGeometry::Entry } else { ScrewGeometry::Pilot };
+            screw_tools(stock.options(), stock.frame, settings, mode)?
+        } else { (0..count).map(|index| pocket(stock.geometry, stock.frame, settings, index,
+            if i == 1 { settings.clearance } else { 0. })).collect::<Result<Vec<_>, _>>()? };
         if rounded && let Some(result) = cut_box(stock, settings, solid, i, &tools, (i == 0) == forward) {
             *solid = result;
             continue;
         }
-        // Partition only the real shared material, never the overlap's box.
-        let (mut l, mut h) = (lo, hi);
-        if (i == 0) == forward {
-            l[d] = seam;
-        } else {
-            h[d] = seam;
+        // A face-contact seam has no shared material to partition.
+        if stock.contact_axis.is_none() {
+            let (mut l, mut h) = (lo, hi);
+            if (i == 0) == forward {
+                l[d] = seam;
+            } else {
+                h[d] = seam;
+            }
+            let half = prism(
+                box_points(l, h).map(|p| stock.geometry.frame.world(p)),
+                stock.frame,
+            )?;
+            let waste = csg::apply(
+                stock.overlap.clone(),
+                half,
+                Boolean::Intersect,
+                stock.frame.epsilon,
+            )?;
+            *solid = csg::apply(
+                solid.clone(),
+                waste,
+                Boolean::Difference,
+                stock.frame.epsilon,
+            )?;
         }
-        let half = prism(
-            box_points(l, h).map(|p| stock.geometry.frame.world(p)),
-            stock.frame,
-        )?;
-        let waste = csg::apply(
-            stock.overlap.clone(),
-            half,
-            Boolean::Intersect,
-            stock.frame.epsilon,
-        )?;
-        *solid = csg::apply(
-            solid.clone(),
-            waste,
-            Boolean::Difference,
-            stock.frame.epsilon,
-        )?;
         if settings.kind == JointKind::Groove && i == 0 {
             continue;
         }
@@ -354,6 +442,75 @@ mod tests {
     ];
 
     #[test]
+    fn pocket_screw_cannot_enter_the_narrow_edge_of_the_extended_stem() {
+        let mut stock = Model::default();
+        let stem = super::super::tests::board_at(
+            &mut stock, DVec3::new(0.089, 0.2, 0.), DVec3::new(0.5, 0.289, 0.019), false,
+        );
+        let bar = super::super::tests::board_at(
+            &mut stock, DVec3::ZERO, DVec3::new(0.089, 0.8, 0.019), false,
+        );
+        let members = [stem, bar];
+        let extension = stock.touching_joinery_extension(members).unwrap();
+        let edge_entry = JointSettings {
+            kind: JointKind::PocketScrew,
+            depth_axis: 0,
+            width_axis: 2,
+            pocket_count: 2,
+            ..Default::default()
+        };
+        let broad_face = JointSettings { width_axis: 1, ..edge_entry.clone() };
+        for options in [extension.options(), {
+            stock.extend_joinery_stock(extension).unwrap();
+            stock.prepare_joinery(members).unwrap()
+        }] {
+            assert_eq!(options.validate_contact(&edge_entry), Err(tr!("joinery.pocket_screw_broad_face")));
+            assert_eq!(options.supported_axes(&edge_entry), vec![(0, 1)]);
+        }
+
+        let mut cut = stock.clone();
+        assert_eq!(
+            cut.test_cut_joint(members, &edge_entry),
+            Err(tr!("joinery.pocket_screw_broad_face"))
+        );
+        assert_eq!(cut, stock);
+        cut.test_cut_joint(members, &broad_face).unwrap();
+        cut.validate().unwrap();
+    }
+
+    #[test]
+    fn inspection_connectors_match_the_cut_layout_without_editing_stock() {
+        let (stock, members) = super::super::tests::pair();
+        let prior = stock.clone();
+        let options = stock.prepare_joinery(members).unwrap();
+        for (kind, pegged, count) in [
+            (JointKind::Biscuit, false, 2),
+            (JointKind::Domino, false, 2),
+            (JointKind::Dowel, false, 2),
+            (JointKind::PocketScrew, false, 2),
+            (JointKind::LooseTongue, false, 1),
+            (JointKind::MortiseTenon, true, 1),
+            (JointKind::Groove, false, 0),
+            (JointKind::MortiseTenon, false, 0),
+        ] {
+            let settings = JointSettings { kind, pegged, pocket_count: 2, ..Default::default() };
+            let parts = options.connecting_parts(&stock, &settings).unwrap();
+            assert_eq!(parts.objects.len(), count, "{kind:?}, pegged={pegged}");
+            parts.validate().unwrap();
+            for &id in parts.objects.keys() {
+                assert!(parts.solid_volume(id).unwrap() > 0., "{kind:?}");
+            }
+            if matches!(kind, JointKind::Biscuit | JointKind::Domino | JointKind::Dowel | JointKind::LooseTongue) {
+                let (lo, hi) = parts.bounds().unwrap();
+                let seam = (options.overlap().bounds.0.x + options.overlap().bounds.1.x) * 0.5;
+                assert!((lo.x - (seam - settings.pocket_depth)).abs() < EPS, "{kind:?}");
+                assert!((hi.x - (seam + settings.pocket_depth)).abs() < EPS, "{kind:?}");
+            }
+        }
+        assert_eq!(stock, prior);
+    }
+
+    #[test]
     fn direct_rounded_pockets_match_boolean_machining_and_form_closed_solids() {
         for kind in [JointKind::Biscuit, JointKind::Domino] {
             for count in [1, 4, 16] {
@@ -367,7 +524,7 @@ mod tests {
                 let (lo, hi) = stock.geometry.bounds;
                 let seam = (lo.x + hi.x) * 0.5;
                 for member in 0..2 {
-                    let tools = (0..count).map(|index| pocket(&stock, &settings, index,
+                    let tools = (0..count).map(|index| pocket(stock.geometry, stock.frame, &settings, index,
                         if member == 1 { settings.clearance } else { 0. }).unwrap()).collect::<Vec<_>>();
                     let fast = cut_box(&stock, &settings, &stock.solids[member], member, &tools, member == 0)
                         .unwrap_or_else(|| panic!("direct pocket cut failed: {kind:?}, count={count}, member={member}"));
@@ -416,7 +573,7 @@ mod tests {
                 };
                 let pocket_volume = (0..count)
                     .map(|index| {
-                        csg::volume(&pocket(&stock, &settings, index, 0.).unwrap()).abs() * scale
+                        csg::volume(&pocket(stock.geometry, stock.frame, &settings, index, 0.).unwrap()).abs() * scale
                     })
                     .sum::<f64>();
                 let expected_removed =
@@ -520,7 +677,7 @@ mod tests {
             clearance: 0.,
             ..Default::default()
         };
-        let domino = pocket(&stock, &settings, 0, 0.).unwrap();
+        let domino = pocket(stock.geometry, stock.frame, &settings, 0, 0.).unwrap();
         let radius = settings.pocket_thickness * 0.5;
         // Rounded ends are polygonized with eight segments per semicircle.
         let circle_area = 8. * radius.powi(2) * (std::f64::consts::PI / 8.).sin();
@@ -531,7 +688,8 @@ mod tests {
             * settings.pocket_depth;
         assert!((csg::volume(&domino).abs() * scale - expected).abs() < 1e-12);
         let biscuit = pocket(
-            &stock,
+            stock.geometry,
+            stock.frame,
             &JointSettings {
                 kind: JointKind::Biscuit,
                 ..settings.clone()
@@ -545,7 +703,8 @@ mod tests {
         // Equal width/thickness is a circular mortise, with no degenerate sides.
         assert!(
             pocket(
-                &stock,
+                stock.geometry,
+                stock.frame,
                 &JointSettings {
                     pocket_width: settings.pocket_thickness,
                     ..settings

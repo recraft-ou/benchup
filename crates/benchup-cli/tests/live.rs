@@ -78,12 +78,14 @@ fn serve_app(mut ws: WebSocket<TcpStream>) -> std::thread::JoinHandle<Vec<Value>
                 "run_batch" if call["arguments"]["single"] == true => json!({"ok": true, "created": [7], "dry_run": true}),
                 "run_batch" => json!({"ok": true, "results": [{"ok": true, "created": [7]}], "dry_run": call["arguments"]["dry_run"]}),
                 "render_view" => json!({"ok": true, "png_base64": "iVBORw==", "info": {"view": call["arguments"]["view"]}}),
+                "fit_view" | "center_view_on_origin" => json!({"ok": true, "framed": true}),
+                "fit_selection_view" => json!({"ok": true, "framed": false, "reason": "no_selection_bounds"}),
                 _ => json!({"ok": false, "error": "denied by the designer"}),
             };
             let ok = result["ok"] == true;
             ws.send(Message::text(json!({"type": "result", "id": call["id"], "ok": ok, "result": result}).to_string())).unwrap();
             seen.push(call);
-            if seen.len() == 4 {
+            if seen.len() == 7 {
                 break;
             }
         }
@@ -118,12 +120,22 @@ fn live_commands_run_in_the_app_through_the_bridge() {
     assert_eq!(output.status.code(), Some(1), "a refused call is a tool error");
     assert_eq!(refused["error"], "denied by the designer");
 
+    let framing_tools = ["fit_view", "fit_selection_view", "center_view_on_origin"];
+    for name in framing_tools {
+        let (result, output) = run(port, &["call", "--live", name]);
+        assert!(output.status.success(), "{result}");
+        assert_eq!(result["framed"], name != "fit_selection_view");
+    }
     let calls = app.join().unwrap();
     assert_eq!(calls[1]["name"], "run_batch");
     assert_eq!(calls[1]["arguments"]["calls"][0]["tool"], "create_board");
     // One call is run as written: "$1" is a name, not a reference.
     assert_eq!(calls[1]["arguments"]["single"], true);
     assert_eq!(calls[1]["arguments"]["calls"][0]["arguments"]["name"], "$1");
+    for (call, name) in calls[4..].iter().zip(framing_tools) {
+        assert_eq!(call["name"], name);
+        assert_eq!(call["arguments"], json!({}));
+    }
 }
 
 #[test]

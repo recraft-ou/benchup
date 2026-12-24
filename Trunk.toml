@@ -5,6 +5,17 @@ public_url = "./"
 # The editor stays in an inert HTML template until the screen-size check passes.
 pattern_preload = ""
 
+[watch]
+# Exclude generated files and tooling unrelated to the editor bundle.
+ignore = [
+    ".local", ".local/**",
+    "assets/screenshots", "assets/screenshots/**",
+    "prototypes", "prototypes/**",
+    "scripts", "scripts/**",
+    "site", "site/**",
+    "target", "target/**",
+]
+
 [serve]
 addresses = ["127.0.0.1"]
 port = 8080

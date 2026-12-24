@@ -1,7 +1,35 @@
 use super::*;
-use benchup_core::{Projection, StandardView};
+use benchup_core::{DisplaySettings, Projection, StandardView};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceView {
+    Wood,
+    Grain,
+    XRay,
+}
+
+impl SurfaceView {
+    fn current(display: &DisplaySettings) -> Self {
+        if display.x_ray {
+            Self::XRay
+        } else if display.grain_direction {
+            Self::Grain
+        } else {
+            Self::Wood
+        }
+    }
+
+    fn apply(self, display: &mut DisplaySettings) {
+        display.grain_direction = self == Self::Grain;
+        display.x_ray = self == Self::XRay;
+    }
+}
 
 pub(super) const VIEW_TRANSITION_DURATION: f64 = 0.28;
+const VIEW_CONTROL_HEIGHT: f32 = 36.;
+const VIEW_STRIP_INSET: i8 = 3;
+const VIEW_STRIP_BORDER: f32 = 1.;
+const VIEW_STRIP_PADDING: f32 = 2. * (VIEW_STRIP_INSET as f32 + VIEW_STRIP_BORDER);
 
 pub(in crate::app) struct ViewTransition {
     from: Camera,
@@ -98,21 +126,44 @@ fn cube_icon(color: Color32) -> egui::Atom<'static> {
     })
 }
 
+#[cfg(test)]
+fn materials_icon(color: Color32) -> egui::Atom<'static> {
+    egui::Atom::paint(Vec2::splat(18.), move |ui, args| {
+        icons::line_icon(ui.painter(), args.rect.center(), "material_drop", color);
+    })
+}
+
 impl BenchUpApp {
-    fn transition_to_view(&mut self, camera: Camera, ctx: &egui::Context) {
+    pub(in crate::app) fn transition_to_view(&mut self, camera: Camera, ctx: &egui::Context) {
         if self.doc.camera == camera {
             return;
         }
-        let started = ctx.input(|input| input.time);
-        let from = self
-            .view_transition
-            .as_ref()
-            .and_then(|transition| transition.sample(&self.doc.camera, started))
-            .unwrap_or_else(|| self.doc.camera.clone());
-        self.view_transition = Some(ViewTransition {
-            from,
-            to: camera.clone(),
-            started,
+        self.transition_to_section_view(camera, ctx);
+        self.camera_changed(ctx);
+    }
+
+    // Section navigation is persisted with the selection, without dirtying the project.
+    pub(in crate::app) fn transition_to_section_view(&mut self, camera: Camera, ctx: &egui::Context) {
+        if self.doc.camera == camera {
+            return;
+        }
+        if self.tool == Tool::Walk {
+            self.set_tool(Tool::Select);
+        }
+        // Canvas input pauses during a transition. Apply the view immediately
+        // during a drag so the canvas can still handle its release.
+        self.view_transition = (self.gesture.is_none() && self.section_drag.is_none()).then(|| {
+            let started = ctx.input(|input| input.time);
+            let from = self
+                .view_transition
+                .as_ref()
+                .and_then(|transition| transition.sample(&self.doc.camera, started))
+                .unwrap_or_else(|| self.doc.camera.clone());
+            ViewTransition {
+                from,
+                to: camera.clone(),
+                started,
+            }
         });
         // Saving and control state use the exact destination from the first frame.
         self.doc.camera = camera;
@@ -121,7 +172,6 @@ impl BenchUpApp {
         self.hover = None;
         self.flip_hover = None;
         self.snap = None;
-        self.camera_changed(ctx);
         ctx.request_repaint();
     }
 
@@ -139,12 +189,28 @@ impl BenchUpApp {
     pub(super) fn quick_view_bar(&mut self, ui: &egui::Ui, rect: Rect) -> Rect {
         let ctx = ui.ctx();
         let inset = rect.shrink(8.);
-        if inset.width() < 30. || inset.height() < 34. {
+        if inset.width() < 30. || inset.height() < VIEW_CONTROL_HEIGHT + 2. {
             return Rect::from_min_size(rect.left_top(), Vec2::ZERO);
         }
-        let enabled = ui.is_enabled() && self.tool != Tool::Walk && self.section_drag.is_none();
-        let camera = &self.doc.camera;
-        let colors = Palette::for_ui(ui);
+        let (vertical, vertical_label) = if self.main_section == MainSection::Shaping {
+            (StandardView::Bottom, tr!("shaping.below"))
+        } else {
+            (StandardView::Top, StandardView::Top.label())
+        };
+        let views = [
+            (QuickView::ThreeD, tr!("viewports.three_d")),
+            (
+                QuickView::Direction(StandardView::Front),
+                StandardView::Front.label(),
+            ),
+            (
+                QuickView::Direction(StandardView::Right),
+                tr!("viewports.side"),
+            ),
+            (QuickView::Direction(vertical), vertical_label),
+        ];
+        let gap = 6.;
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
         let mut requested_view = None;
         let bar = egui::Area::new(egui::Id::unique("viewport-quick-views"))
             .order(egui::Order::Foreground)
@@ -152,62 +218,27 @@ impl BenchUpApp {
             .default_width(inset.width())
             .movable(false)
             .constrain(false)
-            .enabled(enabled)
+            .enabled(ui.is_enabled())
             .show(ctx, |ui| {
-                // A canvas gesture owns the pointer until release. Keep the bar visually steady.
-                if ui.is_enabled() && self.gesture.is_some() {
-                    ui.visuals_mut().disabled_alpha = 1.;
-                    ui.disable();
-                }
                 ui.set_clip_rect(rect.intersect(ui.clip_rect()));
                 ui.set_max_width(inset.width());
-                egui::Frame::new()
-                    .fill(colors.surface)
-                    .stroke(Stroke::new(1., colors.border))
-                    .corner_radius(9)
-                    .inner_margin(3)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
-                        ui.spacing_mut().button_padding = egui::vec2(8., 3.);
-                        ui.spacing_mut().interact_size.y = 27.;
-                        ui.horizontal_wrapped(|ui| {
-                            for (view, label) in [
-                                (QuickView::ThreeD, tr!("viewports.three_d")),
-                                (
-                                    QuickView::Direction(StandardView::Front),
-                                    StandardView::Front.label(),
-                                ),
-                                (
-                                    QuickView::Direction(StandardView::Right),
-                                    tr!("viewports.side"),
-                                ),
-                                (
-                                    QuickView::Direction(StandardView::Top),
-                                    StandardView::Top.label(),
-                                ),
-                            ] {
-                                let selected = view.selected(camera);
-                                let text_color = if selected { colors.paper } else { colors.ink };
-                                let label = RichText::new(label).color(text_color);
-                                let mut button = match view {
-                                    QuickView::ThreeD => {
-                                        egui::Button::new((cube_icon(text_color), label)).gap(4.)
-                                    }
-                                    QuickView::Direction(_) => egui::Button::new(label),
-                                }
-                                .corner_radius(6)
-                                .selected(selected);
-                                if selected {
-                                    button = button.fill(colors.ink).stroke(Stroke::NONE);
-                                } else {
-                                    button = button.frame_when_inactive(false);
-                                }
-                                if ui.add(button).clicked() {
-                                    requested_view = Some(view);
-                                }
+                ui.with_layout(layout, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                    view_strip(ui, |ui| {
+                        for (view, label) in views {
+                            if view_button(
+                                ui,
+                                label,
+                                view.selected(&self.doc.camera),
+                                matches!(view, QuickView::ThreeD).then_some(cube_icon),
+                            )
+                            .clicked()
+                            {
+                                requested_view = Some(view);
                             }
-                        });
+                        }
                     });
+                });
             });
         if let Some(view) = requested_view {
             let mut camera = self.doc.camera.clone();
@@ -215,5 +246,194 @@ impl BenchUpApp {
             self.transition_to_view(camera, ctx);
         }
         bar.response.rect
+    }
+
+    pub(in crate::app) fn viewport_options_bar(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        views: Rect,
+    ) -> Option<Rect> {
+        // A selected joint owns its orbit pivot.
+        let joinery = self.main_section == MainSection::Joinery;
+        let show_navigation = !joinery || (self.tool == Tool::Orbit && self.selected.is_empty());
+        if !show_navigation {
+            self.setting_orbit_focus = false;
+        }
+        let inset = rect.shrink(8.);
+        let navigation_fits = inset.width() >= 80. && inset.height() >= 100.;
+        if (joinery && (inset.width() < 30. || inset.height() < VIEW_CONTROL_HEIGHT + 2.))
+            || (!joinery && !navigation_fits)
+        {
+            return None;
+        }
+        let show_navigation = show_navigation && navigation_fits;
+        let modes = [
+            (SurfaceView::Wood, tr!("design.wood")),
+            (SurfaceView::Grain, tr!("design.grain")),
+            (SurfaceView::XRay, tr!("sidebar.x_ray")),
+        ];
+        let joinery_modes = [tr!("joinery.see_inside"), tr!("joinery.solid")];
+        let explode = tr!("joinery.explode");
+        let gap = 6.;
+        let icon_width = 16. + 4.;
+        let explode_width = if joinery {
+            view_strip_width(ui, [explode]) + icon_width
+        } else {
+            0.
+        };
+        let surface_width = if joinery {
+            view_strip_width(ui, joinery_modes) + icon_width + gap + explode_width
+        } else {
+            view_strip_width(ui, modes.map(|(_, label)| label))
+        };
+        let stock_width = (inset.width() - surface_width - gap).clamp(80., 225.);
+        let contextual_width = if show_navigation {
+            match self.tool {
+                Tool::Orbit => {
+                    view_strip_width(ui, [tr!("orbit.set_focus"), self.orbit_origin.label()]) + 40.
+                }
+                Tool::Polygon => view_strip_width(ui, [tr!("app.polygon_sides"), ": 64"]),
+                Tool::Sketch => stock_width,
+                _ => 0.,
+            }
+        } else {
+            0.
+        };
+        let needed = surface_width + contextual_width
+            + if surface_width > 0. && contextual_width > 0. { gap } else { 0. };
+        let top = if inset.right() - views.right() >= needed + 8. {
+            inset.top()
+        } else {
+            views.bottom() + 6.
+        };
+        let response = egui::Area::new(egui::Id::unique("viewport-design-appearance"))
+            .order(egui::Order::Foreground)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(egui::pos2(inset.right(), top))
+            .default_width(needed.min(inset.width()))
+            .constrain(false)
+            .movable(false)
+            .enabled(ui.is_enabled())
+            .show(ui.ctx(), |ui| {
+                let painted_left = ui.max_rect().left();
+                ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                ui.set_max_width(inset.width());
+                ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                ui.spacing_mut().interact_size.y = VIEW_CONTROL_HEIGHT;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().button_padding = egui::vec2(8., 3.);
+                    if show_navigation {
+                        self.viewport_navigation_options(ui, stock_width);
+                    }
+                    if joinery {
+                        if show_navigation && ui.available_size_before_wrap().x < surface_width {
+                            ui.end_row();
+                        }
+                        self.joinery_quick_controls(ui, joinery_modes, explode, explode_width);
+                        return;
+                    }
+                    view_strip(ui, |ui| {
+                        let display = &mut self.doc.display;
+                        for (mode, label) in modes {
+                            if view_button(ui, label, SurfaceView::current(display) == mode, None)
+                                .clicked()
+                            {
+                                mode.apply(display);
+                            }
+                        }
+                    });
+                });
+                painted_left
+            });
+        // A right-pivoted Area lays out at its previous width and updates its
+        // bounds after drawing. Repaint at the measured position in this frame.
+        if (response.inner - response.response.rect.left()).abs() > 1. {
+            ui.ctx().request_discard("Realign resized viewport options");
+        }
+        Some(response.response.rect)
+    }
+}
+
+pub(in crate::app) fn view_strip_width<const N: usize>(ui: &egui::Ui, labels: [&str; N]) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let label_width = labels
+        .into_iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
+        .sum::<f32>();
+    // Include the frame, button padding, and space between buttons.
+    label_width + VIEW_STRIP_PADDING + 16. * N as f32 + 2. * N.saturating_sub(1) as f32
+}
+
+pub(in crate::app) fn view_strip(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    view_strip_sized(ui, VIEW_CONTROL_HEIGHT, VIEW_STRIP_INSET, contents);
+}
+
+pub(in crate::app) fn view_strip_sized(
+    ui: &mut egui::Ui,
+    height: f32,
+    inset: i8,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let button_height = height - 2. * (f32::from(inset) + VIEW_STRIP_BORDER);
+    crate::theme::segment_group_sized(ui, inset, button_height, egui::vec2(8., 2.), contents);
+}
+
+pub(in crate::app) fn view_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    icon: Option<fn(Color32) -> egui::Atom<'static>>,
+) -> egui::Response {
+    let colors = crate::theme::ControlPalette::for_ui(ui);
+    let ink = if selected { colors.ink } else { colors.muted };
+    let button = if let Some(icon) = icon {
+        egui::Button::new((icon(ink), label)).gap(4.)
+    } else {
+        egui::Button::new(label)
+    };
+    ui.add(button.selected(selected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_ui::ContextExt as _;
+
+    #[test]
+    fn view_strip_buttons_share_the_same_height() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+            view_strip(ui, |ui| {
+                let shape = view_button(ui, "Shape", true, None);
+                let materials = view_button(ui, "Materials", false, Some(materials_icon));
+                assert!((shape.rect.height() - 28.).abs() <= 0.5);
+                assert!((materials.rect.height() - 28.).abs() <= 0.5);
+            });
+            view_strip(ui, |ui| {
+                let wood = view_button(ui, "Wood", false, None);
+                assert!((wood.rect.height() - 28.).abs() <= 0.5);
+            });
+        });
+    }
+
+    #[test]
+    fn viewport_modes_use_existing_display_preferences() {
+        let mut display = DisplaySettings::default();
+        assert_eq!(SurfaceView::current(&display), SurfaceView::Grain);
+        for mode in [SurfaceView::Wood, SurfaceView::XRay, SurfaceView::Grain] {
+            mode.apply(&mut display);
+            assert_eq!(SurfaceView::current(&display), mode);
+            let saved = serde_json::to_string(&display).unwrap();
+            assert_eq!(
+                serde_json::from_str::<DisplaySettings>(&saved).unwrap(),
+                display
+            );
+        }
     }
 }

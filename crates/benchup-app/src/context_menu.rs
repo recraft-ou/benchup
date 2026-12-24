@@ -22,6 +22,7 @@ pub(super) enum ContextAction {
     PasteInPlace,
     Delete,
     Hide,
+    HideFromInspector,
     Unhide,
     Lock,
     Unlock,
@@ -36,6 +37,16 @@ impl BenchUpApp {
 
     pub(super) fn context_action(&mut self, ctx: &egui::Context, action: ContextAction) {
         use ContextAction::*;
+        // Placement needs a laid-out modeling viewport for picking and projection.
+        if matches!(self.main_section, MainSection::CutList | MainSection::Estimate)
+            && matches!(action, Duplicate | Paste | AutomaticFasteners)
+        {
+            self.switch_section_selection(MainSection::Design, true, ctx);
+            self.pending_viewport_action = Some(action);
+            ctx.request_repaint();
+            return;
+        }
+        self.prune_design_machining_selection(ctx);
         let locked = self.doc.model.selection_protected(&self.selected);
         if !matches!(action, ContextAction::Copy) {
             self.last_move_copy = None;
@@ -73,9 +84,12 @@ impl BenchUpApp {
                 let before = self.doc.model.clone();
                 let selected = self.doc.model.paste_entities(&copy, DVec3::ZERO);
                 if !selected.is_empty() {
-                    self.set_tool(Tool::Select);
-                    self.selected = selected;
-                    self.finish_edit(tr!("context_menu.duplicate"), before, ctx);
+                    let previous_selection = std::mem::replace(&mut self.selected, selected);
+                    if self.commit_changed_edit(tr!("context_menu.duplicate"), before, ctx) {
+                        self.begin_moving_selection(ctx);
+                    } else {
+                        self.selected = previous_selection;
+                    }
                 }
             }
             CleanAligned if !locked && !self.selected.is_empty() => {
@@ -135,26 +149,41 @@ impl BenchUpApp {
                     ctx,
                 );
             }
-            Hide | Lock
+            Hide | HideFromInspector | Lock
                 if !locked
                     || (matches!(action, Lock)
                         && !self.doc.model.selection_locked(&self.selected)) =>
             {
+                let keep_hidden = if matches!(action, HideFromInspector) {
+                    let Some(id) = self.selected_part_id().filter(|&id| !self.doc.model.is_hidden(id)) else {
+                        return;
+                    };
+                    if !self.selected_part_edit_allowed(ctx) {
+                        return;
+                    }
+                    Some(id)
+                } else {
+                    None
+                };
                 let before = self.doc.model.clone();
-                if matches!(action, Hide) {
+                if matches!(action, Hide | HideFromInspector) {
                     self.doc.model.hidden.extend(&self.selected);
-                    self.selected.clear();
+                    if keep_hidden.is_none() {
+                        self.selected.clear();
+                    }
+                    self.hover = None;
                 } else {
                     self.doc.model.locked.extend(&self.selected);
                 }
-                self.finish_context_state_edit(
-                    if matches!(action, Hide) {
+                self.finish_context_state_edit_with_selection(
+                    if matches!(action, Hide | HideFromInspector) {
                         tr!("context_menu.hide")
                     } else {
                         tr!("context_menu.lock")
                     },
                     before,
                     ctx,
+                    keep_hidden,
                 );
             }
             Unlock => {
@@ -241,7 +270,7 @@ impl BenchUpApp {
             |ui| {
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(padding, 0))
-                    .show(ui, |ui| ui.checkbox(checked, label))
+                    .show(ui, |ui| ui.control_checkbox(checked, label))
                     .inner
             },
         );
@@ -320,7 +349,7 @@ impl BenchUpApp {
                 ContextAction::Copy | ContextAction::Duplicate => Some("copy"),
                 ContextAction::Paste | ContextAction::PasteInPlace => Some("paste"),
                 ContextAction::Delete => Some("delete"),
-                ContextAction::Hide => Some("eye_closed"),
+                ContextAction::Hide | ContextAction::HideFromInspector => Some("eye_closed"),
                 ContextAction::Unhide => Some("eye"),
                 ContextAction::Lock => Some("lock"),
                 ContextAction::Unlock => Some("unlock"),
@@ -353,7 +382,7 @@ impl BenchUpApp {
         {
             item(ui, tr!("context_menu.edit_text"), editable, ContextAction::EditText);
         }
-        if self.selected.len() == 1 && objects {
+        if self.part_edit_mode_available() && self.selected.len() == 1 && objects {
             let object = &self.doc.model.objects[self.selected.first().unwrap()];
             let label = if object.kind == ObjectKind::Group {
                 tr!("context_menu.edit_group")
@@ -382,6 +411,16 @@ impl BenchUpApp {
         item(ui, tr!("context_menu.ungroup"), editable && groups, ContextAction::Ungroup);
         item(ui, tr!("context_menu.explode"), editable && objects, ContextAction::Explode);
         ui.separator();
+        if matches!(self.main_section, MainSection::Design | MainSection::Shaping)
+            && let Some(members) = self.selected_fastener_pair(ui.ctx())
+        {
+            let label = self.saved_joint_for_pair(members).map_or_else(
+                || tr!("joinery.create_joinery").to_owned(),
+                |id| tr!("joinery.edit_wood_joint", id = id),
+            );
+            item(ui, &label, true, ContextAction::WoodJoinery);
+            ui.separator();
+        }
         if fasteners::AVAILABLE {
             let pair_editable = self.selected_fastener_pair(ui.ctx()).is_some();
             item(ui, tr!("context_menu.automatic_fasteners"), pair_editable, ContextAction::AutomaticFasteners);

@@ -110,6 +110,7 @@ fn cached_move_axis_references_follow_the_edge_toggle() {
                 true,
                 SnapTargets {
                 measurements: false,
+                guides: false,
                     edges,
                     faces: true,
                     face_centers: true,

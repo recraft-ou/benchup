@@ -32,6 +32,8 @@ pub(crate) struct CutGroup {
     pub parts: Vec<String>,
     pub(crate) grain: Grain,
     pub(crate) joinery: BTreeMap<usize, Vec<JointLine>>,
+    /// The object that holds each piece, in the order of `parts`. Loose geometry has none.
+    pub(crate) objects: Vec<Option<u64>>,
 }
 
 #[derive(Debug)]
@@ -91,6 +93,11 @@ pub(crate) struct CutRow {
     pub grain: Grain,
     pub joinery: BTreeMap<usize, Vec<JointLine>>,
     pub quantity: usize,
+    /// The object of each piece, indexed like layout placements' `part_index`.
+    pub objects: Vec<Option<u64>>,
+    /// Source paths retained for checking grouping provenance in tests.
+    #[cfg(test)]
+    pub parts: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,7 +115,11 @@ pub(crate) struct MaterialRequirement {
     pub material_id: Option<benchup_core::MaterialId>,
     pub material: benchup_core::StockMaterial,
     pub quantity: usize,
+    pub parts: usize,
     pub excluded: usize,
+    /// Area of blanks placed in the stock actually purchased, in square metres.
+    pub used_area: f64,
+    pub bought_area: f64,
 }
 
 // Both the estimate and PDF must pack identical marks in identical order.
@@ -171,7 +182,7 @@ impl CuttingPlan {
         selected: &BTreeSet<u64>,
         settings: LayoutSettings,
     ) -> Result<Self, String> {
-        Self::collect_parts(model, selected, false, settings)
+        Self::require_parts(Self::collect_parts(model, selected, false, settings).0)
     }
 
     /// Estimates ignore unassigned geometry entirely, including omission counts.
@@ -180,7 +191,31 @@ impl CuttingPlan {
         selected: &BTreeSet<u64>,
         settings: LayoutSettings,
     ) -> Result<Self, String> {
-        Self::collect_parts(model, selected, true, LayoutSettings { show_joinery: false, ..settings })
+        Self::require_parts(Self::collect_parts(model, selected, true, LayoutSettings { show_joinery: false, ..settings }).0)
+    }
+
+    pub(crate) fn project_materials(model: &Model, settings: LayoutSettings) -> (Self, usize) {
+        Self::assigned_materials(model, &BTreeSet::new(), settings)
+    }
+
+    pub(crate) fn assigned_materials(
+        model: &Model,
+        selected: &BTreeSet<u64>,
+        settings: LayoutSettings,
+    ) -> (Self, usize) {
+        Self::collect_parts(
+            model,
+            selected,
+            true,
+            LayoutSettings { show_joinery: false, ..settings },
+        )
+    }
+
+    fn require_parts(plan: Self) -> Result<Self, String> {
+        if plan.groups.is_empty() {
+            return Err(tr!("cutting_plan.no_visible_three_dimensional_parts_with_assigned_stock").into());
+        }
+        Ok(plan)
     }
 
     fn collect_parts(
@@ -188,7 +223,7 @@ impl CuttingPlan {
         selected: &BTreeSet<u64>,
         assigned_only: bool,
         settings: LayoutSettings,
-    ) -> Result<Self, String> {
+    ) -> (Self, usize) {
         let requested = model.expand_entities(selected);
         let parents: BTreeMap<_, _> = model
             .objects
@@ -207,6 +242,7 @@ impl CuttingPlan {
         }
         let mut parts = Vec::new();
         let mut skipped = 0;
+        let mut unassigned = 0;
         for (scope, mut remaining) in scopes {
             let grain = if settings.respect_grain {
                 std::iter::successors(scope, |id| parents.get(id).copied())
@@ -252,8 +288,11 @@ impl CuttingPlan {
                     owner = parents.get(&id).copied();
                 }
                 let Some(material) = material else {
-                    if included && !assigned_only {
-                        skipped += 1;
+                    if included {
+                        unassigned += 1;
+                        if !assigned_only {
+                            skipped += 1;
+                        }
                     }
                     continue;
                 };
@@ -316,11 +355,20 @@ impl CuttingPlan {
                     }
                 }
             }
-            let group = groups.entry((part.dimensions, part.rectangular, material.clone(), part.grain))
+            // Add length after choosing the cut direction. Joinery remains in
+            // the finished part's coordinates, measured from the same end.
+            let mut dimensions = part.dimensions;
+            if let Some(id) = scope {
+                dimensions[2] = dimensions[2].saturating_add(
+                    u64::from(model.objects[id].cut_allowance_tenths_mm),
+                );
+            }
+            let group = groups.entry((dimensions, part.rectangular, material.clone(), part.grain))
                 .or_insert_with(|| CutGroup {
                     material: material.1.clone(), material_id: material.0,
-                    dimensions: part.dimensions, rectangular: part.rectangular,
+                    dimensions, rectangular: part.rectangular,
                     parts: Vec::new(), grain: part.grain, joinery: BTreeMap::new(),
+                    objects: Vec::new(),
                 });
             if let Some(segments) = scope.and_then(|id| cuts.get(&id)) {
                 let lines = project_joinery(part, segments);
@@ -329,18 +377,17 @@ impl CuttingPlan {
                 }
             }
             group.parts.push(path.clone());
+            group.objects.push(*scope);
         }
-        if groups.is_empty() {
-            return Err(tr!("cutting_plan.no_visible_three_dimensional_parts_with_assigned_stock").into());
-        }
-        Ok(Self {
+        (Self {
             groups: groups.into_values().collect(),
             skipped,
             joinery_omitted,
-        })
+        }, unassigned)
     }
 
-    fn ordered_groups(&self) -> Vec<&CutGroup> {
+    /// Group order determines the part marks shared by the cut list and reports.
+    pub(crate) fn ordered_groups(&self) -> Vec<&CutGroup> {
         let mut groups: Vec<_> = self.groups.iter().collect();
         groups.sort_by(|a, b| {
             group_names(a)
@@ -382,6 +429,9 @@ impl CuttingPlan {
                             grain: group.grain,
                             joinery: group.joinery.clone(),
                             quantity: group.parts.len(),
+                            #[cfg(test)]
+                            parts: group.parts.clone(),
+                            objects: group.objects.clone(),
                         })
                         .collect();
                     MaterialSection {
@@ -404,7 +454,10 @@ impl CuttingPlan {
             .into_iter()
             .map(|section| MaterialRequirement {
                 quantity: section.sheets(),
+                parts: section.rows.iter().map(|row| row.quantity).sum(),
                 excluded: section.excluded(),
+                used_area: section.used_area(),
+                bought_area: section.sheets() as f64 * section.sheet_area(),
                 material_id: section.material_id,
                 material: section.material,
             })
@@ -543,7 +596,7 @@ impl CuttingPlan {
         for (index, group) in self.ordered_groups().into_iter().enumerate() {
             let mark = piece_mark(index);
             let [t, w, l] = group.dimensions.map(metric_length);
-            let dimensions = format!("{t} x {w} x {l}");
+            let dimensions = format!("{t} × {w} × {l}");
             for part in &group.parts {
                 if slot == rows * 2 {
                     pdf.new_page();
@@ -570,7 +623,7 @@ impl CuttingPlan {
                 if !second.is_empty() {
                     pdf.text(x + 10., top - 45., 10., &second);
                 }
-                let size = (WIDTH - 20.) / (dimensions.len() as f64 * 0.6);
+                let size = (WIDTH - 20.) / (dimensions.chars().count() as f64 * 0.6);
                 pdf.text(x + 10., top - 58., size.min(9.5), &dimensions);
                 slot += 1;
             }
@@ -636,7 +689,7 @@ fn cut_row(pdf: &mut Pdf, index: usize, group: &CutGroup, colored: bool) {
             pdf.cell(
                 330.,
                 132.,
-                &format!("{} x {}", metric_length(t), metric_length(w)),
+                &format!("{} × {}", metric_length(t), metric_length(w)),
             );
             pdf.cell(474., 79., &metric_length(l));
         } else {
@@ -775,6 +828,30 @@ fn clip_segment_to_bounds(a: DVec3, b: DVec3, lo: DVec3, hi: DVec3) -> Option<[D
     (start < end).then(|| [a + start * delta, a + end * delta])
 }
 
+/// Endpoints in drawing units, relative to the top-left of a remnant. Each
+/// diagonal lies on x + y = offset and stops exactly at the rectangle's edges.
+pub(crate) fn hatch_lines(width: f64, height: f64, spacing: f64) -> impl Iterator<Item = [[f64; 2]; 2]> {
+    (1..).map(move |n| f64::from(n) * spacing)
+        .take_while(move |&offset| offset < width + height)
+        .map(move |offset| {
+            let left = (offset - height).max(0.);
+            let right = width.min(offset);
+            [[left, offset - left], [right, offset - right]]
+        })
+}
+
+pub(crate) fn millimetre_value(tenths: u64) -> String {
+    if tenths.is_multiple_of(10) {
+        (tenths / 10).to_string()
+    } else {
+        format!("{}.{}", tenths / 10, tenths % 10)
+    }
+}
+
+pub(crate) fn offcut_label(r: cutting_layout::Rect) -> String {
+    tr!("cutting_plan.keep_offcut", length = millimetre_value(r.length), width = millimetre_value(r.width))
+}
+
 fn draw_layout(
     pdf: &mut Pdf,
     title: &str,
@@ -849,6 +926,16 @@ fn draw_layout(
         pdf.rectangle(42., top - height, width, height, [0.94; 3]);
         let x_scale = width / stock.length as f64;
         let y_scale = height / stock.width as f64;
+        let mut small_offcuts = Vec::new();
+        for r in stock.reusable_offcuts() {
+            let label = offcut_label(r);
+            if !pdf.offcut(
+                42. + r.x as f64 * x_scale, top - r.y as f64 * y_scale,
+                r.length as f64 * x_scale, r.width as f64 * y_scale, &label,
+            ) {
+                small_offcuts.push(label);
+            }
+        }
         for placement in &stock.placements {
             let r = placement.rect;
             let x = 42. + r.x as f64 * x_scale;
@@ -876,13 +963,13 @@ fn draw_layout(
                     &label,
                 );
                 let dimensions = if sheet {
-                    format!("{} x {}", metric_length(r.length), metric_length(r.width))
+                    format!("{} × {}", metric_length(r.length), metric_length(r.width))
                 } else {
                     metric_length(r.length)
                 };
-                if h >= 30. && dimensions.len() as f64 * 4.2 + 4. <= w {
+                if h >= 30. && dimensions.chars().count() as f64 * 4.2 + 4. <= w {
                     pdf.text(
-                        x + (w - dimensions.len() as f64 * 4.2) * 0.5,
+                        x + (w - dimensions.chars().count() as f64 * 4.2) * 0.5,
                         y + h * 0.5 - 12.,
                         7.,
                         &dimensions,
@@ -891,6 +978,9 @@ fn draw_layout(
             }
         }
         pdf.y = top - height - 20.;
+        for label in small_offcuts {
+            pdf.paragraph(&label, 8.);
+        }
         let mut legend = BTreeMap::new();
         for placement in &stock.placements {
             let entry = legend.entry(placement.mark).or_insert((0_usize, false));
@@ -906,7 +996,7 @@ fn draw_layout(
                 pdf.y,
                 9.,
                 &format!(
-                    "{} x{} - {} x {}{}",
+                    "{} ×{} - {} × {}{}",
                     piece_mark(mark),
                     quantity,
                     metric_length(group.dimensions[1]),
@@ -1215,6 +1305,10 @@ impl Pdf {
     }
     fn text(&mut self, x: f64, y: f64, size: f64, text: &str) {
         use std::fmt::Write;
+        if text.chars().any(|ch| ch as u32 > 255) {
+            crate::pdf_header::paper_text(&mut self.page, x, y, size, text);
+            return;
+        }
         let _ = writeln!(
             self.page,
             "0.12 0.14 0.15 rg BT /F1 {size} Tf {x:.2} {y:.2} Td ({}) Tj ET",
@@ -1229,6 +1323,26 @@ impl Pdf {
             "q {r:.8} {g:.8} {b:.8} rg 0.35 G 0.4 w {x:.3} {y:.3} {width:.3} {height:.3} re B Q"
         );
     }
+    /// Keep both hatch and border strokes inside the offcut, even at zero kerf.
+    /// Report the dimensions in the legend when they cannot fit at print size.
+    fn offcut(&mut self, x: f64, top: f64, w: f64, h: f64, label: &str) -> bool {
+        use std::fmt::Write;
+        let y = top - h;
+        let _ = writeln!(self.page, "q {x:.3} {y:.3} {w:.3} {h:.3} re W n 0.97 0.97 0.94 rg {x:.3} {y:.3} {w:.3} {h:.3} re f 0.8 0.84 0.79 RG 0.35 w");
+        for [[ax, ay], [bx, by]] in hatch_lines(w, h, 5.) {
+            let _ = writeln!(self.page, "{:.3} {:.3} m {:.3} {:.3} l", x + ax, top - ay, x + bx, top - by);
+        }
+        let _ = writeln!(self.page, "S 0.25 0.45 0.30 RG 0.9 w [2.5 2] 0 d {x:.3} {y:.3} {w:.3} {h:.3} re S");
+        let label_width = (label.chars().count() as f64 * 7. * 0.6)
+            .max(crate::pdf_header::paper_width(label, 7.));
+        let fits = label_width + 6. <= w && h >= 12.;
+        if fits {
+            self.text(x + 3., top - 9., 7., label);
+        }
+        self.page.push_str("Q\n");
+        fits
+    }
+
     fn cut_guide(&mut self, x: f64, y: f64, width: f64, height: f64) {
         use std::fmt::Write;
         let _ = writeln!(

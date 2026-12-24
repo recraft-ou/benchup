@@ -48,6 +48,7 @@ impl BenchUpApp {
         let lock = self.shape_lock();
         let size = dv(self.viewport.size());
         let cursor = dv(pos - self.viewport.min);
+        let targets = self.snap_targets();
         let Some(edit) = self.modeling.as_mut() else {
             return;
         };
@@ -70,13 +71,7 @@ impl BenchUpApp {
             constraint,
             self.doc.snap_to_geometry,
             self.doc.snap_to_axes,
-            benchup_core::inference::SnapTargets {
-                measurements: self.snap_to_measurements,
-                edges: self.snap_to_edge,
-                faces: self.snap_to_face,
-                face_centers: self.snap_to_face_center,
-                only_visible: self.snap_only_visible,
-            },
+            targets,
         );
         let in_plane = inferred.filter(|inference| {
             inference.snap.kind != Inference::Plane
@@ -85,22 +80,16 @@ impl BenchUpApp {
         // An external corner can define the angle even at a different height.
         // Resolve its geometry target first, then project into the locked plane;
         // never let the target change the rotation axis or enable disabled snaps.
-        let projected = if in_plane.is_none() && self.doc.snap_to_geometry {
+        let projected = if in_plane.is_none() && (self.doc.snap_to_geometry || targets.guides) {
             edit.move_snap.as_mut().unwrap().infer_with_constraint(
                 &self.doc.camera,
                 size,
                 cursor,
                 edit.anchor,
                 None,
-                true,
+                self.doc.snap_to_geometry,
                 false,
-                benchup_core::inference::SnapTargets {
-                    measurements: self.snap_to_measurements,
-                    edges: self.snap_to_edge,
-                    faces: self.snap_to_face,
-                    face_centers: self.snap_to_face_center,
-                    only_visible: self.snap_only_visible,
-                },
+                targets,
             ).filter(|inference| matches!(inference.snap.kind,
                 Inference::Endpoint | Inference::Midpoint | Inference::FaceCenter
                     | Inference::Origin | Inference::OnEdge | Inference::OnFace | Inference::GuidePoint | Inference::OnGuide))
@@ -200,7 +189,7 @@ impl BenchUpApp {
         edit.move_snap = Some(benchup_core::inference::MoveSnapCache::excluding(
             &edit.base,
             &edit.snap_excluded,
-        ));
+        ).with_measurement_visibility(self.doc.display.dimensions));
         self.length_input.clear();
         let pointer = edit.pointer;
         self.update_rotation(pointer);

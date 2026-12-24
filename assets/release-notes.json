@@ -1,5 +1,74 @@
 [
   {
+    "version": "0.8.1",
+    "date": "2026-12-23",
+    "title": "Cut allowances, viewport controls, and live material pricing",
+    "sections": [
+      {
+        "title": "Cut lists and estimates",
+        "changes": [
+          "Add extra length to individual boards for mitres or trimming. Cut lists show finished and blank sizes, and cutting plans and estimates use the blank sizes.",
+          "Estimate glue coverage after machining and count matching coverage on mating faces once.",
+          "Choose from a wider range of localized currencies for stock pricing."
+        ]
+      },
+      {
+        "title": "Design and project setup",
+        "changes": [
+          "Adjust grid spacing and visibility from the viewport menu beside Units. Automatic spacing follows the project units, and fixed intervals show subdivisions as you zoom in.",
+          "Enable trackpad gestures for viewport navigation on macOS.",
+          "Open the welcome launcher on first launch and choose whether to use local recovery autosave in General settings.",
+          "Preserve open corners in sketch ground shadows and retain routed pockets for joinery inserts."
+        ]
+      },
+      {
+        "title": "CLI and MCP",
+        "changes": [
+          "Create biscuit, domino, groove, and loose-tongue joints, and apply, edit, or remove wood glue coverage.",
+          "Frame the live viewport around the scene or selected parts.",
+          "Read and update live stock prices and finishing products, and estimate purchase quantities and costs for the whole project or specified parts."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.8.0",
+    "date": "2026-12-21",
+    "title": "From woodworking design to shop drawings and estimates",
+    "sections": [
+      {
+        "title": "Design and project setup",
+        "changes": [
+          "Start from a blank project or choose from six woodworking templates.",
+          "Use the redesigned tool rail, viewport menus, dockable sidebars, and selection toolbar. Sketch with stock dimensions and show measurements for selected parts, faces, and edges.",
+          "Assign materials and tags from the Parts list, replace a material throughout a project in one edit, and see which project materials are missing from your catalog."
+        ]
+      },
+      {
+        "title": "Joinery and Shaping",
+        "changes": [
+          "Inspect and edit joints in a dedicated workspace with animated separation and highlights for both mating parts.",
+          "Apply routed profiles to selected edges, remove individual profiles, and drill, edit, or remove holes in Shaping."
+        ]
+      },
+      {
+        "title": "Cut lists, drawings, and estimates",
+        "changes": [
+          "Review cut sizes and sheet counts in the Cut List workspace and export stock layouts for the shop.",
+          "Create PDF drawing sheets for parts and assemblies with orthographic and isometric views, part marks, machining notes, assembly steps, and title blocks.",
+          "Track stock waste, operation time, and supply allowances, then export an estimate breakdown or a customer quote as a PDF."
+        ]
+      },
+      {
+        "title": "Files and rendering",
+        "changes": [
+          "Use the updated OpenSKP reader on desktop and in the browser. Desktop imports support geometry files up to 1 GiB.",
+          "See ground shadows, clearer edge strokes, and material colors in Shaded view."
+        ]
+      }
+    ]
+  },
+  {
     "version": "0.7.6",
     "date": "2026-11-21",
     "title": "Remembered release notes and updated repository links",
@@ -14,7 +83,7 @@
       {
         "title": "Downloads and updates",
         "changes": [
-          "Update application, documentation, website, download, and issue links to the new regenova/benchup GitHub repository.",
+          "Update application, documentation, website, download, and issue links to the new zerobuck3d/benchup GitHub repository.",
           "Point desktop update checks to the new repository, including builds configured with earlier repository names.",
           "If your installed version cannot check for updates because its old repository URL is unavailable, download and install the latest release manually."
         ]

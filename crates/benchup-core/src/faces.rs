@@ -129,7 +129,7 @@ fn projected(model: &Model, ring: &[u64], plane: Plane) -> Vec<DVec2> {
         .map(|id| plane.project(model.vertices[id].position))
         .collect()
 }
-fn simple(points: &[DVec2]) -> bool {
+pub(crate) fn simple(points: &[DVec2]) -> bool {
     for i in 0..points.len() {
         for j in i + 1..points.len() {
             if j == i + 1 || (i == 0 && j == points.len() - 1) {

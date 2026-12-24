@@ -69,6 +69,29 @@ fn wood_glue_contacts_clip_partial_overlaps_and_holes_and_union_repeated_patches
 }
 
 #[test]
+fn wood_glue_patch_edits_clip_to_the_face_and_exclude_holes() {
+    let mut model = Model::default();
+    let (_, face) = piece(
+        &mut model,
+        rectangle(0., 0., 2., 2., 0.),
+        Some(rectangle(0.75, 0.5, 0.5, 1., 0.)),
+        0.,
+    );
+    let mut patch = rectangle(0.5, -1., 2., 3., 0.).to_vec();
+    patch.push(patch[0]);
+    assert_eq!(model.edit_glue_polygons(face, &[patch], PatchEdit::Set), Some(true));
+    area(&model, 2.5);
+
+    let hole = rectangle(0.75, 0.5, 0.5, 1., 0.).to_vec();
+    assert_eq!(model.edit_glue_polygons(face, &[hole], PatchEdit::Remove), Some(false));
+    area(&model, 2.5);
+
+    let all = rectangle(0., 0., 2., 2., 0.).to_vec();
+    assert_eq!(model.edit_glue_polygons(face, &[all], PatchEdit::Remove), Some(true));
+    assert!(!model.wood_glue.contains_key(&face));
+}
+
+#[test]
 fn wood_glue_ignores_air_gaps_edge_contacts_and_overlapping_solids() {
     let mut model = Model::default();
     let (a, _) = piece(&mut model, rectangle(0., 0., 1., 1., 0.), None, 0.1);

@@ -7,7 +7,7 @@ use crate::test_ui::ContextExt as _;
 use benchup_core::LengthUnit;
 
 /// Purchasing categories; existing stock remains unspecified until classified.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum WoodType {
     #[default]
     Unspecified,
@@ -82,6 +82,17 @@ impl WoodType {
         Self::ALL.into_iter().find(|wood| id != 0 && wood.species() == id)
     }
 
+    /// The wood type of stock only the project knows, from the species its definition names (such
+    /// as stock an agent created).
+    pub(super) fn of_material(material: &benchup_core::StockMaterial) -> Self {
+        material
+            .species
+            .as_deref()
+            .and_then(benchup_core::wood_species::find)
+            .and_then(|species| Self::from_species(species.shader_id))
+            .unwrap_or_default()
+    }
+
     pub(super) fn appearance(self) -> ([u8; 3], f32) {
         match self {
             Self::Plywood => ([211, 178, 126], 0.66),
@@ -101,6 +112,19 @@ impl WoodType {
     }
 }
 
+// Match the materials shipped with the starter projects, including older copies.
+pub(super) fn default_wood_color(name: &str, kind: WoodType) -> [u8; 3] {
+    match name {
+        "White oak" => [207, 167, 113],
+        "Black walnut" => [123, 83, 56],
+        "Birch plywood" => [230, 211, 168],
+        "Hard maple" => [229, 199, 149],
+        "Western red cedar" => [191, 128, 80],
+        "Dark-stained cedar" => [105, 66, 45],
+        _ => kind.appearance().0,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct Stock {
@@ -111,6 +135,7 @@ pub(super) struct Stock {
     pub thickness_mm: f64,
     pub width_mm: f64,
     pub length_mm: f64,
+    pub dimension_locks: DimensionLocks,
     pub price: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub appearance_color: Option<[u8; 3]>,
@@ -125,10 +150,60 @@ impl Default for Stock {
             thickness_mm: 19.,
             width_mm: 89.,
             length_mm: 2440.,
+            dimension_locks: DimensionLocks::default(),
             price: 0.,
             appearance_color: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct DimensionLocks {
+    pub thickness: bool,
+    pub width: bool,
+    pub length: bool,
+}
+
+impl Default for DimensionLocks {
+    fn default() -> Self {
+        Self { thickness: true, width: false, length: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct DimensionLockOverrides {
+    pub thickness: Option<bool>,
+    pub width: Option<bool>,
+    pub length: Option<bool>,
+}
+
+impl DimensionLockOverrides {
+    pub fn resolve(self, defaults: DimensionLocks) -> DimensionLocks {
+        DimensionLocks {
+            thickness: self.thickness.unwrap_or(defaults.thickness),
+            width: self.width.unwrap_or(defaults.width),
+            length: self.length.unwrap_or(defaults.length),
+        }
+    }
+}
+
+const LOCK_BUTTON_WIDTH: f32 = 22.;
+
+pub(super) fn dimension_lock_button(ui: &mut egui::Ui, dimension: &str, locked: bool) -> bool {
+    let action = if locked { tr!("context_menu.unlock") } else { tr!("context_menu.lock") };
+    let label = format!("{dimension} · {action}");
+    let response = ui.add_sized(
+        [LOCK_BUTTON_WIDTH, ui.spacing().interact_size.y],
+        egui::Button::new("").selected(locked).frame_when_inactive(false),
+    );
+    let color = if locked { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+    icons::line_icon(ui.painter(), response.rect.center(), if locked { "lock" } else { "unlock" }, color);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), locked, &label)
+    });
+    response.on_hover_text(label).clicked()
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -165,6 +240,30 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(super) fn wood_definitions(
+        &self,
+    ) -> std::collections::BTreeMap<benchup_core::MaterialId, benchup_core::StockMaterial> {
+        self.wood.iter().map(|stock| (stock.id, stock.definition())).collect()
+    }
+
+    pub(super) fn wood_color(
+        &self,
+        id: Option<benchup_core::MaterialId>,
+        material: &benchup_core::StockMaterial,
+    ) -> Color32 {
+        let stock = self
+            .wood
+            .iter()
+            .find(|stock| id.map_or_else(|| stock.definition() == *material, |id| stock.id == id));
+        stock.map_or_else(
+            || {
+                let [r, g, b] = default_wood_color(&material.name, WoodType::of_material(material));
+                Color32::from_rgb(r, g, b)
+            },
+            Stock::color,
+        )
+    }
+
     /// Unit price of the catalog stock behind a cut material, when its size still matches.
     pub(super) fn wood_price(
         &self,
@@ -217,7 +316,7 @@ impl Settings {
             currency::selector(ui, &mut self.currency, &mut self.currency_filter)
                 .on_hover_text(tr!("stock_settings.used_for_all_prices_and_cost_estimates_in"));
             ui.text_label(tr!("stock_settings.sizing_units"));
-            egui::ComboBox::from_id_salt("stock_sizing_units")
+            crate::theme::select_box("stock_sizing_units")
                 .selected_text(self.units.label())
                 .show_ui(ui, |ui| {
                     for &unit in LengthUnit::ALL {
@@ -244,9 +343,9 @@ impl Settings {
                     [
                         Column::at_least(100.),
                         Column::at_least(150.),
-                        Column::at_least(66.),
-                        Column::at_least(66.),
-                        Column::at_least(66.),
+                        Column::at_least(90.),
+                        Column::at_least(90.),
+                        Column::at_least(90.),
                         Column::at_least(112.),
                         Column::at_least(92.),
                         Column::fixed(28.),
@@ -284,7 +383,7 @@ impl Settings {
                                     SearchableSelector {
                                         id_salt: egui::IdSalt::new((&key, "selector")),
                                         scroll_key: &format!("{key}/results"),
-                                        selected_label: stock.wood_type.label(),
+                                        selected: egui::Atoms::new(stock.wood_type.label()),
                                         width: ui.available_width(),
                                         popup_width: 240.,
                                         hint: tr!("stock_settings.search_wood_types"),
@@ -301,33 +400,41 @@ impl Settings {
                                     );
                                 }
                                 2..=4 => {
-                                    let dimension = match column {
-                                        2 => &mut stock.thickness_mm,
-                                        3 => &mut stock.width_mm,
-                                        _ => &mut stock.length_mm,
+                                    let (dimension, locked, label) = match column {
+                                        2 => (&mut stock.thickness_mm, &mut stock.dimension_locks.thickness, tr!("stock_settings.thickness")),
+                                        3 => (&mut stock.width_mm, &mut stock.dimension_locks.width, tr!("stock_settings.width")),
+                                        _ => (&mut stock.length_mm, &mut stock.dimension_locks.length, tr!("stock_settings.length")),
                                     };
-                                    let mut value = *dimension / factor;
-                                    if ui
-                                        .add(
+                                    ui.horizontal(|ui| {
+                                        let mut value = *dimension / factor;
+                                        let width = ui.available_width() - LOCK_BUTTON_WIDTH - ui.spacing().item_spacing.x;
+                                        let height = ui.spacing().interact_size.y;
+                                        if ui.add_sized(
+                                            [width, height],
                                             egui::DragValue::new(&mut value)
                                                 .range((0.01 / factor)..=(1_000_000. / factor))
                                                 .speed(1. / factor)
                                                 .max_decimals(4),
-                                        )
-                                        .changed()
-                                    {
-                                        *dimension = value * factor;
-                                    }
+                                        ).changed() {
+                                            *dimension = value * factor;
+                                        }
+                                        if dimension_lock_button(ui, label, *locked) {
+                                            *locked = !*locked;
+                                        }
+                                    });
                                 }
                                 5 => {
                                     ui.add(currency::price_input(&self.currency, &mut stock.price))
                                         .on_hover_text(tr!("stock_settings.per_piece", self.currency));
                                 }
-                                6 => finish_settings::tint_input(
-                                    ui,
-                                    &mut stock.appearance_color,
-                                    Some(stock.wood_type.appearance().0),
-                                ),
+                                6 => {
+                                    let fallback = default_wood_color(&stock.name, stock.wood_type);
+                                    finish_settings::tint_input(
+                                        ui,
+                                        &mut stock.appearance_color,
+                                        Some(fallback),
+                                    )
+                                }
                                 _ => {
                                     if ui
                                         .button(tr!("stock_settings.format"))
@@ -358,21 +465,30 @@ impl Settings {
 }
 
 impl Stock {
-    /// What a stock picker lists and shows as the selection: the name followed by the wood type
-    /// or species when there is one ("Wood stock · Sugi (Japanese cedar)"). The sizes are not part
-    /// of it: they are shown on hover and still found by a search (`size_text`).
-    pub(super) fn display_name(&self) -> String {
-        match self.wood_type {
+    /// What a stock picker lists: the name, the wood type or species when there is one, and the
+    /// sizes ("Wood stock · Sugi (Japanese cedar) (19 × 89 × 2440 mm)").
+    pub(super) fn label(&self) -> String {
+        let name = match self.wood_type {
             WoodType::Unspecified | WoodType::Other => self.name.clone(),
             kind => format!("{} · {}", self.name, kind.label()),
-        }
-    }
-
-    pub(super) fn size_text(&self) -> String {
+        };
         tr!(
             "stock_settings.mm",
-            self.name, self.thickness_mm, self.width_mm, self.length_mm
+            name,
+            self.thickness_mm,
+            self.width_mm,
+            self.length_mm
         )
+    }
+
+    pub(super) fn rgb(&self) -> [u8; 3] {
+        self.appearance_color
+            .unwrap_or_else(|| default_wood_color(&self.name, self.wood_type))
+    }
+
+    pub(super) fn color(&self) -> Color32 {
+        let [r, g, b] = self.rgb();
+        Color32::from_rgb(r, g, b)
     }
 
     pub(super) fn definition(&self) -> benchup_core::StockMaterial {
@@ -455,13 +571,7 @@ impl BenchUpApp {
             return;
         }
         self.general_settings.stock.normalize();
-        let catalog = self
-            .general_settings
-            .stock
-            .wood
-            .iter()
-            .map(|stock| (stock.id, stock.definition()))
-            .collect();
+        let catalog = self.general_settings.stock.wood_definitions();
         let mut document_changed = self.doc.model.sync_stock_materials(&catalog);
         self.doc.history.sync_stock_materials(&catalog);
         let mut materials = std::collections::BTreeMap::new();
@@ -470,7 +580,9 @@ impl BenchUpApp {
                 *materials.entry(id).or_insert(0) += 1;
             }
         }
-        if !materials.is_empty() && self.doc.project_id.is_none() {
+        if (!materials.is_empty() || !self.doc.model.stock_materials.is_empty())
+            && self.doc.project_id.is_none()
+        {
             self.doc.project_id = Some(benchup_core::MaterialId::new_v4());
             document_changed = true;
         }
@@ -580,6 +692,7 @@ impl BenchUpApp {
                 .stock
                 .wood
                 .retain(|stock| stock.id != id);
+            self.sketch_stock_lock_overrides.remove(&id);
         }
         if remove || cancel || response.should_close() {
             self.material_removal = None;
@@ -587,90 +700,10 @@ impl BenchUpApp {
     }
 }
 
-const MATERIAL_RESULTS_SCROLL_KEY: &str = "entity/material/results";
-
-struct MaterialChoice {
-    id: benchup_core::MaterialId,
-    label: String,
-    /// What a search matches: the label and, for catalog stock, its sizes.
-    search_text: String,
-    tooltip: Option<String>,
-}
-
-fn material_choices(
-    wood: &[Stock],
-    project_materials: &std::collections::BTreeMap<
-        benchup_core::MaterialId,
-        benchup_core::StockMaterial,
-    >,
-    query: &str,
-) -> Vec<MaterialChoice> {
-    let mut choices = Vec::new();
-    let mut listed = BTreeSet::new();
-    for stock in wood {
-        listed.insert(stock.id);
-        let label = stock.display_name();
-        let sizes = stock.size_text();
-        choices.push(MaterialChoice {
-            id: stock.id,
-            search_text: format!("{label} {sizes}"),
-            label,
-            tooltip: Some(sizes),
-        });
-    }
-    for (id, material) in project_materials {
-        if !listed.contains(id) {
-            let label = tr!("stock_settings.project_material", material.name);
-            choices.push(MaterialChoice {
-                id: *id,
-                search_text: label.clone(),
-                label,
-                tooltip: None,
-            });
-        }
-    }
-    choices.retain(|choice| super::searchable_selector::matches_query(&choice.search_text, query));
-    choices
-}
-
-/// Search catalog and project-only stock without changing assignments until a
-/// result is explicitly picked. Return the action separately from the value so
-/// choosing an unchanged value can still unify a mixed selection.
-pub(super) fn material_selector(
-    ui: &mut egui::Ui,
-    selected_label: &str,
-    selected_id: &mut Option<benchup_core::MaterialId>,
-    wood: &[Stock],
-    project_materials: &std::collections::BTreeMap<
-        benchup_core::MaterialId,
-        benchup_core::StockMaterial,
-    >,
-    filter: &mut String,
-) -> egui::InnerResponse<bool> {
-    use super::searchable_selector::{Choice, SearchableSelector};
-    let mut none = Choice::new(None, tr!("stock_settings.unassigned"));
-    none.always_visible = true;
-    let mut choices = vec![none];
-    choices.extend(
-        material_choices(wood, project_materials, "")
-            .into_iter()
-            .map(|choice| {
-                let mut entry = Choice::new(Some(choice.id), choice.label);
-                entry.search_text = choice.search_text;
-                entry.tooltip = choice.tooltip;
-                entry
-            }),
-    );
-    SearchableSelector {
-        id_salt: egui::IdSalt::new("entity_stock_material"),
-        scroll_key: MATERIAL_RESULTS_SCROLL_KEY,
-        selected_label,
-        width: ui.available_width(),
-        popup_width: 300.,
-        hint: tr!("stock_settings.search_name_or_size"),
-        empty_text: tr!("stock_settings.no_stock_materials_match_your_search"),
-    }
-    .show(ui, selected_id, filter, choices)
+pub(super) fn wood_swatch(color: Color32) -> egui::Atom<'static> {
+    egui::Atom::paint(Vec2::splat(14.), move |ui, args| {
+        ui.painter().rect_filled(args.rect, 4, color);
+    })
 }
 
 #[cfg(test)]
@@ -680,6 +713,11 @@ mod tests {
     #[test]
     fn legacy_stock_defaults_to_unspecified_and_all_types_round_trip() {
         let old: Stock = serde_json::from_str(r#"{"name":"Oak","price":12.5}"#).unwrap();
+        assert_eq!(old.dimension_locks, DimensionLocks {
+            thickness: true,
+            width: false,
+            length: false,
+        });
         assert_eq!(old.wood_type, WoodType::Unspecified);
         assert_eq!(old.name, "Oak");
         for wood_type in WoodType::ALL {
@@ -693,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn pickers_name_the_species_and_keep_the_sizes_out_of_the_list_but_searchable() {
+    fn picker_labels_name_the_species_and_the_sizes() {
         let sugi = Stock {
             name: "Wood stock".into(),
             wood_type: WoodType::Sugi,
@@ -702,21 +740,10 @@ mod tests {
             length_mm: 3000.,
             ..Default::default()
         };
-        let plain = Stock {
-            name: "Plank".into(),
-            ..Default::default()
-        };
-        assert_eq!(sugi.display_name(), "Wood stock · Sugi (Japanese cedar)");
-        assert_eq!(plain.display_name(), "Plank");
-        assert_eq!(Stock { wood_type: WoodType::Other, ..plain.clone() }.display_name(), "Plank");
-        assert_eq!(Stock { wood_type: WoodType::Plywood, ..plain.clone() }.display_name(), format!("Plank · {}", WoodType::Plywood.label()));
-        let wood = [sugi.clone(), plain];
-        let none = Default::default();
-        let by = |query| material_choices(&wood, &none, query).into_iter().map(|c| c.id).collect::<Vec<_>>();
-        assert_eq!(by("sugi"), vec![sugi.id]);
-        assert_eq!(by("105 3000"), vec![sugi.id]);
-        let choices = material_choices(&wood, &none, "");
-        assert!(!choices[0].label.contains('×') && choices[0].tooltip.as_deref().is_some_and(|t| t.contains("105 × 105 × 3000")));
+        assert_eq!(sugi.label(), "Wood stock · Sugi (Japanese cedar) (105 × 105 × 3000 mm)");
+        for wood_type in [WoodType::Unspecified, WoodType::Other] {
+            assert_eq!(Stock { wood_type, ..sugi.clone() }.label(), "Wood stock (105 × 105 × 3000 mm)");
+        }
     }
 
     #[test]
@@ -835,4 +862,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "stock_settings_tests.rs"]
-mod material_selector_tests;
+mod stock_settings_tests;

@@ -13,14 +13,9 @@ const MAX_LISTED_ISSUES: usize = 60;
 fn boards(model: &Model) -> Vec<u64> {
     model
         .objects
-        .iter()
-        .filter(|(id, object)| {
-            !model.is_hidden(**id)
-                && !object.entities.is_empty()
-                && object.entities.iter().all(|e| model.faces.contains_key(e) || model.edges.contains_key(e))
-                && object.entities.iter().any(|e| model.faces.contains_key(e))
-        })
-        .map(|(id, _)| *id)
+        .keys()
+        .copied()
+        .filter(|&id| model.is_board_object(id) && !model.is_hidden(id))
         .collect()
 }
 
@@ -78,7 +73,7 @@ pub(crate) fn cut_list_for(model: &Model, scope: Option<&BTreeSet<u64>>) -> Valu
     type Material = Option<(String, [u64; 3])>;
     /// Count, names and ids of the boards of one material and blank size.
     type Group = (usize, BTreeSet<String>, Vec<u64>);
-    let mut groups: BTreeMap<(Material, [i64; 3]), Group> = BTreeMap::new();
+    let mut groups: BTreeMap<(Material, [i64; 3], u32), Group> = BTreeMap::new();
     let mut skipped = Vec::new();
     for id in boards(model).into_iter().filter(|id| scope.is_none_or(|s| s.contains(id))) {
         let Some(size) = blank(model, id) else {
@@ -86,7 +81,10 @@ pub(crate) fn cut_list_for(model: &Model, scope: Option<&BTreeSet<u64>>) -> Valu
             continue;
         };
         let material = material(model, id).map(|m| (m.name.clone(), m.dimensions));
-        let key = (material, size.map(|m| (m * 10_000.).round() as i64));
+        let allowance = model.objects[&id].cut_allowance_tenths_mm;
+        let mut dimensions = size.map(|m| (m * 10_000.).round() as i64);
+        dimensions[2] = dimensions[2].saturating_add(i64::from(allowance));
+        let key = (material, dimensions, allowance);
         let entry = groups.entry(key).or_default();
         entry.0 += 1;
         entry.1.insert(model.objects[&id].name.clone());
@@ -96,13 +94,15 @@ pub(crate) fn cut_list_for(model: &Model, scope: Option<&BTreeSet<u64>>) -> Valu
     let mut totals: BTreeMap<Material, (usize, f64, f64)> = BTreeMap::new();
     let pieces: Vec<Value> = groups
         .iter()
-        .map(|((material, tenths), (count, names, ids))| {
+        .map(|((material, tenths, allowance), (count, names, ids))| {
             let [t, w, l] = tenths.map(|v| v as f64 / 10.);
             let total = totals.entry(material.clone()).or_default();
             total.0 += count;
             total.1 += l * w / 1.0e6 * *count as f64;
             total.2 += l * w * t / 1.0e9 * *count as f64;
             json!({"material": name(material), "length_mm": l, "width_mm": w, "thickness_mm": t, "quantity": count,
+                "finished_length_mm": (tenths[2] - i64::from(*allowance)) as f64 / 10.,
+                "cut_allowance_mm": f64::from(*allowance) / 10.,
                 "names": names, "ids": ids.iter().take(20).collect::<Vec<_>>()})
         })
         .collect();
@@ -129,9 +129,9 @@ pub(crate) fn cut_list_for(model: &Model, scope: Option<&BTreeSet<u64>>) -> Valu
     let mut out = json!({
         "pieces": pieces,
         "materials": materials,
-        "note": "Blank sizes include tenons and tongues (joints are cut from the overlap). \
-                 minimum_stock_pieces is an area lower bound with no saw kerf, trimming or nesting; \
-                 add a margin, or plan the layout in BenchUp.",
+        "note": "Blank lengths include the board's cut allowance. Blank sizes include tenons and tongues (joints are cut from the overlap). \
+                 minimum_stock_pieces is an area lower bound that excludes saw kerf, stock edge trim and nesting. \
+                 Plan the layout in BenchUp.",
     });
     if !skipped.is_empty() {
         out["skipped"] = json!(skipped);

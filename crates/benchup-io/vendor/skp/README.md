@@ -1,8 +1,8 @@
 # SketchUp reader dependencies
 
-These JavaScript files are embedded by `src/interchange.rs`
-and used in a private module scope. Browser BenchUp runs them in a dedicated Web
-Worker. Desktop BenchUp uses the equivalent compiled C++ reader described below
+Browser BenchUp fetches these vendored JavaScript files on its first SketchUp
+import and runs them in a private module scope in a dedicated Web Worker.
+Desktop BenchUp uses the equivalent compiled C++ reader described below
 on the file-operation thread. No npm install, bundler, external service, SketchUp
 SDK, or Python/Node installation is needed at runtime.
 

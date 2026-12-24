@@ -1,68 +1,66 @@
 # BenchUp
 
-![BenchUp editor screenshot](assets/screenshots/benchup.jpg?v=2026-11-15)
+![BenchUp editor screenshot](assets/screenshots/benchup.jpg)
 
-[![Try BenchUp in your browser](https://img.shields.io/badge/Try_BenchUp_in_your_browser-d63b32?style=for-the-badge)](https://benchup3d.github.io/benchup/play/)
+[![Try BenchUp in your browser](https://img.shields.io/badge/Try_BenchUp_in_your_browser-d63b32?style=for-the-badge)](https://zerobuck3d.github.io/benchup/play/)
 
 ## Download for desktop
 
-[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-0078D4?style=for-the-badge)](https://github.com/regenova/benchup/releases/latest/download/io.github.BenchUp3D.BenchUp-win-x64-Setup.exe)
-[![Download for macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon-6E40C9?style=for-the-badge)](https://github.com/regenova/benchup/releases/latest/download/io.github.BenchUp3D.BenchUp-osx-arm64-Setup.pkg)
-[![Download for macOS Intel](https://img.shields.io/badge/macOS_Intel-6E40C9?style=for-the-badge)](https://github.com/regenova/benchup/releases/latest/download/io.github.BenchUp3D.BenchUp-osx-x64-Setup.pkg)
-[![Download for Linux x64](https://img.shields.io/badge/Linux_x64-E95420?style=for-the-badge)](https://github.com/regenova/benchup/releases/latest/download/io.github.BenchUp3D.BenchUp-linux-x64.AppImage)
-[![See all downloads](https://img.shields.io/badge/All_downloads-555555?style=for-the-badge)](https://github.com/regenova/benchup/releases/latest)
+[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-0078D4?style=for-the-badge)](https://github.com/zerobuck3d/benchup/releases/latest/download/io.github.BenchUp3D.BenchUp-win-x64-Setup.exe)
+[![Download for macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon-6E40C9?style=for-the-badge)](https://github.com/zerobuck3d/benchup/releases/latest/download/io.github.BenchUp3D.BenchUp-osx-arm64-Setup.pkg)
+[![Download for macOS Intel](https://img.shields.io/badge/macOS_Intel-6E40C9?style=for-the-badge)](https://github.com/zerobuck3d/benchup/releases/latest/download/io.github.BenchUp3D.BenchUp-osx-x64-Setup.pkg)
+[![Download for Linux x64](https://img.shields.io/badge/Linux_x64-E95420?style=for-the-badge)](https://github.com/zerobuck3d/benchup/releases/latest/download/io.github.BenchUp3D.BenchUp-linux-x64.AppImage)
+[![See all downloads](https://img.shields.io/badge/All_downloads-555555?style=for-the-badge)](https://github.com/zerobuck3d/benchup/releases/latest)
 
 A free, open-source 3D modeling app for woodworking and furniture design, written in Rust. Plan individual boards, wood joints, and complete assemblies with exact measurements before heading to the workshop. The same editor runs as a native Windows, macOS, or Linux application and in a desktop browser through WebAssembly.
 
-The workspace includes Select, Line, Rectangle, Circle, Polygon, Freehand, Extrude, Scale, Offset, Move, Rotate, Paint, Measure, Protractor, Dimensions, a Union flyout, Router, Erase, and Orbit, automatic geometry snapping, filled planar faces, measured lines, full-enclosure box selection, groups and components, a right-click object menu, geometry clipboard, undo/redo, local autosave, and portable `.bup` project files, with support for legacy `.k3d` and `.ketchup` projects. It starts with an empty model. File → Import/Export adds SketchUp `.skp` import and Wavefront `.obj` export. Mobile and cloud storage are outside this version.
+The workspace opens to an empty model. It includes a geometry clipboard, undo/redo, local autosave, and portable `.bup` project files, with support for legacy `.k3d` and `.ketchup` projects. File → Import/Export adds SketchUp `.skp` import and Wavefront `.obj` export. Mobile and cloud storage are outside this version.
 
-## Woodworking features
+## Design, Joinery, and Shaping
 
-Model shelves, tables, cabinets, workbenches, and other furniture with precisely sized parts. Use groups, reusable components, and tags to keep the assembly organized, then inspect dimensions and fit from any angle. Measure three points with Protractor to place a persistent angle dimension automatically. The arc and label are saved in the project and follow attached geometry.
+### Design
 
-### Wood joinery
+Model shelves, tables, cabinets, workbenches, and other furniture with precisely sized parts. Sketch lines and shapes, turn faces into solids with Extrude, and use snapping and dimensions to control the fit. Organize the assembly with groups, reusable components, and tags. Measure three points with Protractor to place an angle dimension that follows the attached geometry.
 
-Create mortise-and-tenon, half-lap, tongue-and-groove, rabbet, dovetail, finger, Lamello/biscuit, Domino/loose-tenon, groove, and groove-and-loose-tongue joints between boards, including angled connections. Adjust joint dimensions and clearance with live previews. Dynamic joints update automatically when either board moves. Inspect machining diagnostics and cut guides, and trim excess material past a joint while keeping the original boards editable. Biscuit and Domino pockets have adjustable width, thickness, insertion depth, and count; continuous grooves have adjustable thickness and depth. Position boards with a shared volume: the new pocket joints meet halfway through it. Loose inserts are separate parts and are not generated.
+Assign wood stock, set grain direction, and preview procedural grain and the appearance of sanding and finishing steps on the full model. Set wood colors and product appearance in the material catalog, then adjust the recipe for each part.
 
-![Dovetail joint between two selected boards, with joint types, tail width, pin width, angle, and clearance controls](assets/screenshots/wood-joinery-dovetail.jpg)
+### Joinery
 
-### Procedural wood material
+Create mortise-and-tenon, half-lap, dovetail, finger, dowel, pocket screw, biscuit, and loose-tenon joints, along with rabbets, grooves, and tongue-and-groove joints. Inspect an exploded view of the connection, adjust dimensions with live previews, and apply changes to one joint or to matching joints. Dynamic joints update automatically when either board moves.
 
-Set the grain direction on groups and components and show grain-direction guides directly on the model. Review how the grain runs across each board and through the full assembly before building. Grain orientation is saved with the project and follows the parts when they rotate.
+![Joinery showing an exploded mortise-and-tenon joint between the armchair’s seat rail and front leg](assets/screenshots/joinery.jpg)
 
-In the Materials face style, parts with assigned wood stock show procedural grain and the result of their sanding and finishing steps. Set the wood color and product appearance in the material catalog, then adjust the recipe and appearance overrides in the part's inspector. Work rates and drying times affect estimates only. Explicit face colors and Color by Tag take precedence over the finish preview.
+### Shaping
 
-![Shelving with procedural wood grain visible across the horizontal shelves and vertical boards](assets/screenshots/procedural-wood.jpg)
+Apply chamfers, roundovers, bevels, coves, rabbets, grooves, Roman ogees, and beads to edges, or add holes with Drill. Use the cross-section preview to check an edge profile while adjusting its dimensions. Saved routing operations contribute their length and work time to project estimates.
 
-### Router tool
+![Shaping showing a 5 mm chamfer on an armchair seat slat, with an edge cross-section preview](assets/screenshots/shaping.jpg)
 
-Select an edge with Router, then choose a profile in the Router section to apply it immediately. Shape edges with chamfer, bevel, roundover, cove, rabbet, groove, Roman ogee, and bead profiles. Adjust the profile dimensions, change it later, or choose None to remove routing while preserving the original stock. Lines drawn on a solid face can also define routing paths. Saved routes contribute their length and work time to project estimates.
+## Prepare for the workshop
 
-![Close-up of a routed bead along a board edge, with the Bead profile selected](assets/screenshots/router-tool.jpg)
+### Cut list
 
-### Plan materials and workshop work
+Group matching parts by material and size, review finished dimensions and quantities, and see how pieces fit on stock. Export the cutting plan and print workshop labels with matching part marks.
 
-Assign stock materials and wood types to parts, configure sanding and finishing products, and prepare cut lists, cutting plans, and workshop labels. Export cutting plans and time and cost estimates to PDF to take the design into the workshop.
+[![Armchair cut list showing grouped parts and board layouts](assets/screenshots/cut-list.png)](assets/screenshots/cut-list.png)
 
-### PDF exports
+### Estimate
 
-Use the Tools menu to turn the model into printable workshop documents. Each report includes the BenchUp header, project name, and generation date.
+Review materials, labor, hands-on work, and drying time. Inspect the breakdown by task, adjust rates and markup, and export a PDF.
 
-![BenchUp PDF exports, from left to right: Time & Cost Estimates with material costs and work times, Cutting Plan with a color-coded stock layout, and Workshop Labels with part marks and dimensions](assets/screenshots/pdf-exports.jpg)
+[![Armchair estimate showing costs, work times, and a materials breakdown](assets/screenshots/estimate.png)](assets/screenshots/estimate.png)
 
-- **Time & Cost Estimates** summarizes material costs, hands-on work, drying and waiting time, and the sequential total. Detailed tables break down stock and finishing supplies, workshop tasks, and joinery allowances. Use it to plan purchases and time; labor is not included in the material price.
-- **Cutting Plan** groups matching parts by material and size, lists quantities and finished cutting dimensions, and lays out marked parts on the selected stock. Color-coded diagrams show part placement, saw kerf, and offcuts, with grain direction and rotation settings taken into account. Parts that do not fit the stock are flagged separately.
-- **Workshop Labels** creates one printable label per piece, with the part mark, group or component name, and dimensions. Cut along the dotted borders and attach the labels to keep similar boards identifiable during assembly. The marks match those in the cutting plan.
+### Drawings
 
-Cutting plans and labels can cover selected parts or all visible parts in the project. Assign stock materials to the parts first, and verify dimensions before cutting.
+Create dimensioned assembly and exploded views with numbered part callouts and a bill of materials. Choose the paper size, scale, and views, then export the drawing set as a PDF.
+
+[![Armchair drawing sheet showing dimensioned assembly views and a bill of materials](assets/screenshots/drawings.png)](assets/screenshots/drawings.png)
 
 ## Create with your AI agent
 
-Ask your AI coding agent to build a model in BenchUp: “Use benchup to create a small bookshelf.” With the BenchUp command-line tool installed, agents such as Codex, Claude Code, and Cursor can create and edit `.bup` projects, add boards and joints, check the model, and generate previews. Open the result in BenchUp to inspect it and keep editing.
+Ask your AI coding agent to create or edit a model in BenchUp. With the BenchUp command-line tool installed, agents such as Codex, Claude Code, and Cursor can edit `.bup` files or work live in the project open in BenchUp.
 
-![An AI agent using the BenchUp CLI to create a small bookshelf, shown in the editor with dimensions and joints alongside the agent's completion message](assets/screenshots/ai-agent-bookshelf.jpg)
-
-The example above is a 600 × 300 × 900 mm birch plywood bookshelf with three compartments and a recessed base. The agent reports that all 12 joints passed validation.
+![Codex connected to the BenchUp editor, inspecting a loft-bed model before adding a desk underneath](assets/screenshots/ai-agent-loft-bed.jpg)
 
 Start with the [CLI installation and setup](docs/cli.md), then have your agent read `benchup guide` for modeling conventions and woodworking recipes. The same tools are also available through the CLI's MCP server for agents that support MCP.
 
@@ -91,9 +89,11 @@ cargo run -p benchup-app --profile dev-desktop
 ```
 
 The `dev-desktop` profile enables incremental application compilation for faster
-rebuilds after edits. It preserves the usual development optimizations, full debug
-symbols, debug assertions, and overflow checks. The executable is
+rebuilds after edits. It uses the usual development optimizations, line-table
+debug info, debug assertions, and overflow checks. The executable is
 `target/dev-desktop/benchup-app` (`benchup-app.exe` on Windows).
+
+For full debugger information, run with `CARGO_PROFILE_DEV_DESKTOP_DEBUG=full`.
 
 To rebuild and relaunch automatically after changes, install a
 [prebuilt Watchexec executable](https://github.com/watchexec/watchexec/releases)
@@ -138,10 +138,12 @@ trunk serve
 
 Open <http://127.0.0.1:8080>. Keep the app on the same origin/port to restore the same saved model. No Node.js, JavaScript application framework, or backend is required. Trunk generates the JavaScript needed to load the Rust WebAssembly program.
 
-Development builds use light optimization for application code and stronger optimization for dependencies and the geometry core, on both desktop and WebAssembly. Debug symbols, debug assertions, and overflow checks remain enabled. These optimizations target the cost of menu hovering, scrolling, and rendering in debug mode. The profile takes effect on the next development compilation; changing it recompiles affected dependencies once.
+Development builds use light optimization for application code and stronger optimization for dependencies and the geometry core, on both desktop and WebAssembly. Line tables preserve file and line numbers while reducing the debug data produced during compilation. Debug assertions and overflow checks remain enabled. The first build after a profile change recompiles affected dependencies.
 
 `trunk serve` continues to use the standard `dev` profile, which disables
 incremental compilation for `benchup-app` to avoid a WebAssembly linker issue.
+Its watcher filters out build output, screenshots, the landing site, prototypes,
+and development scripts.
 Use `dev-desktop` only for native development. Its first build populates a
 separate target directory; later edits reuse that profile's compilation artifacts.
 

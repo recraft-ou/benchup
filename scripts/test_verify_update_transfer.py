@@ -17,13 +17,13 @@ class TransferTests(unittest.TestCase):
         ])
 
     def test_transferred_repository_retains_numeric_identity_and_public_release_access(self):
-        for source in [migration.LEGACY, migration.CURRENT, "BenchUp3D/app", "Ketchup3D/editor", "BenchUp3D/editor", "benchup3d/BENCHUP", "BenchUp3D/benchup", "REGENOVA/BENCHUP"]:
+        for source in [migration.LEGACY, migration.CURRENT, "BenchUp3D/app", "Ketchup3D/editor", "BenchUp3D/editor", "benchup3d/BENCHUP", "BenchUp3D/benchup", "ZEROBUCK3D/BENCHUP"]:
             fetch = self.fetch()
             self.assertIn("Verified", migration.verify(source, fetch))
             self.assertEqual(fetch.call_args_list[1].args[0],
-                             migration.API + "regenova/benchup")
+                             migration.API + "zerobuck3d/benchup")
             self.assertEqual(fetch.call_args_list[3].args[0],
-                             migration.API + "regenova/benchup/releases?per_page=10&page=1")
+                             migration.API + "zerobuck3d/benchup/releases?per_page=10&page=1")
             self.assertEqual(fetch.call_args_list[2].args[0],
                              migration.API + migration.LEGACY + "/releases?per_page=10&page=1")
         self.assertIn("Verified", migration.verify(migration.CURRENT, self.fetch(old_releases=[], new_releases=[])))

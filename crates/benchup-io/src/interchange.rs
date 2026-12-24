@@ -1,26 +1,15 @@
 //! Geometry interchange with a native SKP reader on desktop and a browser worker.
 use benchup_core::Model;
 use benchup_core::tr;
-
-// Published JavaScript artifacts are vendored to avoid an SDK, subprocess,
-// network request, or JavaScript build step in either application.
 #[cfg(target_arch = "wasm32")]
-const SKP_READER: &str = concat!(
-    "var benchupModules = {};\n",
-    "benchupModules.fflate = (function() { var exports = {}, module = {exports};\n",
-    include_str!("../vendor/skp/fflate.cjs"),
-    "\nreturn module.exports; })();\n",
-    "benchupModules.earcut = (function() { var exports = {}, module = {exports};\n",
-    include_str!("../vendor/skp/earcut.cjs"),
-    "\nreturn module.exports; })();\n",
-    "benchupModules.flatbuffers = (function() {\n",
-    include_str!("../vendor/skp/flatbuffers.js"),
-    "\nreturn flatbuffers; })();\n",
-    "benchupModules.openskp = (function() { var exports = {}, module = {exports}; var require = name => benchupModules[name];\n",
-    include_str!("../vendor/skp/openskp.cjs"),
-    "\nreturn module.exports; })();\n",
-    include_str!("skp_adapter.js"),
-);
+use wasm_bindgen::prelude::wasm_bindgen;
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(module = "/src/skp_worker.mjs")]
+extern "C" {
+    #[wasm_bindgen(js_name = readSketchUp)]
+    fn read_sketchup(bytes: js_sys::Uint8Array) -> js_sys::Promise;
+}
 
 // The native adapter and web worker return stable codes for BenchUp errors.
 fn skp_error_message(error: &str) -> &str {
@@ -130,19 +119,9 @@ pub async fn import_skp_async(bytes: &[u8], name: &str) -> Result<(Model, bool),
 
 #[cfg(target_arch = "wasm32")]
 async fn parse_skp_async(bytes: &[u8]) -> Result<String, String> {
-    use wasm_bindgen::JsCast;
     // Parsing runs in a dedicated worker so the picker, spinner, and application
     // keep responding while the reader expands the component tree.
-    let launch = js_sys::Function::new_with_args("source, bytes", include_str!("skp_worker.js"));
-    let promise = launch
-        .call2(
-            &wasm_bindgen::JsValue::NULL,
-            &SKP_READER.into(),
-            &js_sys::Uint8Array::from(bytes),
-        )
-        .map_err(js_error)?
-        .dyn_into::<js_sys::Promise>()
-        .map_err(js_error)?;
+    let promise = read_sketchup(js_sys::Uint8Array::from(bytes));
     wasm_bindgen_futures::JsFuture::from(promise)
         .await
         .map_err(js_error)?

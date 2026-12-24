@@ -1,0 +1,367 @@
+//! Match shop parts in model space before choosing one drawing per shape.
+use benchup_core::{
+    DVec3, Model, Object,
+    connections::ConnectionOperation,
+    faces::canonical_ring,
+    joinery::{GeometryEvaluation, JointSettings},
+    router,
+};
+use glam::{DMat3, DQuat};
+use std::collections::{BTreeMap, BTreeSet};
+
+const TOLERANCE: f64 = benchup_core::document::EPS;
+
+#[derive(Default)]
+pub(super) struct PartGroups {
+    representatives: BTreeMap<u64, u64>,
+    quantities: BTreeMap<u64, usize>,
+}
+
+impl PartGroups {
+    pub(super) fn new(model: &Model, evaluated: Option<&GeometryEvaluation>) -> Self {
+        let parents: BTreeMap<_, _> = model
+            .objects
+            .values()
+            .flat_map(|object| object.entities.iter().map(move |&id| (id, object.id)))
+            .collect();
+        let mut joints = BTreeMap::<_, Vec<_>>::new();
+        for connection in model.connections.values() {
+            if let ConnectionOperation::Joinery(settings) = &connection.operation {
+                for member in connection.members {
+                    joints.entry(member).or_default().push(settings);
+                }
+            }
+        }
+        // A failed operation has no reliable finished geometry to compare.
+        let failed: BTreeSet<_> = evaluated
+            .into_iter()
+            .flat_map(|result| &result.errors)
+            .flat_map(|(id, _)| {
+                model
+                    .connections
+                    .get(id)
+                    .map(|joint| joint.members)
+                    .into_iter()
+                    .flatten()
+                    .chain(parents.get(id).copied())
+            })
+            .collect();
+        let mut groups = Self::default();
+        let mut buckets = BTreeMap::<_, Vec<(u64, Part<'_>)>>::new();
+        for (&id, object) in &model.objects {
+            if failed.contains(&id)
+                || model.is_hidden(id)
+                || object.entities.iter().any(|entity| {
+                    !model.edges.contains_key(entity) && !model.faces.contains_key(entity)
+                })
+            {
+                continue;
+            }
+            let stock = Shape::new(model, object, false);
+            let Some(center) = stock.center() else {
+                continue;
+            };
+            let ancestors = std::iter::successors(Some(id), |id| parents.get(id).copied())
+                .map(|id| &model.objects[&id]);
+            let material = ancestors.clone().find_map(|object| {
+                model
+                    .object_stock_material(object)
+                    .map(|stock| (object.stock_material_id, stock))
+            });
+            let grain = ancestors.clone().find_map(Object::world_grain_axis);
+            let treatment = ancestors
+                .clone()
+                .find_map(Object::surface_treatment_override);
+            let finished = evaluated.and_then(|result| {
+                let object = result.model.objects.get(&id)?;
+                Some(Shape::new(&result.model, object, true))
+            });
+            let bucket = buckets
+                .entry((stock.size(), finished.as_ref().map(Shape::size), material))
+                .or_default();
+            let part = Part {
+                stock,
+                finished,
+                center,
+                grain,
+                joints: joints.remove(&id).unwrap_or_default(),
+            };
+            let equivalent = bucket.iter().find(|(other, candidate)| {
+                let other_treatment =
+                    std::iter::successors(Some(*other), |id| parents.get(id).copied())
+                        .find_map(|id| model.objects[&id].surface_treatment_override());
+                treatment == other_treatment && part.matches(candidate)
+            });
+            let representative = if let Some((representative, _)) = equivalent {
+                *representative
+            } else {
+                bucket.push((id, part));
+                id
+            };
+            groups.representatives.insert(id, representative);
+            *groups.quantities.entry(representative).or_default() += 1;
+        }
+        groups
+    }
+
+    pub(super) fn representative(&self, id: u64) -> u64 {
+        self.representatives.get(&id).copied().unwrap_or(id)
+    }
+
+    pub(super) fn quantity(&self, id: u64) -> usize {
+        self.quantities
+            .get(&self.representative(id))
+            .copied()
+            .unwrap_or(1)
+    }
+}
+
+struct Part<'a> {
+    stock: Shape,
+    finished: Option<Shape>,
+    center: DVec3,
+    grain: Option<DVec3>,
+    joints: Vec<&'a JointSettings>,
+}
+
+impl Part<'_> {
+    fn matches(&self, other: &Self) -> bool {
+        if (self.stock.longest - other.stock.longest).abs() > TOLERANCE
+            || self.joints.len() != other.joints.len()
+        {
+            return false;
+        }
+        let mut joints = other.joints.clone();
+        for settings in &self.joints {
+            let Some(i) = joints.iter().position(|other| settings == other) else {
+                return false;
+            };
+            joints.swap_remove(i);
+        }
+        let matches = |rotation: DMat3| {
+            let move_point = |point| other.center + rotation * (point - self.center);
+            match (self.grain, other.grain) {
+                (Some(a), Some(b)) if (rotation * a).cross(b).length() <= TOLERANCE => {}
+                (None, None) => {}
+                _ => return false,
+            }
+            self.stock.matches(&other.stock, move_point)
+                && self
+                    .finished
+                    .as_ref()
+                    .zip(other.finished.as_ref())
+                    .is_none_or(|(a, b)| a.matches(b, move_point))
+        };
+        if matches(DMat3::IDENTITY) {
+            return true;
+        }
+        // A longest edge gives a stable axis. Try its possible counterparts
+        // in the other part, then use a point away from that axis to fix roll.
+        let Some([a, b]) = self
+            .stock
+            .segments()
+            .max_by(|[a, b], [c, d]| a.distance_squared(*b).total_cmp(&c.distance_squared(*d)))
+        else {
+            return false;
+        };
+        let length = a.distance(b);
+        let Some(x) = (b - a).try_normalize() else {
+            return false;
+        };
+        let perpendicular = |point: DVec3, origin: DVec3, axis: DVec3| {
+            let offset = point - origin;
+            offset - axis * offset.dot(axis)
+        };
+        let point = self
+            .stock
+            .vertices
+            .iter()
+            .map(|&(_, point)| point)
+            .max_by(|p, q| {
+                perpendicular(*p, a, x)
+                    .length_squared()
+                    .total_cmp(&perpendicular(*q, a, x).length_squared())
+            })
+            .unwrap();
+        let y = perpendicular(point, a, x);
+        let radius = y.length();
+        let along = (point - a).dot(x);
+        other
+            .stock
+            .segments()
+            .filter(|[c, d]| (c.distance(*d) - length).abs() <= TOLERANCE)
+            .flat_map(|[c, d]| [[c, d], [d, c]])
+            .any(|[c, d]| {
+                let direction = (d - c).normalize();
+                if radius <= TOLERANCE {
+                    return matches(DMat3::from_quat(DQuat::from_rotation_arc(x, direction)));
+                }
+                let y = y / radius;
+                let from = DMat3::from_cols(x, y, x.cross(y));
+                other.stock.vertices.iter().any(|&(_, point)| {
+                    if ((point - c).dot(direction) - along).abs() > TOLERANCE {
+                        return false;
+                    }
+                    let offset = perpendicular(point, c, direction);
+                    if (offset.length() - radius).abs() > TOLERANCE {
+                        return false;
+                    }
+                    let roll = offset.normalize();
+                    let to = DMat3::from_cols(direction, roll, direction.cross(roll));
+                    matches(to * from.transpose())
+                })
+            })
+    }
+}
+
+type EdgeKey = [u64; 2];
+type FaceKey = (Vec<u64>, Vec<Vec<u64>>);
+
+struct Shape {
+    // Sorted by x for a bounded search when matching vertices across instances.
+    vertices: Vec<(u64, DVec3)>,
+    points: BTreeMap<u64, DVec3>,
+    edges: BTreeMap<EdgeKey, (bool, Option<router::Settings>)>,
+    faces: BTreeMap<FaceKey, (bool, Option<[u8; 3]>)>,
+    longest: f64,
+}
+
+impl Shape {
+    fn new(model: &Model, object: &Object, finished: bool) -> Self {
+        let mut shape = Self {
+            vertices: Vec::new(),
+            points: BTreeMap::new(),
+            edges: BTreeMap::new(),
+            faces: BTreeMap::new(),
+            longest: 0.,
+        };
+        let mut add_vertex = |id| {
+            shape.points.insert(id, model.vertices[&id].position);
+            id
+        };
+        // The solid evaluator can split a straight boundary at different
+        // points on equivalent parts. Compare the finished surface outlines
+        // while retaining the original edge geometry and routing in stock.
+        let mut ring_vertices = |ring: &[u64]| {
+            let vertices = if finished {
+                surface_outline(model, ring)
+            } else {
+                ring.to_vec()
+            };
+            vertices.into_iter().map(&mut add_vertex).collect()
+        };
+        for &id in &object.entities {
+            if let Some(face) = model.faces.get(&id) {
+                let outer = ring_vertices(&face.vertices);
+                let holes = face.holes.iter().map(|ring| ring_vertices(ring)).collect();
+                shape.faces.insert(
+                    face_key(outer, holes),
+                    (model.is_hidden(id), model.face_colors.get(&id).copied()),
+                );
+            }
+        }
+        if !finished {
+            for &id in &object.entities {
+                let Some(edge) = model.edges.get(&id) else {
+                    continue;
+                };
+                let mut key = [edge.a, edge.b].map(&mut add_vertex);
+                key.sort_unstable();
+                let route = model
+                    .routes
+                    .get(&id)
+                    .copied()
+                    .filter(|settings| settings.profile != router::Profile::None);
+                shape.edges.insert(key, (model.is_hidden(id), route));
+            }
+        }
+        shape
+            .vertices
+            .extend(shape.points.iter().map(|(&id, &point)| (id, point)));
+        shape.vertices.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        let longest = shape
+            .segments()
+            .map(|[a, b]| a.distance_squared(b))
+            .fold(0., f64::max);
+        shape.longest = longest.sqrt();
+        shape
+    }
+
+    fn size(&self) -> (usize, usize, usize) {
+        (self.vertices.len(), self.edges.len(), self.faces.len())
+    }
+
+    fn center(&self) -> Option<DVec3> {
+        (!self.vertices.is_empty())
+            .then(|| self.points.values().copied().sum::<DVec3>() / self.vertices.len() as f64)
+    }
+
+    fn segments(&self) -> impl Iterator<Item = [DVec3; 2]> + '_ {
+        self.edges
+            .keys()
+            .map(|edge| edge.map(|id| self.points[&id]))
+    }
+
+    fn matches(&self, other: &Self, move_point: impl Fn(DVec3) -> DVec3) -> bool {
+        let mut mapped = BTreeMap::new();
+        let mut used = BTreeSet::new();
+        for &(id, point) in &self.vertices {
+            let point = move_point(point);
+            let start = other
+                .vertices
+                .partition_point(|(_, p)| p.x < point.x - TOLERANCE);
+            let Some(&(target, _)) = other.vertices[start..]
+                .iter()
+                .take_while(|(_, p)| p.x <= point.x + TOLERANCE)
+                .find(|(target, p)| !used.contains(target) && point.distance(*p) <= TOLERANCE)
+            else {
+                return false;
+            };
+            mapped.insert(id, target);
+            used.insert(target);
+        }
+        self.edges.iter().all(|(edge, data)| {
+            let mut key = edge.map(|id| mapped[&id]);
+            key.sort_unstable();
+            other.edges.get(&key) == Some(data)
+        }) && self.faces.iter().all(|((outer, holes), data)| {
+            let remap = |ring: &[u64]| ring.iter().map(|id| mapped[id]).collect();
+            let key = face_key(remap(outer), holes.iter().map(|ring| remap(ring)).collect());
+            other.faces.get(&key) == Some(data)
+        })
+    }
+}
+
+fn surface_outline(model: &Model, ring: &[u64]) -> Vec<u64> {
+    let mut outline = ring.to_vec();
+    let mut index = 0;
+    while outline.len() > 3 && index < outline.len() {
+        let count = outline.len();
+        let [a, b, c] = [
+            outline[(index + count - 1) % count],
+            outline[index],
+            outline[(index + 1) % count],
+        ]
+        .map(|id| model.vertices[&id].position);
+        let span = c - a;
+        let offset = b - a;
+        let length_squared = span.length_squared();
+        let along = offset.dot(span);
+        if along > 0.
+            && along < length_squared
+            && offset.cross(span).length_squared() <= TOLERANCE * TOLERANCE * length_squared
+        {
+            outline.remove(index);
+            index = index.saturating_sub(1);
+        } else {
+            index += 1;
+        }
+    }
+    outline
+}
+
+fn face_key(outer: Vec<u64>, holes: Vec<Vec<u64>>) -> FaceKey {
+    let mut holes: Vec<_> = holes.iter().map(|ring| canonical_ring(ring)).collect();
+    holes.sort_unstable();
+    (canonical_ring(&outer), holes)
+}

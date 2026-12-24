@@ -4,16 +4,15 @@ use super::*;
 use crate::inspector_table::{Column, InspectorTable, inspector_field};
 #[cfg(test)]
 use crate::test_ui::ContextExt as _;
-use benchup_core::LengthUnit;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Section {
-    #[default]
     Colors,
     Navigation,
     Shortcuts,
+    // The former Grid settings page moved to the viewport toolbar beside Units.
+    #[serde(alias = "Grid")]
     Units,
-    Grid,
     StockPricing,
     SurfaceTreatment,
     // Older preferences opened this page under its former Diagnostics name.
@@ -22,6 +21,9 @@ pub(super) enum Section {
     Tools,
     ExportScales,
     AgentConnection,
+    #[default]
+    #[serde(alias = "Autosave")]
+    General,
 }
 
 impl Section {
@@ -29,7 +31,7 @@ impl Section {
         [
             (
                 tr!("settings.workspace"),
-                &[Self::Units, Self::Grid, Self::Colors],
+                &[Self::General, Self::Units, Self::Colors],
             ),
             (
                 tr!("settings.controls"),
@@ -47,10 +49,10 @@ impl Section {
     }
     #[cfg(test)]
     const ALL: [Self; 11] = [
+        Self::General,
         Self::Units,
         Self::Navigation,
         Self::Shortcuts,
-        Self::Grid,
         Self::Colors,
         Self::StockPricing,
         Self::SurfaceTreatment,
@@ -65,13 +67,13 @@ impl Section {
             Self::Navigation => tr!("settings.navigation"),
             Self::Shortcuts => tr!("settings.shortcuts_management"),
             Self::Units => tr!("settings.default_units"),
-            Self::Grid => tr!("settings.grid"),
             Self::StockPricing => tr!("settings.material"),
             Self::SurfaceTreatment => tr!("settings.sanding_finishing"),
             Self::Rendering => tr!("settings.rendering"),
             Self::Tools => tr!("settings.tools"),
             Self::ExportScales => tr!("settings.export_scales"),
             Self::AgentConnection => tr!("agent_link.title"),
+            Self::General => tr!("settings.general"),
         }
     }
 
@@ -81,19 +83,19 @@ impl Section {
             Self::Navigation => "settings_navigation",
             Self::Shortcuts => "settings_shortcuts",
             Self::Units => "units",
-            Self::Grid => "settings_grid",
             Self::StockPricing => "settings_stock",
             Self::SurfaceTreatment => "time_estimates_sanding",
             Self::Rendering => "settings_colors",
             Self::Tools => "settings_shortcuts",
             Self::ExportScales => "units",
             Self::AgentConnection => "share",
+            Self::General => "settings",
         }
     }
 
     fn button(self, ui: &mut egui::Ui, selected: bool) -> egui::Response {
-        let colors = Palette::for_ui(ui);
-        let color = if selected { colors.accent } else { colors.ink };
+        let colors = ControlPalette::for_ui(ui);
+        let color = if selected { colors.ink } else { colors.muted };
         let width = ui.available_width();
         let label = ui.painter().layout(
             self.label().to_owned(),
@@ -194,10 +196,12 @@ impl NavigationType {
 pub(super) struct GeneralSettings {
     pub section: Section,
     pub language: String,
+    pub autosave: bool,
     pub navigation_type: NavigationType,
     pub middle_mouse_pan: bool,
     /// Holding V orbits (Shift + V pans) from any tool without clicking.
     pub hold_v_to_orbit: bool,
+    pub trackpad_gestures: bool,
     pub orbit_speed: f64,
     pub pan_speed: f64,
     pub zoom_speed: f64,
@@ -222,9 +226,11 @@ impl Default for GeneralSettings {
         Self {
             section: Section::default(),
             language: DEFAULT_LANGUAGE.into(),
+            autosave: true,
             navigation_type: NavigationType::default(),
             middle_mouse_pan: false,
             hold_v_to_orbit: true,
+            trackpad_gestures: false,
             orbit_speed: 1.,
             pan_speed: 1.,
             zoom_speed: 1.,
@@ -393,7 +399,7 @@ impl BenchUpApp {
     fn navigation_settings_contents(&mut self, ui: &mut egui::Ui) {
         let navigation_type = &mut self.general_settings.navigation_type;
         inspector_field(ui, "settings/navigation/type", tr!("settings.navigation_type"), |ui| {
-            egui::ComboBox::from_id_salt("settings_navigation_type")
+            crate::theme::select_box("settings_navigation_type")
                 .width(ui.available_width())
                 .selected_text(navigation_type.label())
                 .show_ui(ui, |ui| {
@@ -411,7 +417,7 @@ impl BenchUpApp {
                 "settings/navigation/middle_mouse",
                 tr!("settings.middle_mouse_drag"),
                 |ui| {
-                    egui::ComboBox::from_id_salt("settings_middle_mouse_drag")
+                    crate::theme::select_box("settings_middle_mouse_drag")
                         .width(ui.available_width())
                         .selected_text(if self.general_settings.middle_mouse_pan {
                             tr!("settings.pan_shift_to_orbit")
@@ -433,12 +439,20 @@ impl BenchUpApp {
                         .response
                 },
             );
-            ui.checkbox(&mut self.general_settings.hold_v_to_orbit, tr!("settings.hold_v_to_orbit"));
+            ui.control_checkbox(&mut self.general_settings.hold_v_to_orbit, tr!("settings.hold_v_to_orbit"));
             ui.text_weak(tr!("settings.hold_v_to_orbit_hint"));
+            #[cfg(target_os = "macos")]
+            {
+                ui.control_checkbox(
+                    &mut self.general_settings.trackpad_gestures,
+                    tr!("settings.trackpad_gestures"),
+                );
+                ui.text_weak(tr!("settings.trackpad_gestures_hint"));
+            }
         }
         if navigation_type == NavigationType::SpaceMouse {
             let space_mouse = &mut self.general_settings.space_mouse;
-            ui.checkbox(&mut space_mouse.enabled, tr!("settings.enable_3d_mouse"));
+            ui.control_checkbox(&mut space_mouse.enabled, tr!("settings.enable_3d_mouse"));
             #[cfg(target_arch = "wasm32")]
             ui.add_enabled_ui(space_mouse.enabled, |ui| {
                 if ui
@@ -477,7 +491,7 @@ impl BenchUpApp {
                     .into_iter()
                     .zip(self.general_settings.navigation_inversions_mut())
                 {
-                    ui.checkbox(value, label);
+                    ui.control_checkbox(value, label);
                 }
             });
             // Separate widget state prevents an in-progress slider edit from
@@ -506,33 +520,45 @@ impl BenchUpApp {
             .dismissible(self.material_removal.is_none())
             .show(ctx, |modal| {
                 modal.header(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.text_heading(tr!("settings.settings"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let language = &mut self.general_settings.language;
-                            let languages = languages();
-                            let selected = languages
-                                .iter()
-                                .find(|&&(code, _)| code == language.as_str())
-                                .unwrap_or(&languages[0]);
-                            let picker = egui::ComboBox::from_id_salt("settings_language")
-                                .selected_text(selected.1)
-                                .show_ui(ui, |ui| {
-                                    for &(code, name) in &languages {
-                                        if ui
-                                            .selectable_label(code == language.as_str(), name)
-                                            .clicked()
-                                        {
-                                            *language = code.into();
-                                            benchup_core::i18n::set_language(language);
-                                            ui.ctx().request_repaint();
-                                        }
+                    let mut language_picker = |ui: &mut egui::Ui| {
+                        let language = &mut self.general_settings.language;
+                        let languages = languages();
+                        let selected = languages
+                            .iter()
+                            .find(|&&(code, _)| code == language.as_str())
+                            .unwrap_or(&languages[0]);
+                        crate::theme::select_box("settings_language")
+                            .selected_text(selected.1)
+                            .show_ui(ui, |ui| {
+                                for &(code, name) in &languages {
+                                    if ui
+                                        .selectable_label(code == language.as_str(), name)
+                                        .clicked()
+                                    {
+                                        *language = code.into();
+                                        benchup_core::i18n::set_language(language);
+                                        ui.ctx().request_repaint();
                                     }
-                                });
+                                }
+                            })
+                            .response
+                    };
+                    if ui.available_width() < 420. {
+                        ui.text_heading(tr!("settings.settings"));
+                        ui.horizontal_wrapped(|ui| {
                             let label = ui.text_label(tr!("settings.language"));
-                            picker.response.labelled_by(label.id);
+                            language_picker(ui).labelled_by(label.id);
                         });
-                    });
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.text_heading(tr!("settings.settings"));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let picker = language_picker(ui);
+                                let label = ui.text_label(tr!("settings.language"));
+                                picker.labelled_by(label.id);
+                            });
+                        });
+                    }
                     ui.text_weak(tr!("settings.changes_are_saved_automatically_on_this_device"));
                 });
                 modal.body_unpadded(650., |ui| {
@@ -547,35 +573,26 @@ impl BenchUpApp {
                             |ui| {
                                 egui::Frame::new()
                                     .fill(Palette::for_ui(ui).canvas)
-                                    .inner_margin(14)
                                     .show(ui, |ui| {
-                                        ui.set_width((sidebar_width - 28.).max(1.));
-                                        ui.set_min_height((size.y - 28.).max(24.));
-                                        ui.spacing_mut().item_spacing.y = 8.;
-                                        for (index, (title, sections)) in
-                                            Section::groups().iter().enumerate()
-                                        {
-                                            if index > 0 {
-                                                ui.add_space(12.);
-                                            }
-                                            ui.text_label(
-                                                RichText::new(*title)
-                                                    .small()
-                                                    .strong()
-                                                    .color(Palette::for_ui(ui).muted),
-                                            );
-                                            for &section in *sections {
-                                                if section
-                                                    .button(
-                                                        ui,
-                                                        self.general_settings.section == section,
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.general_settings.section = section;
-                                                }
-                                            }
-                                        }
+                                        let key = "settings/sections";
+                                        let scroll = sidebar::restored_scroll_area(
+                                            ui,
+                                            key,
+                                            egui::ScrollArea::vertical()
+                                                .id_salt(key)
+                                                .min_scrolled_height(0.)
+                                                .auto_shrink([false, false]),
+                                        );
+                                        let output = scroll.show(ui, |ui| {
+                                            egui::Frame::new().inner_margin(14).show(ui, |ui| {
+                                                self.settings_sections(ui);
+                                            });
+                                        });
+                                        sidebar::remember_scroll(
+                                            ui.ctx(),
+                                            key,
+                                            output.state.clamped_offset(),
+                                        );
                                     });
                             },
                         );
@@ -588,19 +605,22 @@ impl BenchUpApp {
                                     Section::Navigation => "settings/navigation",
                                     Section::Shortcuts => "settings/shortcuts",
                                     Section::Units => "settings/units",
-                                    Section::Grid => "settings/grid",
                                     Section::StockPricing => "settings/stock",
                                     Section::SurfaceTreatment => "settings/treatment",
                                     Section::Rendering => "settings/rendering",
                                     Section::Tools => "settings/tools",
                                     Section::ExportScales => "settings/export_scales",
                                     Section::AgentConnection => "settings/agent_connection",
+                                    // Keep the scroll preference from the former Autosave page.
+                                    Section::General => "settings/autosave",
                                 };
                                 let scroll = sidebar::restored_scroll_area(
                                     ui,
                                     key,
-                                    egui::ScrollArea::vertical()
+                                    egui::ScrollArea::both()
                                         .id_salt(key)
+                                        .min_scrolled_width(0.)
+                                        .min_scrolled_height(0.)
                                         .auto_shrink([false, false]),
                                 );
                                 let output = scroll.show(ui, |ui| {
@@ -609,7 +629,7 @@ impl BenchUpApp {
                                     egui::Frame::new().inner_margin(20).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.spacing_mut().item_spacing = egui::vec2(8., 12.);
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
                                             let (rect, _) = ui.allocate_exact_size(
                                                 egui::vec2(22., 22.),
                                                 Sense::hover(),
@@ -646,17 +666,48 @@ impl BenchUpApp {
         }
     }
 
+    fn settings_sections(&mut self, ui: &mut egui::Ui) {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 8.;
+        for (index, (title, sections)) in Section::groups().iter().enumerate() {
+            if index > 0 {
+                ui.add_space(12.);
+            }
+            ui.text_label(
+                RichText::new(*title)
+                    .small()
+                    .strong()
+                    .color(Palette::for_ui(ui).muted),
+            );
+            for &section in *sections {
+                if section
+                    .button(ui, self.general_settings.section == section)
+                    .clicked()
+                {
+                    self.general_settings.section = section;
+                }
+            }
+        }
+    }
+
     fn settings_contents(&mut self, ui: &mut egui::Ui) {
         match self.general_settings.section {
             Section::ExportScales => self.general_settings.export_scale.settings_ui(ui),
             Section::AgentConnection => self.agent_link_settings(ui),
+            Section::General => {
+                ui.control_checkbox(
+                    &mut self.general_settings.autosave,
+                    tr!("settings.autosave_project_locally"),
+                );
+                ui.text_weak(tr!("settings.autosave_off_hint"));
+            }
             Section::Tools => {
-                ui.checkbox(
+                ui.control_checkbox(
                     &mut self.general_settings.reset_axis_locks_on_action,
                     tr!("settings.reset_axis_locks_on_each_action"),
                 )
                 .on_hover_text(tr!("settings.clear_both_axis_locks_after_completing_an_edit"));
-                ui.checkbox(
+                ui.control_checkbox(
                     &mut self.general_settings.auto_group_new_shapes,
                     tr!("settings.automatically_group_new_shapes"),
                 )
@@ -664,9 +715,9 @@ impl BenchUpApp {
                 self.reference_volume_settings(ui);
             }
             Section::Rendering => {
-                ui.checkbox(&mut self.doc.display.shadow_antialiasing, tr!("settings.shadow_antialiasing"))
+                ui.control_checkbox(&mut self.doc.display.shadow_antialiasing, tr!("settings.shadow_antialiasing"))
                     .on_hover_text(tr!("settings.smooth_shadow_boundaries_with_4_multisampling_only_shadows"));
-                ui.checkbox(&mut self.general_settings.show_fps, tr!("settings.show_frames_per_second"))
+                ui.control_checkbox(&mut self.general_settings.show_fps, tr!("settings.show_frames_per_second"))
                     .on_hover_text(tr!("settings.display_the_rendering_frame_rate_in_the_lower"));
             }
             Section::SurfaceTreatment => {
@@ -674,12 +725,12 @@ impl BenchUpApp {
                 time_estimates::treatment_controls(
                     ui,
                     &mut self.time_estimates,
-                    true,
                     &self.general_settings.stock.finishes,
                     &mut self.finish_product_filters,
                 );
             }
             Section::StockPricing => {
+                self.project_materials_add_button(ui);
                 if let Some(id) = self
                     .general_settings
                     .stock
@@ -794,71 +845,10 @@ impl BenchUpApp {
             }
             Section::Units => {
                 ui.text_weak(tr!("settings.used_for_new_projects_change_the_current_project"));
-                Self::unit_settings_contents(ui, &mut self.general_settings.default_units);
-            }
-            Section::Grid => {
-                inspector_field(ui, "settings/grid/show", tr!("settings.show_grid"), |ui| {
-                    ui.checkbox(&mut self.doc.display.grid, "")
-                });
-                inspector_field(ui, "settings/grid/snap", tr!("settings.snap_to_grid"), |ui| {
-                    ui.checkbox(&mut self.snap_to_grid, "")
-                });
-                inspector_field(ui, "settings/grid/infinite", tr!("settings.infinite_grid"), |ui| {
-                    ui.checkbox(&mut self.doc.display.grid_infinite, "")
-                });
-                let unit = self.doc.display.units.length;
-                if !self.doc.display.grid_infinite {
-                    grid_length_control(
-                        ui,
-                        "settings/grid/max_length",
-                        tr!("settings.maximum_length"),
-                        &mut self.doc.display.grid_max_length,
-                        unit,
-                    );
-                    ui.text_weak(tr!("settings.length_of_each_side_of_the_square_centered"));
-                }
-                inspector_field(
-                    ui,
-                    "settings/grid/auto_size",
-                    tr!("settings.automatically_size_grid_when_zooming"),
-                    |ui| ui.checkbox(&mut self.doc.display.grid_auto_size, ""),
-                );
-                ui.add_enabled_ui(!self.doc.display.grid_auto_size, |ui| {
-                    grid_length_control(
-                        ui,
-                        "settings/grid/spacing",
-                        tr!("settings.grid_spacing"),
-                        &mut self.doc.display.grid_spacing,
-                        unit,
-                    );
-                });
-                ui.text_weak(tr!("settings.spacing_controls_both_grid_lines_and_grid_snapping"));
+                Self::unit_settings_contents(ui, &mut self.general_settings.default_units, true);
             }
         }
     }
-}
-
-fn grid_length_control(
-    ui: &mut egui::Ui,
-    key: &'static str,
-    label: &str,
-    meters: &mut f64,
-    unit: LengthUnit,
-) -> egui::Response {
-    let mut value = *meters / unit.factor();
-    let response = inspector_field(ui, key, label, |ui| {
-        ui.add_sized(
-            [ui.available_width(), 0.],
-            egui::DragValue::new(&mut value)
-                .range((0.000001 / unit.factor())..=(1e6 / unit.factor()))
-                .speed(0.1)
-                .suffix(format!(" {}", unit.symbol())),
-        )
-    });
-    if response.changed() && value.is_finite() {
-        *meters = (value * unit.factor()).clamp(0.000001, 1e6);
-    }
-    response
 }
 
 fn color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 3]) {
@@ -929,135 +919,9 @@ mod tests {
     }
 
     #[test]
-    fn grid_length_field_converts_project_units_on_display_and_input() {
-        fn frame(
-            ctx: &egui::Context,
-            time: &mut f64,
-            length: &mut f64,
-            unit: LengthUnit,
-            events: Vec<egui::Event>,
-        ) -> (Rect, Vec<String>) {
-            *time += 0.02;
-            let mut rect = Rect::NOTHING;
-            let mut output = ctx.run_test_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 300.))),
-                    time: Some(*time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    rect =
-                        grid_length_control(ui, "test_grid_length", "Maximum length", length, unit)
-                            .rect;
-                },
-            );
-            let text = rendered_text(&output.shapes);
-            output.textures_delta.clear();
-            (rect, text)
-        }
-        for unit in [
-            LengthUnit::Meters,
-            LengthUnit::Feet,
-            LengthUnit::Inches,
-            LengthUnit::Millimeters,
-        ] {
-            let ctx = egui::Context::default();
-            let mut time = 0.;
-            let mut length = 3.048;
-            let (rect, text) = frame(&ctx, &mut time, &mut length, unit, vec![]);
-            assert!(
-                text.iter()
-                    .any(|s| s.ends_with(&format!(" {}", unit.symbol())))
-            );
-            assert_eq!(
-                length, 3.048,
-                "Changing display units changed the physical length"
-            );
-            let pos = rect.center();
-            for pressed in [true, false] {
-                frame(
-                    &ctx,
-                    &mut time,
-                    &mut length,
-                    unit,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
-            }
-            let command = egui::Modifiers {
-                ctrl: true,
-                command: true,
-                ..Default::default()
-            };
-            frame(
-                &ctx,
-                &mut time,
-                &mut length,
-                unit,
-                vec![
-                    egui::Event::ModifiersChanged(command),
-                    egui::Event::Key {
-                        key: Key::A,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: command,
-                    },
-                    egui::Event::Text("12".into()),
-                ],
-            );
-            frame(
-                &ctx,
-                &mut time,
-                &mut length,
-                unit,
-                vec![egui::Event::Key {
-                    key: Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-            );
-            assert!(
-                (length - 12. * unit.factor()).abs() < 1e-9,
-                "Input did not convert {:?}: {length}",
-                unit
-            );
-            let physical_length = length;
-            for changed_unit in [
-                LengthUnit::Meters,
-                LengthUnit::Feet,
-                LengthUnit::Millimeters,
-            ] {
-                frame(&ctx, &mut time, &mut length, changed_unit, vec![]);
-                assert_eq!(length, physical_length);
-            }
-        }
-    }
-
-    #[test]
-    fn finite_grid_length_control_only_appears_when_infinite_is_disabled() {
-        for infinite in [true, false] {
-            let ctx = egui::Context::default();
-            let mut app = BenchUpApp::with_document(Document::default(), None, true);
-            app.general_settings.section = Section::Grid;
-            app.doc.display.grid_infinite = infinite;
-            let mut output =
-                ctx.run_test_ui(egui::RawInput::default(), |ui| app.settings_contents(ui));
-            let text = rendered_text(&output.shapes);
-            output.textures_delta.clear();
-            assert!(text.iter().any(|s| s == "Infinite grid"));
-            assert_eq!(text.iter().any(|s| s == "Maximum length"), !infinite);
-        }
+    fn former_grid_settings_page_loads_as_default_units() {
+        let legacy: GeneralSettings = serde_json::from_str(r#"{"section":"Grid"}"#).unwrap();
+        assert_eq!(legacy.section, Section::Units);
     }
 
     #[test]
@@ -1066,10 +930,20 @@ mod tests {
             .iter()
             .flat_map(|(_, sections)| sections.iter().copied())
             .collect();
+        assert_eq!(grouped.first(), Some(&Section::General));
         assert_eq!(grouped.len(), super::Section::ALL.len());
         for section in super::Section::ALL {
             assert_eq!(grouped.iter().filter(|&&value| value == section).count(), 1);
         }
+    }
+
+    #[test]
+    fn general_is_the_default_and_restores_the_former_autosave_page() {
+        assert_eq!(GeneralSettings::default().section, Section::General);
+        let legacy: GeneralSettings =
+            serde_json::from_str(r#"{"section":"Autosave","autosave":false}"#).unwrap();
+        assert_eq!(legacy.section, Section::General);
+        assert!(!legacy.autosave);
     }
 
     #[test]

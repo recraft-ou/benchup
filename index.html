@@ -19,7 +19,16 @@
     </script>
     <link data-trunk rel="copy-dir" href="assets/branding" data-target-path="assets/branding" />
     <link data-trunk rel="copy-dir" href="assets/i18n" data-target-path="assets/i18n" />
-    <link rel="icon" href="data:," />
+    <link data-trunk rel="copy-file" href="assets/release-notes.json" data-target-path="assets" />
+    <link data-trunk rel="copy-dir" href="assets/start" data-target-path="assets/start" />
+    <link data-trunk rel="copy-dir" href="crates/benchup-io/vendor/skp" data-target-path="assets/skp" />
+    <link data-trunk rel="copy-file" href="crates/benchup-io/src/skp_adapter.js" data-target-path="assets/skp" />
+    <link data-trunk rel="copy-file" href="assets/fonts/NotoSansSC-Regular.otf" data-target-path="assets/fonts" />
+    <link data-trunk rel="copy-file" href="assets/fonts/NotoSansSC-UI.otf" data-target-path="assets/fonts" />
+    <link data-trunk rel="copy-file" href="assets/fonts/NotoSansSC-LICENSE.txt" data-target-path="assets/fonts" />
+    <link rel="icon" type="image/x-icon" href="assets/branding/favicon.ico" sizes="16x16 32x32 48x48 64x64 128x128 256x256" />
+    <link rel="icon" type="image/png" sizes="32x32" href="assets/branding/icon-32.png" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="assets/branding/logo.svg" />
     <style>
       :root { color-scheme: light; --background: #f0f2ea; --ink: #27352e; --accent: #d94836; }
       @media (prefers-color-scheme: dark) {
@@ -44,6 +53,8 @@
       #loading strong { font-size: 32px; letter-spacing: -1.5px; }
       #loading strong span { color: var(--accent); }
       #loading p { font-size: 14px; opacity: .7; max-width: 420px; line-height: 1.6; padding: 0 24px; }
+      #loading #loading-version { font-size: 12px; margin: 2px 0 0; }
+      #loading-label { margin: 14px 0 0; }
       @keyframes loading-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
       @media (prefers-reduced-motion: reduce) {
         .loading-progress::after { animation: none; width: 100%; }
@@ -78,9 +89,6 @@
     </script>
   <template id="desktop-app">
     <link data-trunk rel="rust" href="crates/benchup-app/Cargo.toml" data-bin="benchup-app" data-initializer="web/initializer.mjs" />
-    <link rel="icon" type="image/x-icon" href="assets/branding/favicon.ico" sizes="16x16 32x32 48x48 64x64 128x128 256x256" />
-    <link rel="icon" type="image/png" sizes="32x32" href="assets/branding/icon-32.png" />
-    <link rel="icon" type="image/svg+xml" sizes="any" href="assets/branding/logo.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="assets/branding/apple-touch-icon.png" />
     <link rel="manifest" href="assets/branding/site.webmanifest" />
     <div id="benchup-workspace">
@@ -90,6 +98,7 @@
     <div id="loading">
       <img src="assets/branding/logo.svg" alt="" width="72" height="72" />
       <strong>BenchUp<span>.</span></strong>
+      <p id="loading-version" hidden></p>
       <p id="loading-label" role="status"></p>
       <div id="loading-progress" class="loading-progress" role="progressbar" aria-labelledby="loading-download" aria-valuemin="0" aria-valuemax="100"></div>
       <p id="loading-download" role="status"></p>
@@ -116,6 +125,17 @@
           return messages;
         })
         .catch(() => {}); // Loading the application is independent of this request.
+      // Releases keep the current workspace version in the first entry.
+      Promise.all([
+        window.benchupStartupMessages,
+        fetch("assets/release-notes.json").then(response => response.ok ? response.json() : null),
+      ]).then(([messages, releases]) => {
+        const label = document.getElementById("loading-version");
+        const version = releases?.[0]?.version;
+        if (!label || !messages?.["app.version"] || typeof version !== "string" || !version) return;
+        label.textContent = messages["app.version"].replace("{}", version);
+        label.hidden = false;
+      }).catch(() => {});
     </script>
   </template>
     <script id="desktop-gate">

@@ -175,10 +175,12 @@ impl Cache {
                         }
                     } else {
                         let launch = js_sys::Function::new_with_args(
-                            "source",
+                            "source, compiled",
                             include_str!("selection_measurement_worker.js"),
                         );
-                        self.client = launch.call1(&JsValue::NULL, &source.into()).ok();
+                        self.client = launch
+                            .call2(&JsValue::NULL, &source.into(), &wasm_bindgen::module())
+                            .ok();
                     }
                     self.covered.extend(model.expand_entities(&missing));
                 }

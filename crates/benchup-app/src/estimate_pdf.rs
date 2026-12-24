@@ -7,6 +7,14 @@ use skrifa::{
 };
 use std::{collections::BTreeMap, fmt::Write};
 
+#[path = "estimate_breakdown_pdf.rs"]
+mod breakdown;
+pub(crate) use breakdown::{Breakdown, BreakdownSection, BreakdownSummary, render_breakdown};
+
+#[path = "estimate_quote_pdf.rs"]
+mod quote;
+pub(crate) use quote::{Quote, render_quote};
+
 #[derive(Default)]
 pub(crate) struct Report {
     pub name: String,
@@ -23,12 +31,15 @@ pub(crate) struct Group {
     pub rows: Vec<[String; 4]>,
 }
 
+use crate::fonts::ROBOTO as ROBOTO_FONT_DATA;
+
+pub(crate) const BREAKDOWN_COLUMN_WEIGHTS: [u8; 6] = [37, 11, 16, 14, 10, 12];
+
 const LEFT: f64 = 42.;
 const RIGHT: f64 = 553.;
 const BOTTOM: f64 = 55.;
 const INK: &str = "0.15 0.20 0.17";
 const BORDER: &str = "0.73 0.79 0.74";
-const ROBOTO_FONT_DATA: &[u8] = include_bytes!("../../../assets/fonts/Roboto[wdth,wght].ttf");
 
 enum RowStyle {
     Plain,
@@ -50,14 +61,41 @@ impl RowStyle {
     }
 }
 
+struct OutlinePath<'a> {
+    output: &'a mut String,
+    point: [f32; 2],
+}
+impl skrifa::outline::OutlinePen for OutlinePath<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let _ = writeln!(self.output, "{x:.3} {y:.3} m");
+        self.point = [x, y];
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        let _ = writeln!(self.output, "{x:.3} {y:.3} l");
+        self.point = [x, y];
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let [px, py] = self.point;
+        self.curve_to((px + 2.*cx)/3., (py + 2.*cy)/3., (x + 2.*cx)/3., (y + 2.*cy)/3., x, y);
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        let _ = writeln!(self.output, "{ax:.3} {ay:.3} {bx:.3} {by:.3} {x:.3} {y:.3} c");
+        self.point = [x, y];
+    }
+    fn close(&mut self) { self.output.push_str("h\n"); }
+}
+
 struct Pdf<'a> {
     font: FontRef<'a>,
     fallback: FontRef<'a>,
     unicode_fallback: FontRef<'a>,
+    cjk: Option<FontRef<'a>>,
     chars: BTreeMap<char, (u16, u16, f64)>,
     pages: Vec<String>,
     page: String,
     header_name: String,
+    report_type: &'static str,
+    footer: &'static str,
     header_date: String,
     y: f64,
 }
@@ -67,6 +105,10 @@ impl<'a> Pdf<'a> {
             (1, &self.font)
         } else if self.fallback.charmap().map(ch).is_some() {
             (2, &self.fallback)
+        } else if self.unicode_fallback.charmap().map(ch).is_some() {
+            (3, &self.unicode_fallback)
+        } else if let Some(cjk) = &self.cjk {
+            (4, cjk)
         } else {
             (3, &self.unicode_fallback)
         };
@@ -92,6 +134,19 @@ impl<'a> Pdf<'a> {
     fn text_color(&mut self, mut x: f64, y: f64, size: f64, text: &str, color: &str) {
         for ch in text.chars().filter(|ch| !ch.is_control()) {
             let (font, gid, width) = self.glyph(ch);
+            if font == 4 {
+                // The bundled CJK face uses CFF outlines. Draw them directly and
+                // retain the Unicode character as PDF replacement text.
+                if let Some(glyph) = self.cjk.as_ref().and_then(|font| font.outline_glyphs().get(skrifa::GlyphId::new(gid.into()))) {
+                    let encoded = ch.encode_utf16(&mut [0; 2]).iter().map(|v| format!("{v:04X}")).collect::<String>();
+                    let _ = writeln!(self.page, "/Span << /ActualText <FEFF{encoded}> >> BDC q {color} rg 1 0 0 1 {x:.3} {y:.3} cm");
+                    let mut pen = OutlinePath { output: &mut self.page, point: [0.; 2] };
+                    let _ = glyph.draw(skrifa::outline::DrawSettings::unhinted(Size::new(size as f32), LocationRef::default()), &mut pen);
+                    self.page.push_str("f Q EMC\n");
+                }
+                x += width * size / 1000.;
+                continue;
+            }
             let next = self.chars.len() as u16 + 1;
             let (cid, _, _) = *self.chars.entry(ch).or_insert((next, gid, width));
             let _ = writeln!(
@@ -134,7 +189,7 @@ impl<'a> Pdf<'a> {
         if !self.page.is_empty() {
             self.pages.push(std::mem::take(&mut self.page));
         }
-        let header=crate::pdf_header::layout(&self.header_name,tr!("estimate_pdf.time_cost_estimates"),&self.header_date,[595.,842.],|text,size|self.width(text,size));
+        let header=crate::pdf_header::layout(&self.header_name,self.report_type,&self.header_date,[595.,842.],|text,size|self.width(text,size));
         self.page.push_str(&header.graphics);
         for text in header.text {self.text(text.x,text.y,text.size,&text.value);}
         self.y=header.body_top;
@@ -263,7 +318,7 @@ impl<'a> Pdf<'a> {
                 LEFT,
                 29.,
                 8.,
-                tr!("estimate_pdf.benchup_planning_estimate_verify_before_purchasing"),
+                self.footer,
             );
             self.text(480., 29., 8., &tr!("estimate_pdf.page_number", index + 1, count = count));
             self.pages[index].push_str(&self.page);
@@ -367,7 +422,7 @@ pub(crate) fn generation_date() -> Result<String, String> {
     Ok(date_from_unix_days(days as i64))
 }
 
-fn date_from_unix_days(days: i64) -> String {
+pub(crate) fn civil_date(days: i64) -> (i64, i64, i64) {
     // Gregorian civil date from days since 1970-01-01 (400-year eras).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -380,6 +435,11 @@ fn date_from_unix_days(days: i64) -> String {
     let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
     let month = month_prime + if month_prime < 10 { 3 } else { -9 };
     year += i64::from(month <= 2);
+    (year, month, day)
+}
+
+fn date_from_unix_days(days: i64) -> String {
+    let (year, month, day) = civil_date(days);
     let months = [
         tr!("estimate_pdf.january"),
         tr!("estimate_pdf.february"),
@@ -403,18 +463,6 @@ fn date_from_unix_days(days: i64) -> String {
 }
 
 pub(crate) fn render(report: &Report) -> Result<Vec<u8>, String> {
-    let definitions = egui::FontDefinitions::default();
-    let data = &definitions.font_data["Ubuntu-Light"].font;
-    let data: &[u8] = data.as_ref().as_ref();
-    let font =
-        FontRef::new(data).map_err(|error| tr!("estimate_pdf.could_not_load_report_font", error = error))?;
-    let fallback_data: &[u8] = definitions.font_data["Hack"].font.as_ref().as_ref();
-    let fallback = FontRef::new(fallback_data)
-        .map_err(|error| tr!("estimate_pdf.could_not_load_report_symbol_font", error = error))?;
-    // UI font definitions are separate from the fonts embedded in this PDF.
-    // Keep the existing text and symbol fonts, and use Roboto for Vietnamese.
-    let unicode_fallback = FontRef::new(ROBOTO_FONT_DATA)
-        .map_err(|error| tr!("estimate_pdf.could_not_load_report_font", error = error))?;
     let mut text = vec![report.name.as_str(), report.currency.as_str()];
     text.extend(report.summary.iter().map(String::as_str));
     text.extend(report.notes.iter().map(String::as_str));
@@ -425,37 +473,25 @@ pub(crate) fn render(report: &Report) -> Result<Vec<u8>, String> {
         text.push(&group.title);
         text.extend(group.rows.iter().flatten().map(String::as_str));
     }
-    let chars: std::collections::BTreeSet<_> = text
-        .iter()
-        .flat_map(|text| text.chars())
-        .filter(|ch| !ch.is_control())
-        .collect();
-    if chars.len() > 65_000 {
-        return Err(tr!("estimate_pdf.too_many_distinct_characters_for_one_estimate_pdf").into());
+    render_document(&report.name, tr!("estimate_pdf.time_cost_estimates"), tr!("estimate_pdf.benchup_planning_estimate_verify_before_purchasing"), text, |pdf| draw_estimate(pdf, report))
+}
+
+pub(crate) fn render_plan(name: &str, sections: &[(String, Vec<String>)]) -> Result<Vec<u8>, String> {
+    let mut text = vec![name];
+    for (heading, lines) in sections {
+        text.push(heading);
+        text.extend(lines.iter().map(String::as_str));
     }
-    if let Some(ch) = chars.iter().find(|ch| {
-        font.charmap().map(**ch).is_none()
-            && fallback.charmap().map(**ch).is_none()
-            && unicode_fallback.charmap().map(**ch).is_none()
-    }) {
-        return Err(tr!(
-            "estimate_pdf.the_pdf_font_cannot_display_u_replace_this",
-            *ch as u32,
-            ch = ch,
-        ));
-    }
-    let mut pdf = Pdf {
-        font,
-        fallback,
-        unicode_fallback,
-        chars: BTreeMap::new(),
-        pages: Vec::new(),
-        page: String::new(),
-        header_name: report.name.clone(),
-        header_date: generation_date()?,
-        y: 0.,
-    };
-    pdf.new_page();
+    render_document(name, tr!("app.main_section.plan"), "", text, |pdf| {
+        for (heading, lines) in sections {
+            pdf.heading(heading);
+            for line in lines { pdf.paragraph(line, 10.); }
+            pdf.y -= 8.;
+        }
+    })
+}
+
+fn draw_estimate(pdf: &mut Pdf<'_>, report: &Report) {
     let width = (RIGHT - LEFT) / 4.;
     let summary_lines: Vec<_> = report
         .summary
@@ -583,6 +619,59 @@ pub(crate) fn render(report: &Report) -> Result<Vec<u8>, String> {
             pdf.table_row(row, &widths, &headers, title, RowStyle::alternating(index));
         }
     }
+}
+
+fn render_document(name: &str, report_type: &'static str, footer: &'static str, text: Vec<&str>, draw: impl FnOnce(&mut Pdf<'_>)) -> Result<Vec<u8>, String> {
+    let definitions = egui::FontDefinitions::default();
+    let data = &definitions.font_data["Ubuntu-Light"].font;
+    let data: &[u8] = data.as_ref().as_ref();
+    let font =
+        FontRef::new(data).map_err(|error| tr!("estimate_pdf.could_not_load_report_font", error = error))?;
+    let fallback_data: &[u8] = definitions.font_data["Hack"].font.as_ref().as_ref();
+    let fallback = FontRef::new(fallback_data)
+        .map_err(|error| tr!("estimate_pdf.could_not_load_report_symbol_font", error = error))?;
+    // UI font definitions are separate from the fonts embedded in this PDF.
+    // Keep the existing text and symbol fonts, and use Roboto for Vietnamese.
+    let unicode_fallback = FontRef::new(ROBOTO_FONT_DATA)
+        .map_err(|error| tr!("estimate_pdf.could_not_load_report_font", error = error))?;
+    let cjk = crate::fonts::cjk().map(|font| FontRef::new(font.bytes()))
+        .transpose().map_err(|error| tr!("estimate_pdf.could_not_load_report_font", error = error))?;
+    let chars: std::collections::BTreeSet<_> = text
+        .iter()
+        .flat_map(|text| text.chars())
+        .filter(|ch| !ch.is_control())
+        .collect();
+    if chars.len() > 65_000 {
+        return Err(tr!("estimate_pdf.too_many_distinct_characters_for_one_estimate_pdf").into());
+    }
+    if let Some(ch) = chars.iter().find(|ch| {
+        font.charmap().map(**ch).is_none()
+            && fallback.charmap().map(**ch).is_none()
+            && unicode_fallback.charmap().map(**ch).is_none()
+            && cjk.as_ref().is_none_or(|font| font.charmap().map(**ch).is_none())
+    }) {
+        return Err(tr!(
+            "estimate_pdf.the_pdf_font_cannot_display_u_replace_this",
+            *ch as u32,
+            ch = ch,
+        ));
+    }
+    let mut pdf = Pdf {
+        font,
+        fallback,
+        unicode_fallback,
+        cjk,
+        chars: BTreeMap::new(),
+        pages: Vec::new(),
+        page: String::new(),
+        header_name: name.into(),
+        report_type,
+        footer,
+        header_date: generation_date()?,
+        y: 0.,
+    };
+    pdf.new_page();
+    draw(&mut pdf);
     pdf.finish(data, fallback_data, ROBOTO_FONT_DATA)
 }
 
@@ -618,10 +707,13 @@ mod tests {
             font: FontRef::new(data).unwrap(),
             fallback: FontRef::new(fallback).unwrap(),
             unicode_fallback: FontRef::new(ROBOTO_FONT_DATA).unwrap(),
+            cjk: crate::fonts::cjk().map(|font| FontRef::new(font.bytes()).unwrap()),
             chars: BTreeMap::new(),
             pages: Vec::new(),
             page: String::new(),
             header_name: String::new(),
+            report_type: "",
+            footer: "",
             header_date: String::new(),
             y: 700.,
         };

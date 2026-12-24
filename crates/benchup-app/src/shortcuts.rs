@@ -1,6 +1,8 @@
 use super::*;
 use benchup_core::tr;
 
+const SECTION_KEYS: [Key; MainSection::NUMBERED.len()] = [Key::Num1, Key::Num2, Key::Num3];
+
 struct Section<'a> {
     id: &'static str,
     title: &'a str,
@@ -74,6 +76,39 @@ impl Section<'_> {
 }
 
 impl BenchUpApp {
+    pub(super) fn main_section_shortcut(&self, ctx: &egui::Context) -> Option<MainSection> {
+        let index = ctx.input(|input| {
+            if !input.focused {
+                return None;
+            }
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                    if modifiers.is_none() => SECTION_KEYS.iter().position(|k| k == key),
+                _ => None,
+            })
+        })?;
+        let key = SECTION_KEYS[index];
+        // A viewport dimension owns its very first digit, even without a focused text field.
+        if ctx.egui_wants_keyboard_input()
+            || ctx.memory(|memory| memory.top_modal_layer().is_some())
+            || egui::Popup::is_any_open(ctx)
+            || self.object_creation.is_some()
+            || self.object_rename.is_some()
+            || self.text_editor.is_some()
+            || (self.account.sharing_available() && (self.account.open || self.sharing.preferences.open))
+            || self.agent_link.asking
+            || self.project.export_scale_open
+            || self.material_removal.is_some()
+            || (self.main_section.has_modeling_tools()
+                && (self.precision_available()
+                    || self.general_settings.tool_for_key(key).is_some()
+                    || self.general_settings.volume.hotkey() == Some(key)))
+        {
+            return None;
+        }
+        Some(MainSection::NUMBERED[index])
+    }
+
     pub(super) fn help_window(&mut self, ctx: &egui::Context) {
         let mac = ctx.os() == egui::os::OperatingSystem::Mac;
         let command = if mac { "⌘" } else { "Ctrl" };
@@ -205,7 +240,6 @@ impl BenchUpApp {
                     (tr!("shortcuts.fit_selection"), "Z"),
                     (tr!("shortcuts.fit_model"), "Shift Z"),
                     (tr!("shortcuts.toggle_sidebar"), tr!("shortcuts.tab")),
-                    (tr!("shortcuts.walk_through_model"), tr!("shortcuts.walk_button_click_a_floor_face")),
                     (tr!("shortcuts.move_while_walking"), "WASD / Arrow keys"),
                     (tr!("shortcuts.look_while_walking"), tr!("shortcuts.move_mouse")),
                     (tr!("shortcuts.crouch_jump_sit_or_stand"), "Shift / Space / Alt"),
@@ -228,7 +262,10 @@ impl BenchUpApp {
                         tr!("shortcuts.lock_shape_plane_normal_x_y_z"),
                         tr!("shortcuts.axis_lock_keys"),
                     ),
-                    (tr!("shortcuts.clear_all_axis_locks"), "↓"),
+                    (
+                        tr!("shortcuts.clear_all_axis_locks"),
+                        tr!("shortcuts.arrow_down"),
+                    ),
                     (
                         tr!("shortcuts.set_length_or_radius"),
                         tr!("shortcuts.value_enter"),
@@ -294,15 +331,19 @@ impl BenchUpApp {
                 ],
             ),
         ];
-        if self.general_settings.hold_v_to_orbit
-            && let Some(navigation) = sections.iter_mut().find(|section| section.id == "navigation")
-        {
-            navigation.rows.splice(
-                2..2,
-                [
-                    (tr!("shortcuts.orbit_from_any_tool"), tr!("shortcuts.hold_v_move_pointer").to_owned()),
-                    (tr!("shortcuts.pan_from_any_tool"), tr!("shortcuts.hold_shift_v_move_pointer").to_owned()),
-                ],
+        if let Some(navigation) = sections.iter_mut().find(|section| section.id == "navigation") {
+            if self.general_settings.hold_v_to_orbit {
+                navigation.rows.splice(
+                    2..2,
+                    [
+                        (tr!("shortcuts.orbit_from_any_tool"), tr!("shortcuts.hold_v_move_pointer").to_owned()),
+                        (tr!("shortcuts.pan_from_any_tool"), tr!("shortcuts.hold_shift_v_move_pointer").to_owned()),
+                    ],
+                );
+            }
+            navigation.rows.extend(
+                MainSection::NUMBERED.into_iter().zip(SECTION_KEYS)
+                    .map(|(section, key)| (section.label(), key.name().to_owned())),
             );
         }
         let width = (ctx.content_rect().width() - 72.).clamp(80., 900.);

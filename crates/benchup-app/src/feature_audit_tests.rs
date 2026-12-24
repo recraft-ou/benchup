@@ -24,9 +24,12 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
             // Keys come from a static schema below to retain useful report names.
             let key = match key.as_str() {
                 "router_preview" => "router_preview",
-                "face_side_lengths" => "face_side_lengths",
+                "selected_dimensions" => "selected_dimensions",
+                "dimension_input_overlay" => "dimension_input_overlay",
+                "tool_tooltips" => "tool_tooltips",
                 "grain_direction" => "grain_direction",
                 "move_wireframe" => "move_wireframe",
+                "joinery_exploded" => "joinery_exploded",
                 "joinery_preview" => "joinery_preview",
                 "wood_joinery" => "wood_joinery",
                 "fasteners" => "fasteners",
@@ -36,10 +39,12 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
                 "group_names" => "group_names",
                 "axes" => "axes",
                 "grid" => "grid",
+                "grid_fade_beyond_model" => "grid_fade_beyond_model",
                 "grid_auto_size" => "grid_auto_size",
                 "grid_infinite" => "grid_infinite",
                 "guides" => "guides",
                 "dimensions" => "dimensions",
+                "drawing_part_indicators" => "drawing_part_indicators",
                 "hidden_geometry" => "hidden_geometry",
                 "hidden_objects" => "hidden_objects",
                 "group_emphasis" => "group_emphasis",
@@ -55,6 +60,7 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
                 "section_cuts" => "section_cuts",
                 "section_fill" => "section_fill",
                 "shadows" => "shadows",
+                "ground_shadow" => "ground_shadow",
                 "fog" => "fog",
                 "environment_horizon" => "environment_horizon",
                 "sky" => "sky",
@@ -172,17 +178,21 @@ pub(super) fn render_workspace(name: &str) -> BenchUpApp {
     app.doc.camera.target = DVec3::new(1., 0., 1.);
     app.doc.camera.distance = 22.;
     match case.key {
-        "joinery_preview" | "wood_joinery" => {
+        "joinery_exploded" | "joinery_preview" | "wood_joinery" => {
             app.doc.model = Model::default();
             let a = ui_solid_box(&mut app.doc.model, DVec3::ZERO, DVec3::new(0.3, 0.1, 0.04));
             let b = ui_solid_box(&mut app.doc.model, DVec3::new(0.25, 0., 0.), DVec3::new(0.55, 0.1, 0.04));
             if case.key == "wood_joinery" {
+                app.main_section = MainSection::Joinery;
                 app.doc.model.add_connection(benchup_core::connections::Connection {
                     members: [a, b],
                     entry_face: None,
                     operation: benchup_core::connections::ConnectionOperation::Joinery(Default::default()),
                 }).unwrap();
             } else {
+                if case.key == "joinery_exploded" {
+                    app.main_section = MainSection::Joinery;
+                }
                 app.selected = BTreeSet::from([a, b]);
                 app.open_joinery(&egui::Context::default());
                 app.doc.display.wood_joinery = true;
@@ -190,7 +200,8 @@ pub(super) fn render_workspace(name: &str) -> BenchUpApp {
             app.doc.camera.target = DVec3::new(0.275, 0.05, 0.02);
             app.doc.camera.distance = 1.2;
         }
-        "grid_auto_size" | "grid_spacing" | "grid_infinite" | "grid_max_length" => {
+        "grid_auto_size" | "grid_spacing" | "grid_infinite" | "grid_max_length"
+        | "grid_fade_beyond_model" => {
             app.doc.display.grid = true;
             app.doc.display.grid_spacing = 0.25;
             if case.key == "grid_spacing" {
@@ -198,13 +209,17 @@ pub(super) fn render_workspace(name: &str) -> BenchUpApp {
             }
             if case.key == "grid_max_length" {
                 app.doc.display.grid_infinite = false;
+                app.doc.display.grid_fade_beyond_model = false;
             }
             if case.key == "grid_infinite" {
                 app.doc.display.grid_max_length = 8.;
+                app.doc.display.grid_fade_beyond_model = false;
             }
         }
         "group_emphasis" => assert!(app.doc.model.enter_object(first)),
-        "guides" => {
+        // A pending line shows both its inference guide and its floating
+        // dimension box.
+        "guides" | "dimension_input_overlay" => {
             app.set_tool(Tool::Line);
             app.line_start = Some(DVec3::new(-2., -2., 0.));
             app.snap = Some(Snap {
@@ -216,6 +231,7 @@ pub(super) fn render_workspace(name: &str) -> BenchUpApp {
             app.doc.display.section_cuts = true
         }
         "profile_width" => app.doc.display.profiles = true,
+        "drawing_part_indicators" => app.main_section = MainSection::Drawings,
         "shadow_antialiasing" | "shadow_darkness" | "sun_angle" | "sun_elevation" => {
             app.doc.display.shadows = true;
             // Shadows only fall on model faces. A receiving floor makes sun
@@ -293,17 +309,53 @@ fn options_workspace() -> Harness {
     for _ in 0..2 {
         h.frame(vec![], egui::Modifiers::NONE);
     }
-    for title in ["Properties", "Edge style", "Shadows", "Fog", "Environment"] {
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(sidebar_position(&h, &output, &tr!("sidebar.properties").to_uppercase()));
+    h
+}
+
+fn display_options_workspace(tab: sidebar::DisplayMenuTab) -> Harness {
+    use sidebar::DisplayMenuTab::*;
+
+    let mut h = options_workspace();
+    let output = h.open_viewport_display_menu();
+    let sections: &[&str] = match tab {
+        Style => &["Edge style"],
+        Camera => {
+            h.click(menu_text_position(&output, "Camera"));
+            &[]
+        }
+        Environment => {
+            h.click(menu_text_position(&output, "Environment"));
+            &["Shadows", "Fog"]
+        }
+    };
+    for title in sections {
         let output = h.frame(vec![], egui::Modifiers::NONE);
-        h.click(sidebar_position(&h, &output, title));
-        h.time += 1.;
-        h.frame(vec![], egui::Modifiers::NONE);
+        h.click(menu_text_position(&output, title));
     }
     h
 }
 
 fn check_option(key: &str, label: &str) {
-    let mut h = options_workspace();
+    let view_option = matches!(
+        key,
+        "axes"
+            | "guides"
+            | "grid"
+            | "dimensions"
+            | "hidden_geometry"
+            | "hidden_objects"
+            | "x_ray"
+            | "color_by_tag"
+    );
+    let mut h = if view_option || key.starts_with("section_") {
+        options_workspace()
+    } else if matches!(key, "shadows" | "fog" | "sky" | "ground") {
+        display_options_workspace(sidebar::DisplayMenuTab::Environment)
+    } else {
+        display_options_workspace(sidebar::DisplayMenuTab::Style)
+    };
     if matches!(key, "sky" | "ground") {
         h.app.doc.display.environment_horizon = true;
     }
@@ -313,17 +365,6 @@ fn check_option(key: &str, label: &str) {
         .unwrap();
     for expected in [!before, before] {
         let output = h.frame(vec![], egui::Modifiers::NONE);
-        let view_option = matches!(
-            key,
-            "axes"
-                | "guides"
-                | "grid"
-                | "dimensions"
-                | "hidden_geometry"
-                | "hidden_objects"
-                | "x_ray"
-                | "color_by_tag"
-        );
         let position = if view_option {
             let output = h.open_main_menu_section("View");
             menu_text_position(&output, label)
@@ -333,7 +374,7 @@ fn check_option(key: &str, label: &str) {
             let output = h.frame(vec![], egui::Modifiers::NONE);
             text_position(&output, label)
         } else {
-            sidebar_position(&h, &output, label)
+            menu_text_position(&output, label)
         };
         h.click(position);
         assert_eq!(
@@ -419,12 +460,12 @@ option!(option_ground, "ground", "Ground");
 
 #[test]
 fn environment_mode_changes_without_modifying_the_project() {
-    let mut h = options_workspace();
+    let mut h = display_options_workspace(sidebar::DisplayMenuTab::Environment);
     assert!(!h.app.doc.display.environment_horizon);
     let mut expected = h.app.doc.display.clone();
     for (label, horizon) in [("Sky and ground", true), ("Plain", false)] {
         let output = h.frame(vec![], egui::Modifiers::NONE);
-        h.click(sidebar_position(&h, &output, label));
+        h.click(menu_text_position(&output, label));
         expected.environment_horizon = horizon;
         assert_eq!(h.app.doc.display, expected);
         assert!(!h.app.project.modified);
@@ -432,12 +473,12 @@ fn environment_mode_changes_without_modifying_the_project() {
 }
 
 fn check_face_style(style: benchup_core::FaceStyle) {
-    let mut h = options_workspace();
+    let mut h = display_options_workspace(sidebar::DisplayMenuTab::Style);
     if style == h.app.doc.display.face_style {
         h.app.doc.display.face_style = benchup_core::FaceStyle::Wireframe;
     }
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(sidebar_position(&h, &output, style.label()));
+    h.click(menu_text_position(&output, style.label()));
     assert_eq!(h.app.doc.display.face_style, style);
     assert!(h.app.project.modified);
     let saved = Document::from_json(&serde_json::to_string(&h.app.doc).unwrap()).unwrap();
@@ -459,7 +500,7 @@ face_style!(style_materials, Materials);
 
 #[test]
 fn reset_display_restores_every_setting_and_preserves_geometry() {
-    let mut h = options_workspace();
+    let mut h = display_options_workspace(sidebar::DisplayMenuTab::Style);
     let edge = h.app.doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
     let model = h.app.doc.model.clone();
     let mut json = serde_json::to_value(&h.app.doc.display).unwrap();
@@ -481,8 +522,17 @@ fn reset_display_restores_every_setting_and_preserves_geometry() {
     }
     h.app.doc.display = serde_json::from_value(json).unwrap();
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(sidebar_position(&h, &output, "Reset display"));
-    assert_eq!(h.app.doc.display, benchup_core::DisplaySettings::default());
+    let expected = benchup_core::DisplaySettings {
+        tool_tooltips: h.app.doc.display.tool_tooltips,
+        units: h.app.doc.display.units,
+        ..Default::default()
+    };
+    assert_ne!(
+        expected.tool_tooltips,
+        benchup_core::DisplaySettings::default().tool_tooltips
+    );
+    h.click(menu_text_position(&output, "Reset display"));
+    assert_eq!(h.app.doc.display, expected);
     assert_eq!(h.app.doc.model, model);
     assert!(h.app.doc.model.edges.contains_key(&edge));
     assert!(h.app.project.modified);
@@ -656,58 +706,87 @@ fn all_keyboard_tool_shortcuts_select_the_expected_tool() {
     assert!(!h.app.help);
 }
 
-fn accessible_control_position(h: &mut Harness, label: &str) -> Pos2 {
-    h.ctx.enable_accesskit();
-    let mut nodes = std::collections::BTreeMap::new();
-    for _ in 0..2 {
-        let output = h.frame(vec![], egui::Modifiers::NONE);
-        if let Some(update) = output.platform_output.accesskit_update {
-            nodes.extend(update.nodes);
+#[test]
+fn viewport_display_menu_precedes_paint_and_uses_the_grain_quick_control() {
+    fn has_label(shape: &egui::Shape, label: &str) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.job.text == label,
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_label(shape, label)),
+            _ => false,
         }
     }
-    let bounds = nodes
-        .values()
-        .find(|node| node.label() == Some(label))
-        .unwrap_or_else(|| panic!("Missing accessible control: {label}"))
-        .bounds()
-        .unwrap();
-    Pos2::new(
-        ((bounds.x0 + bounds.x1) * 0.5) as f32,
-        ((bounds.y0 + bounds.y1) * 0.5) as f32,
-    )
+
+    let mut h = Harness::new();
+    let paint = accessible_control_position(&mut h, tr!("view_controls.color"));
+    let display = accessible_control_position(&mut h, tr!("sidebar.display"));
+    assert!(display.x < paint.x && (display.y - paint.y).abs() < 4.);
+
+    let output = h.open_viewport_display_menu();
+    menu_text_position(&output, tr!("sidebar.face_style"));
+    let camera = menu_text_position(&output, tr!("view_controls.camera"));
+    h.click(camera);
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    menu_text_position(&output, tr!("view_controls.projection"));
+    assert!(!output.shapes.iter().any(|shape| has_label(&shape.shape, tr!("sidebar.face_style"))));
+    h.click(menu_text_position(&output, tr!("sidebar.environment")));
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    menu_text_position(&output, tr!("sidebar.shadows"));
+    menu_text_position(&output, tr!("sidebar.reset_display"));
+    assert!(!output.shapes.iter().any(|shape| has_label(&shape.shape, tr!("grain_direction.show"))));
+    assert!(!h.app.project.modified);
+
+    h.click(paint);
+    assert!(!h.app.display_menu_open);
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    menu_text_position(&output, tr!("view_controls.paint_by"));
 }
 
 #[test]
 fn tag_ui_add_rename_cancel_delete_and_undo_preserve_geometry() {
-    let mut h = options_workspace();
+    let mut h = Harness::new();
     let edge = h.app.doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    h.open_viewport_display_menu();
+    let display = accessible_control_position(&mut h, tr!("sidebar.display"));
+    let tags = accessible_control_position(&mut h, tr!("sidebar.tags"));
+    assert!(tags.x < display.x && (tags.y - display.y).abs() < 4.);
+    h.click(tags);
+    assert!(h.app.tags_menu_open);
+    assert!(!h.app.display_menu_open);
+
     h.app.new_tag_name = "Structure".into();
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(sidebar_position(&h, &output, "Add"));
+    h.click(menu_text_position(&output, tr!("tag_menu.add_tag")));
     assert_eq!(h.app.doc.model.tags.len(), 1);
     let tag = *h.app.doc.model.tags.keys().next().unwrap();
-    h.app
-        .doc
-        .model
-        .assign_tag(&BTreeSet::from([edge]), Some(tag))
-        .unwrap();
-    h.app.tag_rename = Some((tag, "Renamed".into()));
-    let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(sidebar_position(&h, &output, "✓"));
+    h.app.selected = BTreeSet::from([edge]);
+    let assign = accessible_control_position(&mut h, &tr!("tag_menu.assign", "Structure"));
+    h.click(assign);
+    assert_eq!(h.app.doc.model.entity_tags[&edge], tag);
+
+    let rename = accessible_control_position(&mut h, &tr!("tag_menu.rename", "Structure"));
+    h.click(rename);
+    assert_eq!(h.app.tag_rename, Some((tag, "Structure".into())));
+    h.app.tag_rename.as_mut().unwrap().1 = "Renamed".into();
+    let save = accessible_control_position(&mut h, tr!("tag_menu.save_name"));
+    h.click(save);
     assert_eq!(h.app.doc.model.tags[&tag].name, "Renamed");
+
     h.app.tag_rename = Some((tag, "Cancelled".into()));
-    let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(sidebar_position(&h, &output, "×"));
+    let cancel = accessible_control_position(&mut h, tr!("tag_menu.cancel_renaming"));
+    h.click(cancel);
     assert_eq!(h.app.doc.model.tags[&tag].name, "Renamed");
     assert!(h.app.tag_rename.is_none());
-    let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(sidebar_position(&h, &output, "×"));
+
+    let delete = accessible_control_position(&mut h, &tr!("tag_menu.delete", "Renamed"));
+    h.click(delete);
     assert!(h.app.doc.model.tags.is_empty());
     assert!(h.app.doc.model.entity_tags.is_empty());
     assert!(h.app.doc.model.edges.contains_key(&edge));
     h.app.undo(&h.ctx, false);
     assert_eq!(h.app.doc.model.tags[&tag].name, "Renamed");
     assert_eq!(h.app.doc.model.entity_tags[&edge], tag);
+    h.open_viewport_display_menu();
+    assert!(!h.app.tags_menu_open);
 }
 
 fn boolean_menu_choice(tool: Tool, count: usize, volume: f64) {
@@ -716,7 +795,7 @@ fn boolean_menu_choice(tool: Tool, count: usize, volume: f64) {
     h.app.selected = BTreeSet::from([a, b]);
     let before = h.app.doc.model.clone();
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(text_position(&output, "Union"));
+    h.frame(vec![egui::Event::PointerMoved(text_position(&output, "Advanced"))], egui::Modifiers::NONE);
     let menu = h.frame(vec![], egui::Modifiers::NONE);
     h.click(menu_text_position(&menu, tool.label()));
     if tool == Tool::Trim {
@@ -879,7 +958,7 @@ fn color_button_position(
 }
 
 fn edit_environment_color(key: &str) {
-    let mut h = options_workspace();
+    let mut h = display_options_workspace(sidebar::DisplayMenuTab::Environment);
     h.app.doc.display.environment_horizon = key != "background";
     let before = serde_json::to_value(&h.app.doc.display).unwrap()[key].clone();
     let actual =
@@ -894,6 +973,7 @@ fn edit_environment_color(key: &str) {
     h.click(color_button_position(&h, &output, rgb, 0.));
     let output = h.frame(vec![], egui::Modifiers::NONE);
     assert!(egui::Popup::is_any_open(&h.ctx));
+    assert!(h.app.display_menu_open);
     fn red_channel(shape: &egui::Shape) -> Option<Pos2> {
         match shape {
             egui::Shape::Text(text) if text.galley.job.text.starts_with("R ") => {
@@ -915,6 +995,7 @@ fn edit_environment_color(key: &str) {
         egui::Modifiers::NONE,
     );
     h.pointer(changed, egui::PointerButton::Primary, false, false);
+    assert!(h.app.display_menu_open);
     assert_ne!(
         serde_json::to_value(&h.app.doc.display).unwrap()[key],
         before,
@@ -939,29 +1020,23 @@ color!(color_ground_picker, "ground_color");
 color!(color_horizon_picker, "horizon_color");
 
 #[test]
-fn appearance_is_visible_for_selection_and_icon_only_paint_menu_precedes_snapping() {
+fn viewport_toolbar_controls_use_icons_without_visible_labels() {
     let mut h = Harness::new();
-    h.app.inspector_layout = sidebar::InspectorLayout::right_only(&[
-        sidebar::InspectorSection::EntityInfo, sidebar::InspectorSection::Appearance,
-    ]);
-    sidebar::set_section_open(&h.ctx, "entity_info", false);
-    sidebar::set_section_open(&h.ctx, "entity_appearance", true);
-    let face = modeling_rectangle(&mut h);
-    h.app.selected.insert(face);
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    assert_ne!(h.app.tool, Tool::Paint);
-    sidebar_position(&h, &output, "Appearance");
     let color = accessible_control_position(&mut h, "Color");
     let snapping = accessible_control_position(&mut h, "Snapping");
     assert!(color.x < snapping.x);
-    fn has_color_label(shape: &egui::Shape) -> bool {
+    fn has_menu_label(shape: &egui::Shape) -> bool {
         match shape {
-            egui::Shape::Text(text) => text.galley.job.text == "Color",
-            egui::Shape::Vec(shapes) => shapes.iter().any(has_color_label),
+            egui::Shape::Text(text) => matches!(
+                text.galley.job.text.as_str(),
+                "Walk" | "Tags" | "Display" | "Units" | "Color" | "Snapping"
+            ),
+            egui::Shape::Vec(shapes) => shapes.iter().any(has_menu_label),
             _ => false,
         }
     }
-    assert!(!output.shapes.iter().any(|shape| has_color_label(&shape.shape)));
+    assert!(!output.shapes.iter().any(|shape| has_menu_label(&shape.shape)));
     h.click(color);
     let output = h.frame(vec![], egui::Modifiers::NONE);
     text_position(&output, "Face");
@@ -970,24 +1045,21 @@ fn appearance_is_visible_for_selection_and_icon_only_paint_menu_precedes_snappin
 }
 
 #[test]
-fn appearance_color_changes_without_activating_paint() {
+fn paint_menu_clears_the_selection_color_without_activating_paint() {
     let mut h = Harness::new();
-    h.app.inspector_layout = sidebar::InspectorLayout::right_only(&[
-        sidebar::InspectorSection::EntityInfo, sidebar::InspectorSection::Appearance,
-    ]);
-    sidebar::set_section_open(&h.ctx, "entity_info", false);
-    sidebar::set_section_open(&h.ctx, "entity_appearance", true);
     let face = modeling_rectangle(&mut h);
+    h.app.doc.model.face_colors.insert(face, [95, 143, 177]);
+    h.app.set_tool(Tool::Select);
     h.app.selected.insert(face);
-    let tool = h.app.tool;
-    assert_ne!(tool, Tool::Paint);
+    let menu = accessible_control_position(&mut h, "Color");
+    h.click(menu);
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    let below = sidebar_position(&h, &output, "Choose color").y + 10.;
-    let color = [95, 143, 177];
-    h.click(color_button_position(&h, &output, color, below));
-    assert_eq!(h.app.paint_color, color);
-    assert_eq!(h.app.tool, tool);
-    assert!(!h.app.project.modified);
+    h.click(menu_text_position(&output, "Clear Color"));
+    assert!(h.app.doc.model.face_colors.is_empty());
+    assert_eq!(h.app.tool, Tool::Select);
+    assert_eq!(h.app.doc.history.undo_label(), Some("Clear color"));
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model.face_colors[&face], [95, 143, 177]);
 }
 
 #[test]
@@ -1137,7 +1209,9 @@ fn tag_assignment_and_removal_work_through_the_membership_checkbox() {
     let edge = h.app.doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
     let tag = h.app.doc.model.add_tag("Structure").unwrap();
     h.app.selected.insert(edge);
-    let position = accessible_control_position(&mut h, "Assign: Structure");
+    let tags = accessible_control_position(&mut h, tr!("sidebar.tags"));
+    h.click(tags);
+    let position = accessible_control_position(&mut h, &tr!("tag_menu.assign", "Structure"));
     h.click(position);
     assert_eq!(h.app.doc.model.entity_tags[&edge], tag);
     assert!(h.app.doc.model.tags[&tag].visible);

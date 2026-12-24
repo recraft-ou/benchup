@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(count, 1);
         assert_eq!(
             tr!("cutting_plan.stock_required", count = 2, kerf = "3 mm"),
-            "Stock required: 2 stock pieces | Saw kerf: 3 mm"
+            "Stock required: 2 sheets | Saw kerf: 3 mm"
         );
     }
 }

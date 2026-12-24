@@ -3,6 +3,163 @@ use std::sync::{Arc, Mutex};
 use crate::test_ui::ContextExt as _;
 
 #[test]
+fn live_catalog_batches_price_scoped_estimates_and_roll_back_on_failure() {
+    let mut setup = Setup::paired();
+    let calls = json!([
+        {"tool": "set_stock_price", "arguments": {
+            "name": "Oak", "thickness_mm": 18, "width_mm": 300, "length_mm": 1000,
+            "price_per_piece": 5.6, "currency": "eur"
+        }},
+        {"tool": "set_finish_product", "arguments": {
+            "name": "Clear varnish", "finish_type": "Varnish", "container_size": 0.75,
+            "price_per_container": 9, "coverage_m2_per_container": 10
+        }},
+        {"tool": "create_board", "arguments": board("Shelf", 0.)},
+        {"tool": "set_material", "arguments": {"ids": ["$3.created[0]"], "material_id": "$1.material_id"}},
+        {"tool": "set_finish", "arguments": {"ids": ["$3.created[0]"], "varnish": {"product_id": "$2.product_id", "coats": 2}}},
+        {"tool": "create_board", "arguments": board("Unpriced shelf", 1000.)},
+        {"tool": "get_estimate", "arguments": {"ids": ["$3.created[0]"]}},
+        {"tool": "get_estimate"}
+    ]);
+    let dry = setup.call("run_batch", json!({"dry_run": true, "calls": calls}));
+    assert_eq!(dry["ok"], true, "{dry}");
+    assert_eq!(dry["result"]["results"][6]["costs"]["subtotal"], 14.6);
+    assert!(setup.app.general_settings.stock.wood.is_empty());
+    assert!(setup.app.general_settings.stock.finishes.is_empty());
+    assert!(setup.app.doc.model.objects.is_empty());
+
+    let failed = setup.call("run_batch", json!({"calls": [
+        calls[0].clone(), calls[1].clone(), calls[2].clone(),
+        {"tool": "set_stock_price", "arguments": {"id": "$1.material_id", "price_per_piece": -1}}
+    ]}));
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert!(setup.app.general_settings.stock.wood.is_empty());
+    assert!(setup.app.general_settings.stock.finishes.is_empty());
+    assert!(setup.app.doc.model.objects.is_empty());
+
+    let applied = setup.call("run_batch", json!({"calls": calls}));
+    assert_eq!(applied["ok"], true, "{applied}");
+    let results = &applied["result"]["results"];
+    let price = &results[6]["costs"];
+    assert_eq!(price["currency"], "EUR");
+    assert_eq!(price["wood_subtotal"], 5.6);
+    assert_eq!(price["finishing_subtotal"], 9.);
+    assert_eq!(price["partial"], false);
+    assert_eq!(results[7]["costs"]["partial"], true);
+    let catalog = setup.call("list_stock_catalog", json!({}));
+    assert_eq!(catalog["result"]["wood"][0]["id"], results[0]["material_id"]);
+    assert_eq!(catalog["result"]["finishes"][0]["id"], results[1]["product_id"]);
+    assert_eq!(catalog["result"]["finishes"][0]["coverage_m2_per_container"], 10.);
+
+    let update = setup.call("set_stock_price", json!({"id": results[0]["material_id"], "price_per_piece": 8}));
+    assert_eq!(update["ok"], true);
+    assert_eq!(update["result"]["stock"]["width_mm"], 300.);
+    let update = setup.call("set_finish_product", json!({
+        "id": results[1]["product_id"], "price_per_container": 9, "coverage_m2_per_container": 0
+    }));
+    assert_eq!(update["ok"], true);
+    let estimate = setup.call("get_estimate", json!({"ids": [results[2]["created"][0]]}));
+    assert_eq!(estimate["result"]["costs"]["partial"], true);
+    assert_eq!(estimate["result"]["costs"]["subtotal"], 8.);
+    assert!(estimate["result"]["costs"]["finishing"][0]["amount"].is_null());
+    assert_eq!(labels(&setup.app).len(), 1);
+}
+
+#[test]
+fn a_recipe_material_can_be_priced_in_place() {
+    let mut setup = Setup::paired();
+    let material = benchup_core::MaterialId::new_v4();
+    let product = benchup_core::MaterialId::new_v4();
+    setup.app.time_estimates.varnish.enabled = true;
+    setup.app.time_estimates.varnish.product_id = Some(product);
+    let mut shelf = board("Shelf", 0.);
+    shelf["material_id"] = json!(material);
+    let reply = setup.call("run_batch", json!({"calls": [
+        {"tool": "create_stock_material", "arguments": {
+            "id": material, "name": "Oak", "thickness_mm": 18, "width_mm": 300, "length_mm": 1000
+        }},
+        {"tool": "create_board", "arguments": shelf},
+        {"tool": "get_estimate"},
+        {"tool": "set_stock_price", "arguments": {"id": material, "price_per_piece": 6}},
+        {"tool": "set_finish_product", "arguments": {
+            "id": product, "name": "Clear varnish", "finish_type": "Varnish",
+            "price_per_container": 9, "coverage_m2_per_container": 10
+        }},
+        {"tool": "get_estimate"}
+    ]}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let results = &reply["result"]["results"];
+    assert_eq!(results[2]["costs"]["partial"], true);
+    assert_eq!(results[3]["material_id"], json!(material));
+    assert_eq!(results[5]["costs"]["partial"], false);
+    assert_eq!(results[5]["costs"]["subtotal"], 15.);
+}
+
+#[test]
+fn live_viewport_actions_frame_the_model_and_selection_without_an_edit() {
+    let mut setup = Setup::paired();
+    let unavailable = setup.call("fit_view", json!({}));
+    assert_eq!(unavailable["result"]["error"], tr!("agent_link.error.no_modeling_viewport"));
+
+    setup.app.viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 700.));
+    let first = setup.app.doc.model.add_edge(DVec3::X, 4. * DVec3::X).unwrap();
+    setup.app.doc.model.add_edge(DVec3::splat(10.), DVec3::splat(12.)).unwrap();
+    setup.app.doc.camera.target = DVec3::splat(50.);
+    let original_camera = setup.app.doc.camera.clone();
+    let model = setup.app.doc.model.clone();
+    let history = setup.app.doc.history.position();
+
+    let empty = setup.call("fit_selection_view", json!({}));
+    assert_eq!(empty["ok"], true);
+    assert_eq!(empty["result"]["framed"], false);
+    assert_eq!(empty["result"]["reason"], "no_selection_bounds");
+    assert_eq!(setup.app.doc.camera, original_camera);
+    assert!(!setup.app.project.modified);
+
+    assert_eq!(setup.call("select", json!({"ids": [first]}))["ok"], true);
+    let selection = setup.app.selected.clone();
+    assert_eq!(selection, BTreeSet::from([first]));
+    setup.app.agent_link.take_control();
+    setup.app.refresh_document_snapshot(None);
+    assert_eq!(setup.call("fit_view", json!({}))["result"]["framed"], true);
+    let model_camera = setup.app.doc.camera.clone();
+    assert_ne!(model_camera, original_camera);
+    assert_eq!(setup.call("fit_selection_view", json!({}))["result"]["framed"], true);
+    let mut selection_camera = setup.app.doc.camera.clone();
+    assert!(selection_camera.distance < model_camera.distance);
+    assert_ne!(selection_camera.target, model_camera.target);
+
+    assert_eq!(setup.call("center_view_on_origin", json!({}))["result"]["framed"], true);
+    selection_camera.target = DVec3::ZERO;
+    assert_eq!(setup.app.doc.camera, selection_camera);
+    assert_eq!(setup.app.doc.model, model);
+    assert_eq!(setup.app.selected, selection);
+    assert_eq!(setup.app.doc.history.position(), history);
+    assert!(!setup.app.document_model_dirty);
+    assert_eq!(setup.app.agent_link.last_change, None);
+}
+
+#[test]
+fn live_viewport_actions_reject_arguments_and_batches_without_moving_the_camera() {
+    let mut setup = Setup::paired();
+    setup.app.viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 700.));
+    setup.app.doc.camera.target = DVec3::splat(50.);
+    let camera = setup.app.doc.camera.clone();
+    for dry_run in [false, true] {
+        let result = setup.call("run_batch", json!({"dry_run": dry_run, "calls": [
+            {"tool": "create_board", "arguments": board("Rolled back", 0.)},
+            {"tool": "center_view_on_origin"}
+        ]}));
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["result"]["failed_call"], 2);
+    }
+    assert_eq!(setup.call("center_view_on_origin", json!({"extra": true}))["ok"], false);
+    assert_eq!(setup.app.doc.camera, camera);
+    assert!(setup.app.doc.model.objects.is_empty());
+    assert!(!setup.app.project.modified);
+}
+
+#[test]
 fn legacy_call_activity_expires_and_never_claims_a_completed_render_is_running() {
     let mut setup = Setup::paired();
     setup.app.agent_link.observe_work("legacy", Activity::Rendering, 100.);
@@ -674,6 +831,12 @@ fn changing_calls_are_recognized() {
     dry["dry_run"] = json!(true);
     assert!(!needs_grant("run_batch", &dry), "a dry run leaves the selection alone");
     assert!(!needs_grant("get_selection", &json!({})));
+    assert!(needs_grant("set_stock_price", &json!({})));
+    assert!(!changes_model("set_stock_price", &json!({})));
+    let pricing = json!({"calls": [{"tool": "set_finish_product"}]});
+    assert!(needs_grant("run_batch", &pricing));
+    let dry_pricing = json!({"dry_run": true, "calls": pricing["calls"]});
+    assert!(!needs_grant("run_batch", &dry_pricing));
 }
 
 #[test]

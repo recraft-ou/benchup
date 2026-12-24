@@ -355,7 +355,6 @@ impl Region {
         model: &Model,
         display: &benchup_core::DisplaySettings,
         dark: bool,
-        preview: bool,
         guides: &mut Vec<PreparedGuide>,
     ) {
         if self.members.iter().any(|id| {
@@ -367,12 +366,7 @@ impl Region {
         }) {
             return;
         }
-        let rgb = match (preview, dark) {
-            (false, false) => [0, 100, 92],
-            (false, true) => [70, 230, 207],
-            (true, false) => [145, 87, 0],
-            (true, true) => [255, 202, 80],
-        };
+        let rgb = if dark { [70, 230, 207] } else { [0, 100, 92] };
         // Use the original outer shell as the continuous guide support.
         // Other boards still occlude guides at that exterior surface's depth.
         let surfaces: BTreeMap<_, _> = self

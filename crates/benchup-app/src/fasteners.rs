@@ -45,7 +45,7 @@ pub(super) enum PickTarget {
 
 fn fields(ui: &mut egui::Ui, settings: &mut FastenerSettings) {
     inspector_field(ui, "fastener_kind", tr!("fasteners.fastener"), |ui| {
-        egui::ComboBox::from_id_salt("kind")
+        crate::theme::select_box("kind")
             .selected_text(settings.kind.label())
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut settings.kind, FastenerKind::Screw, tr!("fasteners.screw"));
@@ -59,7 +59,7 @@ fn fields(ui: &mut egui::Ui, settings: &mut FastenerSettings) {
             .response
     });
     inspector_field(ui, "fastener_pattern", tr!("fasteners.pattern"), |ui| {
-        egui::ComboBox::from_id_salt("pattern")
+        crate::theme::select_box("pattern")
             .selected_text(match settings.pattern {
                 Pattern::Single => tr!("fasteners.single"),
                 Pattern::Row => tr!("fasteners.row"),
@@ -171,17 +171,17 @@ impl BenchUpApp {
             ui.colored_label(Color32::LIGHT_RED, self.fastener_pair_block_reason(ui.ctx(), members));
         }
         let mut objects = members.to_vec();
-        ui.checkbox(
+        ui.control_checkbox(
             &mut self.doc.display.fasteners,
             tr!("fasteners.show_fasteners_through_the_model"),
         );
 
-        ui.checkbox(
+        ui.control_checkbox(
             &mut self.doc.display.fastener_preview,
             tr!("fasteners.preview_before_creating"),
         );
         if ui
-            .checkbox(&mut self.fasteners.reverse, tr!("fasteners.swap_the_selected_parts"))
+            .control_checkbox(&mut self.fasteners.reverse, tr!("fasteners.swap_the_selected_parts"))
             .changed()
         {
             self.fastener_dialog.entry_face = None;
@@ -300,7 +300,7 @@ impl BenchUpApp {
                         }
                     });
                     let faces = connection.entry_faces(&self.doc.model);
-                    egui::ComboBox::from_id_salt("entry")
+                    crate::theme::select_box("entry")
                         .selected_text(
                             connection
                                 .entry_face
@@ -585,9 +585,12 @@ impl BenchUpApp {
             && self.shared_fastener_edit_allowed(ctx, &BTreeSet::from(members))
     }
     fn fastener_pair_selected(&self, members: [u64; 2]) -> bool {
+        self.selected == BTreeSet::from(members) && self.fastener_members_editable(members)
+    }
+
+    pub(super) fn fastener_members_editable(&self, members: [u64; 2]) -> bool {
         let pair = BTreeSet::from(members);
         members[0] != members[1]
-            && self.selected == pair
             && !self.project.blocked()
             && !self.screenshot.open
             && self.history_preview.is_none()
@@ -616,7 +619,6 @@ impl BenchUpApp {
             members: Some(members),
             ..Default::default()
         };
-        self.joinery.open = false;
         self.close_router();
         self.fasteners.open = true;
         self.inspector = true;
@@ -695,19 +697,15 @@ impl BenchUpApp {
                 self.fasteners.open = false;
             }
         }
-        if self.joinery.open {
-            if self.joinery_dialog.members.is_none() {
-                self.joinery_dialog.members = self.selected_fastener_pair(ctx);
-            }
-            if pair.is_none() || self.joinery_dialog.members != pair {
-                self.joinery.open = false;
+        if self.main_section == MainSection::Joinery {
+            let members = self.selected_fastener_pair(ctx);
+            if self.joinery_dialog.members != members {
+                self.joinery_dialog = joinery::Dialog::default();
+                self.joinery_dialog.members = members;
             }
         }
         if !self.fasteners.open {
             self.fastener_dialog = Default::default();
-        }
-        if !self.joinery.open {
-            self.joinery_dialog = Default::default();
         }
     }
 
@@ -781,11 +779,12 @@ mod tests {
         app.selected = BTreeSet::from(members);
         app.open_joinery(&ctx);
         app.connection_sidebar_selection(&ctx);
-        assert!(app.joinery.open);
+        assert_eq!(app.main_section, MainSection::Joinery);
+        assert_eq!(app.joinery_edit_members(), Some(members));
         assert!(!app.fasteners.open);
         app.selected.clear();
         app.connection_sidebar_selection(&ctx);
-        assert!(!app.joinery.open);
+        assert!(app.joinery_edit_members().is_none());
         assert!(app.joinery_dialog.members.is_none());
     }
 
@@ -830,7 +829,8 @@ mod tests {
         app.open_fasteners(&ctx);
         assert!(app.fasteners.open);
         app.open_joinery(&ctx);
-        assert!(app.joinery.open);
+        assert_eq!(app.main_section, MainSection::Joinery);
+        assert_eq!(app.joinery_edit_members(), Some(members));
         assert!(!app.fastener_pair_eligible(&ctx, members));
     }
     #[test]

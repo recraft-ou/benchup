@@ -28,7 +28,7 @@ p { line-height: 1.75; }
 h1, h2, h3, p, figure { margin: 0; }
 h1, h2 { font-weight: 600; letter-spacing: -.045em; line-height: 1.1; }
 h2 { font-size: clamp(2.1rem, 4vw, 3.25rem); }
-h3 { font-size: 1.15rem; font-weight: 600; letter-spacing: -.025em; }
+h3, h4 { font-size: 1.15rem; font-weight: 600; letter-spacing: -.025em; }
 ::selection { background: #f5c2ab; color: var(--ink); }
 :focus-visible { outline: 3px solid var(--red); outline-offset: 5px; }
 .wrap { width: min(1200px, calc(100% - 96px)); margin-inline: auto; }
@@ -54,6 +54,7 @@ h1 em { font-style: normal; color: var(--red); }
 .hero-note { color: var(--muted); font-size: .78rem; margin-top: 15px; }
 .workspace-preview { padding: 10px 10px 0; background: #e9ebdf; border: 1px solid #d3d8ca; border-radius: 10px; }
 .workspace-preview > img { width: 100%; border: 1px solid #d3d8ca; border-radius: 4px; }
+.workspace-preview-link { display: block; border-radius: 10px; }
 figcaption { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; padding: 13px 8px 15px; color: var(--muted); font-size: .75rem; }
 
 .possibilities { padding-block: 104px; }
@@ -67,18 +68,11 @@ figcaption { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: spa
 .woodworking-features { display: grid; gap: 64px; }
 .woodworking-feature { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 40px; align-items: center; }
 .woodworking-copy { border-top: 1px solid var(--line); padding-top: 25px; }
-.woodworking-copy h3 { margin-bottom: 16px; }
-.woodworking-copy p, .workshop-planning p { color: var(--muted); font-size: .94rem; }
+.woodworking-copy h3, .woodworking-copy h4 { margin: 0 0 16px; }
+.woodworking-copy p { color: var(--muted); font-size: .94rem; }
 .woodworking-copy p + p { margin-top: 16px; }
-.woodworking-feature figcaption { flex-direction: column; gap: 5px; }
-.woodworking-feature figcaption > span:first-child { color: var(--ink); font-weight: 600; }
 .workshop-planning { border-top: 1px solid var(--line); margin-top: 52px; padding-top: 25px; }
-.workshop-planning h3 { margin-bottom: 13px; }
-.workshop-planning > .workspace-preview { margin-block: 26px 32px; }
-.workshop-planning .workspace-preview > a { display: block; border-radius: 4px; }
-.workshop-planning .workspace-preview img { width: 100%; border: 1px solid #d3d8ca; border-radius: 4px; }
-.pdf-features h4 { margin: 0 0 13px; font-size: 1.15rem; font-weight: 600; letter-spacing: -.025em; }
-.workshop-planning .pdf-scope { margin-top: 24px; font-size: .85rem; }
+.workshop-planning > h3 { margin-bottom: 24px; }
 
 .first-model { background: #e9eddf; padding-block: 76px; }
 .first-model-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 80px; }

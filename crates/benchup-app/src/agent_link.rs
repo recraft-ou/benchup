@@ -25,6 +25,7 @@
 //! denying refuses the waiting calls. While the agent is editing, the status
 //! bar offers "Take control", after which its changes wait for a grant again.
 use super::*;
+use benchup_tools::viewport::ViewportAction;
 use benchup_tools::{Call, ToolEnv, ToolOutcome, batch, pairing};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -335,11 +336,22 @@ pub(super) fn changes_selection(name: &str, arguments: &Value) -> bool {
     }
 }
 
+fn changes_catalog(name: &str, arguments: &Value) -> bool {
+    if name == "run_batch" {
+        !arguments.get("dry_run").and_then(Value::as_bool).unwrap_or(false)
+            && arguments.get("calls").and_then(Value::as_array).is_some_and(|calls| {
+                calls.iter().any(|call| call.get("tool").and_then(Value::as_str)
+                    .is_some_and(benchup_tools::changes_catalog))
+            })
+    } else {
+        benchup_tools::changes_catalog(name)
+    }
+}
+
 /// Whether a call must wait for the designer when they are busy or have
-/// taken control: it changes the model, or swaps the selection an operation
-/// in progress works on.
+/// taken control: it changes the model, catalog, or selection.
 pub(super) fn needs_grant(name: &str, arguments: &Value) -> bool {
-    changes_model(name, arguments) || changes_selection(name, arguments)
+    changes_model(name, arguments) || changes_selection(name, arguments) || changes_catalog(name, arguments)
 }
 
 struct Queued {
@@ -706,7 +718,7 @@ impl AgentLink {
         json!({"type": "result", "id": id, "ok": ok, "result": result})
     }
     /// Sends a result, or an error if it is too large for the bridge.
-    /// `applied`: the call changed the model, which stays changed.
+    /// `applied`: the call applied changes that stay in effect.
     fn send_result(&mut self, id: &str, ok: bool, result: Value, applied: bool) {
         let mut frame = self.result_frame(id, ok, result);
         if json_len(&frame) > self.max_result_bytes {
@@ -1105,7 +1117,8 @@ impl BenchUpApp {
             // `select` or `undo` may change the selection; in a shared
             // project the server must lease it before edits can follow.
             self.selection_changed_outside_frame(&selection_before);
-            let applied = ok && changes_model(&queued.name, &queued.arguments);
+            let applied = ok && (changes_model(&queued.name, &queued.arguments)
+                || changes_catalog(&queued.name, &queued.arguments));
             if applied {
                 self.agent_link.last_change = Some(now);
             }
@@ -1237,8 +1250,6 @@ impl BenchUpApp {
     /// The tool environment for the open document: purchasing catalog,
     /// read-only and lease rules for shared projects, and the selection.
     pub(super) fn tool_env(&self) -> ToolEnv {
-        let mut catalog: std::collections::BTreeMap<_, _> = self.doc.model.stock_materials.clone();
-        catalog.extend(self.general_settings.stock.wood.iter().map(|stock| (stock.id, stock.definition())));
         ToolEnv {
             // Only a view-only share is read-only. Other refusals (no
             // connection, a lease on its way) are reported when the edit is
@@ -1248,16 +1259,18 @@ impl BenchUpApp {
             // this" and the agent finds what "this" is.
             selection: self.selected.clone(),
             hide_selection: false,
-            catalog,
+            catalog: self.general_settings.stock.wood_definitions(),
             before: None,
             lease: self.shared_lease(),
             created: BTreeSet::new(),
         }
     }
 
-    /// Runs one request from the bridge: a tool, `run_batch`, `undo` or
-    /// `render_view`.
+    /// Runs one request from the bridge.
     pub(super) fn run_agent_request(&mut self, name: &str, arguments: &Value, ctx: &egui::Context) -> (bool, Value) {
+        if let Some(action) = ViewportAction::from_name(name) {
+            return self.run_agent_viewport_action(action, arguments, ctx);
+        }
         match name {
             "undo" => self.agent_undo(arguments.get("redo").and_then(Value::as_bool).unwrap_or(false), ctx),
             "render_view" => render_answer(&self.doc.model, arguments),
@@ -1291,6 +1304,43 @@ impl BenchUpApp {
         }
     }
 
+    fn run_agent_viewport_action(
+        &mut self,
+        action: ViewportAction,
+        arguments: &Value,
+        ctx: &egui::Context,
+    ) -> (bool, Value) {
+        if !arguments.as_object().is_some_and(|object| object.is_empty()) {
+            let error = tr!("agent_link.error.no_arguments", tool = action.name());
+            return (false, json!({"ok": false, "error": error}));
+        }
+        if self.project.start_open
+            || !self.main_section.has_modeling_tools()
+            || self.viewport.width() <= 1.
+            || self.viewport.height() <= 1.
+        {
+            let error = tr!("agent_link.error.no_modeling_viewport");
+            return (false, json!({"ok": false, "error": error}));
+        }
+
+        match action {
+            ViewportAction::FitModel => self.fit(ctx),
+            ViewportAction::CenterOnOrigin => self.fit_origin(ctx),
+            ViewportAction::FitSelection => {
+                if !self.fit_selection(ctx) {
+                    return (true, json!({
+                        "ok": true,
+                        "framed": false,
+                        "reason": "no_selection_bounds",
+                        "note": tr!("agent_link.no_selection_bounds")
+                    }));
+                }
+            }
+        }
+        ctx.request_repaint();
+        (true, json!({"ok": true, "framed": true}))
+    }
+
     /// Runs calls in order as one all-or-nothing step: if any fails, the model
     /// is left as it was. Changes are committed as one history step, like the
     /// designer's own edits; a dry run reports the results and changes nothing.
@@ -1303,6 +1353,8 @@ impl BenchUpApp {
         ctx: &egui::Context,
     ) -> (Value, bool) {
         let mut env = self.tool_env();
+        // Keep settings tentative until every call and the project edit succeed.
+        let mut pending_catalog = None;
         let scope = self.doc.model.edit_context;
         let mut results: Vec<Value> = Vec::with_capacity(calls.len());
         let (mut created, mut modified) = (Vec::new(), Vec::new());
@@ -1325,11 +1377,48 @@ impl BenchUpApp {
                     erased: Vec::new(),
                     joints: Vec::new(),
                 }),
-                Ok(_) if matches!(name.as_str(), "run_batch" | "undo" | "render_view") => {
+                Ok(_) if matches!(name.as_str(), "run_batch" | "undo" | "render_view")
+                    || ViewportAction::from_name(name).is_some() => {
                     Err(json!({"ok": false, "error": tr!("agent_link.error.nested_session", tool = name)}))
                 }
+                Ok(arguments) if name == "list_stock_catalog" => {
+                    let catalog = pending_catalog.as_ref().unwrap_or(&self.general_settings.stock);
+                    catalog_answer(agent_catalog::list(catalog, &arguments))
+                }
+                Ok(arguments) if benchup_tools::changes_catalog(name) => {
+                    let catalog = pending_catalog.get_or_insert_with(|| self.general_settings.stock.clone());
+                    let result = if name == "set_stock_price" {
+                        agent_catalog::set_stock_price(catalog, &self.doc.model, arguments)
+                    } else {
+                        agent_catalog::set_finish_product(catalog, arguments)
+                    };
+                    if result.is_ok() && name == "set_stock_price" {
+                        env.catalog = catalog.wood_definitions();
+                    }
+                    catalog_answer(result)
+                }
                 Ok(arguments) => {
-                    let outcome = benchup_tools::execute(&mut self.doc.model, &Call::new(format!("agent-{index}"), name, arguments), &mut env);
+                    let call = Call::new(format!("agent-{index}"), name, arguments);
+                    // A quote in the same batch sees revised stock dimensions before
+                    // the preference commit refreshes the document's portable copies.
+                    let mut updated_model = (name == "get_estimate" && self.doc.model.stock_materials
+                        .iter().any(|(id, stock)| env.catalog.get(id).is_some_and(|current| stock != current)))
+                        .then(|| {
+                            let mut model = self.doc.model.clone();
+                            model.sync_stock_materials(&env.catalog);
+                            model
+                        });
+                    let model = updated_model.as_mut().unwrap_or(&mut self.doc.model);
+                    let mut outcome = benchup_tools::execute(model, &call, &mut env);
+                    if outcome.ok && name == "get_estimate" {
+                        let catalog = pending_catalog.as_ref().unwrap_or(&self.general_settings.stock);
+                        let selected = call.arguments.get("ids").and_then(Value::as_array)
+                            .into_iter().flatten().filter_map(Value::as_u64).collect();
+                        outcome.result["costs"] = time_estimates::agent_costs(
+                            model, &selected, catalog,
+                            self.project.cutting_plan_layout, &self.time_estimates,
+                        );
+                    }
                     if outcome.ok { Ok(outcome) } else { Err(outcome.result) }
                 }
             };
@@ -1358,30 +1447,25 @@ impl BenchUpApp {
             agent_restore_scope(&mut self.doc.model, scope);
             return batch::report(calls, batch::Applied::Ok(results), batch);
         }
-        let Some(mut before) = env.before.take() else {
-            // Nothing was edited (reads, a selection, or a no-op).
-            agent_restore_scope(&mut self.doc.model, scope);
-            if let Some(selection) = selection {
-                self.apply_agent_selection(selection);
-            }
-            ctx.request_repaint();
-            return batch::report(calls, batch::Applied::Ok(results), batch);
-        };
-        // The snapshot belongs to the scope the designer was in, so undo
-        // leaves them there whatever enter_object did meanwhile.
-        before.edit_context = scope;
         agent_restore_scope(&mut self.doc.model, scope);
-        // One full comparison: the model is compared once here, not again
-        // while recording.
-        if before != self.doc.model {
-            let transition = renderer::agent_effects::Change::between(&before, &self.doc.model, &self.doc.display);
-            if !self.commit_changed_edit(label, before, ctx) {
-                // Shared edit access lapsed: rolled back whole.
-                return (json!({"ok": false, "error": self.shared_edit_block_reason(ctx)}), false);
+        if let Some(mut before) = env.before.take() {
+            // The snapshot belongs to the scope the designer was in, so undo
+            // leaves them there whatever enter_object did meanwhile.
+            before.edit_context = scope;
+            if before != self.doc.model {
+                let transition = renderer::agent_effects::Change::between(&before, &self.doc.model, &self.doc.display);
+                if !self.commit_changed_edit(label, before, ctx) {
+                    // Shared edit access lapsed: rolled back whole.
+                    return (json!({"ok": false, "error": self.shared_edit_block_reason(ctx)}), false);
+                }
+                self.agent_link.visuals.record(transition, clock());
             }
-            self.agent_link.visuals.record(transition, clock());
+            self.focus_touched(created.into_iter().chain(modified));
         }
-        self.focus_touched(created.into_iter().chain(modified));
+        if let Some(catalog) = pending_catalog {
+            self.general_settings.stock = catalog;
+            self.sync_stock_materials(ctx);
+        }
         if let Some(selection) = selection {
             self.apply_agent_selection(selection);
         }
@@ -1432,6 +1516,13 @@ impl BenchUpApp {
         (true, result)
     }
 
+}
+
+fn catalog_answer(answer: Result<Value, String>) -> Result<ToolOutcome, Value> {
+    answer.map(|result| ToolOutcome {
+        result, ok: true, mutated: false, created: Vec::new(), modified: Vec::new(),
+        erased: Vec::new(), joints: Vec::new(),
+    }).map_err(|error| json!({"ok": false, "error": error}))
 }
 
 /// The answer to `render_view` for `model`.

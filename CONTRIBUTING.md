@@ -1,7 +1,7 @@
 # Contributing to BenchUp
 
 Submit changes through a pull request to
-[regenova/benchup](https://github.com/regenova/benchup). Describe the problem,
+[zerobuck3d/benchup](https://github.com/zerobuck3d/benchup). Describe the problem,
 the change, and any verification you performed. Keep unrelated changes separate.
 
 ## Licensing

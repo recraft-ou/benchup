@@ -3,6 +3,7 @@
 use benchup_core::{DVec2, DVec3};
 
 pub(super) const STEP: f64 = 0.18;
+pub(super) const GROUND_Z: f64 = 0.;
 const SKIN: f64 = 0.002;
 const GRAVITY: f64 = 9.81;
 const MAX_SLOPE_Z: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -224,8 +225,8 @@ impl World {
         })
     }
 
-    /// Clip walkable triangles against the whole footprint before finding the
-    /// highest supporting point. This respects body depth, steps and face holes.
+    /// Find the highest support in range from the ground plane and walkable
+    /// triangles clipped to the footprint. This respects steps and face holes.
     pub fn floor(
         &self,
         feet: DVec3,
@@ -235,10 +236,10 @@ impl World {
         high: f64,
     ) -> Option<f64> {
         let mut bounds = Self::body_bounds(feet, yaw, settings, 0.);
-        bounds.lo.z = low;
+        bounds.lo.z = low.max(GROUND_Z);
         bounds.hi.z = high;
         let (right, forward) = basis(yaw);
-        let mut best: Option<f64> = None;
+        let mut best = (low..=high).contains(&GROUND_Z).then_some(GROUND_Z);
         self.visit(bounds, |surface| {
             if !surface.walkable {
                 return false;
@@ -279,6 +280,7 @@ impl World {
                 len = count;
             }
             if let Some(z) = polygon[..len].iter().map(|p| p.z).reduce(f64::max)
+                && z >= GROUND_Z
                 && z >= low - 1e-8
                 && z <= high + 1e-8
             {
@@ -342,6 +344,7 @@ impl Person {
         settings: &Settings,
         sitting: bool,
     ) -> Option<Self> {
+        let point = DVec3::new(point.x, point.y, point.z.max(GROUND_Z));
         let z = world.floor(
             point,
             yaw,

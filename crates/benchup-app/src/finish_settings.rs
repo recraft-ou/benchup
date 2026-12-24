@@ -145,7 +145,7 @@ fn sheen_label(sheen: Sheen) -> &'static str {
 }
 
 pub(super) fn sheen_input(ui: &mut egui::Ui, sheen: &mut Option<Sheen>, inherited: Sheen) {
-    egui::ComboBox::from_id_salt("sheen")
+    crate::theme::select_box("sheen")
         .width(ui.available_width())
         .truncate()
         .selected_text(sheen_label(sheen.unwrap_or(inherited)))
@@ -278,13 +278,41 @@ pub(super) fn selector(
     products: &[Finish],
     filter: &mut String,
 ) -> egui::Response {
-    use super::searchable_selector::{Choice, SearchableSelector};
-    let selected = selected_id.map_or(tr!("finish_settings.no_product"), |id| {
+    selector_with_label(ui, key, selected_id, products, filter, None)
+}
+
+pub(super) fn selector_with_label(
+    ui: &mut egui::Ui,
+    key: &str,
+    selected_id: &mut Option<benchup_core::MaterialId>,
+    products: &[Finish],
+    filter: &mut String,
+    label: Option<&str>,
+) -> egui::Response {
+    use super::searchable_selector::SearchableSelector;
+    let selected = label.unwrap_or_else(|| selected_id.map_or(tr!("finish_settings.no_product"), |id| {
         products
             .iter()
             .find(|product| product.id == id)
             .map_or(tr!("finish_settings.unavailable_product"), |product| product.name.as_str())
-    });
+    }));
+    SearchableSelector {
+        id_salt: egui::IdSalt::new((key, "product")),
+        scroll_key: &format!("{key}/product/results"),
+        selected: egui::Atoms::new(selected),
+        width: ui.available_width(),
+        popup_width: 260.,
+        hint: tr!("finish_settings.search_name_or_type"),
+        empty_text: tr!("finish_settings.no_products_match_your_search"),
+    }
+    .show(ui, selected_id, filter, product_choices(products))
+    .response
+}
+
+pub(super) fn product_choices(
+    products: &[Finish],
+) -> Vec<super::searchable_selector::Choice<Option<benchup_core::MaterialId>>> {
+    use super::searchable_selector::Choice;
     let mut none = Choice::new(None, tr!("finish_settings.no_product"));
     none.always_visible = true;
     let mut choices = vec![none];
@@ -294,17 +322,7 @@ pub(super) fn selector(
         choice.tooltip = Some(product.finish_type.label().into());
         choice
     }));
-    SearchableSelector {
-        id_salt: egui::IdSalt::new((key, "product")),
-        scroll_key: &format!("{key}/product/results"),
-        selected_label: selected,
-        width: ui.available_width(),
-        popup_width: 260.,
-        hint: tr!("finish_settings.search_name_or_type"),
-        empty_text: tr!("finish_settings.no_products_match_your_search"),
-    }
-    .show(ui, selected_id, filter, choices)
-    .response
+    choices
 }
 
 pub(super) fn show(ui: &mut egui::Ui, finishes: &mut Vec<Finish>, currency: &str) {
@@ -371,7 +389,7 @@ pub(super) fn show(ui: &mut egui::Ui, finishes: &mut Vec<Finish>, currency: &str
                                 );
                             }
                             1 => {
-                                egui::ComboBox::from_id_salt("type")
+                                crate::theme::select_box("type")
                                     .width(ui.available_width())
                                     .truncate()
                                     .selected_text(finish.finish_type.label())
@@ -394,7 +412,7 @@ pub(super) fn show(ui: &mut egui::Ui, finishes: &mut Vec<Finish>, currency: &str
                                 );
                             }
                             3 => {
-                                egui::ComboBox::from_id_salt("unit")
+                                crate::theme::select_box("unit")
                                     .width(ui.available_width())
                                     .truncate()
                                     .selected_text(finish.container_unit.label())
@@ -436,7 +454,7 @@ pub(super) fn show(ui: &mut egui::Ui, finishes: &mut Vec<Finish>, currency: &str
                             9 => {
                                 let options = Formula::options(finish.finish_type);
                                 if options.len() > 1 {
-                                    egui::ComboBox::from_id_salt("formula")
+                                    crate::theme::select_box("formula")
                                         .width(ui.available_width())
                                         .selected_text(finish.formula.label())
                                         .show_ui(ui, |ui| {

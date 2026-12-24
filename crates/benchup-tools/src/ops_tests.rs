@@ -502,8 +502,24 @@ fn openai_and_mcp_adapters_keep_the_wire_shapes() {
         assert_eq!(openai[i].as_object().unwrap().len(), 2);
         assert_eq!(openai[i]["function"].as_object().unwrap().len(), 3);
         assert_eq!(mcp[i]["name"], d.name.as_str());
+        assert_eq!(mcp[i]["description"], d.description.as_str());
         assert_eq!(mcp[i]["inputSchema"], d.input_schema);
-        assert_eq!(mcp[i].as_object().unwrap().len(), 3);
+        let read_only_hint = match d.name.as_str() {
+            "list_stock_catalog" => Some(true),
+            "set_stock_price" | "set_finish_product" => Some(false),
+            _ => None,
+        };
+        let tool = mcp[i].as_object().unwrap();
+        if let Some(read_only_hint) = read_only_hint {
+            assert_eq!(tool.len(), 4);
+            assert_eq!(
+                tool["annotations"],
+                json!({"readOnlyHint": read_only_hint, "openWorldHint": false})
+            );
+        } else {
+            assert_eq!(tool.len(), 3);
+            assert!(!tool.contains_key("annotations"));
+        }
     }
 }
 
@@ -581,8 +597,15 @@ fn lease_rolls_back_calls_that_alter_foreign_loose_geometry() {
 fn joined_pair(model: &mut Model, env: &mut ToolEnv) -> (u64, u64, u64) {
     let side = board(model, env, "Side", [0., 0., 0.], [18., 300., 900.]);
     let shelf = board(model, env, "Shelf", [9., 0., 400.], [500., 300., 18.]);
-    let joint = ok(model, env, "add_joint", json!({"a": side, "b": shelf, "kind": "tongue_groove"})).joints[0];
+    let joint = ok(model, env, "add_joint", json!({"a": shelf, "b": side, "kind": "tongue_groove"})).joints[0];
     (side, shelf, joint)
+}
+
+// Older project files can contain joints with the stem as the second member.
+fn reverse_saved_joint(model: &mut Model, joint: u64) {
+    let connection = model.connections.get_mut(&joint).unwrap();
+    connection.members.swap(0, 1);
+    connection.entry_face = None;
 }
 
 #[test]
@@ -591,7 +614,7 @@ fn erasing_a_board_removes_its_joints() {
     let (side, shelf, joint) = joined_pair(&mut model, &mut env);
     let other = board(&mut model, &mut env, "Other", [0., 500., 0.], [18., 300., 900.]);
     let second = board(&mut model, &mut env, "Second", [9., 500., 400.], [500., 300., 18.]);
-    let kept = ok(&mut model, &mut env, "add_joint", json!({"a": other, "b": second, "kind": "tongue_groove"})).joints[0];
+    let kept = ok(&mut model, &mut env, "add_joint", json!({"a": second, "b": other, "kind": "tongue_groove"})).joints[0];
     let outcome = ok(&mut model, &mut env, "erase", json!({"ids": [shelf]}));
     assert_eq!(outcome.result["removed_joints"], json!([joint]));
     assert!(!model.connections.contains_key(&joint));
@@ -644,7 +667,7 @@ fn the_scene_flags_joints_whose_board_is_gone() {
     let (mut model, mut env) = (Model::default(), ToolEnv::default());
     let (_, shelf, joint) = joined_pair(&mut model, &mut env);
     // Projects saved before the core removed joints with their boards
-    // (regenova/benchup#36) can still contain such a joint.
+    // (zerobuck3d/benchup#36) can still contain such a joint.
     let saved = model.connections[&joint].clone();
     assert_eq!(model.erase(&BTreeSet::from([shelf])), vec![joint], "the core removes the joint with its board");
     assert!(model.connections.is_empty());
@@ -825,12 +848,11 @@ fn the_scene_lists_annotations_axes_and_component_definitions() {
 #[test]
 fn check_model_flags_reversed_roles_and_trusts_real_geometry() {
     let (mut model, mut env) = (Model::default(), ToolEnv::default());
-    let side = board(&mut model, &mut env, "Side", [0., 0., 0.], [18., 300., 900.]);
-    let shelf = board(&mut model, &mut env, "Shelf", [9., 0., 400.], [500., 300., 18.]);
-    // Side as a: the side would carry the tongue.
-    ok(&mut model, &mut env, "add_joint", json!({"a": side, "b": shelf, "kind": "tongue_groove"}));
+    let (_, _, joint) = joined_pair(&mut model, &mut env);
+    reverse_saved_joint(&mut model, joint);
     let check = ok(&mut model, &mut env, "check_model", json!({})).result;
-    assert_eq!(check["issues"][0]["kind"], "joint_roles_reversed", "{check}");
+    assert!(check["issues"].as_array().unwrap().iter().any(|issue| issue["kind"] == "joint_roles_reversed"), "{check}");
+    assert_eq!(check["joints"]["failing"], json!([joint]), "{check}");
     // A notched board around a post: the boxes overlap, the solids do not.
     let (mut model, mut env) = (Model::default(), ToolEnv::default());
     board(&mut model, &mut env, "Post", [0., 0., 0.], [50., 50., 800.]);
@@ -898,6 +920,188 @@ fn same_named_materials_are_told_apart_by_assignment() {
 }
 
 #[test]
+fn cut_allowance_updates_blank_and_estimated_wood() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let stock = ok(&mut model, &mut env, "create_stock_material", json!({
+        "name": "Oak", "thickness_mm": 20, "width_mm": 100, "length_mm": 832,
+    })).result["material_id"].clone();
+    let id = board(&mut model, &mut env, "Upright", [0.; 3], [825.4, 100., 20.]);
+    ok(&mut model, &mut env, "set_material", json!({"ids": [id], "material_id": stock}));
+    let initial_bounds = bounds(&model, id);
+    assert!(err(&mut model, &mut env, "set_cut_allowance", json!({
+        "ids": [id], "cut_allowance_mm": -1,
+    })).contains("non-negative"));
+
+    ok(&mut model, &mut env, "set_cut_allowance", json!({"ids": [id], "cut_allowance_mm": 7.6}));
+    let cut_list = ok(&mut model, &mut env, "get_cut_list", json!({})).result;
+    let cut = &cut_list["pieces"][0];
+    assert_eq!(cut["finished_length_mm"], 825.4);
+    assert_eq!(cut["cut_allowance_mm"], 7.6);
+    assert_eq!(cut["length_mm"], 833.0);
+    assert_eq!(cut["width_mm"], 100.0);
+    assert_eq!(cut["thickness_mm"], 20.0);
+    let estimate = ok(&mut model, &mut env, "get_estimate", json!({"ids": [id]})).result;
+    assert_eq!(estimate["wood"], cut_list["materials"]);
+    assert_eq!(estimate["wood"][0]["minimum_stock_pieces"], 2);
+    assert_eq!(scene::object_entry(&model, id).unwrap()["cut_allowance_mm"], 7.6);
+    assert_eq!(bounds(&model, id), initial_bounds);
+
+    ok(&mut model, &mut env, "set_cut_allowance", json!({"ids": [id], "cut_allowance_mm": 0}));
+    let cut_list = ok(&mut model, &mut env, "get_cut_list", json!({})).result;
+    assert_eq!(cut_list["pieces"][0]["length_mm"], 825.4);
+    assert_eq!(cut_list["materials"][0]["minimum_stock_pieces"], 1);
+}
+
+#[test]
+fn joint_tool_schemas_share_the_pocket_kinds_and_parameters() {
+    let definitions = definitions();
+    let properties = |name| {
+        &definitions.iter().find(|d| d.name == name).unwrap().input_schema["properties"]
+    };
+    let add = properties("add_joint");
+    let set = properties("set_joint");
+    assert_eq!(add["kind"], set["kind"]);
+    assert_eq!(add["params"], set["params"]);
+    for kind in ["biscuit", "domino", "groove", "loose_tongue"] {
+        assert!(add["kind"]["enum"].as_array().unwrap().contains(&json!(kind)));
+    }
+    let params = &add["params"]["properties"];
+    for name in ["pocket_width_mm", "pocket_thickness_mm", "pocket_depth_mm"] {
+        assert_eq!(params[name]["type"], "number");
+        assert_eq!(params[name]["exclusiveMinimum"], 0);
+    }
+    assert_eq!(params["pocket_count"]["minimum"], 1);
+    assert_eq!(params["pocket_count"]["maximum"], 16);
+}
+
+#[test]
+fn pocket_joints_can_be_added_and_edited() {
+    for (added, edited, discrete) in [
+        ("biscuit", "domino", true),
+        ("domino", "biscuit", true),
+        ("groove", "loose_tongue", false),
+        ("loose_tongue", "groove", false),
+    ] {
+        let (mut model, mut env) = (Model::default(), ToolEnv::default());
+        let a = board(&mut model, &mut env, "A", [0., 0., 0.], [300., 100., 40.]);
+        let b = board(&mut model, &mut env, "B", [250., 0., 0.], [300., 100., 40.]);
+        let joint = ok(&mut model, &mut env, "add_joint", json!({
+            "a": a, "b": b, "kind": added
+        })).joints[0];
+        let detail = ok(&mut model, &mut env, "get_object", json!({"id": joint})).result;
+        assert_eq!(detail["kind"], added);
+        assert_eq!(detail["status"], "ok", "{detail}");
+        let params = &detail["params"];
+        assert_eq!(params["depth_axis"], 0);
+        assert_eq!(params["width_axis"], 1);
+        assert_eq!(params["pocket_thickness_mm"], 4.0);
+        assert_eq!(params["pocket_depth_mm"], 10.0);
+        if discrete {
+            assert_eq!(params["pocket_width_mm"], 30.0);
+            assert_eq!(params["pocket_count"], 1);
+        }
+
+        let mut params = json!({
+            "depth_axis": 0, "width_axis": 1,
+            "pocket_thickness_mm": 6, "pocket_depth_mm": 12
+        });
+        if discrete {
+            params["pocket_width_mm"] = json!(35);
+            params["pocket_count"] = json!(2);
+        }
+        let changed = ok(&mut model, &mut env, "set_joint", json!({
+            "id": joint, "kind": edited, "params": params
+        }));
+        assert_eq!(changed.joints, [joint]);
+        ok(&mut model, &mut env, "set_joint", json!({
+            "id": joint, "params": {"pocket_depth_mm": 14}
+        }));
+        let detail = ok(&mut model, &mut env, "get_object", json!({"id": joint})).result;
+        assert_eq!(detail["kind"], edited);
+        assert_eq!(detail["status"], "ok", "{detail}");
+        let params = &detail["params"];
+        assert_eq!(params["depth_axis"], 0);
+        assert_eq!(params["width_axis"], 1);
+        assert_eq!(params["pocket_thickness_mm"], 6.0);
+        assert_eq!(params["pocket_depth_mm"], 14.0);
+        if discrete {
+            assert_eq!(params["pocket_width_mm"], 35.0);
+            assert_eq!(params["pocket_count"], 2);
+        }
+        let check = ok(&mut model, &mut env, "check_model", json!({})).result;
+        assert_eq!(check["errors"], 0, "{check}");
+        assert_eq!(check["warnings"], 0, "{check}");
+        assert_eq!(check["joints"]["ok"], 1, "{check}");
+
+        assert!(err(&mut model, &mut env, "set_joint", json!({
+            "id": joint, "params": {"pocket_depth_mm": 0}
+        })).contains("pocket_depth_mm"));
+        if discrete {
+            assert!(err(&mut model, &mut env, "set_joint", json!({
+                "id": joint, "params": {"pocket_count": 17}
+            })).contains("pocket_count"));
+            err(&mut model, &mut env, "set_joint", json!({
+                "id": joint, "params": {"pocket_width_mm": 300}
+            }));
+        }
+    }
+}
+
+#[test]
+fn pocket_joints_cut_from_a_face_contact_without_lengthening_either_board() {
+    for (kind, depth) in [("biscuit", 8.), ("domino", 20.), ("groove", 20.), ("loose_tongue", 20.)] {
+        for reverse in [false, true] {
+            let (mut model, mut env) = (Model::default(), ToolEnv::default());
+            let post = board(&mut model, &mut env, "Post", [160., -9., 0.], [40., 18., 320.]);
+            let rail = board(&mut model, &mut env, "Rail", [-160., -9., 90.], [320., 18., 40.]);
+            let [a, b] = if reverse { [post, rail] } else { [rail, post] };
+            let stock = [a, b].map(|id| bounds(&model, id));
+            let before = ok(&mut model, &mut env, "get_cut_list", json!({})).result;
+            let joint = ok(&mut model, &mut env, "add_joint", json!({
+                "a": a, "b": b, "kind": kind,
+                "params": {"pocket_width_mm": 20., "pocket_thickness_mm": 6., "pocket_depth_mm": depth}
+            })).joints[0];
+            let detail = ok(&mut model, &mut env, "get_object", json!({"id": joint})).result;
+            assert_eq!(detail["status"], "ok", "{detail}");
+            assert_eq!(detail["params"]["depth_axis"], 0);
+            assert_eq!(detail["overlap_mm"][0], 0.);
+
+            let evaluated = model.evaluate_joinery();
+            assert!(evaluated.errors.is_empty(), "{kind}: {:?}", evaluated.errors);
+            for (i, id) in [a, b].into_iter().enumerate() {
+                assert_eq!(bounds(&model, id), stock[i]);
+                let (lo, hi) = bounds(&evaluated.model, id);
+                assert!(lo.distance(stock[i].0) < 1e-8 && hi.distance(stock[i].1) < 1e-8);
+                let floor = (160. + if id == rail { -depth } else { depth }) / 1000.;
+                let has_floor = evaluated.model.selection_vertices(&BTreeSet::from([id])).iter()
+                    .any(|v| (evaluated.model.vertices[v].position.x - floor).abs() < 1e-8);
+                assert_eq!(has_floor, kind != "groove" || i == 1, "{kind}, board {id}");
+            }
+            let after = ok(&mut model, &mut env, "get_cut_list", json!({})).result;
+            assert_eq!(after, before);
+            assert_eq!(after["pieces"][0]["finished_length_mm"], 320.);
+            let check = ok(&mut model, &mut env, "check_model", json!({})).result;
+            assert_eq!(check["errors"], 0, "{check}");
+            assert_eq!(check["warnings"], 0, "{check}");
+        }
+    }
+}
+
+#[test]
+fn domino_requires_face_area_and_cuts_normal_to_the_seam() {
+    for (origin, params) in [
+        ([300.1, 0., 0.], json!({})),
+        ([300., 100., 0.], json!({})),
+        ([300., 0., 0.], json!({"depth_axis": 1, "width_axis": 0})),
+    ] {
+        let (mut model, mut env) = (Model::default(), ToolEnv::default());
+        let a = board(&mut model, &mut env, "A", [0.; 3], [300., 100., 40.]);
+        let b = board(&mut model, &mut env, "B", origin, [300., 100., 40.]);
+        err(&mut model, &mut env, "add_joint", json!({"a": a, "b": b, "kind": "domino", "params": params}));
+    }
+}
+
+#[test]
 fn existing_pocket_joints_can_be_inspected_estimated_and_flipped() {
     for (kind, name, discrete, minutes) in [
         (JointKind::Biscuit, "biscuit", true, 5.),
@@ -957,7 +1161,8 @@ fn flip_joint_swaps_roles_and_keeps_settings() {
     let (mut model, mut env) = (Model::default(), ToolEnv::default());
     let side = board(&mut model, &mut env, "Side", [0., 0., 0.], [18., 300., 900.]);
     let shelf = board(&mut model, &mut env, "Shelf", [9., 0., 400.], [500., 300., 18.]);
-    let joint = ok(&mut model, &mut env, "add_joint", json!({"a": side, "b": shelf, "kind": "tongue_groove", "params": {"width_ratio": 0.4}})).joints[0];
+    let joint = ok(&mut model, &mut env, "add_joint", json!({"a": shelf, "b": side, "kind": "tongue_groove", "params": {"width_ratio": 0.4}})).joints[0];
+    reverse_saved_joint(&mut model, joint);
     let flipped = ok(&mut model, &mut env, "flip_joint", json!({"ids": [joint]}));
     assert!(flipped.mutated);
     assert_eq!(model.connections[&joint].members, [shelf, side]);
@@ -1050,9 +1255,8 @@ fn the_scene_shows_materials_inherited_from_groups() {
 #[test]
 fn small_conveniences_from_the_last_round() {
     let (mut model, mut env) = (Model::default(), ToolEnv::default());
-    let side = board(&mut model, &mut env, "Side", [0., 0., 0.], [18., 300., 900.]);
-    let shelf = board(&mut model, &mut env, "Shelf", [9., 0., 400.], [500., 300., 18.]);
-    let joint = ok(&mut model, &mut env, "add_joint", json!({"a": side, "b": shelf, "kind": "tongue_groove"})).joints[0];
+    let (_, _, joint) = joined_pair(&mut model, &mut env);
+    reverse_saved_joint(&mut model, joint);
     // A single "id" works where a list of ids is expected.
     ok(&mut model, &mut env, "flip_joint", json!({"id": joint}));
     let check = ok(&mut model, &mut env, "check_model", json!({})).result;
@@ -1231,4 +1435,19 @@ fn find_identical_objects_without_ids_compares_the_members_of_the_entered_group(
     let inside = ok(&mut model, &mut env, "find_identical_objects", json!({})).result;
     assert_eq!(inside["different_parts"], 1);
     assert_eq!(inside["identical_groups"][0]["count"], 2, "inside the wrapper the two boards are the same part");
+}
+
+#[test]
+fn a_stable_stock_id_works_together_with_a_species() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let id = MaterialId::new_v4();
+    // The purchasing catalog lists the same stock, without a species of its own.
+    env.catalog.insert(id, StockMaterial { name: "Log".into(), dimensions: [1524, 2200, 65000], species: None });
+    let stock = |species: Value| json!({"id": id, "name": "Log", "thickness_mm": 152.4, "width_mm": 220, "length_mm": 6500, "species": species});
+    ok(&mut model, &mut env, "create_stock_material", stock(json!("pine")));
+    assert_eq!(model.stock_materials[&id].species.as_deref(), Some("pine"));
+    env.catalog.clear();
+    ok(&mut model, &mut env, "create_stock_material", stock(Value::Null));
+    assert_eq!(model.stock_materials[&id].species.as_deref(), Some("pine"), "leaving species out keeps it");
+    err(&mut model, &mut env, "create_stock_material", stock(json!("oak")));
 }

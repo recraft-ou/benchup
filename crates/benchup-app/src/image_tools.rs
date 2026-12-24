@@ -523,7 +523,7 @@ fn appearance_fields(
         ("Flip vertical", tr!("image_tools.flip_vertical"), &mut settings.flip_vertical),
         ("Grayscale", tr!("image_tools.grayscale"), &mut settings.grayscale),
     ] {
-        field(ui, key, label, |ui| ui.checkbox(value, ""));
+        field(ui, key, label, |ui| ui.control_checkbox(value, ""));
     }
     active
 }

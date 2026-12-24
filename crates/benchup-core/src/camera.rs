@@ -1,6 +1,32 @@
 use glam::{DMat4, DQuat, DVec2, DVec3, DVec4};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrbitOrigin {
+    #[default]
+    VisibleModel,
+    Selection,
+    World,
+    View,
+    Focused,
+    Cursor,
+}
+
+impl OrbitOrigin {
+    pub const ALL: [Self; 6] = [Self::VisibleModel, Self::Selection, Self::World, Self::View, Self::Focused, Self::Cursor];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::VisibleModel => tr!("orbit.visible_model_center"),
+            Self::Selection => tr!("orbit.selection_center"),
+            Self::World => tr!("orbit.world_origin"),
+            Self::View => tr!("orbit.view_center"),
+            Self::Focused => tr!("orbit.focused"),
+            Self::Cursor => tr!("orbit.cursor_point"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Camera {
@@ -287,11 +313,29 @@ impl Camera {
     }
 
     pub fn fit(&mut self, bounds: Option<(DVec3, DVec3)>, size: DVec2) {
+        self.fit_with_bottom_inset(bounds, size, 0.);
+    }
+
+    /// Frame the bounds in the viewport space above a bottom overlay.
+    pub fn fit_with_bottom_inset(
+        &mut self,
+        bounds: Option<(DVec3, DVec3)>,
+        size: DVec2,
+        bottom_inset: f64,
+    ) {
         if let Some((lo, hi)) = bounds {
             self.target = (lo + hi) * 0.5;
-            let angle =
-                (self.fov * 0.5).min(((self.fov * 0.5).tan() * size.x / size.y.max(1.)).atan());
-            self.distance = ((hi - lo).length() * 0.6 / angle.sin()).clamp(1.0, 1e6);
+            let height = size.y.max(1.);
+            let bottom_inset = bottom_inset.clamp(0., height - 1.);
+            let half_fov = self.fov * 0.5;
+            let horizontal = (half_fov.tan() * size.x / height).atan().sin();
+            // The top frustum plane stays fixed. Moving the center up to
+            // frame the usable area reduces its clearance by this fraction.
+            let vertical = half_fov.sin() * (1. - bottom_inset / height);
+            self.distance = ((hi - lo).length() * 0.6 / vertical.min(horizontal)).clamp(1., 1e6);
+            if bottom_inset > 0. {
+                self.pan(DVec2::new(0., -bottom_inset * 0.5), height);
+            }
         } else {
             self.target = DVec3::ZERO;
             self.distance = Self::default().distance;

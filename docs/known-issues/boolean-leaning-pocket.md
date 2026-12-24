@@ -10,8 +10,8 @@ Scandinavian saddle-notch (dalaknut) corner.
 Logging the edges of the welded result (`BENCHUP_DEBUG_CSG=1`) showed 3 edges with 4 to 10 faces instead of 2, all on
 one straight line where a leaning wall meets the cutter. Besides the two real faces, the result held zero-area spike
 polygons such as `[v55, v56, v57, v56]`: sliver fragments that welding collapsed onto a line. The closed-solid check
-counted their edges. `indexed()` now drops polygons whose vertices are all collinear (`all_collinear`, within epsilon),
-after the T-junction split. The test `booleans_work_on_leaning_walls_with_a_pocket` (`ops_solids_tests.rs`) runs the
+counted their edges. `indexed()` now removes such retraced segments from each ring and drops polygons that have fewer than three
+points left, after the T-junction split. The test `booleans_work_on_leaning_walls_with_a_pocket` (`ops_solids_tests.rs`) runs the
 repro below and checks the volumes of all four operations; it fails without the filter.
 
 ## Reproduce

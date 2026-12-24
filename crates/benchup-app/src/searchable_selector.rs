@@ -37,7 +37,7 @@ pub(super) fn matches_query(candidate: &str, query: &str) -> bool {
 pub(super) struct SearchableSelector<'a> {
     pub id_salt: egui::IdSalt,
     pub scroll_key: &'a str,
-    pub selected_label: &'a str,
+    pub selected: egui::Atoms<'a>,
     pub width: f32,
     pub popup_width: f32,
     pub hint: &'a str,
@@ -55,9 +55,9 @@ impl SearchableSelector<'_> {
     ) -> egui::InnerResponse<bool> {
         let was_open = egui::ComboBox::is_open(ui.ctx(), ui.make_persistent_id(self.id_salt));
         let mut picked = false;
-        let mut response = egui::ComboBox::from_id_salt(self.id_salt)
+        let mut response = crate::theme::select_box(self.id_salt)
             .width(self.width)
-            .selected_text(self.selected_label)
+            .selected_text(self.selected)
             .truncate()
             .height(f32::INFINITY)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

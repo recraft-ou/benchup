@@ -1,4 +1,4 @@
-//! Tools from the second round of agent testing (regenova/benchup#42):
+//! Tools from the second round of agent testing (zerobuck3d/benchup#42):
 //! router profiles, joint settings and trimming, finishes and estimates,
 //! boards from an outline with arcs, face operations, layout helpers and
 //! queries that spare agents probing the model one entity at a time.
@@ -8,6 +8,7 @@ use benchup_core::{
     faces,
     router::{Profile, Settings as RouteSettings},
     surface_treatment::{self, Sheen, Step},
+    wood_glue::PatchEdit,
 };
 use std::f64::consts::FRAC_PI_2;
 
@@ -20,6 +21,12 @@ const AXES: [&str; 3] = ["x", "y", "z"];
 fn face_ref() -> Value {
     json!({"oneOf": [{"type": "integer"}, {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z", "*"]}]})
 }
+
+fn glue_polygons_schema() -> Value {
+    json!({"type": "array", "minItems": 1, "maxItems": MAX_POINTS / 3, "items": {
+        "type": "array", "items": vec3(), "minItems": 3, "maxItems": MAX_POINTS
+    }})
+}
 fn step_schema() -> Value {
     json!({"type": "object", "properties": {
         "enabled": {"type": "boolean"},
@@ -27,6 +34,7 @@ fn step_schema() -> Value {
         "minutes_per_m2": {"type": "number", "minimum": 0},
         "drying_hours": {"type": "number", "minimum": 0},
         "final_drying_hours": {"type": "number", "minimum": 0},
+        "product_id": {"type": ["string", "null"], "format": "uuid", "description": "ID from list_stock_catalog or set_finish_product. Null clears the link."},
         "tint_rgb": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "minItems": 3, "maxItems": 3},
         "strength": {"type": "integer", "minimum": 0, "maximum": 100},
         "sheen": {"type": "string", "enum": ["matte", "satin", "gloss"]}},
@@ -41,66 +49,128 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
             "bulge": {"type": "number"}, "sagitta_mm": {"type": "number"},
             "segments": {"type": "integer", "minimum": 2, "maximum": MAX_ARC_SEGMENTS}},
             "required": ["at"], "additionalProperties": false}]});
-    let joint_params = json!({"type": "object", "properties": {
-        "width_ratio": number(), "height_ratio": number(),
-        "fingers": {"type": "integer"}, "dovetails": {"type": "integer"},
-        "taper_degrees": number(), "clearance_mm": number(),
-        "depth_axis": {"type": "integer", "minimum": 0, "maximum": 2},
-        "width_axis": {"type": "integer", "minimum": 0, "maximum": 2},
-        "trim": {"type": "string", "enum": ["none", "a", "b"]},
-        "trim_axis": {"type": "integer", "minimum": 0, "maximum": 2},
-        "keep_end": {"type": "string", "enum": ["lower", "upper"]}},
-        "additionalProperties": false});
     vec![
-        def("create_profile_board", "Create a shaped board in one call: a closed 2D outline (straight segments and arcs) on a plane, extruded to thickness_mm, grouped, named and optionally given a grain, material and tag. plane xy draws (u, v) = (x, y) and extrudes along +z; xz draws (x, z) and extrudes along +y (into the depth, from the front); yz draws (y, z) and extrudes along +x. origin_mm is where (0, 0) of the outline is; a negative thickness extrudes the other way. Points are [u, v] in mm, or {\"at\": [u, v], \"bulge\": b} or {\"at\": [u, v], \"sagitta_mm\": s} to make the segment from this point to the next an arc. bulge = tan(angle/4) (1 is a half circle); sagitta is how far the arc's middle is from the chord. Positive values bulge to the right of the direction of travel, which is outward on a counter-clockwise outline. Arcs get 12 segments per quarter turn (24 for a half circle) unless segments says otherwise. Returns the board in created[0].",
+        def(
+            "create_profile_board",
+            "Create a shaped board in one call: a closed 2D outline (straight segments and arcs) on a plane, extruded to thickness_mm, grouped, named and optionally given a grain, material and tag. plane xy draws (u, v) = (x, y) and extrudes along +z; xz draws (x, z) and extrudes along +y (into the depth, from the front); yz draws (y, z) and extrudes along +x. origin_mm is where (0, 0) of the outline is; a negative thickness extrudes the other way. Points are [u, v] in mm, or {\"at\": [u, v], \"bulge\": b} or {\"at\": [u, v], \"sagitta_mm\": s} to make the segment from this point to the next an arc. bulge = tan(angle/4) (1 is a half circle); sagitta is how far the arc's middle is from the chord. Positive values bulge to the right of the direction of travel, which is outward on a counter-clockwise outline. Arcs get 12 segments per quarter turn (24 for a half circle) unless segments says otherwise. Returns the board in created[0].",
             json!({"name": text(), "plane": {"type": "string", "enum": ["xy", "xz", "yz"]}, "origin_mm": vec3(),
                 "points": {"type": "array", "items": outline_point, "minItems": 3},
                 "thickness_mm": number(), "grain_axis": axis_enum(),
                 "material_id": {"type": "string", "format": "uuid"}, "tag": tag_name(false)}),
-            &["name", "plane", "origin_mm", "points", "thickness_mm"]),
-        def("split_face", "Split a face of a part in two along a line or a plane, without enter_object. line_mm is two points on the face; plane cuts the face where the plane crosses it (point_mm on the plane, normal an axis name or a vector). Returns the pieces in faces (id, center_mm, area) so the right one can be pushed or pulled, ordered from the plane's negative side to its positive side (for a line, along normal × line direction): with a plane normal of y, faces[0] is the front piece.",
+            &["name", "plane", "origin_mm", "points", "thickness_mm"],
+        ),
+        def(
+            "split_face",
+            "Split a face of a part in two along a line or a plane, without enter_object. line_mm is two points on the face; plane cuts the face where the plane crosses it (point_mm on the plane, normal an axis name or a vector). Returns the pieces in faces (id, center_mm, area) so the right one can be pushed or pulled, ordered from the plane's negative side to its positive side (for a line, along normal × line direction): with a plane normal of y, faces[0] is the front piece.",
             json!({"face_id": id(), "line_mm": {"type": "array", "items": vec3(), "minItems": 2, "maxItems": 2},
                 "plane": {"type": "object", "properties": {"point_mm": vec3(),
                     "normal": {"oneOf": [axis_enum(), vec3()]}}, "required": ["point_mm", "normal"], "additionalProperties": false}}),
-            &["face_id"]),
-        def("merge_faces", "Merge flat faces of a board that lie in one plane and share an edge, removing the seam edges between them (erase would remove the faces too). Faces that surround an opening, such as the mouth of a mortise, become one face with a hole, and edges that meet another face's edge partway (T-junctions) are handled. Pass the board's id to merge every such pair, or ids of faces to merge only those. Not available inside components.",
-            json!({"id": id(), "ids": ids()}), &[]),
-        def("get_vertices", "List the vertices of an object (group or component), nested groups included: id, position_mm, edges (how many edges meet there) and straight_run, true where exactly two edges meet in a straight line, which is a vertex clean_aligned_vertices can remove. Booleans, splits and manual cuts leave such vertices; they stop two faces sharing one edge and can upset later booleans. Returns vertices (at most 200, straight runs first), vertex_count and straight_run_count. straight_only lists only the straight runs.",
-            json!({"id": id(), "straight_only": {"type": "boolean"}}), &["id"]),
-        def("clean_aligned_vertices", "Remove vertices that sit on a straight edge between exactly two collinear edges, so the faces on either side share one edge. The same as Clean aligned vertices in the right-click menu. Face ids, branches, annotations and metadata boundaries are kept. Pass ids of objects (or loose edges); returns removed, the number of vertices removed. union, intersect, trim, split and split_by_plane already do this on their results.",
-            json!({"ids": ids()}), &["ids"]),
-        def("weld_vertices", "Merge vertices of the given objects (or loose edges) that sit within tolerance_mm of each other, default 0.1 mm, up to 5. Use it when a boolean or import left duplicate corners a hair apart that stop faces sharing an edge, or fail with 'details smaller than the model precision'. The lower id survives. Edges that collapse or repeat, and faces left with no area, are removed. pairs [[from, to], ...] merges those two vertices whatever the distance (tolerance_mm then defaults to 0); a vertex that also belongs to a face not containing its target is refused, so collapsing the apex of a protruding triangle onto its base works but dragging a solid's corner does not. Vertex ids come from get_vertices. Returns welded, edges_removed, faces_removed and double_faces (face pairs left on the same corners, such as the two sides of a sheet; they are reported, not removed).",
+            &["face_id"],
+        ),
+        def(
+            "merge_faces",
+            "Merge flat faces of a board that lie in one plane and share an edge, removing the seam edges between them (erase would remove the faces too). Faces that surround an opening, such as the mouth of a mortise, become one face with a hole, and edges that meet another face's edge partway (T-junctions) are handled. Pass the board's id to merge every such pair, or ids of faces to merge only those. Not available inside components.",
+            json!({"id": id(), "ids": ids()}),
+            &[],
+        ),
+        def(
+            "get_vertices",
+            "List the vertices of an object (group or component), nested groups included: id, position_mm, edges (how many edges meet there) and straight_run, true where exactly two edges meet in a straight line, which is a vertex clean_aligned_vertices can remove. Booleans, splits and manual cuts leave such vertices; they stop two faces sharing one edge and can upset later booleans. Returns vertices (at most 200, straight runs first), vertex_count and straight_run_count. straight_only lists only the straight runs.",
+            json!({"id": id(), "straight_only": {"type": "boolean"}}),
+            &["id"],
+        ),
+        def(
+            "clean_aligned_vertices",
+            "Remove vertices that sit on a straight edge between exactly two collinear edges, so the faces on either side share one edge. The same as Clean aligned vertices in the right-click menu. Face ids, branches, annotations and metadata boundaries are kept. Pass ids of objects (or loose edges); returns removed, the number of vertices removed. union, intersect, trim, split and split_by_plane already do this on their results.",
+            json!({"ids": ids()}),
+            &["ids"],
+        ),
+        def(
+            "weld_vertices",
+            "Merge vertices of the given objects (or loose edges) that sit within tolerance_mm of each other, default 0.1 mm, up to 5. Use it when a boolean or import left duplicate corners a hair apart that stop faces sharing an edge, or fail with 'details smaller than the model precision'. The lower id survives. Edges that collapse or repeat, and faces left with no area, are removed. pairs [[from, to], ...] merges those two vertices whatever the distance (tolerance_mm then defaults to 0); a vertex that also belongs to a face not containing its target is refused, so collapsing the apex of a protruding triangle onto its base works but dragging a solid's corner does not. Vertex ids come from get_vertices. Returns welded, edges_removed, faces_removed and double_faces (face pairs left on the same corners, such as the two sides of a sheet; they are reported, not removed).",
             json!({"ids": ids(), "tolerance_mm": {"type": "number", "minimum": 0, "maximum": 5},
                 "pairs": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}}),
-            &["ids"]),
-        def("change_thickness", "Change the thickness of boards (their thinnest side) to thickness_mm, keeping the piece's outside size: with anchor auto (default), a board on the outside of the given boards keeps its outer face and the others keep their centre. Boards that go into a resized board with a joint (whichever is a or b) are lengthened or shortened so the joint keeps the same share of the new thickness, and boards that only butt against a resized board's face follow that face (joint_adjustments, butt_adjustments). material_id optionally assigns a material. Boards must be square to the axes. anchor applies to every board of the call: call it twice for different anchors.",
+            &["ids"],
+        ),
+        def(
+            "change_thickness",
+            "Change the thickness of boards (their thinnest side) to thickness_mm, keeping the piece's outside size: with anchor auto (default), a board on the outside of the given boards keeps its outer face and the others keep their centre. Boards that go into a resized board with a joint (whichever is a or b) are lengthened or shortened so the joint keeps the same share of the new thickness, and boards that only butt against a resized board's face follow that face (joint_adjustments, butt_adjustments). material_id optionally assigns a material. Boards must be square to the axes. anchor applies to every board of the call: call it twice for different anchors.",
             json!({"ids": ids(), "thickness_mm": number(), "anchor": {"type": "string", "enum": ["auto", "min", "center", "max"]},
-                "material_id": {"type": "string", "format": "uuid"}}), &["ids", "thickness_mm"]),
-        def("distribute", "Spread objects evenly along an axis between from_mm and to_mm (shelves between a bottom and a top). mode gaps (default) makes the free gaps equal; centers spaces their centres equally. ends gap (default) leaves a gap at each limit too; flush puts the first object at from_mm and the last against to_mm. Objects keep their order along the axis; joints follow them.",
+                "material_id": {"type": "string", "format": "uuid"}}),
+            &["ids", "thickness_mm"],
+        ),
+        def(
+            "distribute",
+            "Spread objects evenly along an axis between from_mm and to_mm (shelves between a bottom and a top). mode gaps (default) makes the free gaps equal; centers spaces their centres equally. ends gap (default) leaves a gap at each limit too; flush puts the first object at from_mm and the last against to_mm. Objects keep their order along the axis; joints follow them.",
             json!({"ids": ids(), "axis": axis_enum(), "from_mm": number(), "to_mm": number(),
                 "mode": {"type": "string", "enum": ["gaps", "centers"]}, "ends": {"type": "string", "enum": ["gap", "flush"]}}),
-            &["ids", "axis", "from_mm", "to_mm"]),
-        def("set_joint", "Change an existing joint: its kind and any params of add_joint, including trimming (trim a or b, keep_end, trim_axis). Unchanged params keep their values; the orientation is picked again when the kind changes and no axes are given. The joint must still cut.",
-            json!({"id": id(), "kind": {"type": "string", "enum": ["mortise_tenon", "half_lap", "tongue_groove", "rabbet", "dovetail", "finger"]},
-                "params": joint_params}), &["id"]),
-        def("add_profile", "Rout a profile along edges of a board with BenchUp's Router: chamfer, bevel, roundover, cove, rabbet, groove, ogee or bead. Choose edges with between: pairs of faces the edge lies between, each a direction (+x, -y...), a face id from get_object, or * for any face; [[\"+z\", \"-y\"]] is the top front edge and [[\"+z\", \"*\"]] every edge of the top. Or pass edge ids in edges. width_mm is the width (chamfer, bevel, rabbet, groove) or radius (roundover, cove, ogee, bead), default 5; depth_mm (rabbet, groove; default 3); offset_mm (groove setback, bead shoulder; default 2); angle_degrees (bevel, 1-89; default 30). For a rabbet or groove, which of the two faces gets width_mm and which depth_mm depends on the edge: check it (check_model reports a part that should sit in the rabbet as an overlap if it went the wrong way) and pass reverse: true to swap them. Profiles other than chamfer and bevel need square edges. The profile is cut when BenchUp evaluates the model; the call fails if it cannot be cut. get_object lists a board's profiles.",
+            &["ids", "axis", "from_mm", "to_mm"],
+        ),
+        def(
+            "set_joint",
+            "Change an existing joint's kind or any params accepted by add_joint, including pocket dimensions, insert count and trimming. Omitted params keep their values. The orientation is picked again when the kind changes and no axes are given. The joint must still cut.",
+            json!({"id": id(), "kind": joint_kind_schema(), "params": joint_params_schema()}),
+            &["id"],
+        ),
+        def(
+            "add_profile",
+            "Rout a profile along edges of a board with BenchUp's Router: chamfer, bevel, roundover, cove, rabbet, groove, ogee or bead. Choose edges with between: pairs of faces the edge lies between, each a direction (+x, -y...), a face id from get_object, or * for any face; [[\"+z\", \"-y\"]] is the top front edge and [[\"+z\", \"*\"]] every edge of the top. Or pass edge ids in edges. width_mm is the width (chamfer, bevel, rabbet, groove) or radius (roundover, cove, ogee, bead), default 5; depth_mm (rabbet, groove; default 3); offset_mm (groove setback, bead shoulder; default 2); angle_degrees (bevel, 1-89; default 30). For a rabbet or groove, which of the two faces gets width_mm and which depth_mm depends on the edge: check it (check_model reports a part that should sit in the rabbet as an overlap if it went the wrong way) and pass reverse: true to swap them. Profiles other than chamfer and bevel need square edges. The profile is cut when BenchUp evaluates the model; the call fails if it cannot be cut. get_object lists a board's profiles.",
             json!({"id": id(), "between": {"type": "array", "items": {"type": "array", "items": face_ref(), "minItems": 2, "maxItems": 2}},
                 "edges": ids(), "profile": {"type": "string", "enum": ["chamfer", "bevel", "roundover", "cove", "rabbet", "groove", "ogee", "bead"]},
                 "width_mm": number(), "depth_mm": number(), "offset_mm": number(), "angle_degrees": number(), "reverse": {"type": "boolean"}}),
-            &["id", "profile"]),
-        def("remove_profile", "Remove router profiles from a board: the given edges, or all of the board's profiles when edges is omitted.",
-            json!({"id": id(), "edges": ids()}), &["id"]),
-        def("set_finish", "Set the sanding and finishing of objects (boards; a group sets every board in it), used by get_estimate and BenchUp's Time & Cost Estimates. sanding_grits lists the grits to sand with (e.g. [120, 180, 240]); pre_stain, stain and varnish switch a stage on with its coats, minutes_per_m2, drying hours and look (tint_rgb, strength 0-100, sheen). Omitted values keep their current or default values; the defaults are sanding 16 min/m² per grit; pre_stain 5 min/m², 1 coat, 0.25 h drying; stain 5 min/m², 1 coat, 8 h; varnish 6 min/m² per coat, 3 coats, 6 h between coats and 24 h after the last (final_drying_hours). The area is every face of each board. clear: true goes back to the project defaults.",
+            &["id", "profile"],
+        ),
+        def(
+            "remove_profile",
+            "Remove router profiles from a board: the given edges, or all of the board's profiles when edges is omitted.",
+            json!({"id": id(), "edges": ids()}),
+            &["id"],
+        ),
+        def(
+            "set_finish",
+            "Set the sanding and finishing of objects (boards; a group sets every board in it), used by get_estimate and BenchUp's Time & Cost Estimates. sanding_grits lists the grits to sand with (e.g. [120, 180, 240]); pre_stain, stain and varnish switch a stage on with its coats, minutes_per_m2, drying hours and look (tint_rgb, strength 0-100, sheen). Omitted values keep their current or default values; the defaults are sanding 16 min/m² per grit; pre_stain 5 min/m², 1 coat, 0.25 h drying; stain 5 min/m², 1 coat, 8 h; varnish 6 min/m² per coat, 3 coats, 6 h between coats and 24 h after the last (final_drying_hours). The area is every face of each board. clear: true goes back to the project defaults.",
             json!({"ids": ids(), "clear": {"type": "boolean"},
                 "sanding_grits": {"type": "array", "items": {"type": "integer", "minimum": 24, "maximum": 3000}},
-                "pre_stain": step_schema(), "stain": step_schema(), "varnish": step_schema()}), &["ids"]),
-        def("get_estimate", "Time estimate for building the boards (all, or those in ids): finishing time per stage from each board's surface area and finish (set_finish), joint cutting by kind and router profiles by length, with BenchUp's default allowances; and the wood by material (area, volume, pieces). Rates and prices edited in the app are not stored in the project, so costs are not included.",
-            json!({"ids": ids()}), &[]),
-        def("measure_space", "Measure the free space around a point: along each axis, the distance to the nearest face in both directions, what it belongs to, and the free gap between them (e.g. the clear height between two shelves, or the room left to a wall). Walls and floors made of plain faces count too. inside lists boards that contain the point.",
-            json!({"point_mm": vec3(), "axes": {"type": "array", "items": axis_enum()}}), &["point_mm"]),
-        def("find_surfaces", "List large flat faces that are not part of a closed board, such as the walls and floor of a room drawn as plain faces inside groups, with their direction, plane position, bounds and owner. Largest first. include_solids also lists faces of closed parts (a solid floor or a table top).",
+                "pre_stain": step_schema(), "stain": step_schema(), "varnish": step_schema()}),
+            &["ids"],
+        ),
+        def(
+            "apply_glue",
+            "Apply wood glue to the overlapping contact surfaces between selected boards or faces, including those inside selected groups. Pass ids or omit them to use the shared selection (select in a CLI batch). Uses the source geometry; air gaps and edge-only contacts receive no glue. Existing coverage is kept. Returns the changed face ids in modified.",
+            json!({"ids": ids()}),
+            &[],
+        ),
+        def(
+            "set_glue",
+            "Replace the wood glue coverage on a face (face_id from get_object). Omit polygons_mm to coat the whole face. Otherwise pass simple polygon outlines as arrays of world [x,y,z] points in millimetres on the face plane, up to 1000 points total. Coverage is clipped to the face and its holes; overlapping patches are counted once.",
+            json!({"face_id": id(), "polygons_mm": glue_polygons_schema()}),
+            &["face_id"],
+        ),
+        def(
+            "remove_glue",
+            "Remove wood glue from a face (face_id from get_object). Omit polygons_mm to remove all coverage, or pass outlines in the same format as set_glue to remove only the coverage inside them.",
+            json!({"face_id": id(), "polygons_mm": glue_polygons_schema()}),
+            &["face_id"],
+        ),
+        def(
+            "get_estimate",
+            "Estimate time for all boards or the objects in ids, using default allowances, and report wood area, volume and pieces. glue_area_m2 is the wood glue coverage after machining, with matching coverage on both sides counted once. Live mode also gives wood and finishing costs, catalog currency, and whether the subtotal is partial. File mode reports prices as unavailable.",
+            json!({"ids": ids()}),
+            &[],
+        ),
+        def(
+            "measure_space",
+            "Measure the free space around a point: along each axis, the distance to the nearest face in both directions, what it belongs to, and the free gap between them (e.g. the clear height between two shelves, or the room left to a wall). Walls and floors made of plain faces count too. inside lists boards that contain the point.",
+            json!({"point_mm": vec3(), "axes": {"type": "array", "items": axis_enum()}}),
+            &["point_mm"],
+        ),
+        def(
+            "find_surfaces",
+            "List large flat faces that are not part of a closed board, such as the walls and floor of a room drawn as plain faces inside groups, with their direction, plane position, bounds and owner. Largest first. include_solids also lists faces of closed parts (a solid floor or a table top).",
             json!({"min_area_mm2": number(), "include_solids": {"type": "boolean"}, "facing": {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z"]},
-                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LISTED}}), &[]),
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LISTED}}),
+            &[],
+        ),
     ]
 }
 
@@ -135,33 +205,66 @@ fn object_depth(model: &Model, id: u64) -> usize {
 }
 
 pub(super) fn scene_filter(model: &Model, a: SceneArgs) -> Result<scene::Filter, Fail> {
-    let check = |list: &Option<Vec<String>>, allowed: &[&str], what: &str| -> Result<Option<BTreeSet<String>>, Fail> {
+    let check = |list: &Option<Vec<String>>,
+                 allowed: &[&str],
+                 what: &str|
+     -> Result<Option<BTreeSet<String>>, Fail> {
         let Some(list) = list else { return Ok(None) };
         if let Some(bad) = list.iter().find(|f| !allowed.contains(&f.as_str())) {
-            return Err(fail(format!("unknown {what} {bad}"), format!("Choose from: {}.", allowed.join(", "))));
+            return Err(fail(
+                format!("unknown {what} {bad}"),
+                format!("Choose from: {}.", allowed.join(", ")),
+            ));
         }
         Ok(Some(list.iter().cloned().collect()))
     };
     let fields = check(&a.fields, scene::OBJECT_FIELDS, "field")?;
     // The output names the stock section stock_catalog; accept either name.
-    let sections = a.sections.map(|list| list.into_iter().map(|s| if s == "stock_catalog" { "stock".to_owned() } else { s }).collect());
+    let sections = a.sections.map(|list| {
+        list.into_iter()
+            .map(|s| {
+                if s == "stock_catalog" {
+                    "stock".to_owned()
+                } else {
+                    s
+                }
+            })
+            .collect()
+    });
     let sections = check(&sections, scene::SECTIONS, "section")?;
     let objects = match (a.ids, a.depth) {
         (None, None) => None,
-        (None, Some(depth)) => Some(model.objects.keys().copied().filter(|id| object_depth(model, *id) <= depth).collect()),
+        (None, Some(depth)) => Some(
+            model
+                .objects
+                .keys()
+                .copied()
+                .filter(|id| object_depth(model, *id) <= depth)
+                .collect(),
+        ),
         (Some(ids), depth) => {
             if ids.len() > MAX_IDS {
-                return Err(fail("too many ids", format!("Pass at most {MAX_IDS} ids per call.")));
+                return Err(fail(
+                    "too many ids",
+                    format!("Pass at most {MAX_IDS} ids per call."),
+                ));
             }
             if let Some(id) = ids.iter().find(|id| !model.objects.contains_key(id)) {
-                return Err(fail(format!("{id} is not a group or component"), "Use object ids from get_scene or find_objects."));
+                return Err(fail(
+                    format!("{id} is not a group or component"),
+                    "Use object ids from get_scene or find_objects.",
+                ));
             }
             let mut list = Vec::new();
             let mut seen = BTreeSet::new();
             for id in ids {
                 let base = object_depth(model, id);
                 let inside = model.expand_entities(&BTreeSet::from([id]));
-                for object in std::iter::once(id).chain(inside.into_iter().filter(|e| model.objects.contains_key(e) && *e != id)) {
+                for object in std::iter::once(id).chain(
+                    inside
+                        .into_iter()
+                        .filter(|e| model.objects.contains_key(e) && *e != id),
+                ) {
                     let relative = object_depth(model, object).saturating_sub(base);
                     if depth.is_none_or(|d| relative <= d) && seen.insert(object) {
                         list.push(object);
@@ -171,7 +274,11 @@ pub(super) fn scene_filter(model: &Model, a: SceneArgs) -> Result<scene::Filter,
             Some(list)
         }
     };
-    Ok(scene::Filter { objects, fields, sections })
+    Ok(scene::Filter {
+        objects,
+        fields,
+        sections,
+    })
 }
 
 // ---------------------------------------------------------------- shaped boards
@@ -212,11 +319,19 @@ pub(super) struct ProfileBoardArgs {
 
 /// Points between `p` and `q` (both excluded) on the arc whose middle is
 /// `sagitta` to the right of the chord. Millimetres, in the outline's plane.
-fn arc_points(p: [f64; 2], q: [f64; 2], sagitta: f64, segments: Option<u32>) -> Result<Vec<[f64; 2]>, Fail> {
+fn arc_points(
+    p: [f64; 2],
+    q: [f64; 2],
+    sagitta: f64,
+    segments: Option<u32>,
+) -> Result<Vec<[f64; 2]>, Fail> {
     let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
     let chord = dx.hypot(dy);
     if chord < 1.0e-6 {
-        return Err(fail("an arc joins two points at the same place", "Give each arc a start and an end that differ."));
+        return Err(fail(
+            "an arc joins two points at the same place",
+            "Give each arc a start and an end that differ.",
+        ));
     }
     let half = chord / 2.;
     if sagitta.abs() < 1.0e-9 {
@@ -228,7 +343,10 @@ fn arc_points(p: [f64; 2], q: [f64; 2], sagitta: f64, segments: Option<u32>) -> 
     let radius = (half * half + sagitta * sagitta) / (2. * sagitta.abs());
     let apex = [mid[0] + right[0] * sagitta, mid[1] + right[1] * sagitta];
     let side = sagitta.signum();
-    let center = [apex[0] - right[0] * side * radius, apex[1] - right[1] * side * radius];
+    let center = [
+        apex[0] - right[0] * side * radius,
+        apex[1] - right[1] * side * radius,
+    ];
     let sweep = 4. * (sagitta / half).atan();
     let count = match segments {
         Some(n) => n,
@@ -236,13 +354,19 @@ fn arc_points(p: [f64; 2], q: [f64; 2], sagitta: f64, segments: Option<u32>) -> 
         None => (((sweep.abs() / FRAC_PI_2 * 6.).round() as u32) * 2).max(2),
     };
     if !(2..=MAX_ARC_SEGMENTS).contains(&count) {
-        return Err(fail("too many arc segments", format!("Use between 2 and {MAX_ARC_SEGMENTS} segments per arc.")));
+        return Err(fail(
+            "too many arc segments",
+            format!("Use between 2 and {MAX_ARC_SEGMENTS} segments per arc."),
+        ));
     }
     let start = (p[1] - center[1]).atan2(p[0] - center[0]);
     Ok((1..count)
         .map(|k| {
             let angle = start + sweep * f64::from(k) / f64::from(count);
-            [center[0] + radius * angle.cos(), center[1] + radius * angle.sin()]
+            [
+                center[0] + radius * angle.cos(),
+                center[1] + radius * angle.sin(),
+            ]
         })
         .collect())
 }
@@ -262,7 +386,12 @@ fn outline(points: &[OutlinePoint]) -> Result<(Vec<[f64; 2]>, usize), Fail> {
             OutlinePoint::Plain(at) => Ok((*at, None, None)),
             OutlinePoint::Arc(arc) => {
                 let curve = match (arc.bulge, arc.sagitta_mm) {
-                    (Some(_), Some(_)) => return Err(fail("give either bulge or sagitta_mm", "An arc is set by one of them.")),
+                    (Some(_), Some(_)) => {
+                        return Err(fail(
+                            "give either bulge or sagitta_mm",
+                            "An arc is set by one of them.",
+                        ));
+                    }
                     (Some(bulge), None) => Some(Curve::Bulge(bulge)),
                     (None, Some(sagitta)) => Some(Curve::Sagitta(sagitta)),
                     (None, None) => None,
@@ -274,8 +403,14 @@ fn outline(points: &[OutlinePoint]) -> Result<(Vec<[f64; 2]>, usize), Fail> {
     let mut out = Vec::new();
     let mut arcs = 0;
     for (i, (at, curve, segments)) in corners.iter().enumerate() {
-        if at.iter().any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE_MM) {
-            return Err(fail("coordinate out of range", "Use finite values within 100000 mm."));
+        if at
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE_MM)
+        {
+            return Err(fail(
+                "coordinate out of range",
+                "Use finite values within 100000 mm.",
+            ));
         }
         out.push(*at);
         let Some(curve) = curve else { continue };
@@ -284,7 +419,10 @@ fn outline(points: &[OutlinePoint]) -> Result<(Vec<[f64; 2]>, usize), Fail> {
         let sagitta = match *curve {
             Curve::Bulge(bulge) => {
                 if !bulge.is_finite() || bulge.abs() > 10. {
-                    return Err(fail("bulge out of range", "Use a bulge between -10 and 10 (1 is a half circle)."));
+                    return Err(fail(
+                        "bulge out of range",
+                        "Use a bulge between -10 and 10 (1 is a half circle).",
+                    ));
                 }
                 bulge * half
             }
@@ -300,38 +438,62 @@ fn outline(points: &[OutlinePoint]) -> Result<(Vec<[f64; 2]>, usize), Fail> {
 pub(super) fn create_profile_board(model: &mut Model, env: &ToolEnv, a: ProfileBoardArgs) -> Res {
     let name = checked_name(&a.name)?;
     if a.points.len() < 3 {
-        return Err(fail("points needs at least 3 corners", "Give the outline's corners in order."));
+        return Err(fail(
+            "points needs at least 3 corners",
+            "Give the outline's corners in order.",
+        ));
     }
     if a.points.len() > MAX_POINTS {
-        return Err(fail("too many points", format!("Pass at most {MAX_POINTS} points.")));
+        return Err(fail(
+            "too many points",
+            format!("Pass at most {MAX_POINTS} points."),
+        ));
     }
     let thickness = finite(a.thickness_mm, "thickness_mm")?;
     if !(0.1..=MAX_COORDINATE_MM).contains(&thickness.abs()) {
-        return Err(fail("thickness_mm out of range", "Use a thickness between 0.1 mm and 100000 mm (negative extrudes the other way)."));
+        return Err(fail(
+            "thickness_mm out of range",
+            "Use a thickness between 0.1 mm and 100000 mm (negative extrudes the other way).",
+        ));
     }
     if let Some(id) = a.material_id {
         find_material(model, env, id)?;
     }
     let (flat, arcs) = outline(&a.points)?;
     if flat.len() > MAX_POINTS * 4 {
-        return Err(fail("the outline has too many points", "Use fewer arcs or fewer segments per arc."));
+        return Err(fail(
+            "the outline has too many points",
+            "Use fewer arcs or fewer segments per arc.",
+        ));
     }
     // Drop repeated points; reject outlines with no area.
     let mut ring: Vec<[f64; 2]> = Vec::with_capacity(flat.len());
     for p in flat {
-        if ring.last().is_none_or(|q: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) > 1.0e-4) {
+        if ring
+            .last()
+            .is_none_or(|q: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) > 1.0e-4)
+        {
             ring.push(p);
         }
     }
-    while ring.len() > 1 && (ring[0][0] - ring[ring.len() - 1][0]).hypot(ring[0][1] - ring[ring.len() - 1][1]) <= 1.0e-4 {
+    while ring.len() > 1
+        && (ring[0][0] - ring[ring.len() - 1][0]).hypot(ring[0][1] - ring[ring.len() - 1][1])
+            <= 1.0e-4
+    {
         ring.pop();
     }
-    let area: f64 = (0..ring.len()).map(|i| {
-        let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
-        p[0] * q[1] - q[0] * p[1]
-    }).sum::<f64>() / 2.;
+    let area: f64 = (0..ring.len())
+        .map(|i| {
+            let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+            p[0] * q[1] - q[0] * p[1]
+        })
+        .sum::<f64>()
+        / 2.;
     if ring.len() < 3 || area.abs() < 1.0 {
-        return Err(fail("the outline has no area", "Give at least three corners that do not lie on one line."));
+        return Err(fail(
+            "the outline has no area",
+            "Give at least three corners that do not lie on one line.",
+        ));
     }
     let origin = point(a.origin_mm)?;
     let (u, v, normal) = match a.plane {
@@ -339,24 +501,44 @@ pub(super) fn create_profile_board(model: &mut Model, env: &ToolEnv, a: ProfileB
         PlaneArg::Xz => (DVec3::X, DVec3::Z, DVec3::Y),
         PlaneArg::Yz => (DVec3::Y, DVec3::Z, DVec3::X),
     };
-    let mut corners: Vec<DVec3> = ring.iter().map(|p| origin + u * from_mm(p[0]) + v * from_mm(p[1])).collect();
+    let mut corners: Vec<DVec3> = ring
+        .iter()
+        .map(|p| origin + u * from_mm(p[0]) + v * from_mm(p[1]))
+        .collect();
     if corners.iter().any(|p| p.abs().max_element() > MAX_RESULT_M) {
-        return Err(fail("coordinate out of range", "Keep the outline within 100 m of the origin."));
+        return Err(fail(
+            "coordinate out of range",
+            "Keep the outline within 100 m of the origin.",
+        ));
     }
     corners.push(corners[0]);
     let mut drawing = Model::default();
-    drawing.draw_polyline(&corners, false).map_err(|e| fail(format!("the outline could not be drawn: {e}"), "Check that the outline does not cross itself."))?;
+    drawing.draw_polyline(&corners, false).map_err(|e| {
+        fail(
+            format!("the outline could not be drawn: {e}"),
+            "Check that the outline does not cross itself.",
+        )
+    })?;
     let faces: Vec<u64> = drawing.faces.keys().copied().collect();
     let [face] = faces[..] else {
-        return Err(fail("the outline does not make one face", "Check that the outline is closed and does not cross or touch itself."));
+        return Err(fail(
+            "the outline does not make one face",
+            "Check that the outline is closed and does not cross or touch itself.",
+        ));
     };
     drawing.push_pull_along(face, normal * from_mm(thickness))?;
     let roots = model.paste_entities(&drawing, DVec3::ZERO);
-    let object = model
-        .make_object(&roots, false, &name)
-        .ok_or_else(|| fail("the board could not be created", "The current editing scope may be locked; try exit_to_root."))?;
+    let object = model.make_object(&roots, false, &name).ok_or_else(|| {
+        fail(
+            "the board could not be created",
+            "The current editing scope may be locked; try exit_to_root.",
+        )
+    })?;
     if let Err(reason) = model.solid_volume(object) {
-        return Err(fail(format!("the outline did not make a closed board: {reason}"), "Check that the outline does not cross itself, and use fewer, longer segments."));
+        return Err(fail(
+            format!("the outline did not make a closed board: {reason}"),
+            "Check that the outline does not cross itself, and use fewer, longer segments.",
+        ));
     }
     if a.material_id.is_some() {
         assign_material(model, env, object, a.material_id)?;
@@ -368,10 +550,15 @@ pub(super) fn create_profile_board(model: &mut Model, env: &ToolEnv, a: ProfileB
         let tag = tag_named(model, tag)?;
         model.assign_tag(&BTreeSet::from([object]), Some(tag))?;
     }
-    let mut done = Done { created: vec![object], ..Default::default() };
-    done.extra.insert("outline_points".into(), json!(ring.len()));
+    let mut done = Done {
+        created: vec![object],
+        ..Default::default()
+    };
+    done.extra
+        .insert("outline_points".into(), json!(ring.len()));
     done.extra.insert("arcs".into(), json!(arcs));
-    done.extra.insert("area_mm2".into(), json!(area.abs().round()));
+    done.extra
+        .insert("area_mm2".into(), json!(area.abs().round()));
     Ok(done)
 }
 
@@ -380,19 +567,31 @@ pub(super) fn create_profile_board(model: &mut Model, env: &ToolEnv, a: ProfileB
 /// Checks that a face may be edited and returns the object that owns it.
 fn editable_face(model: &Model, face: u64) -> Result<Option<u64>, Fail> {
     if !model.faces.contains_key(&face) {
-        return Err(fail(format!("{face} is not a face"), "Use a face id from get_object."));
+        return Err(fail(
+            format!("{face} is not a face"),
+            "Use a face id from get_object.",
+        ));
     }
     if model.is_hidden(face) || model.is_locked(face) {
-        return Err(fail(format!("face {face} is hidden or locked"), "Pick another face."));
+        return Err(fail(
+            format!("face {face} is hidden or locked"),
+            "Pick another face.",
+        ));
     }
-    let top = model
-        .entity_in_context(face)
-        .ok_or_else(|| fail(format!("face {face} is not editable in the current scope"), unreachable_hint(model, face)))?;
+    let top = model.entity_in_context(face).ok_or_else(|| {
+        fail(
+            format!("face {face} is not editable in the current scope"),
+            unreachable_hint(model, face),
+        )
+    })?;
     entities(model, &[top], true)?;
     let mut ancestor = model.parent(face);
     while let Some(owner) = ancestor {
         if model.is_hidden(owner) || model.is_locked(owner) {
-            return Err(fail(format!("face {face} is inside hidden or locked object {owner}"), "Locked entities cannot be changed; tell the designer to unlock it."));
+            return Err(fail(
+                format!("face {face} is inside hidden or locked object {owner}"),
+                "Locked entities cannot be changed; tell the designer to unlock it.",
+            ));
         }
         ancestor = model.parent(owner);
     }
@@ -432,8 +631,12 @@ pub(super) struct SplitArgs {
 
 /// Segments where a plane crosses a face, inside it.
 fn plane_segments(model: &Model, face: u64, origin: DVec3, normal: DVec3) -> Vec<(DVec3, DVec3)> {
-    let Some(f) = model.faces.get(&face) else { return Vec::new() };
-    let Some(face_plane) = faces::plane(model, &f.vertices) else { return Vec::new() };
+    let Some(f) = model.faces.get(&face) else {
+        return Vec::new();
+    };
+    let Some(face_plane) = faces::plane(model, &f.vertices) else {
+        return Vec::new();
+    };
     let direction = normal.cross(face_plane.normal);
     if direction.length() < 1.0e-9 {
         return Vec::new();
@@ -443,7 +646,10 @@ fn plane_segments(model: &Model, face: u64, origin: DVec3, normal: DVec3) -> Vec
     let mut hits: Vec<DVec3> = Vec::new();
     for ring in std::iter::once(&f.vertices).chain(&f.holes) {
         for (i, a) in ring.iter().enumerate() {
-            let (pa, pb) = (model.vertices[a].position, model.vertices[&ring[(i + 1) % ring.len()]].position);
+            let (pa, pb) = (
+                model.vertices[a].position,
+                model.vertices[&ring[(i + 1) % ring.len()]].position,
+            );
             let (da, db) = (normal.dot(pa - origin), normal.dot(pb - origin));
             if da.abs() <= eps {
                 hits.push(pa);
@@ -455,7 +661,10 @@ fn plane_segments(model: &Model, face: u64, origin: DVec3, normal: DVec3) -> Vec
     hits.sort_by(|a, b| direction.dot(*a).total_cmp(&direction.dot(*b)));
     hits.dedup_by(|a, b| a.distance(*b) < 1.0e-7);
     hits.windows(2)
-        .filter(|pair| pair[0].distance(pair[1]) > 1.0e-6 && model.face_contains(f, (pair[0] + pair[1]) / 2., false))
+        .filter(|pair| {
+            pair[0].distance(pair[1]) > 1.0e-6
+                && model.face_contains(f, (pair[0] + pair[1]) / 2., false)
+        })
         .map(|pair| (pair[0], pair[1]))
         .collect()
 }
@@ -470,7 +679,10 @@ pub(super) fn split_face(model: &mut Model, a: SplitArgs) -> Res {
     let segments = match (a.line_mm, a.plane) {
         (Some([p, q]), None) => {
             let (p, q) = (point(p)?, point(q)?);
-            if p.distance(q) < 1.0e-6 || !model.face_contains(&original, p, true) || !model.face_contains(&original, q, true) {
+            if p.distance(q) < 1.0e-6
+                || !model.face_contains(&original, p, true)
+                || !model.face_contains(&original, q, true)
+            {
                 return Err(fail(
                     benchup_core::tr!("agent_tools.split_face.invalid_line"),
                     benchup_core::tr!("agent_tools.split_face.line_hint"),
@@ -481,11 +693,14 @@ pub(super) fn split_face(model: &mut Model, a: SplitArgs) -> Res {
             // drawing cannot split another face or add geometry outside it.
             let direction = (q - p).normalize();
             let length = p.distance(q);
-            plane_segments(model, a.face_id, p, order_axis).into_iter().filter_map(|(a, b)| {
-                let (ta, tb) = ((a - p).dot(direction), (b - p).dot(direction));
-                let (lo, hi) = (ta.min(tb).max(0.), ta.max(tb).min(length));
-                (hi - lo > 1.0e-6).then_some((p + direction * lo, p + direction * hi))
-            }).collect()
+            plane_segments(model, a.face_id, p, order_axis)
+                .into_iter()
+                .filter_map(|(a, b)| {
+                    let (ta, tb) = ((a - p).dot(direction), (b - p).dot(direction));
+                    let (lo, hi) = (ta.min(tb).max(0.), ta.max(tb).min(length));
+                    (hi - lo > 1.0e-6).then_some((p + direction * lo, p + direction * hi))
+                })
+                .collect()
         }
         (None, Some(cut)) => {
             let normal = match cut.normal {
@@ -493,7 +708,10 @@ pub(super) fn split_face(model: &mut Model, a: SplitArgs) -> Res {
                 NormalArg::Vector(v) => {
                     let v = DVec3::from_array(v);
                     if !v.is_finite() || v.length() < 1.0e-9 {
-                        return Err(fail("normal must be a non-zero vector", "Use an axis name or a direction such as [0, 1, 0]."));
+                        return Err(fail(
+                            "normal must be a non-zero vector",
+                            "Use an axis name or a direction such as [0, 1, 0].",
+                        ));
                     }
                     v.normalize()
                 }
@@ -501,38 +719,90 @@ pub(super) fn split_face(model: &mut Model, a: SplitArgs) -> Res {
             order_axis = normal;
             let segments = plane_segments(model, a.face_id, point(cut.point_mm)?, normal);
             if segments.is_empty() {
-                return Err(fail("the plane does not cross the face", "Check the plane's position with the face's center_mm and area in get_object."));
+                return Err(fail(
+                    "the plane does not cross the face",
+                    "Check the plane's position with the face's center_mm and area in get_object.",
+                ));
             }
             segments
         }
-        _ => return Err(fail("give either line_mm or plane", "line_mm is two points on the face; plane is {point_mm, normal}.")),
+        _ => {
+            return Err(fail(
+                "give either line_mm or plane",
+                "line_mm is two points on the face; plane is {point_mm, normal}.",
+            ));
+        }
     };
-    let before: BTreeSet<u64> = model.faces.keys().chain(model.edges.keys()).copied().collect();
+    let before: BTreeSet<u64> = model
+        .faces
+        .keys()
+        .chain(model.edges.keys())
+        .copied()
+        .collect();
     in_scope(model, owner, |model| -> Result<(), Fail> {
         for (p, q) in &segments {
             model.draw_polyline(&[*p, *q], true)?;
         }
         Ok(())
     })?;
-    let created: Vec<u64> = model.faces.keys().chain(model.edges.keys()).copied().filter(|id| !before.contains(id)).collect();
-    let new_faces: Vec<u64> = created.iter().copied().filter(|id| {
-        model.parent(*id) == owner && model.faces.get(id).is_some_and(|face| {
-            face.vertices.iter().all(|v| (model.vertices[v].position - original_plane.origin).dot(original_plane.normal).abs() < 1.0e-6)
+    let created: Vec<u64> = model
+        .faces
+        .keys()
+        .chain(model.edges.keys())
+        .copied()
+        .filter(|id| !before.contains(id))
+        .collect();
+    let new_faces: Vec<u64> = created
+        .iter()
+        .copied()
+        .filter(|id| {
+            model.parent(*id) == owner
+                && model.faces.get(id).is_some_and(|face| {
+                    face.vertices.iter().all(|v| {
+                        (model.vertices[v].position - original_plane.origin)
+                            .dot(original_plane.normal)
+                            .abs()
+                            < 1.0e-6
+                    })
+                })
         })
-    }).collect();
+        .collect();
     if new_faces.is_empty() {
-        return Err(fail("the face was not split", "The line must cross the face from edge to edge, lying on it."));
+        return Err(fail(
+            "the face was not split",
+            "The line must cross the face from edge to edge, lying on it.",
+        ));
     }
     // The original face keeps its id when it survives as one of the pieces.
-    let mut pieces: Vec<u64> = std::iter::once(a.face_id).filter(|f| model.faces.contains_key(f)).chain(new_faces.iter().copied()).collect();
+    let mut pieces: Vec<u64> = std::iter::once(a.face_id)
+        .filter(|f| model.faces.contains_key(f))
+        .chain(new_faces.iter().copied())
+        .collect();
     // From the negative to the positive side of the plane (or of the line,
     // turning from the face's normal towards the line's direction).
-    let centre = |f: &u64| model.faces.get(f).and_then(|face| model.face_center(face)).map_or(0., |c| c.dot(order_axis));
+    let centre = |f: &u64| {
+        model
+            .faces
+            .get(f)
+            .and_then(|face| model.face_center(face))
+            .map_or(0., |c| c.dot(order_axis))
+    };
     pieces.sort_by(|x, y| centre(x).total_cmp(&centre(y)));
-    let mut done = Done { created, ..Default::default() };
+    let mut done = Done {
+        created,
+        ..Default::default()
+    };
     done.modified.extend(owner);
     done.extra.insert("face_ids".into(), json!(pieces));
-    done.extra.insert("faces".into(), Value::Array(pieces.iter().filter_map(|f| scene::face_entry(model, *f)).collect()));
+    done.extra.insert(
+        "faces".into(),
+        Value::Array(
+            pieces
+                .iter()
+                .filter_map(|f| scene::face_entry(model, *f))
+                .collect(),
+        ),
+    );
     Ok(done)
 }
 
@@ -556,7 +826,12 @@ struct Merged {
     holes: Vec<Vec<u64>>,
     shared: Vec<(u64, u64)>,
 }
-fn merged_ring(first: &[u64], second: &[u64], position: &dyn Fn(u64) -> DVec3, normal: DVec3) -> Option<Merged> {
+fn merged_ring(
+    first: &[u64],
+    second: &[u64],
+    position: &dyn Fn(u64) -> DVec3,
+    normal: DVec3,
+) -> Option<Merged> {
     let mut directed: Vec<(u64, u64)> = ring_edges(first).collect();
     let mut shared = Vec::new();
     for (a, b) in ring_edges(second) {
@@ -591,11 +866,22 @@ fn merged_ring(first: &[u64], second: &[u64], position: &dyn Fn(u64) -> DVec3, n
         loops.push(ring);
     }
     let area = |ring: &Vec<u64>| -> f64 {
-        (0..ring.len()).map(|i| position(ring[i]).cross(position(ring[(i + 1) % ring.len()])).dot(normal)).sum::<f64>().abs()
+        (0..ring.len())
+            .map(|i| {
+                position(ring[i])
+                    .cross(position(ring[(i + 1) % ring.len()]))
+                    .dot(normal)
+            })
+            .sum::<f64>()
+            .abs()
     };
     let outer = (0..loops.len()).max_by(|x, y| area(&loops[*x]).total_cmp(&area(&loops[*y])))?;
     let outer = loops.remove(outer);
-    Some(Merged { outer, holes: loops, shared })
+    Some(Merged {
+        outer,
+        holes: loops,
+        shared,
+    })
 }
 
 /// `ring` with the vertices of `other` that lie inside its edges added, so
@@ -617,7 +903,9 @@ fn with_t_vertices(ring: &[u64], other: &[u64], position: &dyn Fn(u64) -> DVec3)
             .filter(|v| *v != a && *v != b && !ring.contains(v))
             .filter_map(|v| {
                 let t = (position(v) - pa).dot(delta) / length;
-                ((1.0e-9..1. - 1.0e-9).contains(&t) && (pa + delta * t).distance(position(v)) < 1.0e-8).then_some((t, v))
+                ((1.0e-9..1. - 1.0e-9).contains(&t)
+                    && (pa + delta * t).distance(position(v)) < 1.0e-8)
+                    .then_some((t, v))
             })
             .collect();
         inside.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -630,48 +918,87 @@ fn with_t_vertices(ring: &[u64], other: &[u64], position: &dyn Fn(u64) -> DVec3)
 pub(super) fn merge_faces(model: &mut Model, a: MergeArgs) -> Res {
     // One object in ids means that board, as id would.
     let (id, ids) = match (a.id, a.ids) {
-        (None, Some(ids)) if ids.len() == 1 && model.objects.contains_key(&ids[0]) => (Some(ids[0]), None),
+        (None, Some(ids)) if ids.len() == 1 && model.objects.contains_key(&ids[0]) => {
+            (Some(ids[0]), None)
+        }
         other => other,
     };
     let (board, candidates): (u64, BTreeSet<u64>) = match (id, ids) {
         (Some(id), None) => {
             let board = one_object(model, id)?;
-            let faces = model.objects[&board].entities.iter().copied().filter(|e| model.faces.contains_key(e)).collect();
+            let faces = model.objects[&board]
+                .entities
+                .iter()
+                .copied()
+                .filter(|e| model.faces.contains_key(e))
+                .collect();
             (board, faces)
         }
         (None, Some(ids)) => {
             if ids.len() < 2 || ids.len() > MAX_IDS {
-                return Err(fail("pass at least two face ids", "Or pass the board's id to merge all its flat seams."));
+                return Err(fail(
+                    "pass at least two face ids",
+                    "Or pass the board's id to merge all its flat seams.",
+                ));
             }
             let mut owner = None;
             for face in &ids {
                 let parent = editable_face(model, *face)?;
                 if owner.is_some() && owner != parent {
-                    return Err(fail("the faces belong to different parts", "Merge faces of one board at a time."));
+                    return Err(fail(
+                        "the faces belong to different parts",
+                        "Merge faces of one board at a time.",
+                    ));
                 }
                 owner = parent;
             }
-            let board = owner.ok_or_else(|| fail("the faces are loose geometry", "Merge faces of a board (group them first)."))?;
+            let board = owner.ok_or_else(|| {
+                fail(
+                    "the faces are loose geometry",
+                    "Merge faces of a board (group them first).",
+                )
+            })?;
             (board, ids.into_iter().collect())
         }
-        _ => return Err(fail("give either id or ids", "id is a board; ids are faces of one board.")),
+        _ => {
+            return Err(fail(
+                "give either id or ids",
+                "id is a board; ids are faces of one board.",
+            ));
+        }
     };
     // Merging removes seams and cleans the board's boundary, so locks on
     // faces and edges matter even when the caller only named the board.
     if model.selection_protected(&BTreeSet::from([board])) {
-        return Err(benchup_core::tr!("core.modeling.unlock_the_selection_before_editing_it").into());
+        return Err(
+            benchup_core::tr!("core.modeling.unlock_the_selection_before_editing_it").into(),
+        );
     }
     let mut path = Some(board);
     while let Some(object) = path {
-        if matches!(model.objects.get(&object).map(|o| &o.kind), Some(benchup_core::ObjectKind::Component { .. })) {
-            return Err(fail("faces inside components cannot be merged by this tool", "Merge the faces in BenchUp, or explode the component first."));
+        if matches!(
+            model.objects.get(&object).map(|o| &o.kind),
+            Some(benchup_core::ObjectKind::Component { .. })
+        ) {
+            return Err(fail(
+                "faces inside components cannot be merged by this tool",
+                "Merge the faces in BenchUp, or explode the component first.",
+            ));
         }
         if model.is_locked(object) {
-            return Err(fail(format!("object {object} is locked"), "Locked entities cannot be changed; tell the designer to unlock it."));
+            return Err(fail(
+                format!("object {object} is locked"),
+                "Locked entities cannot be changed; tell the designer to unlock it.",
+            ));
         }
         path = model.parent(object);
     }
-    let plane_of = |model: &Model, face: u64| model.faces.get(&face).and_then(|f| faces::plane(model, &f.vertices));
+    let plane_of = |model: &Model, face: u64| {
+        model
+            .faces
+            .get(&face)
+            .and_then(|f| faces::plane(model, &f.vertices))
+    };
     let mut faces_left: BTreeSet<u64> = candidates;
     let mut removed_faces = Vec::new();
     let mut removed_edges = BTreeSet::new();
@@ -680,23 +1007,54 @@ pub(super) fn merge_faces(model: &mut Model, a: MergeArgs) -> Res {
         let list: Vec<u64> = faces_left.iter().copied().collect();
         for (i, f1) in list.iter().enumerate() {
             for f2 in &list[i + 1..] {
-                let (Some(p1), Some(p2)) = (plane_of(model, *f1), plane_of(model, *f2)) else { continue };
-                if p1.normal.dot(p2.normal).abs() < 1. - 1.0e-9 || p1.normal.dot(p2.origin - p1.origin).abs() > 1.0e-7 {
+                let (Some(p1), Some(p2)) = (plane_of(model, *f1), plane_of(model, *f2)) else {
+                    continue;
+                };
+                if p1.normal.dot(p2.normal).abs() < 1. - 1.0e-9
+                    || p1.normal.dot(p2.origin - p1.origin).abs() > 1.0e-7
+                {
                     continue;
                 }
-                let (first, mut second) = (model.faces[f1].vertices.clone(), model.faces[f2].vertices.clone());
+                let (first, mut second) = (
+                    model.faces[f1].vertices.clone(),
+                    model.faces[f2].vertices.clone(),
+                );
                 if p1.normal.dot(p2.normal) < 0. {
                     second.reverse();
                 }
                 let position = |v: u64| model.vertices.get(&v).map_or(DVec3::ZERO, |v| v.position);
-                let (first_t, second_t) = (with_t_vertices(&first, &second, &position), with_t_vertices(&second, &first, &position));
-                let Some(Merged { outer: ring, holes: inner, mut shared }) = merged_ring(&first_t, &second_t, &position, p1.normal) else { continue };
+                let (first_t, second_t) = (
+                    with_t_vertices(&first, &second, &position),
+                    with_t_vertices(&second, &first, &position),
+                );
+                let Some(Merged {
+                    outer: ring,
+                    holes: inner,
+                    mut shared,
+                }) = merged_ring(&first_t, &second_t, &position, p1.normal)
+                else {
+                    continue;
+                };
                 // Edges that only the faces' old outlines used (an edge split at a T-junction) go too.
-                shared.extend(ring_edges(&first).chain(ring_edges(&second)).map(|(a, b)| (a.min(b), a.max(b))));
+                shared.extend(
+                    ring_edges(&first)
+                        .chain(ring_edges(&second))
+                        .map(|(a, b)| (a.min(b), a.max(b))),
+                );
                 shared.sort_unstable();
                 shared.dedup();
-                let holes: Vec<Vec<u64>> = model.faces[f1].holes.iter().chain(&model.faces[f2].holes).cloned().chain(inner).collect();
-                let color = model.face_colors.get(f1).or_else(|| model.face_colors.get(f2)).copied();
+                let holes: Vec<Vec<u64>> = model.faces[f1]
+                    .holes
+                    .iter()
+                    .chain(&model.faces[f2].holes)
+                    .cloned()
+                    .chain(inner)
+                    .collect();
+                let color = model
+                    .face_colors
+                    .get(f1)
+                    .or_else(|| model.face_colors.get(f2))
+                    .copied();
                 let target = model.faces.get_mut(f1).ok_or("missing face")?;
                 target.vertices = ring;
                 target.holes = holes;
@@ -716,12 +1074,18 @@ pub(super) fn merge_faces(model: &mut Model, a: MergeArgs) -> Res {
                 // The seam edges no face uses any more.
                 for (a, b) in shared {
                     let still_used = model.faces.values().any(|f| {
-                        std::iter::once(&f.vertices).chain(&f.holes).any(|r| ring_edges(r).any(|(x, y)| (x.min(y), x.max(y)) == (a, b)))
+                        std::iter::once(&f.vertices)
+                            .chain(&f.holes)
+                            .any(|r| ring_edges(r).any(|(x, y)| (x.min(y), x.max(y)) == (a, b)))
                     });
                     if still_used {
                         continue;
                     }
-                    let edge = model.edges.values().find(|e| (e.a.min(e.b), e.a.max(e.b)) == (a, b)).map(|e| e.id);
+                    let edge = model
+                        .edges
+                        .values()
+                        .find(|e| (e.a.min(e.b), e.a.max(e.b)) == (a, b))
+                        .map(|e| e.id);
                     if let Some(edge) = edge {
                         model.edges.remove(&edge);
                         model.routes.remove(&edge);
@@ -738,7 +1102,10 @@ pub(super) fn merge_faces(model: &mut Model, a: MergeArgs) -> Res {
         break;
     }
     if merged.is_empty() {
-        return Err(fail("no faces to merge", "Only flat faces in one plane that share an edge can be merged."));
+        return Err(fail(
+            "no faces to merge",
+            "Only flat faces in one plane that share an edge can be merged.",
+        ));
     }
     // Vertices no edge uses any more, and straight-run vertices left on the merged outline.
     let used: BTreeSet<u64> = model.edges.values().flat_map(|e| [e.a, e.b]).collect();
@@ -752,7 +1119,14 @@ pub(super) fn merge_faces(model: &mut Model, a: MergeArgs) -> Res {
     done.extra.insert("merged".into(), json!(merged));
     done.extra.insert(
         "faces".into(),
-        Value::Array(faces_left.iter().filter(|f| model.faces.contains_key(f)).take(MAX_LISTED).filter_map(|f| scene::face_entry(model, *f)).collect()),
+        Value::Array(
+            faces_left
+                .iter()
+                .filter(|f| model.faces.contains_key(f))
+                .take(MAX_LISTED)
+                .filter_map(|f| scene::face_entry(model, *f))
+                .collect(),
+        ),
     );
     Ok(done)
 }
@@ -785,15 +1159,23 @@ pub(super) struct DistributeArgs {
 pub(super) fn distribute(model: &mut Model, a: DistributeArgs) -> Res {
     let set = entities(model, &a.ids, true)?;
     let axis = a.axis.axis().vector();
-    let (from, to) = (from_mm(finite(a.from_mm, "from_mm")?), from_mm(finite(a.to_mm, "to_mm")?));
+    let (from, to) = (
+        from_mm(finite(a.from_mm, "from_mm")?),
+        from_mm(finite(a.to_mm, "to_mm")?),
+    );
     if from.abs() > MAX_RESULT_M || to.abs() > MAX_RESULT_M {
-        return Err(fail("coordinate out of range", "Use limits within 100000 mm."));
+        return Err(fail(
+            "coordinate out of range",
+            "Use limits within 100000 mm.",
+        ));
     }
     let (from, to) = (from.min(to), from.max(to));
     let mut items: Vec<(u64, f64, f64)> = set
         .iter()
         .map(|id| {
-            let (lo, hi) = model.selection_bounds(&BTreeSet::from([*id])).ok_or_else(|| Fail::from(format!("{id} has no geometry")))?;
+            let (lo, hi) = model
+                .selection_bounds(&BTreeSet::from([*id]))
+                .ok_or_else(|| Fail::from(format!("{id} has no geometry")))?;
             Ok((*id, lo.dot(axis), (hi - lo).dot(axis)))
         })
         .collect::<Result<_, Fail>>()?;
@@ -803,7 +1185,10 @@ pub(super) fn distribute(model: &mut Model, a: DistributeArgs) -> Res {
     let length = to - from;
     let flush = matches!(a.ends, Some(EndsArg::Flush));
     if flush && items.len() < 2 {
-        return Err(fail("ends flush needs at least two objects", "Use ends gap to centre one object."));
+        return Err(fail(
+            "ends flush needs at least two objects",
+            "Use ends gap to centre one object.",
+        ));
     }
     let mut starts = Vec::with_capacity(items.len());
     let mut gap = None;
@@ -812,7 +1197,11 @@ pub(super) fn distribute(model: &mut Model, a: DistributeArgs) -> Res {
             let g = (length - total) / if flush { n - 1. } else { n + 1. };
             if g < -1.0e-9 {
                 return Err(fail(
-                    format!("the objects do not fit: they take {} mm of the {} mm between the limits", scene::mm(total), scene::mm(length)),
+                    format!(
+                        "the objects do not fit: they take {} mm of the {} mm between the limits",
+                        scene::mm(total),
+                        scene::mm(length)
+                    ),
                     "Widen the limits or use fewer or thinner objects.",
                 ));
             }
@@ -829,9 +1218,17 @@ pub(super) fn distribute(model: &mut Model, a: DistributeArgs) -> Res {
             } else {
                 (from + length / (n + 1.), to - length / (n + 1.))
             };
-            let step = if items.len() > 1 { (last - first) / (n - 1.) } else { 0. };
+            let step = if items.len() > 1 {
+                (last - first) / (n - 1.)
+            } else {
+                0.
+            };
             for (k, (_, _, size)) in items.iter().enumerate() {
-                let center = if items.len() > 1 { first + step * k as f64 } else { (from + to) / 2. };
+                let center = if items.len() > 1 {
+                    first + step * k as f64
+                } else {
+                    (from + to) / 2.
+                };
                 starts.push(center - size / 2.);
             }
         }
@@ -842,7 +1239,9 @@ pub(super) fn distribute(model: &mut Model, a: DistributeArgs) -> Res {
         if delta.abs() > 1.0e-12 {
             model.move_selection(&BTreeSet::from([*id]), axis * delta)?;
         }
-        positions.push(json!({"id": id, "min_mm": scene::mm(*start), "max_mm": scene::mm(start + size)}));
+        positions.push(
+            json!({"id": id, "min_mm": scene::mm(*start), "max_mm": scene::mm(start + size)}),
+        );
     }
     let mut done = modified(&set);
     if let Some(g) = gap {
@@ -870,27 +1269,43 @@ pub(super) struct ThicknessArgs {
 }
 
 fn bounds_of(model: &Model, id: u64) -> Result<(DVec3, DVec3), Fail> {
-    model.selection_bounds(&BTreeSet::from([id])).ok_or_else(|| Fail::from(format!("{id} has no geometry")))
+    model
+        .selection_bounds(&BTreeSet::from([id]))
+        .ok_or_else(|| Fail::from(format!("{id} has no geometry")))
 }
 
 pub(super) fn change_thickness(model: &mut Model, env: &ToolEnv, a: ThicknessArgs) -> Res {
     let set = objects(model, &a.ids, true)?;
     let thickness = finite(a.thickness_mm, "thickness_mm")?;
     if !(0.1..=10_000.).contains(&thickness) {
-        return Err(fail("thickness_mm out of range", "Use a thickness between 0.1 mm and 10000 mm."));
+        return Err(fail(
+            "thickness_mm out of range",
+            "Use a thickness between 0.1 mm and 10000 mm.",
+        ));
     }
     let thickness = from_mm(thickness);
     if let Some(id) = a.material_id {
         find_material(model, env, id)?;
     }
     for id in &set {
-        let aligned = model.joinery_frame(*id).is_ok_and(|f| f.is_project_aligned());
+        let aligned = model
+            .joinery_frame(*id)
+            .is_ok_and(|f| f.is_project_aligned());
         if !aligned {
-            return Err(fail(format!("{id} is not a board square to the axes"), "Resize rotated boards with resize_board, or rotate them square first."));
+            return Err(fail(
+                format!("{id} is not a board square to the axes"),
+                "Resize rotated boards with resize_board, or rotate them square first.",
+            ));
         }
     }
-    let before: BTreeMap<u64, (DVec3, DVec3)> = set.iter().map(|id| Ok((*id, bounds_of(model, *id)?))).collect::<Result<_, Fail>>()?;
-    let outer = before.values().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |acc, b| (acc.0.min(b.0), acc.1.max(b.1)));
+    let before: BTreeMap<u64, (DVec3, DVec3)> = set
+        .iter()
+        .map(|id| Ok((*id, bounds_of(model, *id)?)))
+        .collect::<Result<_, Fail>>()?;
+    let outer = before.values().fold(
+        (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+        |acc, b| (acc.0.min(b.0), acc.1.max(b.1)),
+    );
     // Joints into the resized boards, measured before resizing: the board that
     // goes in, the axis, which side it comes from and the overlap.
     struct Entry {
@@ -905,15 +1320,22 @@ pub(super) fn change_thickness(model: &mut Model, env: &ToolEnv, a: ThicknessArg
     // joint's a and b, so reversed joints are adjusted too.
     let thin_axis = |b: &(DVec3, DVec3)| {
         let size = b.1 - b.0;
-        (0..3).min_by(|x, y| size[*x].total_cmp(&size[*y])).unwrap_or(0)
+        (0..3)
+            .min_by(|x, y| size[*x].total_cmp(&size[*y]))
+            .unwrap_or(0)
     };
     let mut entries = Vec::new();
     for (joint, connection) in &model.connections {
         if !matches!(connection.operation, Operation::Joinery(_)) {
             continue;
         }
-        for (inner, receiver) in [(connection.members[0], connection.members[1]), (connection.members[1], connection.members[0])] {
-            let (Some(rb), Ok(ib)) = (before.get(&receiver), bounds_of(model, inner)) else { continue };
+        for (inner, receiver) in [
+            (connection.members[0], connection.members[1]),
+            (connection.members[1], connection.members[0]),
+        ] {
+            let (Some(rb), Ok(ib)) = (before.get(&receiver), bounds_of(model, inner)) else {
+                continue;
+            };
             let axis = thin_axis(rb);
             let (lo, hi) = (ib.0[axis].max(rb.0[axis]), ib.1[axis].min(rb.1[axis]));
             if hi - lo <= 1.0e-9 {
@@ -924,7 +1346,14 @@ pub(super) fn change_thickness(model: &mut Model, env: &ToolEnv, a: ThicknessArg
             if from_high == from_low {
                 continue;
             }
-            entries.push(Entry { joint: *joint, board: inner, receiver, axis, from_high, share: (hi - lo) / (rb.1[axis] - rb.0[axis]) });
+            entries.push(Entry {
+                joint: *joint,
+                board: inner,
+                receiver,
+                axis,
+                from_high,
+                share: (hi - lo) / (rb.1[axis] - rb.0[axis]),
+            });
         }
     }
     // Boards that only butt against a resized board's face, without a joint:
@@ -935,37 +1364,73 @@ pub(super) fn change_thickness(model: &mut Model, env: &ToolEnv, a: ThicknessArg
         axis: usize,
         on_high_side: bool,
     }
-    let joined: BTreeSet<[u64; 2]> = model.connections.values().map(|c| [c.members[0].min(c.members[1]), c.members[0].max(c.members[1])]).collect();
+    let joined: BTreeSet<[u64; 2]> = model
+        .connections
+        .values()
+        .map(|c| {
+            [
+                c.members[0].min(c.members[1]),
+                c.members[0].max(c.members[1]),
+            ]
+        })
+        .collect();
     let mut butts = Vec::new();
     for (id, rb) in &before {
         let axis = thin_axis(rb);
-        for other in model.objects.keys().copied().filter(|o| !before.contains_key(o) && !joined.contains(&[(*id).min(*o), (*id).max(*o)])) {
+        for other in model.objects.keys().copied().filter(|o| {
+            !before.contains_key(o) && !joined.contains(&[(*id).min(*o), (*id).max(*o)])
+        }) {
             let object = &model.objects[&other];
-            if model.is_hidden(other) || object.entities.iter().any(|e| model.objects.contains_key(e)) || model.parent(other) != model.parent(*id) {
+            if model.is_hidden(other)
+                || object
+                    .entities
+                    .iter()
+                    .any(|e| model.objects.contains_key(e))
+                || model.parent(other) != model.parent(*id)
+            {
                 continue;
             }
-            let Ok(ob) = bounds_of(model, other) else { continue };
-            let across = (0..3).filter(|i| *i != axis).all(|i| ob.1[i].min(rb.1[i]) - ob.0[i].max(rb.0[i]) > 1.0e-6);
+            let Ok(ob) = bounds_of(model, other) else {
+                continue;
+            };
+            let across = (0..3)
+                .filter(|i| *i != axis)
+                .all(|i| ob.1[i].min(rb.1[i]) - ob.0[i].max(rb.0[i]) > 1.0e-6);
             if !across {
                 continue;
             }
             if (ob.0[axis] - rb.1[axis]).abs() < 1.0e-7 {
-                butts.push(Butt { board: other, against: *id, axis, on_high_side: true });
+                butts.push(Butt {
+                    board: other,
+                    against: *id,
+                    axis,
+                    on_high_side: true,
+                });
             } else if (ob.1[axis] - rb.0[axis]).abs() < 1.0e-7 {
-                butts.push(Butt { board: other, against: *id, axis, on_high_side: false });
+                butts.push(Butt {
+                    board: other,
+                    against: *id,
+                    axis,
+                    on_high_side: false,
+                });
             }
         }
     }
     let mut resized = Vec::new();
     for (id, (lo, hi)) in &before {
         let size = *hi - *lo;
-        let axis = (0..3).min_by(|x, y| size[*x].total_cmp(&size[*y])).unwrap_or(0);
+        let axis = (0..3)
+            .min_by(|x, y| size[*x].total_cmp(&size[*y]))
+            .unwrap_or(0);
         let anchor = match a.anchor.as_ref().unwrap_or(&ThicknessAnchor::Auto) {
             ThicknessAnchor::Min => Anchor::Min,
             ThicknessAnchor::Center => Anchor::Center,
             ThicknessAnchor::Max => Anchor::Max,
             ThicknessAnchor::Auto => {
-                let (at_min, at_max) = (lo[axis] <= outer.0[axis] + 1.0e-7, hi[axis] >= outer.1[axis] - 1.0e-7);
+                let (at_min, at_max) = (
+                    lo[axis] <= outer.0[axis] + 1.0e-7,
+                    hi[axis] >= outer.1[axis] - 1.0e-7,
+                );
                 match (at_min, at_max) {
                     (true, false) => Anchor::Min,
                     (false, true) => Anchor::Max,
@@ -996,45 +1461,70 @@ pub(super) fn change_thickness(model: &mut Model, env: &ToolEnv, a: ThicknessArg
         let axis = entry.axis;
         let overlap = entry.share * (rb.1[axis] - rb.0[axis]);
         // The end inside the receiver moves; the other end stays.
-        let (new_lo, new_hi) = if entry.from_high { (rb.1[axis] - overlap, ib.1[axis]) } else { (ib.0[axis], rb.0[axis] + overlap) };
+        let (new_lo, new_hi) = if entry.from_high {
+            (rb.1[axis] - overlap, ib.1[axis])
+        } else {
+            (ib.0[axis], rb.0[axis] + overlap)
+        };
         if (new_lo - ib.0[axis]).abs() < 1.0e-9 && (new_hi - ib.1[axis]).abs() < 1.0e-9 {
             continue;
         }
         if new_hi - new_lo < 1.0e-4 {
-            return Err(fail(format!("board {} would become too short", entry.board), "Check the joints of the resized boards."));
+            return Err(fail(
+                format!("board {} would become too short", entry.board),
+                "Check the joints of the resized boards.",
+            ));
         }
         let mut target = ib.1 - ib.0;
         target[axis] = new_hi - new_lo;
         let mut anchors = [Anchor::Min; 3];
-        anchors[axis] = if entry.from_high { Anchor::Max } else { Anchor::Min };
+        anchors[axis] = if entry.from_high {
+            Anchor::Max
+        } else {
+            Anchor::Min
+        };
         resize_object(model, entry.board, target, anchors)?;
         touched.insert(entry.board);
-        adjusted.push(json!({"joint": entry.joint, "board": entry.board, "axis": AXES[axis],
-            "overlap_mm": scene::mm(overlap), "length_mm": scene::mm(new_hi - new_lo)}));
+        adjusted.push(
+            json!({"joint": entry.joint, "board": entry.board, "axis": AXES[axis],
+            "overlap_mm": scene::mm(overlap), "length_mm": scene::mm(new_hi - new_lo)}),
+        );
     }
     let mut butted = Vec::new();
     for butt in &butts {
         let rb = bounds_of(model, butt.against)?;
         let ob = bounds_of(model, butt.board)?;
         let axis = butt.axis;
-        let (new_lo, new_hi) = if butt.on_high_side { (rb.1[axis], ob.1[axis]) } else { (ob.0[axis], rb.0[axis]) };
+        let (new_lo, new_hi) = if butt.on_high_side {
+            (rb.1[axis], ob.1[axis])
+        } else {
+            (ob.0[axis], rb.0[axis])
+        };
         if (new_lo - ob.0[axis]).abs() < 1.0e-9 && (new_hi - ob.1[axis]).abs() < 1.0e-9 {
             continue;
         }
         if new_hi - new_lo < 1.0e-4 {
-            return Err(fail(format!("board {} would become too short", butt.board), "Move it away from the resized board first."));
+            return Err(fail(
+                format!("board {} would become too short", butt.board),
+                "Move it away from the resized board first.",
+            ));
         }
         let mut target = ob.1 - ob.0;
         target[axis] = new_hi - new_lo;
         let mut anchors = [Anchor::Min; 3];
-        anchors[axis] = if butt.on_high_side { Anchor::Max } else { Anchor::Min };
+        anchors[axis] = if butt.on_high_side {
+            Anchor::Max
+        } else {
+            Anchor::Min
+        };
         resize_object(model, butt.board, target, anchors)?;
         touched.insert(butt.board);
         butted.push(json!({"board": butt.board, "against": butt.against, "axis": AXES[axis], "length_mm": scene::mm(new_hi - new_lo)}));
     }
     let mut done = modified(&touched);
     done.extra.insert("resized".into(), json!(resized));
-    done.extra.insert("joint_adjustments".into(), json!(adjusted));
+    done.extra
+        .insert("joint_adjustments".into(), json!(adjusted));
     if !butted.is_empty() {
         done.extra.insert("butt_adjustments".into(), json!(butted));
     }
@@ -1053,20 +1543,35 @@ pub(super) struct SetJointArgs {
 
 pub(super) fn set_joint(model: &mut Model, env: &ToolEnv, a: SetJointArgs) -> Res {
     let Some(connection) = model.connections.get(&a.id).cloned() else {
-        return Err(fail(format!("{} is not a joint", a.id), "Use ids from the joints list in get_scene."));
+        return Err(fail(
+            format!("{} is not a joint", a.id),
+            "Use ids from the joints list in get_scene.",
+        ));
     };
     let Operation::Joinery(mut settings) = connection.operation else {
-        return Err(fail(format!("{} is not a wood joint", a.id), "Only wood joints can be changed."));
+        return Err(fail(
+            format!("{} is not a wood joint", a.id),
+            "Only wood joints can be changed.",
+        ));
     };
     for board in connection.members {
         if !model.contains_entity(&board) {
-            return Err(fail(format!("board {board} of joint {} was erased", a.id), "Remove the joint with remove_joint."));
+            return Err(fail(
+                format!("board {board} of joint {} was erased", a.id),
+                "Remove the joint with remove_joint.",
+            ));
         }
         if model.is_locked(board) {
-            return Err(fail(format!("board {board} of joint {} is locked", a.id), "Locked entities cannot be changed; tell the designer to unlock it."));
+            return Err(fail(
+                format!("board {board} of joint {} is locked", a.id),
+                "Locked entities cannot be changed; tell the designer to unlock it.",
+            ));
         }
         if !leased(model, env, board) {
-            return Err(fail("not-leased", "select it first so you hold the edit lease"));
+            return Err(fail(
+                "not-leased",
+                "select it first so you hold the edit lease",
+            ));
         }
     }
     let changed_kind = a.kind.as_ref().is_some_and(|k| k.kind() != settings.kind);
@@ -1078,9 +1583,19 @@ pub(super) fn set_joint(model: &mut Model, env: &ToolEnv, a: SetJointArgs) -> Re
         None => false,
     };
     // Keep the current orientation unless the kind changed and no axes were given.
-    commit_joint(model, connection.members, settings, chosen_axes || !changed_kind, Some(a.id)).map_err(|failure| {
+    commit_joint(
+        model,
+        connection.members,
+        settings,
+        chosen_axes || !changed_kind,
+        Some(a.id),
+    )
+    .map_err(|failure| {
         if failure.error == "this orientation cannot cut these boards" && !chosen_axes {
-            fail("the joint's current orientation cannot cut it with these settings", failure.hint.unwrap_or_default())
+            fail(
+                "the joint's current orientation cannot cut it with these settings",
+                failure.hint.unwrap_or_default(),
+            )
         } else {
             failure
         }
@@ -1141,7 +1656,9 @@ fn face_selector(value: &Value) -> Result<FaceSel, Fail> {
         return Ok(FaceSel::Id(id));
     }
     let hint = "Name a face by the direction it faces (+x, -x, +y, -y, +z, -z), by its id from get_object, or * for any face.";
-    let text = value.as_str().ok_or_else(|| fail(format!("{value} is not a face"), hint))?;
+    let text = value
+        .as_str()
+        .ok_or_else(|| fail(format!("{value} is not a face"), hint))?;
     if text == "*" {
         return Ok(FaceSel::Any);
     }
@@ -1161,17 +1678,29 @@ fn face_selector(value: &Value) -> Result<FaceSel, Fail> {
 
 fn board_only(model: &Model, id: u64) -> Result<u64, Fail> {
     let board = one_object(model, id)?;
-    if model.objects[&board].entities.iter().any(|e| model.objects.contains_key(e)) {
-        return Err(fail(format!("{board} is a group of parts"), "Profile one board: get_object lists the group's children."));
+    if model.objects[&board]
+        .entities
+        .iter()
+        .any(|e| model.objects.contains_key(e))
+    {
+        return Err(fail(
+            format!("{board} is a group of parts"),
+            "Profile one board: get_object lists the group's children.",
+        ));
     }
     Ok(board)
 }
 
 fn mm_setting(value: Option<f64>, default: f64, what: &str) -> Result<f64, Fail> {
-    let Some(value) = value else { return Ok(default) };
+    let Some(value) = value else {
+        return Ok(default);
+    };
     let value = from_mm(finite(value, what)?);
     if !RouteSettings::SIZE.contains(&value) {
-        return Err(fail(format!("{what} out of range"), "Use a size between 0.1 mm and 100000 mm."));
+        return Err(fail(
+            format!("{what} out of range"),
+            "Use a size between 0.1 mm and 100000 mm.",
+        ));
     }
     Ok(value)
 }
@@ -1182,15 +1711,26 @@ pub(super) fn add_profile(model: &mut Model, a: AddProfileArgs) -> Res {
     let mut chosen: BTreeSet<u64> = BTreeSet::new();
     for edge in &a.edges {
         if !adjacency.contains_key(edge) {
-            return Err(fail(format!("{edge} is not an edge of board {board}"), "Choose edges with between, e.g. [[\"+z\", \"-y\"]] for the top front edge."));
+            return Err(fail(
+                format!("{edge} is not an edge of board {board}"),
+                "Choose edges with between, e.g. [[\"+z\", \"-y\"]] for the top front edge.",
+            ));
         }
         chosen.insert(*edge);
     }
-    let normals: BTreeMap<u64, Option<DVec3>> = adjacency.values().flatten().map(|f| (*f, scene::outward_normal(model, *f))).collect();
+    let normals: BTreeMap<u64, Option<DVec3>> = adjacency
+        .values()
+        .flatten()
+        .map(|f| (*f, scene::outward_normal(model, *f)))
+        .collect();
     let matches = |face: u64, selector: &FaceSel| match selector {
         FaceSel::Any => true,
         FaceSel::Id(id) => face == *id,
-        FaceSel::Facing(direction) => normals.get(&face).copied().flatten().is_some_and(|n| n.dot(*direction) > 0.999),
+        FaceSel::Facing(direction) => normals
+            .get(&face)
+            .copied()
+            .flatten()
+            .is_some_and(|n| n.dot(*direction) > 0.999),
     };
     for [x, y] in &a.between {
         let (sx, sy) = (face_selector(x)?, face_selector(y)?);
@@ -1211,15 +1751,27 @@ pub(super) fn add_profile(model: &mut Model, a: AddProfileArgs) -> Res {
         chosen.extend(found);
     }
     if chosen.is_empty() {
-        return Err(fail("no edges chosen", "Pass between, e.g. [[\"+z\", \"-y\"]] for the top front edge, or edge ids in edges."));
+        return Err(fail(
+            "no edges chosen",
+            "Pass between, e.g. [[\"+z\", \"-y\"]] for the top front edge, or edge ids in edges.",
+        ));
     }
     if chosen.len() > MAX_IDS {
-        return Err(fail("too many edges", format!("Profile at most {MAX_IDS} edges per call.")));
+        return Err(fail(
+            "too many edges",
+            format!("Profile at most {MAX_IDS} edges per call."),
+        ));
     }
     let defaults = RouteSettings::default();
-    let angle = finite(a.angle_degrees.unwrap_or(defaults.angle_degrees), "angle_degrees")?;
+    let angle = finite(
+        a.angle_degrees.unwrap_or(defaults.angle_degrees),
+        "angle_degrees",
+    )?;
     if !RouteSettings::ANGLE.contains(&angle) {
-        return Err(fail("angle_degrees out of range", "Use an angle between 1 and 89 degrees."));
+        return Err(fail(
+            "angle_degrees out of range",
+            "Use an angle between 1 and 89 degrees.",
+        ));
     }
     let settings = RouteSettings {
         profile: a.profile.profile(),
@@ -1233,17 +1785,28 @@ pub(super) fn add_profile(model: &mut Model, a: AddProfileArgs) -> Res {
         model.routes.insert(*edge, settings);
     }
     let errors = scene::joint_errors(model);
-    if let Some((edge, error)) = chosen.iter().find_map(|e| errors.get(e).map(|error| (*e, error))) {
+    if let Some((edge, error)) = chosen
+        .iter()
+        .find_map(|e| errors.get(e).map(|error| (*e, error)))
+    {
         return Err(fail(
             format!("the profile cannot be cut on edge {edge}: {error}"),
             "Use a smaller width or depth, a chamfer or bevel on angled edges, or other edges. Profiles must not overlap joints or each other.",
         ));
     }
-    let length: f64 = chosen.iter().filter_map(|e| model.edges.get(e)).map(|e| model.edge_length(e)).sum();
+    let length: f64 = chosen
+        .iter()
+        .filter_map(|e| model.edges.get(e))
+        .map(|e| model.edge_length(e))
+        .sum();
     let mut done = modified(&BTreeSet::from([board]));
-    done.extra.insert("profile".into(), json!(scene::profile_name(settings.profile)));
+    done.extra.insert(
+        "profile".into(),
+        json!(scene::profile_name(settings.profile)),
+    );
     done.extra.insert("edges".into(), json!(chosen));
-    done.extra.insert("length_mm".into(), json!(scene::mm(length)));
+    done.extra
+        .insert("length_mm".into(), json!(scene::mm(length)));
     Ok(done)
 }
 
@@ -1256,18 +1819,29 @@ pub(super) struct RemoveProfileArgs {
 
 pub(super) fn remove_profile(model: &mut Model, a: RemoveProfileArgs) -> Res {
     let board = board_only(model, a.id)?;
-    let mine: BTreeSet<u64> = model.objects[&board].entities.iter().copied().filter(|e| model.routes.contains_key(e)).collect();
+    let mine: BTreeSet<u64> = model.objects[&board]
+        .entities
+        .iter()
+        .copied()
+        .filter(|e| model.routes.contains_key(e))
+        .collect();
     let targets: Vec<u64> = match a.edges {
         None => mine.iter().copied().collect(),
         Some(edges) => {
             if let Some(edge) = edges.iter().find(|e| !mine.contains(e)) {
-                return Err(fail(format!("edge {edge} of board {board} has no profile"), "get_object on the board lists its profiles."));
+                return Err(fail(
+                    format!("edge {edge} of board {board} has no profile"),
+                    "get_object on the board lists its profiles.",
+                ));
             }
             edges
         }
     };
     if targets.is_empty() {
-        return Err(fail(format!("board {board} has no profiles"), "get_object on the board lists its profiles."));
+        return Err(fail(
+            format!("board {board} has no profiles"),
+            "get_object on the board lists its profiles.",
+        ));
     }
     for edge in &targets {
         model.routes.remove(edge);
@@ -1294,6 +1868,8 @@ struct StepArgs {
     minutes_per_m2: Option<f64>,
     drying_hours: Option<f64>,
     final_drying_hours: Option<f64>,
+    #[serde(default, deserialize_with = "finish_product_link")]
+    product_id: Option<Option<MaterialId>>,
     tint_rgb: Option<[u8; 3]>,
     strength: Option<u8>,
     sheen: Option<SheenArg>,
@@ -1310,11 +1886,26 @@ pub(super) struct FinishArgs {
     varnish: Option<StepArgs>,
 }
 
+fn finish_product_link<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<MaterialId>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
 fn apply_step(step: &mut Step, a: &StepArgs, what: &str) -> Result<(), Fail> {
     step.enabled = a.enabled.unwrap_or(true);
+    if let Some(product_id) = a.product_id {
+        if product_id.is_some_and(|id| id.is_nil()) {
+            return Err(format!("{what}.product_id must be a non-nil UUID").into());
+        }
+        step.product_id = product_id;
+    }
     if let Some(coats) = a.coats {
         if !(1..=100).contains(&coats) {
-            return Err(fail(format!("{what}.coats out of range"), "Use 1 to 100 coats."));
+            return Err(fail(
+                format!("{what}.coats out of range"),
+                "Use 1 to 100 coats.",
+            ));
         }
         step.coats = coats;
     }
@@ -1324,14 +1915,20 @@ fn apply_step(step: &mut Step, a: &StepArgs, what: &str) -> Result<(), Fail> {
     ] {
         if let Some(value) = value {
             if !value.is_finite() || !(0. ..=10_000.).contains(&value) {
-                return Err(fail(format!("{what}.{name} out of range"), "Use a value between 0 and 10000."));
+                return Err(fail(
+                    format!("{what}.{name} out of range"),
+                    "Use a value between 0 and 10000.",
+                ));
             }
             *slot = value;
         }
     }
     if let Some(hours) = a.final_drying_hours {
         if !hours.is_finite() || !(0. ..=10_000.).contains(&hours) {
-            return Err(fail(format!("{what}.final_drying_hours out of range"), "Use a value between 0 and 10000."));
+            return Err(fail(
+                format!("{what}.final_drying_hours out of range"),
+                "Use a value between 0 and 10000.",
+            ));
         }
         step.final_drying_hours = Some(hours);
     }
@@ -1353,19 +1950,37 @@ fn apply_step(step: &mut Step, a: &StepArgs, what: &str) -> Result<(), Fail> {
 
 pub(super) fn set_finish(model: &mut Model, a: FinishArgs) -> Res {
     let set = objects(model, &a.ids, true)?;
-    if !a.clear && a.sanding_grits.is_none() && a.pre_stain.is_none() && a.stain.is_none() && a.varnish.is_none() {
-        return Err(fail("nothing to set", "Pass sanding_grits, pre_stain, stain or varnish, or clear: true."));
+    if !a.clear
+        && a.sanding_grits.is_none()
+        && a.pre_stain.is_none()
+        && a.stain.is_none()
+        && a.varnish.is_none()
+    {
+        return Err(fail(
+            "nothing to set",
+            "Pass sanding_grits, pre_stain, stain or varnish, or clear: true.",
+        ));
     }
     if let Some(grits) = &a.sanding_grits
         && (grits.len() > 20 || grits.iter().any(|g| !(24..=3000).contains(g)))
     {
-        return Err(fail("sanding_grits out of range", "List up to 20 grits between 24 and 3000."));
+        return Err(fail(
+            "sanding_grits out of range",
+            "List up to 20 grits between 24 and 3000.",
+        ));
     }
     // A group sets every object inside it; finishing is counted per board.
-    let mut targets: BTreeSet<u64> = model.expand_entities(&set).into_iter().filter(|e| model.objects.contains_key(e)).collect();
+    let mut targets: BTreeSet<u64> = model
+        .expand_entities(&set)
+        .into_iter()
+        .filter(|e| model.objects.contains_key(e))
+        .collect();
     targets.extend(&set);
     if let Some(id) = targets.iter().find(|id| model.is_locked(**id)) {
-        return Err(fail(format!("entity {id} is locked"), "Locked entities cannot be changed; tell the designer to unlock it."));
+        return Err(fail(
+            format!("entity {id} is locked"),
+            "Locked entities cannot be changed; tell the designer to unlock it.",
+        ));
     }
     for id in &targets {
         let object = model.objects.get_mut(id).ok_or("missing object")?;
@@ -1378,16 +1993,36 @@ pub(super) fn set_finish(model: &mut Model, a: FinishArgs) -> Res {
         if let Some(grits) = &a.sanding_grits {
             let mut all: BTreeSet<u32> = settings.sanding_grits.iter().copied().collect();
             all.extend(grits);
-            let old: BTreeMap<u32, Step> = settings.sanding_grits.iter().copied().zip(settings.sanding.iter().cloned()).collect();
-            let after: BTreeMap<u32, bool> = settings.sanding_grits.iter().copied().zip(settings.sanding_after_varnish.iter().copied()).collect();
+            let old: BTreeMap<u32, Step> = settings
+                .sanding_grits
+                .iter()
+                .copied()
+                .zip(settings.sanding.iter().cloned())
+                .collect();
+            let after: BTreeMap<u32, bool> = settings
+                .sanding_grits
+                .iter()
+                .copied()
+                .zip(settings.sanding_after_varnish.iter().copied())
+                .collect();
             settings.sanding_grits = all.iter().copied().collect();
             settings.sanding = all
                 .iter()
-                .map(|grit| Step { enabled: grits.contains(grit), ..old.get(grit).cloned().unwrap_or_default() })
+                .map(|grit| Step {
+                    enabled: grits.contains(grit),
+                    ..old.get(grit).cloned().unwrap_or_default()
+                })
                 .collect();
-            settings.sanding_after_varnish = all.iter().map(|grit| after.get(grit).copied().unwrap_or(false)).collect();
+            settings.sanding_after_varnish = all
+                .iter()
+                .map(|grit| after.get(grit).copied().unwrap_or(false))
+                .collect();
         }
-        for (args, step, what) in [(&a.pre_stain, &mut settings.pre_stain, "pre_stain"), (&a.stain, &mut settings.stain, "stain"), (&a.varnish, &mut settings.varnish, "varnish")] {
+        for (args, step, what) in [
+            (&a.pre_stain, &mut settings.pre_stain, "pre_stain"),
+            (&a.stain, &mut settings.stain, "stain"),
+            (&a.varnish, &mut settings.varnish, "varnish"),
+        ] {
             if let Some(args) = args {
                 apply_step(step, args, what)?;
             }
@@ -1400,8 +2035,72 @@ pub(super) fn set_finish(model: &mut Model, a: FinishArgs) -> Res {
     if let Some(first) = set.first().and_then(|id| scene::finish_json(model, *id)) {
         done.extra.insert("finish".into(), first);
     }
-    done.extra.insert("objects_set".into(), json!(targets.len()));
+    done.extra
+        .insert("objects_set".into(), json!(targets.len()));
     Ok(done)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ApplyGlueArgs {
+    ids: Option<Vec<u64>>,
+}
+
+pub(super) fn apply_glue(model: &mut Model, env: &ToolEnv, a: ApplyGlueArgs) -> Res {
+    let ids = match a.ids.as_deref() {
+        Some(ids) => entities(model, ids, true)?,
+        None if env.hide_selection || env.selection.is_empty() => {
+            return Err(fail("no shared selection", "Pass ids of boards or faces to glue."));
+        }
+        None => {
+            let ids: Vec<_> = env.selection.iter().copied().collect();
+            let ids = entities(model, &ids, true)?;
+            if ids.iter().any(|&id| !leased(model, env, id)) {
+                return Err(fail("not-leased", "Select the boards or faces so you hold the edit lease."));
+            }
+            ids
+        }
+    };
+    Ok(modified(&model.glue_contact_faces(&ids)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GlueFaceArgs {
+    face_id: u64,
+    polygons_mm: Option<Vec<Vec<V3>>>,
+}
+
+pub(super) fn edit_glue(model: &mut Model, a: GlueFaceArgs, edit: PatchEdit) -> Res {
+    let id = a.face_id;
+    let face = entities(model, &[id], true)?;
+    if !model.faces.contains_key(&id) || model.reference_images.contains_key(&id) {
+        return Err(fail(format!("{id} is not a glueable face"), "Pass a stock or drawn face id from get_object."));
+    }
+    let changed = if let Some(polygons) = a.polygons_mm {
+        if polygons.is_empty()
+            || polygons.iter().map(Vec::len).sum::<usize>() > MAX_POINTS
+            || polygons.iter().any(|p| p.len() < 3)
+        {
+            return Err(fail(
+                "invalid polygons_mm",
+                format!("Pass one or more outlines with at least 3 points each and at most {MAX_POINTS} points total."),
+            ));
+        }
+        let polygons = polygons.into_iter()
+            .map(|p| p.into_iter().map(point).collect::<Result<Vec<_>, _>>())
+            .collect::<Result<Vec<_>, _>>()?;
+        model.edit_glue_polygons(id, &polygons, edit).ok_or_else(|| fail(
+            "invalid glue patch",
+            "Pass simple outlines on the face plane. For set_glue, they must cover some of the face.",
+        ))?
+    } else {
+        match edit {
+            PatchEdit::Set => model.glue_face(id),
+            PatchEdit::Remove => model.wood_glue.remove(&id).is_some(),
+        }
+    };
+    Ok(if changed { modified(&face) } else { Done::default() })
 }
 
 #[derive(Deserialize)]
@@ -1419,7 +2118,7 @@ fn joint_minutes(kind: JointKind) -> f64 {
         JointKind::Rabbet => 5.,
         JointKind::Dovetail => 25.,
         JointKind::Finger => 15.,
-        JointKind::Biscuit | JointKind::Domino => 5.,
+        JointKind::PocketScrew | JointKind::Dowel | JointKind::Biscuit | JointKind::Domino => 5.,
         JointKind::Groove => 5.,
         JointKind::LooseTongue => 8.,
     }
@@ -1432,10 +2131,8 @@ fn round1(value: f64) -> f64 {
 }
 
 pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
-    let scope: Option<BTreeSet<u64>> = match &a.ids {
-        Some(ids) => Some(model.expand_entities(&objects(model, ids, false)?)),
-        None => None,
-    };
+    let objects = a.ids.as_ref().map(|ids| objects(model, ids, false)).transpose()?;
+    let scope = objects.as_ref().map(|ids| model.expand_entities(ids));
     let in_scope = |id: u64| scope.as_ref().is_none_or(|s| s.contains(&id));
     // Each face counts once, for the object that holds it.
     let mut areas: BTreeMap<u64, f64> = BTreeMap::new();
@@ -1443,7 +2140,12 @@ pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
         if model.is_hidden(object.id) {
             continue;
         }
-        for face in object.entities.iter().filter(|e| in_scope(**e)).filter_map(|e| model.faces.get(e)) {
+        for face in object
+            .entities
+            .iter()
+            .filter(|e| in_scope(**e))
+            .filter_map(|e| model.faces.get(e))
+        {
             let area = model.face_area(face);
             if area.is_finite() && area > 0. && !model.is_hidden(face.id) {
                 *areas.entry(object.id).or_default() += area;
@@ -1454,7 +2156,10 @@ pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
     let mut tasks: BTreeMap<String, (f64, f64, usize)> = BTreeMap::new();
     let mut finished = 0;
     for (id, area) in &areas {
-        let mut settings = model.objects[id].surface_treatment_override().unwrap_or(&defaults).clone();
+        let mut settings = model.objects[id]
+            .surface_treatment_override()
+            .unwrap_or(&defaults)
+            .clone();
         settings.sanitize();
         if settings.any_enabled() {
             finished += 1;
@@ -1473,7 +2178,9 @@ pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
         .collect();
     let mut joints: BTreeMap<&'static str, (usize, f64)> = BTreeMap::new();
     for connection in model.connections.values() {
-        let Operation::Joinery(settings) = &connection.operation else { continue };
+        let Operation::Joinery(settings) = &connection.operation else {
+            continue;
+        };
         if !connection.members.iter().all(|m| in_scope(*m)) {
             continue;
         }
@@ -1483,11 +2190,15 @@ pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
     }
     let mut router: BTreeMap<&'static str, (usize, f64)> = BTreeMap::new();
     for (edge, settings) in &model.routes {
-        let Some(e) = model.edges.get(edge) else { continue };
+        let Some(e) = model.edges.get(edge) else {
+            continue;
+        };
         if settings.profile == Profile::None || !in_scope(*edge) {
             continue;
         }
-        let entry = router.entry(scene::profile_name(settings.profile)).or_default();
+        let entry = router
+            .entry(scene::profile_name(settings.profile))
+            .or_default();
         entry.0 += 1;
         entry.1 += model.edge_length(e);
     }
@@ -1501,13 +2212,17 @@ pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
                 "work_minutes": round1(ROUTER_SETUP_MINUTES + metres * ROUTER_MINUTES_PER_METRE)})
         })
         .collect();
-    let router_work: f64 = router.values().map(|(_, metres)| ROUTER_SETUP_MINUTES + metres * ROUTER_MINUTES_PER_METRE).sum();
+    let router_work: f64 = router
+        .values()
+        .map(|(_, metres)| ROUTER_SETUP_MINUTES + metres * ROUTER_MINUTES_PER_METRE)
+        .sum();
     let work = finishing_work + joint_work + router_work;
     let total_area: f64 = areas.values().sum();
     let mut out = json!({
         "boards": areas.len(),
         "finished_boards": finished,
         "surface_area_m2": (total_area * 1000.).round() / 1000.,
+        "glue_area_m2": model.estimated_wood_glue_area(objects.as_ref()),
         "finishing": finishing,
         "joinery": joints.iter().map(|(kind, (count, minutes))| json!({"kind": kind, "count": count, "work_minutes": round1(*minutes)})).collect::<Vec<_>>(),
         "router": router_rows,
@@ -1516,12 +2231,15 @@ pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
             "by_category": {"finishing_work_minutes": round1(finishing_work), "finishing_wait_minutes": round1(finishing_wait),
                 "joinery_work_minutes": round1(joint_work), "router_work_minutes": round1(router_work)}},
         "wood": crate::review::cut_list_for(model, scope.as_ref())["materials"].clone(),
+        "costs": {"available": false, "currency": null, "partial": true,
+            "note": "Price unavailable in file mode. Run get_estimate in live mode to use the device catalog."},
         "note": "BenchUp's default allowances: joints by kind, router 5 min setup per profile plus 1 min per metre, finishing per m² and coat. \
                  The last coat of a stage waits its final drying time. elapsed_hours adds work and drying, as if done one after the other. \
-                 Boards without set_finish use the defaults, which sand and finish nothing. Rates and prices edited in the app are not stored in the project.",
+                 Boards without set_finish use the defaults, which sand and finish nothing.",
     });
     if finished == 0 {
-        out["hint"] = json!("No board has a finish yet: set one with set_finish to estimate finishing time.");
+        out["hint"] =
+            json!("No board has a finish yet: set one with set_finish to estimate finishing time.");
     }
     read(out)
 }
@@ -1558,7 +2276,10 @@ fn ray_triangle(origin: DVec3, direction: DVec3, [a, b, c]: &[DVec3; 3]) -> Opti
 }
 
 fn owner_info(model: &Model, entity: u64) -> Value {
-    let Some(owner) = model.parent(entity).filter(|o| model.objects.contains_key(o)) else {
+    let Some(owner) = model
+        .parent(entity)
+        .filter(|o| model.objects.contains_key(o))
+    else {
         return json!({"object": null});
     };
     let mut path = Vec::new();
@@ -1576,17 +2297,26 @@ fn owner_info(model: &Model, entity: u64) -> Value {
 
 pub(super) fn measure_space(model: &Model, a: SpaceArgs) -> Res {
     let origin = point(a.point_mm)?;
-    let axes: Vec<AxisArg> = a.axes.unwrap_or_else(|| vec![AxisArg::X, AxisArg::Y, AxisArg::Z]);
+    let axes: Vec<AxisArg> = a
+        .axes
+        .unwrap_or_else(|| vec![AxisArg::X, AxisArg::Y, AxisArg::Z]);
     let triangles: Vec<(u64, Vec<[DVec3; 3]>)> = model
         .faces
         .values()
-        .filter(|f| !model.is_hidden(f.id) && model.parent(f.id).is_none_or(|p| !model.is_hidden(p)))
+        .filter(|f| {
+            !model.is_hidden(f.id) && model.parent(f.id).is_none_or(|p| !model.is_hidden(p))
+        })
         .map(|f| (f.id, model.face_triangles(f)))
         .collect();
     let cast = |direction: DVec3| -> Option<(u64, f64)> {
         triangles
             .iter()
-            .filter_map(|(id, tris)| tris.iter().filter_map(|t| ray_triangle(origin, direction, t)).min_by(f64::total_cmp).map(|t| (*id, t)))
+            .filter_map(|(id, tris)| {
+                tris.iter()
+                    .filter_map(|t| ray_triangle(origin, direction, t))
+                    .min_by(f64::total_cmp)
+                    .map(|t| (*id, t))
+            })
             .min_by(|x, y| x.1.total_cmp(&y.1))
     };
     let mut out = serde_json::Map::new();
@@ -1621,18 +2351,37 @@ pub(super) fn measure_space(model: &Model, a: SpaceArgs) -> Res {
     let inside: Vec<Value> = model
         .objects
         .keys()
-        .filter(|id| !model.is_hidden(**id) && model.objects[*id].entities.iter().all(|e| !model.objects.contains_key(e)))
-        .filter(|id| model.selection_bounds(&BTreeSet::from([**id])).is_some_and(|(lo, hi)| (origin - lo).min_element() > 1e-9 && (hi - origin).min_element() > 1e-9))
+        .filter(|id| {
+            !model.is_hidden(**id)
+                && model.objects[*id]
+                    .entities
+                    .iter()
+                    .all(|e| !model.objects.contains_key(e))
+        })
+        .filter(|id| {
+            model
+                .selection_bounds(&BTreeSet::from([**id]))
+                .is_some_and(|(lo, hi)| {
+                    (origin - lo).min_element() > 1e-9 && (hi - origin).min_element() > 1e-9
+                })
+        })
         .take(20)
         .map(|id| json!({"id": id, "name": model.objects[id].name}))
         .collect();
     let mut result = json!({"point_mm": scene::point_mm(origin), "axes": Value::Object(out)});
-    if result["axes"].as_object().is_some_and(|axes| axes.values().any(|a| a["minus"].is_null() || a["plus"].is_null())) {
-        result["null_means"] = json!("nothing in that direction, so the gap along that axis is open (free_gap_mm null)");
+    if result["axes"].as_object().is_some_and(|axes| {
+        axes.values()
+            .any(|a| a["minus"].is_null() || a["plus"].is_null())
+    }) {
+        result["null_means"] = json!(
+            "nothing in that direction, so the gap along that axis is open (free_gap_mm null)"
+        );
     }
     if !inside.is_empty() {
         result["inside"] = json!(inside);
-        result["note"] = json!("The point is inside the bounding box of these boards; distances are measured from inside them.");
+        result["note"] = json!(
+            "The point is inside the bounding box of these boards; distances are measured from inside them."
+        );
     }
     read(result)
 }
@@ -1652,7 +2401,12 @@ pub(super) fn find_surfaces(model: &Model, a: SurfacesArgs) -> Res {
     let wanted = match &a.facing {
         Some(text) => match face_selector(&json!(text))? {
             FaceSel::Facing(direction) => Some(direction),
-            _ => return Err(fail("facing must be a direction", "Use +x, -x, +y, -y, +z or -z.")),
+            _ => {
+                return Err(fail(
+                    "facing must be a direction",
+                    "Use +x, -x, +y, -y, +z or -z.",
+                ));
+            }
         },
         None => None,
     };
@@ -1666,18 +2420,30 @@ pub(super) fn find_surfaces(model: &Model, a: SurfacesArgs) -> Res {
         if area.is_nan() || area < min_area {
             continue;
         }
-        let owner = model.parent(face.id).filter(|o| model.objects.contains_key(o));
+        let owner = model
+            .parent(face.id)
+            .filter(|o| model.objects.contains_key(o));
         if owner.is_some_and(|o| model.is_hidden(o)) {
             continue;
         }
-        let closed = owner.is_some_and(|o| *solid.entry(o).or_insert_with(|| model.solid_volume(o).is_ok()));
+        let closed = owner.is_some_and(|o| {
+            *solid
+                .entry(o)
+                .or_insert_with(|| model.solid_volume(o).is_ok())
+        });
         if closed && !a.include_solids.unwrap_or(false) {
             continue;
         }
-        let Some(plane) = faces::plane(model, &face.vertices) else { continue };
+        let Some(plane) = faces::plane(model, &face.vertices) else {
+            continue;
+        };
         // Faces of closed parts point outward; a loose face's normal is only
         // its drawing order, so either side matches a direction.
-        let normal = if closed { plane.normal * scene::outward_sign(model, face.id) } else { plane.normal };
+        let normal = if closed {
+            plane.normal * scene::outward_sign(model, face.id)
+        } else {
+            plane.normal
+        };
         if let Some(direction) = wanted {
             let along = normal.dot(direction);
             if !(along > 0.999 || (!closed && along < -0.999)) {
@@ -1690,9 +2456,17 @@ pub(super) fn find_surfaces(model: &Model, a: SurfacesArgs) -> Res {
         if let Some(facing) = scene::facing_name(normal) {
             entry["facing"] = json!(facing);
         }
-        entry["normal"] = json!([round1(normal.x * 100.) / 100., round1(normal.y * 100.) / 100., round1(normal.z * 100.) / 100.]);
+        entry["normal"] = json!([
+            round1(normal.x * 100.) / 100.,
+            round1(normal.y * 100.) / 100.,
+            round1(normal.z * 100.) / 100.
+        ]);
         if let Some(axis) = (0..3).find(|i| normal[*i].abs() > 0.999) {
-            entry["plane"] = json!(format!("{} = {}", ["x", "y", "z"][axis], scene::mm(plane.origin[axis])));
+            entry["plane"] = json!(format!(
+                "{} = {}",
+                ["x", "y", "z"][axis],
+                scene::mm(plane.origin[axis])
+            ));
         }
         if let Some(bounds) = scene::bounds_json(model, &BTreeSet::from([face.id])) {
             entry["bounds_mm"] = json!({"min": bounds["min"], "max": bounds["max"]});
@@ -1706,7 +2480,9 @@ pub(super) fn find_surfaces(model: &Model, a: SurfacesArgs) -> Res {
     let total = found.len();
     let mut out = json!({"total": total, "surfaces": found.into_iter().take(limit).map(|(_, e)| e).collect::<Vec<_>>()});
     if total == 0 {
-        out["note"] = json!("No open surfaces of that size: everything is a closed board. Lower min_area_mm2 to see smaller faces.");
+        out["note"] = json!(
+            "No open surfaces of that size: everything is a closed board. Lower min_area_mm2 to see smaller faces."
+        );
     }
     read(out)
 }
@@ -1720,16 +2496,27 @@ mod tests {
         // Two unit squares side by side; the left one's shared edge is whole,
         // the right one's is split at its middle (vertex 7).
         let points: BTreeMap<u64, DVec3> = [
-            (1, [0., 0.]), (2, [1., 0.]), (3, [1., 1.]), (4, [0., 1.]),
-            (5, [2., 0.]), (6, [2., 1.]), (7, [1., 0.5]),
+            (1, [0., 0.]),
+            (2, [1., 0.]),
+            (3, [1., 1.]),
+            (4, [0., 1.]),
+            (5, [2., 0.]),
+            (6, [2., 1.]),
+            (7, [1., 0.5]),
         ]
         .into_iter()
         .map(|(id, [x, y])| (id, DVec3::new(x, y, 0.)))
         .collect();
         let position = |v: u64| points[&v];
         let (left, right) = (vec![1, 2, 3, 4], vec![2, 5, 6, 3, 7]);
-        assert!(merged_ring(&left, &right, &position, DVec3::Z).is_none(), "without the T-junction vertex they share no edge");
-        let (l, r) = (with_t_vertices(&left, &right, &position), with_t_vertices(&right, &left, &position));
+        assert!(
+            merged_ring(&left, &right, &position, DVec3::Z).is_none(),
+            "without the T-junction vertex they share no edge"
+        );
+        let (l, r) = (
+            with_t_vertices(&left, &right, &position),
+            with_t_vertices(&right, &left, &position),
+        );
         assert_eq!(l, vec![1, 2, 7, 3, 4]);
         let merged = merged_ring(&l, &r, &position, DVec3::Z).unwrap();
         assert_eq!(merged.outer.len(), 6, "{:?}", merged.outer);
@@ -1763,7 +2550,10 @@ fn straight_runs(model: &Model, edges: &BTreeSet<u64>) -> (BTreeMap<u64, Vec<u64
         .filter(|(_, others)| others.len() == 2 && others[0] != others[1])
         .filter(|(v, others)| {
             let p = model.vertices[*v].position;
-            let (a, b) = (model.vertices[&others[0]].position - p, model.vertices[&others[1]].position - p);
+            let (a, b) = (
+                model.vertices[&others[0]].position - p,
+                model.vertices[&others[1]].position - p,
+            );
             let cross = a.cross(b).length();
             cross <= 1.0e-9 * a.length() * b.length() && a.dot(b) < 0.
         })
@@ -1773,8 +2563,15 @@ fn straight_runs(model: &Model, edges: &BTreeSet<u64>) -> (BTreeMap<u64, Vec<u64
 }
 
 pub(super) fn get_vertices(model: &Model, a: VerticesArgs) -> Res {
-    let object = objects(model, &[a.id], false)?.into_iter().next().ok_or("missing object")?;
-    let edges: BTreeSet<u64> = model.expand_entities(&BTreeSet::from([object])).into_iter().filter(|e| model.edges.contains_key(e)).collect();
+    let object = objects(model, &[a.id], false)?
+        .into_iter()
+        .next()
+        .ok_or("missing object")?;
+    let edges: BTreeSet<u64> = model
+        .expand_entities(&BTreeSet::from([object]))
+        .into_iter()
+        .filter(|e| model.edges.contains_key(e))
+        .collect();
     let (around, straight) = straight_runs(model, &edges);
     let only = a.straight_only.unwrap_or(false);
     let listed: Vec<Value> = straight
@@ -1784,12 +2581,19 @@ pub(super) fn get_vertices(model: &Model, a: VerticesArgs) -> Res {
         .take(MAX_VERTICES_LISTED)
         .map(|v| json!({"id": v, "position_mm": scene::point_mm(model.vertices[&v].position), "edges": around[&v].len(), "straight_run": straight.contains(&v)}))
         .collect();
-    read(json!({"vertices": listed, "vertex_count": around.len(), "straight_run_count": straight.len()}))
+    read(
+        json!({"vertices": listed, "vertex_count": around.len(), "straight_run_count": straight.len()}),
+    )
 }
 
 pub(super) fn clean_aligned_vertices(model: &mut Model, a: CleanArgs) -> Res {
     let set = entities(model, &a.ids, true)?;
-    let removed = model.clean_collinear_vertices(&set).map_err(|e| fail(e, "Unlock the objects, or use ids of objects and loose edges."))?;
+    let removed = model.clean_collinear_vertices(&set).map_err(|e| {
+        fail(
+            e,
+            "Unlock the objects, or use ids of objects and loose edges.",
+        )
+    })?;
     let mut done = modified(&set);
     done.extra.insert("removed".into(), json!(removed));
     Ok(done)
@@ -1805,18 +2609,36 @@ pub(super) struct WeldArgs {
 
 pub(super) fn weld_vertices(model: &mut Model, a: WeldArgs) -> Res {
     let set = entities(model, &a.ids, true)?;
-    let pairs: Vec<(u64, u64)> = a.pairs.unwrap_or_default().into_iter().map(|[from, to]| (from, to)).collect();
-    let tolerance = a.tolerance_mm.unwrap_or(if pairs.is_empty() { 0.1 } else { 0. });
+    let pairs: Vec<(u64, u64)> = a
+        .pairs
+        .unwrap_or_default()
+        .into_iter()
+        .map(|[from, to]| (from, to))
+        .collect();
+    let tolerance = a
+        .tolerance_mm
+        .unwrap_or(if pairs.is_empty() { 0.1 } else { 0. });
     if !(0. ..=5.).contains(&tolerance) {
-        return Err(fail("tolerance_mm must be between 0 and 5", "Larger gaps need explicit pairs."));
+        return Err(fail(
+            "tolerance_mm must be between 0 and 5",
+            "Larger gaps need explicit pairs.",
+        ));
     }
     let welded = model
         .weld_vertices(&set, scene::from_mm(tolerance), &pairs)
-        .map_err(|e| fail(e, "Use get_vertices for vertex ids; unlock the objects first."))?;
+        .map_err(|e| {
+            fail(
+                e,
+                "Use get_vertices for vertex ids; unlock the objects first.",
+            )
+        })?;
     let mut done = modified(&set);
     done.extra.insert("welded".into(), json!(welded.vertices));
-    done.extra.insert("edges_removed".into(), json!(welded.edges_removed));
-    done.extra.insert("faces_removed".into(), json!(welded.faces_removed));
-    done.extra.insert("double_faces".into(), json!(welded.double_faces));
+    done.extra
+        .insert("edges_removed".into(), json!(welded.edges_removed));
+    done.extra
+        .insert("faces_removed".into(), json!(welded.faces_removed));
+    done.extra
+        .insert("double_faces".into(), json!(welded.double_faces));
     Ok(done)
 }

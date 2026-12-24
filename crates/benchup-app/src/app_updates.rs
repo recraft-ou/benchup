@@ -1,5 +1,5 @@
-use benchup_core::tr;
 use super::*;
+use benchup_core::tr;
 
 impl BenchUpApp {
     pub(super) fn update_window(&mut self, ctx: &egui::Context) {
@@ -20,28 +20,57 @@ impl BenchUpApp {
                 ui.add_space(12.);
                 ui.add_enabled_ui(self.updates.available(), |ui| {
                     let mut enabled = self.updates.automatic_updates();
-                    if ui.checkbox(&mut enabled, tr!("app_updates.automatically_check_and_download_updates")).changed() {
+                    if ui
+                        .control_checkbox(
+                            &mut enabled,
+                            tr!("app_updates.automatically_check_and_download_updates"),
+                        )
+                        .changed()
+                    {
                         self.updates.set_automatic_updates(enabled, ctx);
                     }
                 });
-                ui.text_label(RichText::new(tr!("app_updates.automatic_checks_run_at_most_once_a_day")).small());
+                ui.text_label(
+                    RichText::new(tr!("app_updates.automatic_checks_run_at_most_once_a_day"))
+                        .small(),
+                );
                 if let Some(error) = &self.updates.error {
                     ui.add_space(8.);
                     ui.text_colored_label(ACCENT, error);
                 }
                 if self.updates.ready() {
                     ui.add_space(8.);
-                    ui.text_label(tr!("app_updates.restarting_saves_your_model_locally_and_restores_it"));
+                    ui.text_label(if self.general_settings.autosave {
+                        tr!("app_updates.restarting_saves_your_model_locally_and_restores_it")
+                    } else {
+                        tr!("settings.autosave_off_hint")
+                    });
                 }
             });
             modal.footer(|ui| {
-                if ui.button(tr!("common.close")).clicked() { ui.close(); }
+                if ui.button(tr!("common.close")).clicked() {
+                    ui.close();
+                }
                 if self.updates.ready() {
-                    restart = primary_button(ui, tr!("app_updates.restart_now"), self.can_restart_for_update()).clicked();
-                } else if primary_button(ui, tr!("app_updates.check_now"), self.updates.available() && !self.updates.busy()).clicked() {
+                    restart = primary_button(
+                        ui,
+                        tr!("app_updates.restart_now"),
+                        self.can_restart_for_update(),
+                    )
+                    .clicked();
+                } else if primary_button(
+                    ui,
+                    tr!("app_updates.check_now"),
+                    self.updates.available() && !self.updates.busy(),
+                )
+                .clicked()
+                {
                     self.updates.check(ctx, false);
                 }
-                ui.hyperlink_to(tr!("app_updates.release_notes"), "https://github.com/regenova/benchup/releases");
+                ui.hyperlink_to(
+                    tr!("app_updates.release_notes"),
+                    "https://github.com/zerobuck3d/benchup/releases",
+                );
             });
         });
         if response.should_close() {
@@ -67,8 +96,13 @@ impl BenchUpApp {
                 tr!("app_updates.finish_the_current_file_operation_or_modeling_preview").into(),
             );
         }
+        if !self.general_settings.autosave {
+            return Ok(());
+        }
         if self.storage_recovery {
-            return Err(tr!("app_updates.your_previous_workspace_could_not_be_restored_make").into());
+            return Err(
+                tr!("app_updates.your_previous_workspace_could_not_be_restored_make").into(),
+            );
         }
         self.persist();
         if let Some(error) = &self.save_error {
@@ -78,7 +112,12 @@ impl BenchUpApp {
             ));
         }
         crate::updates::Resume::save(&self.doc, self.project.path.clone(), self.project.modified)
-            .map_err(|e| tr!("app_updates.could_not_save_your_workspace_for_restart", e = e))
+            .map_err(|e| {
+                tr!(
+                    "app_updates.could_not_save_your_workspace_for_restart",
+                    e = e
+                )
+            })
     }
 
     pub(super) fn restart_for_update(&mut self, ctx: &egui::Context) {
@@ -148,5 +187,9 @@ mod tests {
         assert!(app.save_error.is_some());
         assert_eq!(app.doc.model, model);
         assert!(!app.updates.restarting);
+
+        app.general_settings.autosave = false;
+        assert!(app.prepare_update_restart().is_ok());
+        assert_eq!(app.doc.model, model);
     }
 }

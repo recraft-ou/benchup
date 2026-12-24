@@ -26,6 +26,12 @@ impl BenchUpApp {
         hit: Option<u64>,
         additive: bool,
     ) -> bool {
+        if self.main_section == MainSection::Shaping && !additive
+            && let Some(id) = self.drill_at(position)
+        {
+            self.inspect_drill(id, ctx);
+            return true;
+        }
         let Some(hit) = hit else {
             self.selection_click = None;
             if !additive {
@@ -66,7 +72,7 @@ impl BenchUpApp {
                 self.begin_text_edit(hit, ctx);
                 return true;
             }
-            if self.doc.model.objects.contains_key(&hit) {
+            if self.part_edit_mode_available() && self.doc.model.objects.contains_key(&hit) {
                 self.enter_object(hit, ctx);
                 return true;
             }
@@ -75,14 +81,14 @@ impl BenchUpApp {
             .update_for_revision(&self.doc.model, revision);
         let hits = expand_click(&self.doc.model, hit, count, |id| {
             let state = self.entity_cache.get(id);
-            !state.hidden && state.context == Some(id)
+            !state.hidden && state.context == Some(id) && !self.design_machining_geometry(id)
         });
         self.selected = if additive {
             before.symmetric_difference(&hits).copied().collect()
         } else {
             hits
         };
-        self.router_selection_click(ctx, position, hit);
+        self.router_selection_click(position, hit);
         self.selection_click = Some(Click {
             hit,
             position,

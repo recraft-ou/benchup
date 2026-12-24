@@ -3,4 +3,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://benchup3d.github.io/benchup/sitemap.xml
+Sitemap: https://zerobuck3d.github.io/benchup/sitemap.xml

@@ -66,7 +66,10 @@ struct Fail {
 }
 impl From<&str> for Fail {
     fn from(error: &str) -> Self {
-        Self { error: error.into(), hint: None }
+        Self {
+            error: error.into(),
+            hint: None,
+        }
     }
 }
 impl From<String> for Fail {
@@ -75,7 +78,10 @@ impl From<String> for Fail {
     }
 }
 fn fail(error: impl Into<String>, hint: impl Into<String>) -> Fail {
-    Fail { error: error.into(), hint: Some(hint.into()) }
+    Fail {
+        error: error.into(),
+        hint: Some(hint.into()),
+    }
 }
 
 #[derive(Default)]
@@ -89,7 +95,10 @@ struct Done {
 type Res = Result<Done, Fail>;
 
 fn modified(ids: &BTreeSet<u64>) -> Done {
-    Done { modified: ids.iter().copied().collect(), ..Default::default() }
+    Done {
+        modified: ids.iter().copied().collect(),
+        ..Default::default()
+    }
 }
 
 /// (name, mutating)
@@ -101,6 +110,9 @@ const TOOLS: &[(&str, bool)] = &[
     ("list_stock_materials", false),
     ("list_wood_species", false),
     ("find_identical_objects", false),
+    ("list_stock_catalog", false),
+    ("set_stock_price", false),
+    ("set_finish_product", false),
     ("check_model", false),
     ("get_cut_list", false),
     ("get_guide", false),
@@ -137,6 +149,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("rename", true),
     ("set_material", true),
     ("set_grain", true),
+    ("set_cut_allowance", true),
     ("group", true),
     ("ungroup", true),
     ("make_unique", true),
@@ -151,6 +164,9 @@ const TOOLS: &[(&str, bool)] = &[
     ("add_profile", true),
     ("remove_profile", true),
     ("set_finish", true),
+    ("apply_glue", true),
+    ("set_glue", true),
+    ("remove_glue", true),
     ("add_dimension", true),
     ("add_text", true),
     ("select", false),
@@ -163,6 +179,15 @@ pub fn is_mutating(name: &str) -> bool {
 }
 pub fn is_known(name: &str) -> bool {
     TOOLS.iter().any(|(n, _)| *n == name)
+}
+
+/// Device preference changes require live control but do not edit the model.
+pub fn changes_catalog(name: &str) -> bool {
+    matches!(name, "set_stock_price" | "set_finish_product")
+}
+
+pub fn is_catalog_tool(name: &str) -> bool {
+    name == "list_stock_catalog" || changes_catalog(name)
 }
 
 // ---------------------------------------------------------------- schemas
@@ -184,7 +209,11 @@ fn number() -> Value {
 }
 /// A tag name: core rejects names over 128 bytes, so the schema says so.
 fn tag_name(nullable: bool) -> Value {
-    let kind = if nullable { json!(["string", "null"]) } else { json!("string") };
+    let kind = if nullable {
+        json!(["string", "null"])
+    } else {
+        json!("string")
+    };
     json!({"type": kind, "maxLength": MAX_TAG_BYTES,
         "description": format!("At most {MAX_TAG_BYTES} bytes (UTF-8); not \"Untagged\".")})
 }
@@ -228,16 +257,28 @@ pub struct Call {
 }
 impl Call {
     pub fn new(id: impl Into<String>, name: impl Into<String>, arguments: Value) -> Self {
-        Self { id: id.into(), name: name.into(), arguments, raw: None }
+        Self {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+            raw: None,
+        }
     }
     /// Arguments as the text a model produced. Empty text means `{}`; text
     /// that is not JSON is kept and fails with the structured
     /// `invalid arguments: ...` error when executed.
     pub fn from_text(id: impl Into<String>, name: impl Into<String>, arguments: &str) -> Self {
-        let text = if arguments.trim().is_empty() { "{}" } else { arguments };
+        let text = if arguments.trim().is_empty() {
+            "{}"
+        } else {
+            arguments
+        };
         match serde_json::from_str::<Value>(text) {
             Ok(value) => Self::new(id, name, value),
-            Err(_) => Self { raw: Some(arguments.to_owned()), ..Self::new(id, name, Value::Null) },
+            Err(_) => Self {
+                raw: Some(arguments.to_owned()),
+                ..Self::new(id, name, Value::Null)
+            },
         }
     }
 }
@@ -246,8 +287,10 @@ impl Call {
 pub fn openai_tools() -> Vec<Value> {
     definitions()
         .into_iter()
-        .map(|d| json!({"type": "function", "function": {
-            "name": d.name, "description": d.description, "parameters": d.input_schema}}))
+        .map(|d| {
+            json!({"type": "function", "function": {
+            "name": d.name, "description": d.description, "parameters": d.input_schema}})
+        })
         .collect()
 }
 
@@ -255,95 +298,317 @@ pub fn openai_tools() -> Vec<Value> {
 pub fn mcp_tools() -> Vec<Value> {
     definitions()
         .into_iter()
-        .map(|d| json!({"name": d.name, "description": d.description, "inputSchema": d.input_schema}))
+        .map(|d| {
+            let mut tool = json!({"name": d.name, "description": d.description, "inputSchema": d.input_schema});
+            if is_catalog_tool(&d.name) {
+                tool["annotations"] = json!({
+                    "readOnlyHint": !changes_catalog(&d.name),
+                    "openWorldHint": false,
+                });
+            }
+            tool
+        })
         .collect()
 }
 
+fn joint_kind_schema() -> Value {
+    json!({"type": "string", "enum": [
+        "mortise_tenon", "half_lap", "tongue_groove", "rabbet", "dovetail", "finger",
+        "biscuit", "domino", "groove", "loose_tongue"
+    ]})
+}
+
+fn joint_params_schema() -> Value {
+    json!({"type": "object", "properties": {
+        "width_ratio": number(), "height_ratio": number(),
+        "fingers": {"type": "integer"}, "dovetails": {"type": "integer"},
+        "taper_degrees": number(), "clearance_mm": number(),
+        "pocket_width_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Insert width along width_axis for biscuit and domino."},
+        "pocket_thickness_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Slot thickness for biscuit, domino, groove and loose_tongue."},
+        "pocket_depth_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Slot depth into each machined board along depth_axis, measured from the contact face or the middle of an overlap."},
+        "pocket_count": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Number of evenly spaced inserts for biscuit and domino."},
+        "depth_axis": {"type": "integer", "minimum": 0, "maximum": 2},
+        "width_axis": {"type": "integer", "minimum": 0, "maximum": 2},
+        "trim": {"type": "string", "enum": ["none", "a", "b"]},
+        "trim_axis": {"type": "integer", "minimum": 0, "maximum": 2},
+        "keep_end": {"type": "string", "enum": ["lower", "upper"]}},
+        "additionalProperties": false})
+}
+
 pub fn definitions() -> Vec<ToolDefinition> {
-    let joint_kinds = json!(["mortise_tenon", "half_lap", "tongue_groove", "rabbet", "dovetail", "finger"]);
     let mut list = vec![
-        def("get_scene", "Return the scene summary (objects, selection, stock, joints, dimensions, texts). Lengths are in mm. Filters keep it small on big projects: ids lists only those objects and what is inside them; depth limits nesting (0 = top level only, or only the given ids); fields picks object fields (id is always included); sections picks the parts of the summary.",
+        def(
+            "get_scene",
+            "Return the scene summary (objects, selection, stock, joints, dimensions, texts). Lengths are in mm. Filters keep it small on big projects: ids lists only those objects and what is inside them; depth limits nesting (0 = top level only, or only the given ids); fields picks object fields (id is always included); sections picks the parts of the summary.",
             json!({"ids": ids(), "depth": {"type": "integer", "minimum": 0, "maximum": 64},
                 "fields": {"type": "array", "items": {"type": "string", "enum": scene::OBJECT_FIELDS}},
-                "sections": {"type": "array", "items": {"type": "string", "enum": scene::SECTIONS}}}), &[]),
-        def("find_objects", "Search objects (groups and components) when the scene summary was truncated. query matches part of a name, tag or material name, a kind (\"group\" or \"component\") or an exact id; omit it or pass \"\" to list every object. Dimensions and texts are not objects.",
-            json!({"query": text(), "limit": {"type": "integer", "minimum": 1, "maximum": 100}}), &[]),
-        def("get_object", "Details of one entity, including its faces (id, normal, facing, center_mm, area_mm2) for push_pull. Face normals point out of the part; a positive push_pull distance moves a face outward.",
-            json!({"id": id()}), &["id"]),
-        def("get_selection", "Entities currently selected in the editor.", json!({}), &[]),
-        def("list_stock_materials", "Stock materials that can be assigned to boards (ids for material_id). A new project has none: add them with create_stock_material.", json!({}), &[]),
-        def("check_model", "Look for problems before building: boards passing through others or overlapping without a joint, joints that cannot be cut, look reversed or lost a board, thickness that does not match the material, open solids, loose geometry, boards without material. passed is true when there are no errors or warnings (ok only says the check ran). Run it after a change. With only_new, it reports only the problems that the earlier calls of this batch (or session turn) introduced, so a dry-run batch ending with check_model{only_new:true} ignores problems that were already there.", json!({"only_new": {"type": "boolean"}}), &[]),
-        def("get_cut_list", "Cut list: boards grouped by material and blank size (length along the grain x width x thickness, mm) with quantities, and area totals per material.", json!({}), &[]),
-        def("get_guide", "Conventions, workflow and woodworking recipes for building furniture with these tools. Read it before the first change.", json!({}), &[]),
-        def("list_wood_species", "Wood species a stock material can name (key, label, other names, and whether the viewport has a ring model for it). Pass a key or any listed name as species.", json!({}), &[]),
-        def("create_stock_material", "Add a stock material (sheet or board) to this project and return its id for material_id. Sizes in mm; length runs along the grain. Give species (see list_wood_species) to say what wood it is: boards of that stock are drawn as that wood and keep the species in the project.",
-            json!({"name": text(), "thickness_mm": number(), "width_mm": number(), "length_mm": number(),
+                "sections": {"type": "array", "items": {"type": "string", "enum": scene::SECTIONS}}}),
+            &[],
+        ),
+        def(
+            "find_objects",
+            "Search objects (groups and components) when the scene summary was truncated. query matches part of a name, tag or material name, a kind (\"group\" or \"component\") or an exact id; omit it or pass \"\" to list every object. Dimensions and texts are not objects.",
+            json!({"query": text(), "limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
+            &[],
+        ),
+        def(
+            "get_object",
+            "Details of one entity, including its faces (id, normal, facing, center_mm, area_mm2) for push_pull. Face normals point out of the part; a positive push_pull distance moves a face outward.",
+            json!({"id": id()}),
+            &["id"],
+        ),
+        def(
+            "get_selection",
+            "Entities currently selected in the editor.",
+            json!({}),
+            &[],
+        ),
+        def(
+            "list_stock_materials",
+            "Stock materials that can be assigned to boards (ids for material_id). A new project has none: add them with create_stock_material.",
+            json!({}),
+            &[],
+        ),
+        def(
+            "list_stock_catalog",
+            "Live only. List the device's wood stock and finishing products with their stable IDs, prices, coverage and catalog currency. Pass a wood ID to set_material and a product ID to set_finish.",
+            json!({}),
+            &[],
+        ),
+        def(
+            "set_stock_price",
+            "Live only. Create or update catalog wood stock and return its material_id. Pass an existing catalog ID to edit it or a project material ID to add pricing to a recipe's stock. For new stock that isn't in the project, provide name and all three dimensions. Omitted fields keep the existing values. Currency, if supplied, sets the entire device catalog's three-letter currency without converting prices. Catalog changes persist in device settings, outside project undo.",
+            json!({"id": {"type": "string", "format": "uuid"}, "name": text(),
+                "thickness_mm": number(), "width_mm": number(), "length_mm": number(),
+                "price_per_piece": {"type": "number", "minimum": 0, "maximum": 1e9},
+                "currency": {"type": "string", "pattern": "^[A-Za-z]{3}$"}}),
+            &["price_per_piece"],
+        ),
+        def(
+            "set_finish_product",
+            "Live only. Create or update a catalog finishing product and return its product_id. Pass id to update an existing product, or a stable UUID to use in file recipes. New products require name. Coverage is square metres per configured container per coat; set it to 0 to clear it. Omitted fields keep existing values. Currency, if supplied, sets the entire device catalog's three-letter currency without converting prices. Catalog changes persist in device settings, outside project undo.",
+            json!({"id": {"type": "string", "format": "uuid"}, "name": text(),
+                "finish_type": {"type": "string", "enum": ["PreStain", "Stain", "Paint", "Varnish", "Primer", "Sealer", "Lacquer", "Oil", "Wax", "Other"], "default": "Stain"},
+                "container_size": {"type": "number", "minimum": 0.001, "maximum": 1e6, "default": 1},
+                "container_unit": {"type": "string", "enum": ["Milliliters", "Liters", "UsFluidOunces", "UsQuarts", "UsGallons", "Grams", "Kilograms"], "default": "Liters"},
+                "price_per_container": {"type": "number", "minimum": 0, "maximum": 1e9},
+                "coverage_m2_per_container": {"type": "number", "minimum": 0},
+                "currency": {"type": "string", "pattern": "^[A-Za-z]{3}$"}}),
+            &["price_per_container"],
+        ),
+        def(
+            "check_model",
+            "Look for problems before building: boards passing through others or overlapping without a joint, joints that cannot be cut, look reversed or lost a board, thickness that does not match the material, open solids, loose geometry, boards without material. passed is true when there are no errors or warnings (ok only says the check ran). Run it after a change. With only_new, it reports only the problems that the earlier calls of this batch (or session turn) introduced, so a dry-run batch ending with check_model{only_new:true} ignores problems that were already there.",
+            json!({"only_new": {"type": "boolean"}}),
+            &[],
+        ),
+        def(
+            "get_cut_list",
+            "Cut list: boards grouped by material, blank size and cut allowance, with quantities and area totals per material. length_mm includes the allowance; finished_length_mm is the model length before allowance.",
+            json!({}),
+            &[],
+        ),
+        def(
+            "get_guide",
+            "Conventions, workflow and woodworking recipes for building furniture with these tools. Read it before the first change.",
+            json!({}),
+            &[],
+        ),
+        def(
+            "list_wood_species",
+            "Wood species a stock material can name (key, label, other names, and whether the viewport has a ring model for it). Pass a key or any listed name as species.",
+            json!({}),
+            &[],
+        ),
+        def(
+            "create_stock_material",
+            "Add a stock material (sheet or board) to this project and return its id for material_id. Sizes in mm; length runs along the grain. Give species (see list_wood_species) to say what wood it is: boards of that stock are drawn as that wood and keep the species in the project. Supply a stable UUID as id to keep its catalog link across recipe rebuilds. Without id, an existing material with the same name, dimensions and species is reused when available.",
+            json!({"id": {"type": "string", "format": "uuid"}, "name": text(), "thickness_mm": number(), "width_mm": number(), "length_mm": number(),
                 "species": {"type": "string", "description": "key or name from list_wood_species, e.g. pine, oak, ash"}}),
-            &["name", "thickness_mm", "width_mm", "length_mm"]),
-        def("set_stock_species", "Set (or with null clear) the wood species of a stock material that belongs to this project, such as stock made with create_stock_material. Stock listed in the app's Settings > Stock keeps the wood type set there.",
+            &["name", "thickness_mm", "width_mm", "length_mm"],
+        ),
+        def(
+            "set_stock_species",
+            "Set (or with null clear) the wood species of a stock material that belongs to this project, such as stock made with create_stock_material. Stock listed in the app's Settings > Stock keeps the wood type set there.",
             json!({"material_id": {"type": "string", "format": "uuid", "description": "id from list_stock_materials or create_stock_material"},
                 "species": {"type": ["string", "null"], "description": "key or name from list_wood_species, or null"}}),
-            &["material_id", "species"]),
-        def("create_board", "Create one rectangular board as a named group. origin_mm is the minimum corner; size_mm is [x, y, z] extents. Prefer this over drawing. Returns the board id in created[0].",
+            &["material_id", "species"],
+        ),
+        def(
+            "create_board",
+            "Create one rectangular board as a named group. origin_mm is the minimum corner; size_mm is [x, y, z] extents. Prefer this over drawing. Returns the board id in created[0].",
             json!({"name": text(), "origin_mm": vec3(), "size_mm": vec3(),
-                "material_id": {"type": "string", "format": "uuid", "description": "id from list_stock_materials or create_stock_material"},
+                "material_id": {"type": "string", "format": "uuid", "description": "id from list_stock_materials, list_stock_catalog (live), or create_stock_material"},
                 "grain_axis": axis_enum(), "tag": tag_name(false)}),
-            &["name", "origin_mm", "size_mm"]),
-        def("create_copy", "Copy an object or group, shifted by offset_mm; a copy of a component is a linked instance. Returns the copy in created[0]. Joints inside a copied object come along; joints with boards outside it do not.",
-            json!({"id": id(), "offset_mm": vec3()}), &["id", "offset_mm"]),
-        def("draw_polyline", "Draw connected edges through points in the current scope; a closed flat loop makes a face (face_id in the result). Drawn on a board's face (inside it, via enter_object), a line splits that face. To make a shaped board, draw its closed outline, push_pull the face to the thickness, then group created ids.",
-            json!({"points_mm": {"type": "array", "items": vec3(), "minItems": 2}, "close": {"type": "boolean"}}), &["points_mm"]),
-        def("move", "Translate objects by delta_mm. Joints follow the boards.", json!({"ids": ids(), "delta_mm": vec3()}), &["ids", "delta_mm"]),
-        def("move_to", "Move an object so the minimum corner of its bounding box lands on origin_mm.",
-            json!({"id": id(), "origin_mm": vec3()}), &["id", "origin_mm"]),
-        def("rotate", "Rotate objects about an axis through pivot_mm. Positive degrees follow the right-hand rule: looking from the positive end of the axis, counter-clockwise (about x, +y turns towards +z; about z, +x turns towards +y).",
-            json!({"ids": ids(), "pivot_mm": vec3(), "axis": axis_enum(), "degrees": number()}), &["ids", "pivot_mm", "axis", "degrees"]),
-        def("scale", "Uniformly scale objects about center_mm.",
-            json!({"ids": ids(), "center_mm": vec3(), "factor": {"type": "number", "minimum": MIN_SCALE, "maximum": MAX_SCALE}}), &["ids", "center_mm", "factor"]),
-        def("resize_board", "Resize a board to size_mm (world-axis extents). anchor says which side stays put on each axis: min (default), center or max; one value for all axes or [x, y, z]. Joints follow the board.",
+            &["name", "origin_mm", "size_mm"],
+        ),
+        def(
+            "create_copy",
+            "Copy an object or group, shifted by offset_mm; a copy of a component is a linked instance. Returns the copy in created[0]. Joints inside a copied object come along; joints with boards outside it do not.",
+            json!({"id": id(), "offset_mm": vec3()}),
+            &["id", "offset_mm"],
+        ),
+        def(
+            "draw_polyline",
+            "Draw connected edges through points in the current scope; a closed flat loop makes a face (face_id in the result). Drawn on a board's face (inside it, via enter_object), a line splits that face. To make a shaped board, draw its closed outline, push_pull the face to the thickness, then group created ids.",
+            json!({"points_mm": {"type": "array", "items": vec3(), "minItems": 2}, "close": {"type": "boolean"}}),
+            &["points_mm"],
+        ),
+        def(
+            "move",
+            "Translate objects by delta_mm. Joints follow the boards.",
+            json!({"ids": ids(), "delta_mm": vec3()}),
+            &["ids", "delta_mm"],
+        ),
+        def(
+            "move_to",
+            "Move an object so the minimum corner of its bounding box lands on origin_mm.",
+            json!({"id": id(), "origin_mm": vec3()}),
+            &["id", "origin_mm"],
+        ),
+        def(
+            "rotate",
+            "Rotate objects about an axis through pivot_mm. Positive degrees follow the right-hand rule: looking from the positive end of the axis, counter-clockwise (about x, +y turns towards +z; about z, +x turns towards +y).",
+            json!({"ids": ids(), "pivot_mm": vec3(), "axis": axis_enum(), "degrees": number()}),
+            &["ids", "pivot_mm", "axis", "degrees"],
+        ),
+        def(
+            "scale",
+            "Uniformly scale objects about center_mm.",
+            json!({"ids": ids(), "center_mm": vec3(), "factor": {"type": "number", "minimum": MIN_SCALE, "maximum": MAX_SCALE}}),
+            &["ids", "center_mm", "factor"],
+        ),
+        def(
+            "resize_board",
+            "Resize a board to size_mm (world-axis extents). anchor says which side stays put on each axis: min (default), center or max; one value for all axes or [x, y, z]. Joints follow the board.",
             json!({"id": id(), "size_mm": vec3(), "anchor": {"oneOf": [anchor_enum(),
-                {"type": "array", "items": anchor_enum(), "minItems": 3, "maxItems": 3}]}}), &["id", "size_mm"]),
-        def("push_pull", "Extrude a face outward by distance_mm (see get_object for face ids). Negative cuts into the part; cutting by the full thickness removes that material. Works on faces inside groups without enter_object. Returns the moved face as face_id and everything it made in created.",
-            json!({"face_id": id(), "distance_mm": number()}), &["face_id", "distance_mm"]),
-        def("rename", "Rename an object.", json!({"id": id(), "name": text()}), &["id", "name"]),
-        def("set_material", "Assign a stock material to objects, or null to clear. Or give species (see list_wood_species) instead of material_id: each object gets a stock of that wood sized to the object, an existing one when its name, size and species match, otherwise a new one (material_ids in the result).",
+                {"type": "array", "items": anchor_enum(), "minItems": 3, "maxItems": 3}]}}),
+            &["id", "size_mm"],
+        ),
+        def(
+            "push_pull",
+            "Extrude a face outward by distance_mm (see get_object for face ids). Negative cuts into the part; cutting by the full thickness removes that material. Works on faces inside groups without enter_object. Returns the moved face as face_id and everything it made in created.",
+            json!({"face_id": id(), "distance_mm": number()}),
+            &["face_id", "distance_mm"],
+        ),
+        def(
+            "rename",
+            "Rename an object.",
+            json!({"id": id(), "name": text()}),
+            &["id", "name"],
+        ),
+        def(
+            "set_material",
+            "Assign a project or live catalog stock material to objects, or null to clear. A catalog assignment stores its ID and dimensions in the project for portable cutting lists. Or give species (see list_wood_species) instead of material_id: each object gets a stock of that wood sized to the object, an existing one when its name, size and species match, otherwise a new one (material_ids in the result).",
             json!({"ids": ids(), "material_id": {"type": ["string", "null"], "format": "uuid",
-                "description": "id from list_stock_materials or create_stock_material"},
-                "species": {"type": "string", "description": "key or name from list_wood_species, e.g. ash; instead of material_id"}}), &["ids"]),
-        def("set_grain", "Set the grain direction of objects along a world axis, or null to clear (\"id\" for one object is accepted too).",
-            json!({"ids": ids(), "axis": {"type": ["string", "null"], "enum": ["x", "y", "z", null]}}), &["ids", "axis"]),
-        def("group", "Group entities into one object, or make that object a component. Several ids become ONE group or component; for linked copies, make one component and use create_copy. Faces bring their edges along. Member ids change: the group is created[0] and its objects are listed in members.",
-            json!({"ids": ids(), "name": text(), "component": {"type": "boolean"}}), &["ids", "name", "component"]),
-        def("ungroup", "Dissolve groups/components one level. The released objects keep their ids and are listed in members.", json!({"ids": ids()}), &["ids"]),
-        def("tag", "Assign a tag by name (created if missing), or null to clear.",
-            json!({"ids": ids(), "tag": tag_name(true)}), &["ids", "tag"]),
-        def("paint", "Paint objects or faces with an RGB color.",
-            json!({"ids": ids(), "rgb": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "minItems": 3, "maxItems": 3}}), &["ids", "rgb"]),
-        def("erase", "Delete entities (objects, faces, edges, dimensions, texts). Joints that use an erased board are removed with it; use remove_joint to delete a joint alone.", json!({"ids": ids()}), &["ids"]),
-        def("add_joint", "Add a wood joint between two boards that already overlap where they meet; the overlap is the joint's depth. a carries the tenon, tongue, tails, fingers or lap: the board that goes into the other (shelf, apron, drawer side). b receives the mortise, groove or sockets (side, leg, drawer front). params.depth_axis is the direction a goes into b; width_axis is the axis across which the tongue, tenon or fingers are spread (width_ratio of it); the third axis is the height (height_ratio, mortise_tenon only). Axes are 0=x, 1=y, 2=z (a's own axes if it is rotated). Omit them and the first orientation that can be cut is chosen. Params by kind: mortise_tenon uses width_ratio and height_ratio; tongue_groove and rabbet use width_ratio; dovetail uses dovetails, width_ratio (share of the width taken by tails) and taper_degrees; finger uses fingers; all use clearance_mm. Ranges: ratios 0.1-0.9 (0.5), fingers 2-16 (4), dovetails 1-16 (1), taper_degrees 0-30 (8), clearance_mm 0-5 (0.1). The joint must be cuttable or the call fails; joints on one board must not cross, touch or end in the same plane. Both boards must be at the same group level. Trimming: trim \"a\" or \"b\" cuts that board's excess flush with the other board's outer face (keep_end lower or upper says which end of the board stays, along trim_axis, default its longest axis). Returns joint_id and the orientation used; get_object on a joint shows its settings, geometry and supported orientations. set_joint changes an existing joint.",
-            json!({"a": id(), "b": id(), "kind": {"type": "string", "enum": joint_kinds},
-                "params": {"type": "object", "properties": {
-                    "width_ratio": number(), "height_ratio": number(),
-                    "fingers": {"type": "integer"}, "dovetails": {"type": "integer"},
-                    "taper_degrees": number(), "clearance_mm": number(),
-                    "depth_axis": {"type": "integer", "minimum": 0, "maximum": 2},
-                    "width_axis": {"type": "integer", "minimum": 0, "maximum": 2},
-                    "trim": {"type": "string", "enum": ["none", "a", "b"]},
-                    "trim_axis": {"type": "integer", "minimum": 0, "maximum": 2},
-                    "keep_end": {"type": "string", "enum": ["lower", "upper"]}},
-                    "additionalProperties": false}}),
-            &["a", "b", "kind"]),
-        def("remove_joint", "Delete wood joints by id (from the joints list in get_scene); the boards stay.",
-            json!({"ids": ids()}), &["ids"]),
-        def("flip_joint", "Swap a joint's a and b (the board that carries the tenon or tongue and the one that receives it), keeping its kind and settings and re-picking the orientation. Use it when check_model reports joint_roles_reversed.",
-            json!({"ids": ids()}), &["ids"]),
-        def("add_dimension", "Add a dimension between two points. It measures the straight distance between them, or only along axis (x, y or z) when given. A point exactly on a vertex, edge or face attaches to it and follows it when the part moves; there is no snapping to nearby points. offset_mm moves the dimension line away from the measured points, perpendicular to them (e.g. [0, -150, 0] draws it 150 mm in front). With axis, the line is drawn through the midpoint of the two points, so when they differ off the axis, measure offset_mm from that midpoint. Returns length_mm and whether each end attached.",
-            json!({"start_mm": vec3(), "end_mm": vec3(), "offset_mm": vec3(), "axis": axis_enum()}), &["start_mm", "end_mm", "offset_mm"]),
-        def("add_text", "Add a text note anchored at point_mm; offset_mm places the label away from the anchor with a leader line ([0, 0, 0] puts it on the point).",
-            json!({"point_mm": vec3(), "offset_mm": vec3(), "text": text()}), &["point_mm", "offset_mm", "text"]),
-        def("select", "Select entities in the editor so the designer sees them.", json!({"ids": ids()}), &["ids"]),
-        def("enter_object", "Open a group/component so that creating tools (create_board, draw_polyline, add_dimension...) put new parts inside it. Editing tools reach parts inside groups by themselves when all the ids share one group. Nested groups open from the outside in. The group stays open until exit_to_root or the end of the session (with the benchup CLI, one command or --batch).", json!({"id": id()}), &["id"]),
-        def("exit_to_root", "Leave any open group and edit the top level again.", json!({}), &[]),
+                "description": "id from list_stock_materials, list_stock_catalog (live), or create_stock_material"},
+                "species": {"type": "string", "description": "key or name from list_wood_species, e.g. ash; instead of material_id"}}),
+            &["ids"],
+        ),
+        def(
+            "set_grain",
+            "Set the grain direction of objects along a world axis, or null to clear (\"id\" for one object is accepted too).",
+            json!({"ids": ids(), "axis": {"type": ["string", "null"], "enum": ["x", "y", "z", null]}}),
+            &["ids", "axis"],
+        ),
+        def(
+            "set_cut_allowance",
+            "Set the extra blank length per board in mm for mitres or trimming. Use zero to clear. The board geometry stays as drawn.",
+            json!({"ids": ids(), "cut_allowance_mm": {"type": "number", "minimum": 0}}),
+            &["ids", "cut_allowance_mm"],
+        ),
+        def(
+            "group",
+            "Group entities into one object, or make that object a component. Several ids become ONE group or component; for linked copies, make one component and use create_copy. Faces bring their edges along. Member ids change: the group is created[0] and its objects are listed in members.",
+            json!({"ids": ids(), "name": text(), "component": {"type": "boolean"}}),
+            &["ids", "name", "component"],
+        ),
+        def(
+            "ungroup",
+            "Dissolve groups/components one level. The released objects keep their ids and are listed in members.",
+            json!({"ids": ids()}),
+            &["ids"],
+        ),
+        def(
+            "tag",
+            "Assign a tag by name (created if missing), or null to clear.",
+            json!({"ids": ids(), "tag": tag_name(true)}),
+            &["ids", "tag"],
+        ),
+        def(
+            "paint",
+            "Paint objects or faces with an RGB color.",
+            json!({"ids": ids(), "rgb": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "minItems": 3, "maxItems": 3}}),
+            &["ids", "rgb"],
+        ),
+        def(
+            "erase",
+            "Delete entities (objects, faces, edges, dimensions, texts). Joints that use an erased board are removed with it; use remove_joint to delete a joint alone.",
+            json!({"ids": ids()}),
+            &["ids"],
+        ),
+        def(
+            "add_joint",
+            "Add a wood joint where two boards overlap. Biscuit, domino, groove and loose_tongue also accept rectangular boards that meet face-to-face. \
+             a is the board that goes into b (shelf, apron, drawer side). b receives the mortise, groove or sockets (side, leg, drawer front). \
+             params.depth_axis is the direction a goes into b. width_axis is the direction across which the profile or pockets are spread. \
+             The third axis is the height or thickness. Axes are 0=x, 1=y, 2=z (a's own axes if it is rotated). Omit them to pick an orientation that can be cut. \
+             mortise_tenon uses width_ratio and height_ratio. tongue_groove and rabbet use width_ratio. \
+             dovetail uses dovetails, width_ratio (share of the width taken by tails) and taper_degrees. finger uses fingers. \
+             biscuit and domino cut both boards and use pocket_width_mm (default 30) and pocket_count (1-16, default 1). \
+             They also use pocket_thickness_mm (default 4) and pocket_depth_mm (default 10). groove uses these dimensions for a continuous slot in b. \
+             loose_tongue uses them for continuous slots in both boards. Pocket depth is measured from the contact face or the middle of an overlap into each machined board. \
+             All joint kinds use clearance_mm. Ratios range from 0.1-0.9 (default 0.5), fingers 2-16 (4), dovetails 1-16 (1), \
+             taper_degrees 0-30 (8) and clearance_mm 0-5 (0.1). The joint must be cuttable or the call fails. \
+             Joints on one board must not cross, touch or end in the same plane. Both boards must be at the same group level. \
+             trim \"a\" or \"b\" cuts that board's excess flush with the other board's outer face. \
+             keep_end lower or upper says which end of the board stays, along trim_axis (default its longest axis). \
+             Returns joint_id and the orientation used. get_object on a joint shows its settings and supported orientations. set_joint changes an existing joint.",
+            json!({"a": id(), "b": id(), "kind": joint_kind_schema(), "params": joint_params_schema()}),
+            &["a", "b", "kind"],
+        ),
+        def(
+            "remove_joint",
+            "Delete wood joints by id (from the joints list in get_scene); the boards stay.",
+            json!({"ids": ids()}),
+            &["ids"],
+        ),
+        def(
+            "flip_joint",
+            "Swap a joint's a and b (the board that carries the tenon or tongue and the one that receives it), keeping its kind and settings and re-picking the orientation. Use it when check_model reports joint_roles_reversed.",
+            json!({"ids": ids()}),
+            &["ids"],
+        ),
+        def(
+            "add_dimension",
+            "Add a dimension between two points. It measures the straight distance between them, or only along axis (x, y or z) when given. A point exactly on a vertex, edge or face attaches to it and follows it when the part moves; there is no snapping to nearby points. offset_mm moves the dimension line away from the measured points, perpendicular to them (e.g. [0, -150, 0] draws it 150 mm in front). With axis, the line is drawn through the midpoint of the two points, so when they differ off the axis, measure offset_mm from that midpoint. Returns length_mm and whether each end attached.",
+            json!({"start_mm": vec3(), "end_mm": vec3(), "offset_mm": vec3(), "axis": axis_enum()}),
+            &["start_mm", "end_mm", "offset_mm"],
+        ),
+        def(
+            "add_text",
+            "Add a text note anchored at point_mm; offset_mm places the label away from the anchor with a leader line ([0, 0, 0] puts it on the point).",
+            json!({"point_mm": vec3(), "offset_mm": vec3(), "text": text()}),
+            &["point_mm", "offset_mm", "text"],
+        ),
+        def(
+            "select",
+            "Select entities in the editor so the designer sees them.",
+            json!({"ids": ids()}),
+            &["ids"],
+        ),
+        def(
+            "enter_object",
+            "Open a group/component so that creating tools (create_board, draw_polyline, add_dimension...) put new parts inside it. Editing tools reach parts inside groups by themselves when all the ids share one group. Nested groups open from the outside in. The group stays open until exit_to_root or the end of the session (with the benchup CLI, one command or --batch).",
+            json!({"id": id()}),
+            &["id"],
+        ),
+        def(
+            "exit_to_root",
+            "Leave any open group and edit the top level again.",
+            json!({}),
+            &[],
+        ),
     ];
     list.extend(more::definitions());
     list.extend(solids::definitions());
@@ -377,6 +642,7 @@ struct MoveToArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StockArgs {
+    id: Option<MaterialId>,
     name: String,
     thickness_mm: f64,
     width_mm: f64,
@@ -415,6 +681,10 @@ enum JointArg {
     Rabbet,
     Dovetail,
     Finger,
+    Biscuit,
+    Domino,
+    Groove,
+    LooseTongue,
 }
 impl JointArg {
     fn kind(&self) -> JointKind {
@@ -425,6 +695,10 @@ impl JointArg {
             Self::Rabbet => JointKind::Rabbet,
             Self::Dovetail => JointKind::Dovetail,
             Self::Finger => JointKind::Finger,
+            Self::Biscuit => JointKind::Biscuit,
+            Self::Domino => JointKind::Domino,
+            Self::Groove => JointKind::Groove,
+            Self::LooseTongue => JointKind::LooseTongue,
         }
     }
 }
@@ -544,6 +818,13 @@ struct GrainArgs {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CutAllowanceArgs {
+    #[serde(alias = "id", deserialize_with = "one_or_many")]
+    ids: Vec<u64>,
+    cut_allowance_mm: f64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GroupArgs {
     ids: Vec<u64>,
     name: String,
@@ -570,6 +851,10 @@ struct JointParams {
     dovetails: Option<u32>,
     taper_degrees: Option<f64>,
     clearance_mm: Option<f64>,
+    pocket_width_mm: Option<f64>,
+    pocket_thickness_mm: Option<f64>,
+    pocket_depth_mm: Option<f64>,
+    pocket_count: Option<u32>,
     depth_axis: Option<usize>,
     width_axis: Option<usize>,
     trim: Option<TrimArg>,
@@ -614,7 +899,11 @@ struct TextArgs {
 }
 
 fn parse<T: DeserializeOwned>(arguments: &str) -> Result<T, Fail> {
-    let text = if arguments.trim().is_empty() { "{}" } else { arguments };
+    let text = if arguments.trim().is_empty() {
+        "{}"
+    } else {
+        arguments
+    };
     serde_json::from_str(text).map_err(|e| {
         fail(
             format!("invalid arguments: {e}"),
@@ -624,13 +913,21 @@ fn parse<T: DeserializeOwned>(arguments: &str) -> Result<T, Fail> {
 }
 /// Millimetres on the wire to a metre vector in the document.
 fn point(v: V3) -> Result<DVec3, Fail> {
-    if v.iter().any(|x| !x.is_finite() || x.abs() > MAX_COORDINATE_MM) {
-        return Err(fail("coordinate out of range", "Use finite values within 100 m (100000 mm) of the origin, in millimetres."));
+    if v.iter()
+        .any(|x| !x.is_finite() || x.abs() > MAX_COORDINATE_MM)
+    {
+        return Err(fail(
+            "coordinate out of range",
+            "Use finite values within 100 m (100000 mm) of the origin, in millimetres.",
+        ));
     }
     Ok(DVec3::new(from_mm(v[0]), from_mm(v[1]), from_mm(v[2])))
 }
 fn finite(value: f64, what: &str) -> Result<f64, Fail> {
-    value.is_finite().then_some(value).ok_or_else(|| Fail::from(format!("{what} must be a finite number")))
+    value
+        .is_finite()
+        .then_some(value)
+        .ok_or_else(|| Fail::from(format!("{what} must be a finite number")))
 }
 
 // ---------------------------------------------------------------- id checks
@@ -645,14 +942,23 @@ fn unreachable_hint(model: &Model, id: u64) -> String {
             break;
         }
         chain.push(object);
-        current = model.parent(object).filter(|o| model.objects.contains_key(o));
+        current = model
+            .parent(object)
+            .filter(|o| model.objects.contains_key(o));
     }
     let Some(&parent) = chain.first() else {
         return "Call exit_to_root, then retry.".into();
     };
     chain.reverse();
-    let leave = if model.edit_context.is_some() && current != model.edit_context { "exit_to_root, then " } else { "" };
-    let steps: Vec<String> = chain.iter().map(|o| format!("enter_object{{id:{o}}}")).collect();
+    let leave = if model.edit_context.is_some() && current != model.edit_context {
+        "exit_to_root, then "
+    } else {
+        ""
+    };
+    let steps: Vec<String> = chain
+        .iter()
+        .map(|o| format!("enter_object{{id:{o}}}"))
+        .collect();
     format!(
         "{id} is inside object {parent}: call {leave}{} first, in the same session \
          (with the benchup CLI, in the same --batch).",
@@ -664,24 +970,42 @@ fn unreachable_hint(model: &Model, id: u64) -> String {
 /// unlocked and selectable in the current editing scope.
 fn entities(model: &Model, ids: &[u64], mutating: bool) -> Result<BTreeSet<u64>, Fail> {
     if ids.is_empty() {
-        return Err(fail("ids must not be empty", "Pass at least one entity id from get_scene."));
+        return Err(fail(
+            "ids must not be empty",
+            "Pass at least one entity id from get_scene.",
+        ));
     }
     if ids.len() > MAX_IDS {
-        return Err(fail("too many ids", format!("Pass at most {MAX_IDS} ids per call.")));
+        return Err(fail(
+            "too many ids",
+            format!("Pass at most {MAX_IDS} ids per call."),
+        ));
     }
     for id in ids {
         if !model.contains_entity(id) {
-            return Err(fail(format!("unknown id {id}"), "Call get_scene or find_objects to see valid ids."));
+            return Err(fail(
+                format!("unknown id {id}"),
+                "Call get_scene or find_objects to see valid ids.",
+            ));
         }
         if model.is_hidden(*id) {
-            return Err(fail(format!("entity {id} is hidden"), "Hidden entities cannot be used."));
+            return Err(fail(
+                format!("entity {id} is hidden"),
+                "Hidden entities cannot be used.",
+            ));
         }
         if mutating {
             if model.is_locked(*id) {
-                return Err(fail(format!("entity {id} is locked"), "Locked entities cannot be changed; tell the designer to unlock it."));
+                return Err(fail(
+                    format!("entity {id} is locked"),
+                    "Locked entities cannot be changed; tell the designer to unlock it.",
+                ));
             }
             if model.entity_in_context(*id) != Some(*id) {
-                return Err(fail(format!("entity {id} is not editable in the current scope"), unreachable_hint(model, *id)));
+                return Err(fail(
+                    format!("entity {id} is not editable in the current scope"),
+                    unreachable_hint(model, *id),
+                ));
             }
         }
     }
@@ -690,7 +1014,10 @@ fn entities(model: &Model, ids: &[u64], mutating: bool) -> Result<BTreeSet<u64>,
 fn objects(model: &Model, ids: &[u64], mutating: bool) -> Result<BTreeSet<u64>, Fail> {
     let set = entities(model, ids, mutating)?;
     if let Some(id) = set.iter().find(|id| !model.objects.contains_key(id)) {
-        return Err(fail(format!("{id} is not a group or component"), "Use ids of objects listed under objects in get_scene."));
+        return Err(fail(
+            format!("{id} is not a group or component"),
+            "Use ids of objects listed under objects in get_scene.",
+        ));
     }
     Ok(set)
 }
@@ -703,10 +1030,22 @@ fn find_material(model: &Model, env: &ToolEnv, id: MaterialId) -> Result<StockMa
         .get(&id)
         .or_else(|| model.stock_materials.get(&id))
         .cloned()
-        .ok_or_else(|| fail(format!("unknown material_id {id}"), "Call list_stock_materials for valid ids."))
+        .ok_or_else(|| {
+            fail(
+                format!("unknown material_id {id}"),
+                "Call list_stock_materials for valid ids.",
+            )
+        })
 }
-fn assign_material(model: &mut Model, env: &ToolEnv, object: u64, material: Option<MaterialId>) -> Result<(), Fail> {
-    let definition = material.map(|id| find_material(model, env, id)).transpose()?;
+fn assign_material(
+    model: &mut Model,
+    env: &ToolEnv,
+    object: u64,
+    material: Option<MaterialId>,
+) -> Result<(), Fail> {
+    let definition = material
+        .map(|id| find_material(model, env, id))
+        .transpose()?;
     if let (Some(id), Some(definition)) = (material, definition) {
         model.stock_materials.insert(id, definition);
     }
@@ -721,10 +1060,17 @@ fn assign_material(model: &mut Model, env: &ToolEnv, object: u64, material: Opti
 fn tag_named(model: &mut Model, name: &str) -> Result<u64, Fail> {
     let name = name.trim();
     if name.len() > MAX_TAG_BYTES {
-        return Err(fail("tag name too long", format!("Use at most {MAX_TAG_BYTES} bytes (UTF-8).")));
+        return Err(fail(
+            "tag name too long",
+            format!("Use at most {MAX_TAG_BYTES} bytes (UTF-8)."),
+        ));
     }
     let folded = name.to_lowercase();
-    if let Some(tag) = model.tags.values().find(|t| t.name.to_lowercase() == folded) {
+    if let Some(tag) = model
+        .tags
+        .values()
+        .find(|t| t.name.to_lowercase() == folded)
+    {
         return Ok(tag.id);
     }
     Ok(model.add_tag(name)?)
@@ -732,7 +1078,10 @@ fn tag_named(model: &mut Model, name: &str) -> Result<u64, Fail> {
 fn checked_name(name: &str) -> Result<String, Fail> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 128 {
-        return Err(fail("name must be 1-128 characters", "Choose a short descriptive name."));
+        return Err(fail(
+            "name must be 1-128 characters",
+            "Choose a short descriptive name.",
+        ));
     }
     Ok(name.to_owned())
 }
@@ -752,7 +1101,10 @@ fn create_board(model: &mut Model, env: &ToolEnv, a: CreateBoardArgs) -> Res {
     let origin = point(a.origin_mm)?;
     let size = point(a.size_mm)?;
     if size.min_element() < 1.0e-4 || size.max_element() > 100. {
-        return Err(fail("size_mm out of range", "Each extent must be between 0.1 mm and 100000 mm."));
+        return Err(fail(
+            "size_mm out of range",
+            "Each extent must be between 0.1 mm and 100000 mm.",
+        ));
     }
     let material = a.material_id;
     if let Some(id) = material {
@@ -767,12 +1119,20 @@ fn create_board(model: &mut Model, env: &ToolEnv, a: CreateBoardArgs) -> Res {
         origin,
     ];
     drawing.draw_polyline(&corners, false)?;
-    let face = drawing.faces.keys().next().copied().ok_or("the base rectangle did not form a face")?;
+    let face = drawing
+        .faces
+        .keys()
+        .next()
+        .copied()
+        .ok_or("the base rectangle did not form a face")?;
     drawing.push_pull_along(face, DVec3::Z * size.z)?;
     let roots = model.paste_entities(&drawing, DVec3::ZERO);
-    let object = model
-        .make_object(&roots, false, &name)
-        .ok_or_else(|| fail("the board could not be created", "The current editing scope may be locked; try exit_to_root."))?;
+    let object = model.make_object(&roots, false, &name).ok_or_else(|| {
+        fail(
+            "the board could not be created",
+            "The current editing scope may be locked; try exit_to_root.",
+        )
+    })?;
     if material.is_some() {
         assign_material(model, env, object, material)?;
     }
@@ -783,7 +1143,10 @@ fn create_board(model: &mut Model, env: &ToolEnv, a: CreateBoardArgs) -> Res {
         let tag = tag_named(model, tag)?;
         model.assign_tag(&BTreeSet::from([object]), Some(tag))?;
     }
-    Ok(Done { created: vec![object], ..Default::default() })
+    Ok(Done {
+        created: vec![object],
+        ..Default::default()
+    })
 }
 
 fn create_copy(model: &mut Model, a: CopyArgs) -> Res {
@@ -792,39 +1155,67 @@ fn create_copy(model: &mut Model, a: CopyArgs) -> Res {
     let copy = model.copy_entities(&source);
     let before: BTreeSet<u64> = model.root_entities();
     let pasted = model.paste_entities(&copy, offset);
-    let created: Vec<u64> = if pasted.is_empty() { Vec::new() } else { pasted.difference(&before).copied().collect() };
+    let created: Vec<u64> = if pasted.is_empty() {
+        Vec::new()
+    } else {
+        pasted.difference(&before).copied().collect()
+    };
     if created.is_empty() {
         return Err("nothing was copied".into());
     }
-    Ok(Done { created, ..Default::default() })
+    Ok(Done {
+        created,
+        ..Default::default()
+    })
 }
 
 fn draw_polyline(model: &mut Model, a: PolylineArgs) -> Res {
     if a.points_mm.len() < 2 {
-        return Err(fail("points_mm needs at least 2 points", "Give the corners in order."));
+        return Err(fail(
+            "points_mm needs at least 2 points",
+            "Give the corners in order.",
+        ));
     }
     if a.points_mm.len() > MAX_POINTS {
-        return Err(fail("too many points", format!("Pass at most {MAX_POINTS} points per call.")));
+        return Err(fail(
+            "too many points",
+            format!("Pass at most {MAX_POINTS} points per call."),
+        ));
     }
-    let mut points = a.points_mm.into_iter().map(point).collect::<Result<Vec<_>, _>>()?;
+    let mut points = a
+        .points_mm
+        .into_iter()
+        .map(point)
+        .collect::<Result<Vec<_>, _>>()?;
     if a.close.unwrap_or(false)
         && let Some(first) = points.first().copied()
     {
         points.push(first);
     }
-    let known = |m: &Model| -> BTreeSet<u64> { m.edges.keys().chain(m.faces.keys()).copied().collect() };
+    let known =
+        |m: &Model| -> BTreeSet<u64> { m.edges.keys().chain(m.faces.keys()).copied().collect() };
     let before = known(model);
     model.draw_polyline(&points, false)?;
     let created: Vec<u64> = known(model).difference(&before).copied().collect();
-    let faces: Vec<u64> = created.iter().copied().filter(|id| model.faces.contains_key(id)).collect();
-    let mut done = Done { created, ..Default::default() };
+    let faces: Vec<u64> = created
+        .iter()
+        .copied()
+        .filter(|id| model.faces.contains_key(id))
+        .collect();
+    let mut done = Done {
+        created,
+        ..Default::default()
+    };
     // A closed loop makes a face; name it so push_pull can follow in a batch.
     if let [face] = faces[..] {
         done.extra.insert("face_id".into(), json!(face));
     }
     done.extra.insert("face_ids".into(), json!(faces));
     // Where each new face is, so a split face's pieces can be told apart.
-    let detail: Vec<Value> = faces.iter().filter_map(|f| scene::face_entry(model, *f)).collect();
+    let detail: Vec<Value> = faces
+        .iter()
+        .filter_map(|f| scene::face_entry(model, *f))
+        .collect();
     done.extra.insert("faces".into(), Value::Array(detail));
     Ok(done)
 }
@@ -844,7 +1235,12 @@ fn scale(model: &mut Model, a: ScaleArgs) -> Res {
     let set = entities(model, &a.ids, true)?;
     let factor = finite(a.factor, "factor")?;
     if !(MIN_SCALE..=MAX_SCALE).contains(&factor) {
-        return Err(fail("factor out of range", format!("Use a factor between {MIN_SCALE} and {MAX_SCALE}; scale in several steps if needed.")));
+        return Err(fail(
+            "factor out of range",
+            format!(
+                "Use a factor between {MIN_SCALE} and {MAX_SCALE}; scale in several steps if needed."
+            ),
+        ));
     }
     model.scale_selection(&set, point(a.center_mm)?, factor)?;
     Ok(modified(&set))
@@ -853,7 +1249,10 @@ fn resize_board(model: &mut Model, a: ResizeArgs) -> Res {
     let id = one_object(model, a.id)?;
     let target = point(a.size_mm)?;
     if target.min_element() < 1.0e-4 {
-        return Err(fail("size_mm out of range", "Each extent must be at least 0.1 mm."));
+        return Err(fail(
+            "size_mm out of range",
+            "Each extent must be at least 0.1 mm.",
+        ));
     }
     let anchors = match a.anchor {
         None => [Anchor::Min; 3],
@@ -864,9 +1263,16 @@ fn resize_board(model: &mut Model, a: ResizeArgs) -> Res {
     Ok(modified(&BTreeSet::from([id])))
 }
 /// Stretch an object to `target` (world extents), keeping the `anchors` side of each axis.
-fn resize_object(model: &mut Model, id: u64, target: DVec3, anchors: [Anchor; 3]) -> Result<(), Fail> {
+fn resize_object(
+    model: &mut Model,
+    id: u64,
+    target: DVec3,
+    anchors: [Anchor; 3],
+) -> Result<(), Fail> {
     let set = BTreeSet::from([id]);
-    let (lo, hi) = model.selection_bounds(&set).ok_or("the object has no geometry")?;
+    let (lo, hi) = model
+        .selection_bounds(&set)
+        .ok_or("the object has no geometry")?;
     let current = hi - lo;
     for axis in [Axis::X, Axis::Y, Axis::Z] {
         let (old, new) = (current.dot(axis.vector()), target.dot(axis.vector()));
@@ -892,35 +1298,79 @@ fn resize_object(model: &mut Model, id: u64, target: DVec3, anchors: [Anchor; 3]
 fn move_to(model: &mut Model, a: MoveToArgs) -> Res {
     let id = one_object(model, a.id)?;
     let set = BTreeSet::from([id]);
-    let (lo, _) = model.selection_bounds(&set).ok_or("the object has no geometry")?;
+    let (lo, _) = model
+        .selection_bounds(&set)
+        .ok_or("the object has no geometry")?;
     let delta = point(a.origin_mm)? - lo;
     if delta.length() > 1.0e-12 {
         model.move_selection(&set, delta)?;
     }
     Ok(modified(&set))
 }
-fn create_stock_material(model: &mut Model, env: &mut ToolEnv, a: StockArgs) -> Res {
+fn create_stock_material(model: &mut Model, env: &ToolEnv, a: StockArgs) -> Res {
     let name = checked_name(&a.name)?;
     let mut tenths = [0_u64; 3];
-    for (slot, (value, what)) in tenths.iter_mut().zip([(a.thickness_mm, "thickness_mm"), (a.width_mm, "width_mm"), (a.length_mm, "length_mm")]) {
+    for (slot, (value, what)) in tenths.iter_mut().zip([
+        (a.thickness_mm, "thickness_mm"),
+        (a.width_mm, "width_mm"),
+        (a.length_mm, "length_mm"),
+    ]) {
         let value = finite(value, what)?;
         if !(0.1..=100_000.).contains(&value) {
-            return Err(fail(format!("{what} out of range"), "Use a size between 0.1 mm and 100 m."));
+            return Err(fail(
+                format!("{what} out of range"),
+                "Use a size between 0.1 mm and 100 m.",
+            ));
         }
         *slot = (value * 10.).round() as u64;
     }
     let species = a.species.as_deref().map(species_key).transpose()?;
-    if let Some((id, _)) = model.stock_materials.iter().chain(env.catalog.iter()).find(|(_, m)| m.name == name && m.dimensions == tenths && m.species == species) {
-        let mut done = Done::default();
-        done.extra.insert("material_id".into(), json!(id));
-        done.extra.insert("note".into(), json!("A material with this name and size already exists; reusing it."));
-        return Ok(done);
-    }
-    let id = MaterialId::new_v4();
-    let material = StockMaterial { name, dimensions: tenths, species };
-    model.stock_materials.insert(id, material.clone());
-    env.catalog.insert(id, material);
+    let mut material = StockMaterial {
+        name,
+        dimensions: tenths,
+        species,
+    };
     let mut done = Done::default();
+    let id = if let Some(id) = a.id {
+        if id.is_nil() {
+            return Err("id must be a non-nil UUID".into());
+        }
+        if let Some(existing) = env
+            .catalog
+            .get(&id)
+            .or_else(|| model.stock_materials.get(&id))
+        {
+            // Catalog definitions never carry a species, so only two named species can disagree.
+            if material.species.is_none() {
+                material.species.clone_from(&existing.species);
+            }
+            if existing.name != material.name
+                || existing.dimensions != material.dimensions
+                || existing.species.is_some() && existing.species != material.species
+            {
+                return Err(fail(
+                    format!("material id {id} is already used for a different stock definition"),
+                    "Use the existing name, dimensions and species, or choose another UUID.",
+                ));
+            }
+        }
+        id
+    } else if let Some((id, _)) = model
+        .stock_materials
+        .iter()
+        .chain(env.catalog.iter())
+        .find(|(_, existing)| **existing == material)
+    {
+        done.extra.insert("material_id".into(), json!(id));
+        done.extra.insert(
+            "note".into(),
+            json!("A material with this name and size already exists; reusing it."),
+        );
+        return Ok(done);
+    } else {
+        MaterialId::new_v4()
+    };
+    model.stock_materials.insert(id, material);
     done.extra.insert("material_id".into(), json!(id));
     Ok(done)
 }
@@ -947,26 +1397,44 @@ fn set_stock_species(model: &mut Model, env: &mut ToolEnv, a: StockSpeciesArgs) 
 fn push_pull(model: &mut Model, a: PushPullArgs) -> Res {
     let face = a.face_id;
     if !model.faces.contains_key(&face) {
-        return Err(fail(format!("{face} is not a face"), "Use a face id from get_object."));
+        return Err(fail(
+            format!("{face} is not a face"),
+            "Use a face id from get_object.",
+        ));
     }
     if model.is_hidden(face) || model.is_locked(face) {
-        return Err(fail(format!("face {face} is hidden or locked"), "Pick another face."));
+        return Err(fail(
+            format!("face {face} is hidden or locked"),
+            "Pick another face.",
+        ));
     }
     // The edit scope is switched to the face's owner below, so check here, with
     // the same rules as the other tools, that the owner chain may be edited.
     let top = model.entity_in_context(face).ok_or_else(|| {
-        fail(format!("face {face} is not editable in the current scope"), unreachable_hint(model, face))
+        fail(
+            format!("face {face} is not editable in the current scope"),
+            unreachable_hint(model, face),
+        )
     })?;
     entities(model, &[top], true)?;
     let mut ancestor = model.parent(face);
     while let Some(owner) = ancestor {
         if model.is_hidden(owner) || model.is_locked(owner) {
-            return Err(fail(format!("face {face} is inside hidden or locked object {owner}"), "Locked entities cannot be changed; tell the designer to unlock it."));
+            return Err(fail(
+                format!("face {face} is inside hidden or locked object {owner}"),
+                "Locked entities cannot be changed; tell the designer to unlock it.",
+            ));
         }
         ancestor = model.parent(owner);
     }
-    let distance = from_mm(finite(a.distance_mm, "distance_mm")?) * scene::outward_sign(model, face);
-    let existing: BTreeSet<u64> = model.faces.keys().chain(model.edges.keys()).copied().collect();
+    let distance =
+        from_mm(finite(a.distance_mm, "distance_mm")?) * scene::outward_sign(model, face);
+    let existing: BTreeSet<u64> = model
+        .faces
+        .keys()
+        .chain(model.edges.keys())
+        .copied()
+        .collect();
     let owner = model.parent(face);
     let saved = model.edit_context;
     // Faces inside an object are edited through that object's scope.
@@ -981,7 +1449,13 @@ fn push_pull(model: &mut Model, a: PushPullArgs) -> Res {
     };
     let new_face = result?;
     let mut done = Done::default();
-    done.created = model.faces.keys().chain(model.edges.keys()).copied().filter(|id| !existing.contains(id)).collect();
+    done.created = model
+        .faces
+        .keys()
+        .chain(model.edges.keys())
+        .copied()
+        .filter(|id| !existing.contains(id))
+        .collect();
     if let Some(owner) = owner.filter(|o| model.objects.contains_key(o)) {
         done.modified.push(owner);
     }
@@ -1015,7 +1489,7 @@ fn set_material(model: &mut Model, env: &mut ToolEnv, a: MaterialArgs) -> Res {
 }
 /// Assigns each object a stock of this species, sized to the object's own extents (thickness <= width <= length,
 /// along the grain): an existing stock with that name, size and species is reused, otherwise one is created.
-fn set_species_material(model: &mut Model, env: &mut ToolEnv, set: BTreeSet<u64>, species: String) -> Res {
+fn set_species_material(model: &mut Model, env: &ToolEnv, set: BTreeSet<u64>, species: String) -> Res {
     let label = benchup_core::wood_species::find(&species).map_or(species.clone(), |s| s.label.to_owned());
     let mut ids = Vec::new();
     for object in &set {
@@ -1031,8 +1505,7 @@ fn set_species_material(model: &mut Model, env: &mut ToolEnv, set: BTreeSet<u64>
         let id = found.unwrap_or_else(|| {
             let id = MaterialId::new_v4();
             let material = StockMaterial { name: label.clone(), dimensions: extents, species: Some(species.clone()) };
-            model.stock_materials.insert(id, material.clone());
-            env.catalog.insert(id, material);
+            model.stock_materials.insert(id, material);
             id
         });
         assign_material(model, env, *object, Some(id))?;
@@ -1051,6 +1524,28 @@ fn set_grain(model: &mut Model, a: GrainArgs) -> Res {
         model.set_grain_direction(*id, direction)?;
     }
     Ok(modified(&set))
+}
+fn set_cut_allowance(model: &mut Model, args: CutAllowanceArgs) -> Res {
+    let ids = objects(model, &args.ids, true)?;
+    let allowance = benchup_core::Object::cut_allowance_from_mm(args.cut_allowance_mm)
+        .ok_or("cut_allowance_mm must be a non-negative length in range")?;
+    if let Some(id) = ids.iter().find(|&&id| !model.is_board_object(id)) {
+        return Err(fail(
+            format!("{id} is not a board"),
+            "Use objects that directly hold a board's faces and edges.",
+        ));
+    }
+    let changed: BTreeSet<_> = ids
+        .into_iter()
+        .filter(|id| model.objects[id].cut_allowance_tenths_mm != allowance)
+        .collect();
+    for id in &changed {
+        model.objects.get_mut(id).unwrap().cut_allowance_tenths_mm = allowance;
+    }
+    if !changed.is_empty() {
+        model.synchronize_edit_context()?;
+    }
+    Ok(modified(&changed))
 }
 fn group(model: &mut Model, a: GroupArgs) -> Res {
     let mut set = entities(model, &a.ids, true)?;
@@ -1078,18 +1573,30 @@ fn group(model: &mut Model, a: GroupArgs) -> Res {
         );
     }
     let name = checked_name(&a.name)?;
-    let group = model
-        .make_object(&set, a.component, &name)
-        .ok_or_else(|| fail("the selection could not be grouped", "Locked or empty selections cannot be grouped."))?;
+    let group = model.make_object(&set, a.component, &name).ok_or_else(|| {
+        fail(
+            "the selection could not be grouped",
+            "Locked or empty selections cannot be grouped.",
+        )
+    })?;
     let members: BTreeSet<u64> = model.objects[&group].entities.clone();
     let mut done = Done {
         created: vec![group],
-        erased: set.iter().copied().filter(|id| !model.contains_entity(id)).collect(),
+        erased: set
+            .iter()
+            .copied()
+            .filter(|id| !model.contains_entity(id))
+            .collect(),
         ..Default::default()
     };
     done.extra.insert(
         "members".into(),
-        Value::Array(members.iter().filter_map(|id| scene::object_entry(model, *id)).collect()),
+        Value::Array(
+            members
+                .iter()
+                .filter_map(|id| scene::object_entry(model, *id))
+                .collect(),
+        ),
     );
     let note = if done.extra["members"].as_array().is_some_and(Vec::is_empty) {
         "Made a new part from the faces and edges: it is created[0]. check_model tells whether it is a closed solid."
@@ -1103,12 +1610,27 @@ fn ungroup(model: &mut Model, a: IdsArg) -> Res {
     let set = objects(model, &a.ids, true)?;
     let released = model.dissolve_objects(&set, false);
     let mut done = Done {
-        modified: released.into_iter().filter(|id| model.contains_entity(id)).collect(),
-        erased: set.iter().copied().filter(|id| !model.contains_entity(id)).collect(),
+        modified: released
+            .into_iter()
+            .filter(|id| model.contains_entity(id))
+            .collect(),
+        erased: set
+            .iter()
+            .copied()
+            .filter(|id| !model.contains_entity(id))
+            .collect(),
         ..Default::default()
     };
     // Ungrouping keeps the members' ids (grouping does not).
-    done.extra.insert("members".into(), Value::Array(done.modified.iter().filter_map(|id| scene::object_entry(model, *id)).collect()));
+    done.extra.insert(
+        "members".into(),
+        Value::Array(
+            done.modified
+                .iter()
+                .filter_map(|id| scene::object_entry(model, *id))
+                .collect(),
+        ),
+    );
     Ok(done)
 }
 fn tag(model: &mut Model, a: TagArgs) -> Res {
@@ -1130,7 +1652,10 @@ fn paint(model: &mut Model, a: PaintArgs) -> Res {
         } else if model.faces.contains_key(id) {
             model.paint_face(*id, a.rgb)?;
         } else {
-            return Err(fail(format!("{id} cannot be painted"), "Paint objects or faces."));
+            return Err(fail(
+                format!("{id} cannot be painted"),
+                "Paint objects or faces.",
+            ));
         }
     }
     Ok(modified(&set))
@@ -1143,13 +1668,20 @@ fn erase(model: &mut Model, a: IdsArg) -> Res {
         ));
     }
     let set = entities(model, &a.ids, true)?;
-    // The core removes the joints of the boards it erases (regenova/benchup#36).
+    // The core removes the joints of the boards it erases (zerobuck3d/benchup#36).
     let removed = model.erase(&set);
-    let erased: Vec<u64> = set.iter().copied().filter(|id| !model.contains_entity(id)).collect();
+    let erased: Vec<u64> = set
+        .iter()
+        .copied()
+        .filter(|id| !model.contains_entity(id))
+        .collect();
     if erased.is_empty() {
         return Err("nothing was erased".into());
     }
-    let mut done = Done { erased, ..Default::default() };
+    let mut done = Done {
+        erased,
+        ..Default::default()
+    };
     if !removed.is_empty() {
         done.extra.insert("removed_joints".into(), json!(removed));
     }
@@ -1157,41 +1689,72 @@ fn erase(model: &mut Model, a: IdsArg) -> Res {
 }
 fn flip_joint(model: &mut Model, env: &ToolEnv, a: IdsArg) -> Res {
     if a.ids.is_empty() || a.ids.len() > MAX_IDS {
-        return Err(fail("bad ids", format!("Pass between 1 and {MAX_IDS} joint ids.")));
+        return Err(fail(
+            "bad ids",
+            format!("Pass between 1 and {MAX_IDS} joint ids."),
+        ));
     }
     let mut boards = BTreeSet::new();
     let mut orientations = Vec::new();
     for id in &a.ids {
         let Some(connection) = model.connections.get(id).cloned() else {
-            return Err(fail(format!("{id} is not a joint"), "Use ids from the joints list in get_scene."));
+            return Err(fail(
+                format!("{id} is not a joint"),
+                "Use ids from the joints list in get_scene.",
+            ));
         };
         let ConnectionOperation::Joinery(mut settings) = connection.operation else {
-            return Err(fail(format!("{id} is not a wood joint"), "Only wood joints can be flipped."));
+            return Err(fail(
+                format!("{id} is not a wood joint"),
+                "Only wood joints can be flipped.",
+            ));
         };
         let members = [connection.members[1], connection.members[0]];
         for board in members {
             if !model.contains_entity(&board) {
-                return Err(fail(format!("board {board} of joint {id} was erased"), "Remove the joint with remove_joint."));
+                return Err(fail(
+                    format!("board {board} of joint {id} was erased"),
+                    "Remove the joint with remove_joint.",
+                ));
             }
             if model.is_locked(board) {
-                return Err(fail(format!("board {board} of joint {id} is locked"), "Locked entities cannot be changed; tell the designer to unlock it."));
+                return Err(fail(
+                    format!("board {board} of joint {id} is locked"),
+                    "Locked entities cannot be changed; tell the designer to unlock it.",
+                ));
             }
             if !leased(model, env, board) {
-                return Err(fail("not-leased", "select it first so you hold the edit lease"));
+                return Err(fail(
+                    "not-leased",
+                    "select it first so you hold the edit lease",
+                ));
             }
             boards.insert(board);
         }
         let supported = model.supported_joinery_axes(members, &settings);
-        if let Some((d, w)) = preferred_axes(model, members, &settings).filter(|axes| supported.contains(axes)).or(supported.first().copied()) {
+        if let Some((d, w)) = preferred_axes(model, members, &settings)
+            .filter(|axes| supported.contains(axes))
+            .or(supported.first().copied())
+        {
             (settings.depth_axis, settings.width_axis) = (d, w);
         }
         orientations.push(json!({"joint": id, "a": members[0], "b": members[1], "depth_axis": settings.depth_axis, "width_axis": settings.width_axis}));
         // The entry face belonged to the old first board.
-        model.connections.insert(*id, Connection { members, entry_face: None, operation: ConnectionOperation::Joinery(settings) });
+        model.connections.insert(
+            *id,
+            Connection {
+                members,
+                entry_face: None,
+                operation: ConnectionOperation::Joinery(settings),
+            },
+        );
     }
     let errors = scene::joint_errors(model);
     if let Some((id, error)) = a.ids.iter().find_map(|id| errors.get(id).map(|e| (id, e))) {
-        return Err(fail(format!("joint {id} cannot be cut once flipped: {error}"), "Check the overlap, or remove the joint and add it again with other params."));
+        return Err(fail(
+            format!("joint {id} cannot be cut once flipped: {error}"),
+            "Check the overlap, or remove the joint and add it again with other params.",
+        ));
     }
     let mut done = modified(&boards);
     done.extra.insert("flipped".into(), json!(orientations));
@@ -1199,23 +1762,42 @@ fn flip_joint(model: &mut Model, env: &ToolEnv, a: IdsArg) -> Res {
 }
 fn remove_joint(model: &mut Model, env: &ToolEnv, a: IdsArg) -> Res {
     if a.ids.is_empty() || a.ids.len() > MAX_IDS {
-        return Err(fail("bad ids", format!("Pass between 1 and {MAX_IDS} joint ids.")));
+        return Err(fail(
+            "bad ids",
+            format!("Pass between 1 and {MAX_IDS} joint ids."),
+        ));
     }
     let mut boards = BTreeSet::new();
     for id in &a.ids {
         let Some(connection) = model.connections.get(id) else {
-            return Err(fail(format!("{id} is not a joint"), "Use ids from the joints list in get_scene."));
+            return Err(fail(
+                format!("{id} is not a joint"),
+                "Use ids from the joints list in get_scene.",
+            ));
         };
         if !matches!(connection.operation, ConnectionOperation::Joinery(_)) {
-            return Err(fail(format!("{id} is not a wood joint"), "Only wood joints can be removed with this tool."));
+            return Err(fail(
+                format!("{id} is not a wood joint"),
+                "Only wood joints can be removed with this tool.",
+            ));
         }
         // A joint whose board was erased has nothing left to protect.
-        for board in connection.members.iter().filter(|b| model.contains_entity(b)) {
+        for board in connection
+            .members
+            .iter()
+            .filter(|b| model.contains_entity(b))
+        {
             if model.is_locked(*board) {
-                return Err(fail(format!("board {board} of joint {id} is locked"), "Locked entities cannot be changed; tell the designer to unlock it."));
+                return Err(fail(
+                    format!("board {board} of joint {id} is locked"),
+                    "Locked entities cannot be changed; tell the designer to unlock it.",
+                ));
             }
             if !leased(model, env, *board) {
-                return Err(fail("not-leased", "select it first so you hold the edit lease"));
+                return Err(fail(
+                    "not-leased",
+                    "select it first so you hold the edit lease",
+                ));
             }
             boards.insert(*board);
         }
@@ -1231,17 +1813,32 @@ fn remove_joint(model: &mut Model, env: &ToolEnv, a: IdsArg) -> Res {
 /// is the axis along which `a` goes into `b` (where the overlap is shortest
 /// compared with `a`). Tongues, tenons and rabbets are spread across `a`'s
 /// thickness; dovetails, fingers, laps and pockets across its broad side.
-fn preferred_axes(model: &Model, members: [u64; 2], settings: &JointSettings) -> Option<(usize, usize)> {
+fn preferred_axes(
+    model: &Model,
+    members: [u64; 2],
+    settings: &JointSettings,
+) -> Option<(usize, usize)> {
     let overlap = model.joinery_options(members, settings).0?;
-    let (lo, hi) = model.joinery_frame(members[0]).ok()?.bounds(model, members[0])?;
+    let (lo, hi) = model
+        .joinery_frame(members[0])
+        .ok()?
+        .bounds(model, members[0])?;
     let (board, shared) = (hi - lo, overlap.bounds.1 - overlap.bounds.0);
-    let depth = (0..3).min_by(|x, y| (shared[*x] / board[*x]).total_cmp(&(shared[*y] / board[*y])))?;
+    let depth =
+        (0..3).min_by(|x, y| (shared[*x] / board[*x]).total_cmp(&(shared[*y] / board[*y])))?;
     let (p, q) = ((depth + 1) % 3, (depth + 2) % 3);
     let (thin, broad) = if board[p] <= board[q] { (p, q) } else { (q, p) };
     let width = match settings.kind {
         JointKind::TongueGroove | JointKind::MortiseTenon | JointKind::Rabbet => thin,
-        JointKind::Dovetail | JointKind::Finger | JointKind::HalfLap
-        | JointKind::Biscuit | JointKind::Domino | JointKind::Groove | JointKind::LooseTongue => broad,
+        JointKind::Dovetail
+        | JointKind::Finger
+        | JointKind::HalfLap
+        | JointKind::PocketScrew
+        | JointKind::Dowel
+        | JointKind::Biscuit
+        | JointKind::Domino
+        | JointKind::Groove
+        | JointKind::LooseTongue => broad,
     };
     Some((depth, width))
 }
@@ -1280,7 +1877,28 @@ fn apply_joint_params(settings: &mut JointSettings, p: JointParams) -> Result<bo
     if let Some(v) = p.clearance_mm {
         settings.clearance = from_mm(finite(v, "clearance_mm")?.clamp(0., 5.));
     }
-    for (axis, slot) in [(p.depth_axis, &mut settings.depth_axis), (p.width_axis, &mut settings.width_axis)] {
+    for (value, slot, name) in [
+        (p.pocket_width_mm, &mut settings.pocket_width, "pocket_width_mm"),
+        (p.pocket_thickness_mm, &mut settings.pocket_thickness, "pocket_thickness_mm"),
+        (p.pocket_depth_mm, &mut settings.pocket_depth, "pocket_depth_mm"),
+    ] {
+        if let Some(value) = value {
+            if finite(value, name)? <= 0. {
+                return Err(format!("{name} must be greater than zero").into());
+            }
+            *slot = from_mm(value);
+        }
+    }
+    if let Some(count) = p.pocket_count {
+        if !(1..=16).contains(&count) {
+            return Err("pocket_count must be between 1 and 16".into());
+        }
+        settings.pocket_count = count;
+    }
+    for (axis, slot) in [
+        (p.depth_axis, &mut settings.depth_axis),
+        (p.width_axis, &mut settings.width_axis),
+    ] {
         if let Some(axis) = axis {
             if axis > 2 {
                 return Err("axis indexes are 0, 1 or 2".into());
@@ -1315,9 +1933,15 @@ struct JointPair {
 }
 fn add_joint(model: &mut Model, a: JointArgs) -> Res {
     if a.a == a.b {
-        return Err(fail("a and b must differ", "A joint connects two different boards."));
+        return Err(fail(
+            "a and b must differ",
+            "A joint connects two different boards.",
+        ));
     }
-    if model.contains_entity(&a.a) && model.contains_entity(&a.b) && model.parent(a.a) != model.parent(a.b) {
+    if model.contains_entity(&a.a)
+        && model.contains_entity(&a.b)
+        && model.parent(a.a) != model.parent(a.b)
+    {
         return Err(fail(
             format!("{} and {} are in different groups", a.a, a.b),
             "A joint connects boards at the same level: a board inside a group or component instance cannot be joined \
@@ -1327,7 +1951,10 @@ fn add_joint(model: &mut Model, a: JointArgs) -> Res {
     let set = objects(model, &[a.a, a.b], true)?;
     for id in [a.a, a.b] {
         if let Err(error) = model.joinery_frame(id) {
-            let hint = if matches!(model.objects[&id].kind, benchup_core::ObjectKind::Component { .. }) {
+            let hint = if matches!(
+                model.objects[&id].kind,
+                benchup_core::ObjectKind::Component { .. }
+            ) {
                 "It is a component instance. The board inside it (get_object lists it) can only be joined to boards inside the same instance, \
                  not to boards outside it; make the joints before making the component."
             } else {
@@ -1336,7 +1963,10 @@ fn add_joint(model: &mut Model, a: JointArgs) -> Res {
             return Err(fail(format!("{id} is not a single board: {error}"), hint));
         }
     }
-    let mut settings = JointSettings { kind: a.kind.kind(), ..Default::default() };
+    let mut settings = JointSettings {
+        kind: a.kind.kind(),
+        ..Default::default()
+    };
     let chosen_axes = match a.params {
         Some(p) => apply_joint_params(&mut settings, p)?,
         None => false,
@@ -1348,16 +1978,45 @@ fn add_joint(model: &mut Model, a: JointArgs) -> Res {
 
 /// Pick the orientation, then add the joint (or replace joint `replace`) and
 /// make sure it cuts; the error names the joints it collides with.
-fn commit_joint(model: &mut Model, members: [u64; 2], mut settings: JointSettings, chosen_axes: bool, replace: Option<u64>) -> Res {
-    let a = JointPair { a: members[0], b: members[1] };
+fn commit_joint(
+    model: &mut Model,
+    members: [u64; 2],
+    mut settings: JointSettings,
+    chosen_axes: bool,
+    replace: Option<u64>,
+) -> Res {
+    let a = JointPair {
+        a: members[0],
+        b: members[1],
+    };
     let orientations = |model: &Model, s: &JointSettings| -> String {
-        let list: Vec<String> = model.supported_joinery_axes(members, s).iter().map(|(d, w)| format!("{{depth_axis:{d}, width_axis:{w}}}")).collect();
-        if list.is_empty() { "none".into() } else { list.join(", ") }
+        let list: Vec<String> = model
+            .supported_joinery_axes(members, s)
+            .iter()
+            .map(|(d, w)| format!("{{depth_axis:{d}, width_axis:{w}}}"))
+            .collect();
+        if list.is_empty() {
+            "none".into()
+        } else {
+            list.join(", ")
+        }
     };
     if settings.depth_axis == settings.width_axis {
-        return Err(fail("depth_axis and width_axis must differ", format!("Orientations that fit these boards: {}.", orientations(model, &settings))));
+        return Err(fail(
+            "depth_axis and width_axis must differ",
+            format!(
+                "Orientations that fit these boards: {}.",
+                orientations(model, &settings)
+            ),
+        ));
     }
     if model.joinery_options([a.a, a.b], &settings).0.is_none() {
+        if settings.kind.supports_face_contact() {
+            return Err(fail(
+                "these boards do not share a usable seam",
+                "Meet face-to-face with rectangular boards or position the boards with an overlap.",
+            ));
+        }
         return Err(fail(
             "these boards do not overlap",
             "Make a enter b where they meet (e.g. a shelf 9 mm into a side); the overlap is the joint's depth.",
@@ -1365,7 +2024,9 @@ fn commit_joint(model: &mut Model, members: [u64; 2], mut settings: JointSetting
     }
     let supported = model.supported_joinery_axes([a.a, a.b], &settings);
     if !chosen_axes {
-        if let Some(axes) = preferred_axes(model, members, &settings).filter(|axes| supported.contains(axes)) {
+        if let Some(axes) =
+            preferred_axes(model, members, &settings).filter(|axes| supported.contains(axes))
+        {
             (settings.depth_axis, settings.width_axis) = axes;
         }
     }
@@ -1386,7 +2047,11 @@ fn commit_joint(model: &mut Model, members: [u64; 2], mut settings: JointSetting
             }
         }
     }
-    let connection = Connection { members: [a.a, a.b], entry_face: None, operation: ConnectionOperation::Joinery(settings.clone()) };
+    let connection = Connection {
+        members: [a.a, a.b],
+        entry_face: None,
+        operation: ConnectionOperation::Joinery(settings.clone()),
+    };
     let joint = match replace {
         Some(id) => {
             model.connections.insert(id, connection);
@@ -1397,24 +2062,45 @@ fn commit_joint(model: &mut Model, members: [u64; 2], mut settings: JointSetting
     if let Some(error) = scene::joint_errors(model).remove(&joint) {
         // Only joints whose shared region touches this one's can be the cause.
         let region = |pair: [u64; 2]| -> Option<(DVec3, DVec3)> {
-            let (a, b) = (model.selection_bounds(&BTreeSet::from([pair[0]]))?, model.selection_bounds(&BTreeSet::from([pair[1]]))?);
+            let (a, b) = (
+                model.selection_bounds(&BTreeSet::from([pair[0]]))?,
+                model.selection_bounds(&BTreeSet::from([pair[1]]))?,
+            );
             Some((a.0.max(b.0), a.1.min(b.1)))
         };
-        let near = |x: (DVec3, DVec3), y: (DVec3, DVec3)| (y.0 - x.1).max_element() <= 2.0e-3 && (x.0 - y.1).max_element() <= 2.0e-3;
+        let near = |x: (DVec3, DVec3), y: (DVec3, DVec3)| {
+            (y.0 - x.1).max_element() <= 2.0e-3 && (x.0 - y.1).max_element() <= 2.0e-3
+        };
         let mine = region(members);
         let others: Vec<String> = model
             .connections
             .iter()
             .filter(|(id, c)| **id != joint && c.members.iter().any(|m| members.contains(m)))
             .filter(|(_, c)| matches!((mine, region(c.members)), (Some(x), Some(y)) if near(x, y)))
-            .map(|(id, c)| format!("{id} ({} between {} and {})", scene::joint_kind(c), c.members[0], c.members[1]))
+            .map(|(id, c)| {
+                format!(
+                    "{id} ({} between {} and {})",
+                    scene::joint_kind(c),
+                    c.members[0],
+                    c.members[1]
+                )
+            })
             .collect();
-        let shaped = members.iter().any(|m| model.expand_entities(&BTreeSet::from([*m])).iter().filter(|e| model.faces.contains_key(e)).count() > 6);
+        let shaped = members.iter().any(|m| {
+            model
+                .expand_entities(&BTreeSet::from([*m]))
+                .iter()
+                .filter(|e| model.faces.contains_key(e))
+                .count()
+                > 6
+        });
         let hint = if others.is_empty() && shaped {
             "No other joint touches this one; the board's own geometry is the problem: a shaped board with many small faces, \
              or vertices very close to the joint's planes. Change the number of segments of a curve (try 24 or 48), or move the joint a few millimetres."
                 .to_owned()
-        } else if others.is_empty() && (error.contains("closed solid") || error.contains("precision")) {
+        } else if others.is_empty()
+            && (error.contains("closed solid") || error.contains("precision"))
+        {
             // Nothing touches this joint and the boards are plain boxes: a
             // precision limit of the cutter, which small changes get round.
             let mut hint = "No other joint touches this one and the boards are plain boxes, so this is a precision limit of BenchUp's \
@@ -1424,7 +2110,11 @@ fn commit_joint(model: &mut Model, members: [u64; 2], mut settings: JointSetting
             let earlier: Vec<String> = model
                 .connections
                 .iter()
-                .filter(|(id, c)| **id != joint && c.members.contains(&members[0]) && matches!(c.operation, ConnectionOperation::Joinery(_)))
+                .filter(|(id, c)| {
+                    **id != joint
+                        && c.members.contains(&members[0])
+                        && matches!(c.operation, ConnectionOperation::Joinery(_))
+                })
                 .map(|(id, _)| id.to_string())
                 .collect();
             if !earlier.is_empty() {
@@ -1436,7 +2126,10 @@ fn commit_joint(model: &mut Model, members: [u64; 2], mut settings: JointSetting
             }
             hint
         } else if others.is_empty() {
-            format!("Orientations that fit: {}. Check the overlap and params.", orientations(model, &settings))
+            format!(
+                "Orientations that fit: {}. Check the overlap and params.",
+                orientations(model, &settings)
+            )
         } else {
             format!(
                 "These boards already have joints {}. Joints on one board must not cross, touch or end in the same plane: \
@@ -1451,43 +2144,78 @@ fn commit_joint(model: &mut Model, members: [u64; 2], mut settings: JointSetting
     done.extra.insert("joint_id".into(), json!(joint));
     done.extra.insert("a".into(), json!(a.a));
     done.extra.insert("b".into(), json!(a.b));
-    done.extra.insert("orientation".into(), json!({"depth_axis": settings.depth_axis, "width_axis": settings.width_axis}));
+    done.extra.insert(
+        "orientation".into(),
+        json!({"depth_axis": settings.depth_axis, "width_axis": settings.width_axis}),
+    );
     Ok(done)
 }
 fn add_dimension(model: &mut Model, a: DimensionArgs) -> Res {
     let axis = a.axis.as_ref().map(AxisArg::axis);
-    let id = model.add_dimension_with_axis(point(a.start_mm)?, point(a.end_mm)?, point(a.offset_mm)?, axis)?;
-    let mut done = Done { created: vec![id], ..Default::default() };
+    let id = model.add_dimension_with_axis(
+        point(a.start_mm)?,
+        point(a.end_mm)?,
+        point(a.offset_mm)?,
+        axis,
+    )?;
+    let mut done = Done {
+        created: vec![id],
+        ..Default::default()
+    };
     if let Some(dimension) = model.dimensions.get(&id) {
-        done.extra.insert("length_mm".into(), json!(scene::mm(dimension.length(model))));
-        done.extra.insert("start_attached".into(), json!(!dimension.start.weights.is_empty()));
-        done.extra.insert("end_attached".into(), json!(!dimension.end.weights.is_empty()));
+        done.extra.insert(
+            "length_mm".into(),
+            json!(scene::mm(dimension.length(model))),
+        );
+        done.extra.insert(
+            "start_attached".into(),
+            json!(!dimension.start.weights.is_empty()),
+        );
+        done.extra.insert(
+            "end_attached".into(),
+            json!(!dimension.end.weights.is_empty()),
+        );
     }
     Ok(done)
 }
 fn add_text(model: &mut Model, a: TextArgs) -> Res {
     if a.text.chars().count() > MAX_TEXT_CHARS {
-        return Err(fail("text too long", format!("Use at most {MAX_TEXT_CHARS} characters.")));
+        return Err(fail(
+            "text too long",
+            format!("Use at most {MAX_TEXT_CHARS} characters."),
+        ));
     }
     let id = model.add_text(point(a.point_mm)?, point(a.offset_mm)?, &a.text)?;
-    Ok(Done { created: vec![id], ..Default::default() })
+    Ok(Done {
+        created: vec![id],
+        ..Default::default()
+    })
 }
 
 fn find_objects(model: &Model, a: FindArgs) -> Res {
     let query = a.query.trim().to_lowercase();
     let limit = a.limit.unwrap_or(40).clamp(1, 100);
     let matches = |id: u64| -> bool {
-        let Some(object) = model.objects.get(&id) else { return false };
+        let Some(object) = model.objects.get(&id) else {
+            return false;
+        };
         query.is_empty()
             || id.to_string() == query
             || object.name.to_lowercase().contains(&query)
             || scene::kind_of(model, id) == query
-            || model.inherited_tag(id).is_some_and(|t| t.name.to_lowercase().contains(&query))
+            || model
+                .inherited_tag(id)
+                .is_some_and(|t| t.name.to_lowercase().contains(&query))
             || model
                 .object_stock_material(object)
                 .is_some_and(|m| m.name.to_lowercase().contains(&query))
     };
-    let found: Vec<u64> = model.objects.keys().copied().filter(|id| matches(*id)).collect();
+    let found: Vec<u64> = model
+        .objects
+        .keys()
+        .copied()
+        .filter(|id| matches(*id))
+        .collect();
     read(json!({
         "total": found.len(),
         "objects": found.iter().take(limit).filter_map(|id| scene::object_entry(model, *id)).collect::<Vec<_>>(),
@@ -1498,8 +2226,18 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
     match name {
         "get_scene" => {
             let filter = more::scene_filter(model, parse(arguments)?)?;
-            let shared = if env.hide_selection { BTreeSet::new() } else { env.selection.clone() };
-            read(scene::summary_with(model, &shared, &env.catalog, scene::SCENE_BUDGET, &filter))
+            let shared = if env.hide_selection {
+                BTreeSet::new()
+            } else {
+                env.selection.clone()
+            };
+            read(scene::summary_with(
+                model,
+                &shared,
+                &env.catalog,
+                scene::SCENE_BUDGET,
+                &filter,
+            ))
         }
         "find_objects" => find_objects(model, parse(arguments)?),
         "find_identical_objects" => read(components::find_identical(model, parse(arguments)?)?),
@@ -1507,14 +2245,26 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "replace_with_instance" => components::replace_with_instance(model, parse(arguments)?),
         "get_object" => {
             let a: IdArg = parse(arguments)?;
-            read(scene::describe(model, a.id).ok_or_else(|| fail(format!("unknown id {}", a.id), "Call get_scene or find_objects."))?)
+            read(scene::describe(model, a.id).ok_or_else(|| {
+                fail(
+                    format!("unknown id {}", a.id),
+                    "Call get_scene or find_objects.",
+                )
+            })?)
         }
         "get_selection" => {
             parse::<Empty>(arguments)?;
             if env.hide_selection {
-                return read(json!({"selection": [], "note": "The designer has turned off sharing their selection."}));
+                return read(
+                    json!({"selection": [], "note": "The designer has turned off sharing their selection."}),
+                );
             }
-            let live: Vec<u64> = env.selection.iter().copied().filter(|id| model.contains_entity(id)).collect();
+            let live: Vec<u64> = env
+                .selection
+                .iter()
+                .copied()
+                .filter(|id| model.contains_entity(id))
+                .collect();
             read(json!({
                 "selection": live,
                 "objects": live.iter().filter_map(|id| scene::object_entry(model, *id)).collect::<Vec<_>>(),
@@ -1566,6 +2316,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "rename" => rename(model, parse(arguments)?),
         "set_material" => set_material(model, env, parse(arguments)?),
         "set_grain" => set_grain(model, parse(arguments)?),
+        "set_cut_allowance" => set_cut_allowance(model, parse(arguments)?),
         "group" => group(model, parse(arguments)?),
         "ungroup" => ungroup(model, parse(arguments)?),
         "tag" => tag(model, parse(arguments)?),
@@ -1599,6 +2350,9 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "add_profile" => more::add_profile(model, parse(arguments)?),
         "remove_profile" => more::remove_profile(model, parse(arguments)?),
         "set_finish" => more::set_finish(model, parse(arguments)?),
+        "apply_glue" => more::apply_glue(model, env, parse(arguments)?),
+        "set_glue" => more::edit_glue(model, parse(arguments)?, benchup_core::wood_glue::PatchEdit::Set),
+        "remove_glue" => more::edit_glue(model, parse(arguments)?, benchup_core::wood_glue::PatchEdit::Remove),
         "select" => {
             let a: IdsArg = parse(arguments)?;
             let chosen = entities(model, &a.ids, false)?;
@@ -1617,7 +2371,10 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
             // Shared project: entering a group the designer does not hold would
             // let later creating tools place geometry inside it.
             if model.contains_entity(&a.id) && !leased(model, env, a.id) {
-                return Err(fail("not-leased", "select it first so you hold the edit lease"));
+                return Err(fail(
+                    "not-leased",
+                    "select it first so you hold the edit lease",
+                ));
             }
             if !model.enter_object(a.id) {
                 return Err(fail(
@@ -1654,12 +2411,52 @@ fn error_outcome(error: String, hint: Option<String>) -> ToolOutcome {
 
 /// Tools that only add new entities: nothing existing is touched, so there is
 /// nothing to lease. (`create_copy` reads its source without changing it.)
-const CREATING: &[&str] = &["add_image", "create_board", "create_copy", "create_profile_board", "draw_polyline", "add_dimension", "add_text"];
+const CREATING: &[&str] = &[
+    "add_image",
+    "create_board",
+    "create_copy",
+    "create_profile_board",
+    "draw_polyline",
+    "add_dimension",
+    "add_text",
+];
 /// Editing tools that open the group around their targets by themselves.
 const AUTO_SCOPE: &[&str] = &[
-    "move", "move_to", "rotate", "scale", "resize_board", "rename", "set_material", "set_grain",
-    "group", "ungroup", "make_unique", "replace_with_instance", "tag", "paint", "erase", "add_joint", "create_copy", "change_thickness", "distribute",
-    "add_profile", "remove_profile", "set_finish", "merge_faces", "clean_aligned_vertices", "weld_vertices", "union", "intersect", "trim", "split", "mirror", "split_by_plane",
+    "move",
+    "move_to",
+    "rotate",
+    "scale",
+    "resize_board",
+    "rename",
+    "set_material",
+    "set_grain",
+    "set_cut_allowance",
+    "group",
+    "ungroup",
+    "make_unique",
+    "replace_with_instance",
+    "tag",
+    "paint",
+    "erase",
+    "add_joint",
+    "create_copy",
+    "change_thickness",
+    "distribute",
+    "add_profile",
+    "remove_profile",
+    "set_finish",
+    "apply_glue",
+    "set_glue",
+    "remove_glue",
+    "merge_faces",
+    "clean_aligned_vertices",
+    "weld_vertices",
+    "union",
+    "intersect",
+    "trim",
+    "split",
+    "mirror",
+    "split_by_plane",
 ];
 
 /// The group to open so that all `ids` are editable, if they share one that is
@@ -1668,10 +2465,15 @@ fn auto_scope(model: &Model, ids: &[u64]) -> Option<u64> {
     if ids.is_empty() || !ids.iter().all(|id| model.contains_entity(id)) {
         return None;
     }
-    if ids.iter().all(|id| model.entity_in_context(*id) == Some(*id)) {
+    if ids
+        .iter()
+        .all(|id| model.entity_in_context(*id) == Some(*id))
+    {
         return None;
     }
-    let owner = model.parent(ids[0]).filter(|o| model.objects.contains_key(o))?;
+    let owner = model
+        .parent(ids[0])
+        .filter(|o| model.objects.contains_key(o))?;
     if ids.iter().any(|id| model.parent(*id) != Some(owner)) {
         return None;
     }
@@ -1700,10 +2502,28 @@ fn target_ids(name: &str, arguments: &str) -> Vec<u64> {
 
 /// Every id the raw arguments name (ids, id, face_id, a, b).
 fn named_ids(arguments: &str) -> Vec<u64> {
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(arguments) else { return Vec::new() };
-    let mut ids: Vec<u64> = map.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect();
-    ids.extend(map.get("replace").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
-    ids.extend(["id", "face_id", "a", "b"].iter().filter_map(|key| map.get(*key)?.as_u64()));
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(arguments) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<u64> = map
+        .get("ids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    ids.extend(
+        map.get("replace")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64),
+    );
+    ids.extend(
+        ["id", "face_id", "a", "b"]
+            .iter()
+            .filter_map(|key| map.get(*key)?.as_u64()),
+    );
     ids
 }
 
@@ -1746,7 +2566,10 @@ fn lease_respected(before: &Model, after: &Model, env: &ToolEnv) -> bool {
         false
     };
     fn changed<T: PartialEq>(old: &BTreeMap<u64, T>, new: &BTreeMap<u64, T>) -> Vec<u64> {
-        old.iter().filter(|(id, value)| new.get(id) != Some(*value)).map(|(id, _)| *id).collect()
+        old.iter()
+            .filter(|(id, value)| new.get(id) != Some(*value))
+            .map(|(id, _)| *id)
+            .collect()
     }
     let entity_ids = changed(&before.objects, &after.objects)
         .into_iter()
@@ -1760,13 +2583,28 @@ fn lease_respected(before: &Model, after: &Model, env: &ToolEnv) -> bool {
     if !entity_ids.into_iter().all(&covered) {
         return false;
     }
+    if !before.wood_glue.keys().chain(after.wood_glue.keys()).all(|id| {
+        before.wood_glue.get(id) == after.wood_glue.get(id)
+            || !before.faces.contains_key(id)
+            || covered(*id)
+    }) {
+        return false;
+    }
     // Hidden / locked flags on existing entities.
-    let flags = before.hidden.symmetric_difference(&after.hidden).chain(before.locked.symmetric_difference(&after.locked));
-    if !flags.filter(|id| before.contains_entity(id)).all(|id| covered(*id)) {
+    let flags = before
+        .hidden
+        .symmetric_difference(&after.hidden)
+        .chain(before.locked.symmetric_difference(&after.locked));
+    if !flags
+        .filter(|id| before.contains_entity(id))
+        .all(|id| covered(*id))
+    {
         return false;
     }
     // A vertex is covered only when everything that uses it is.
-    let moved: BTreeSet<u64> = changed(&before.vertices, &after.vertices).into_iter().collect();
+    let moved: BTreeSet<u64> = changed(&before.vertices, &after.vertices)
+        .into_iter()
+        .collect();
     if !moved.is_empty() {
         let mut users: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for edge in before.edges.values() {
@@ -1791,16 +2629,32 @@ fn lease_respected(before: &Model, after: &Model, env: &ToolEnv) -> bool {
 }
 
 fn out_of_range(model: &Model, done: &Done) -> bool {
-    let touched: BTreeSet<u64> = done.created.iter().chain(&done.modified).copied().filter(|id| model.contains_entity(id)).collect();
-    model
-        .selection_bounds(&touched)
-        .is_some_and(|(lo, hi)| [lo, hi].iter().any(|p| p.to_array().iter().any(|v| !v.is_finite() || v.abs() > MAX_RESULT_M)))
+    let touched: BTreeSet<u64> = done
+        .created
+        .iter()
+        .chain(&done.modified)
+        .copied()
+        .filter(|id| model.contains_entity(id))
+        .collect();
+    model.selection_bounds(&touched).is_some_and(|(lo, hi)| {
+        [lo, hi].iter().any(|p| {
+            p.to_array()
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > MAX_RESULT_M)
+        })
+    })
 }
 
 /// Apply one tool call. A failed or panicking mutating call leaves the model
 /// exactly as it was; a successful one records the turn's `before` snapshot.
 pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome {
     let name = call.name.as_str();
+    if is_catalog_tool(name) {
+        return error_outcome(
+            format!("{name} is only available in live mode"),
+            Some("The purchasing catalog is stored in BenchUp's device settings. Connect to the open app with --live.".into()),
+        );
+    }
     if name == "agent_activity" {
         // Answered by BenchUp itself (live mode only), never by the tool layer.
         return error_outcome(
@@ -1808,9 +2662,18 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
             Some("It reports your progress to the open BenchUp app: call it on its own with `benchup call --live agent_activity '{\"phase\":\"analyzing\"}'`. Editing a file needs no activity reports.".into()),
         );
     }
+    if crate::viewport::ViewportAction::from_name(name).is_some() {
+        return error_outcome(
+            format!("{name} is only available in live mode"),
+            Some(format!("Use `benchup call --live {name}` with the project open in BenchUp.")),
+        );
+    }
     if !is_known(name) {
         let names: Vec<_> = TOOLS.iter().map(|(n, _)| *n).collect();
-        return error_outcome(format!("unknown tool {name}"), Some(format!("Available tools: {}", names.join(", "))));
+        return error_outcome(
+            format!("unknown tool {name}"),
+            Some(format!("Available tools: {}", names.join(", "))),
+        );
     }
     let mutating = is_mutating(name);
     if mutating && env.read_only {
@@ -1819,20 +2682,33 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
             Some("This project is read-only for the designer; describe what you would change instead.".into()),
         );
     }
-    let text = call.raw.clone().unwrap_or_else(|| call.arguments.to_string());
+    let text = call
+        .raw
+        .clone()
+        .unwrap_or_else(|| call.arguments.to_string());
     let arguments = text.as_str();
     if mutating
-        && target_ids(name, arguments).into_iter().any(|id| model.contains_entity(&id) && !leased(model, env, id))
+        && target_ids(name, arguments)
+            .into_iter()
+            .any(|id| model.contains_entity(&id) && !leased(model, env, id))
     {
-        return error_outcome("not-leased".into(), Some("select it first so you hold the edit lease".into()));
+        return error_outcome(
+            "not-leased".into(),
+            Some("select it first so you hold the edit lease".into()),
+        );
     }
     // Creating tools write into the open group; it must be one the designer holds.
     if mutating
         && env.lease.is_some()
         && CREATING.contains(&name)
-        && model.edit_context.is_some_and(|context| !leased(model, env, context))
+        && model
+            .edit_context
+            .is_some_and(|context| !leased(model, env, context))
     {
-        return error_outcome("not-leased".into(), Some("select it first so you hold the edit lease".into()));
+        return error_outcome(
+            "not-leased".into(),
+            Some("select it first so you hold the edit lease".into()),
+        );
     }
     let backup = mutating.then(|| model.clone());
     // `catch_unwind` cannot help on wasm32, where a panic aborts. Every tool
@@ -1848,7 +2724,9 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
         }
         owner.is_some()
     };
-    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(model, env, name, arguments)));
+    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(model, env, name, arguments)
+    }));
     if opened {
         model.edit_context = saved_context;
     }
@@ -1863,9 +2741,16 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
             }
             error_outcome(failure.error, failure.hint)
         }
-        Ok(_) if backup.as_ref().is_some_and(|b| env.lease.is_some() && !lease_respected(b, model, env)) => {
+        Ok(_)
+            if backup
+                .as_ref()
+                .is_some_and(|b| env.lease.is_some() && !lease_respected(b, model, env)) =>
+        {
             *model = backup.unwrap_or_default();
-            error_outcome("not-leased".into(), Some("select it first so you hold the edit lease".into()))
+            error_outcome(
+                "not-leased".into(),
+                Some("select it first so you hold the edit lease".into()),
+            )
         }
         Ok(done) if backup.is_some() && out_of_range(model, &done) => {
             *model = backup.unwrap_or_default();
@@ -1890,7 +2775,12 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
             let mut result = Value::Object(done.extra);
             result["ok"] = json!(true);
             if mutating {
-                let live = |ids: &[u64]| -> Vec<u64> { ids.iter().copied().filter(|id| model.contains_entity(id)).collect() };
+                let live = |ids: &[u64]| -> Vec<u64> {
+                    ids.iter()
+                        .copied()
+                        .filter(|id| model.contains_entity(id))
+                        .collect()
+                };
                 let (created, changed) = (live(&done.created), live(&done.modified));
                 let touched: BTreeSet<u64> = created.iter().chain(&changed).copied().collect();
                 result["created"] = json!(created);
@@ -1901,7 +2791,11 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
                 if let Some(bounds) = scene::bounds_json(model, &touched) {
                     result["bounds_mm"] = bounds;
                 }
-                let summaries: Vec<Value> = touched.iter().take(20).filter_map(|id| scene::object_entry(model, *id)).collect();
+                let summaries: Vec<Value> = touched
+                    .iter()
+                    .take(20)
+                    .filter_map(|id| scene::object_entry(model, *id))
+                    .collect();
                 if !summaries.is_empty() {
                     result["objects"] = Value::Array(summaries);
                 }

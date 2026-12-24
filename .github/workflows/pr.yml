@@ -41,6 +41,38 @@ jobs:
       - name: Test agent tools and CLI
         run: cargo test --locked -p benchup-tools -p benchup-cli
 
+  app:
+    name: Test desktop app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The same native libraries as the Linux desktop build. The tests run
+      # headless; tests that need a GPU adapter are marked #[ignore].
+      - name: Install Linux dependencies
+        run: |
+          sudo python3 scripts/install_linux_dependencies.py \
+            build-essential pkg-config libx11-dev libxcb1-dev \
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libudev-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.97.1
+
+      - name: Set up compiler cache
+        uses: ./.github/actions/setup-compiler-cache
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: pr-app
+
+      - name: Test app
+        run: cargo test --locked -p benchup-app --lib
+
   io:
     name: Test geometry import and export
     runs-on: ubuntu-24.04

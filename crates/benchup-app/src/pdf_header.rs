@@ -135,3 +135,93 @@ pub(crate) fn literal(text: &str) -> String {
     }
     out
 }
+
+/// The title block accommodates full-width CJK glyphs as well as Latin text.
+pub(crate) fn paper_width(text: &str, size: f64) -> f64 {
+    text.chars().map(|ch| if matches!(ch as u32, 0x2e80..=0x9fff | 0xf900..=0xfaff | 0xff01..=0xff60) {
+        size
+    } else {
+        size * 0.54
+    }).sum()
+}
+
+/// Helvetica covers WinAnsi. For other scripts, draw the bundled UI font
+/// outlines so a printed project name does not depend on the viewer's fonts.
+pub(crate) fn paper_text(commands: &mut String, x: f64, y: f64, size: f64, text: &str) {
+    if text.chars().all(|ch| ch as u32 <= 255) {
+        let _ = writeln!(
+            commands,
+            "0.15 0.20 0.17 rg BT /FH {size:.3} Tf 1 0 0 1 {x:.3} {y:.3} Tm ({}) Tj ET",
+            literal(text)
+        );
+        return;
+    }
+    use skrifa::{
+        FontRef, MetadataProvider,
+        instance::{LocationRef, Size},
+        outline::DrawSettings,
+    };
+    let latin = FontRef::new(crate::fonts::ROBOTO).unwrap();
+    let cjk = crate::fonts::cjk().and_then(|font| FontRef::new(font.bytes()).ok());
+    let size = Size::new(size as f32);
+    let mut pen = PdfPen {
+        commands,
+        last: [0.; 2],
+    };
+    let _ = writeln!(pen.commands, "q 0.15 0.20 0.17 rg 1 0 0 1 {x:.3} {y:.3} cm");
+    for ch in text.chars().filter(|ch| !ch.is_control()) {
+        let font = if latin.charmap().map(ch).is_some() {
+            &latin
+        } else {
+            cjk.as_ref().unwrap_or(&latin)
+        };
+        let id = font.charmap().map(ch).unwrap_or_default();
+        if let Some(glyph) = font.outline_glyphs().get(id) {
+            let _ = glyph.draw(
+                DrawSettings::unhinted(size, LocationRef::default()),
+                &mut pen,
+            );
+        }
+        let width = font
+            .glyph_metrics(size, LocationRef::default())
+            .advance_width(id)
+            .unwrap_or_default();
+        let _ = writeln!(pen.commands, "f 1 0 0 1 {width:.3} 0 cm");
+    }
+    pen.commands.push_str("Q\n");
+}
+
+struct PdfPen<'a> {
+    commands: &'a mut String,
+    last: [f32; 2],
+}
+
+impl skrifa::outline::OutlinePen for PdfPen<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let _ = writeln!(self.commands, "{x:.3} {y:.3} m");
+        self.last = [x, y];
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        let _ = writeln!(self.commands, "{x:.3} {y:.3} l");
+        self.last = [x, y];
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        // PDF paths accept cubic Beziers.
+        let [px, py] = self.last;
+        self.curve_to(
+            (px + 2. * cx) / 3.,
+            (py + 2. * cy) / 3.,
+            (x + 2. * cx) / 3.,
+            (y + 2. * cy) / 3.,
+            x,
+            y,
+        );
+    }
+    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+        let _ = writeln!(self.commands, "{a:.3} {b:.3} {c:.3} {d:.3} {x:.3} {y:.3} c");
+        self.last = [x, y];
+    }
+    fn close(&mut self) {
+        self.commands.push_str("h\n");
+    }
+}

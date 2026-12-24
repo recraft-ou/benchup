@@ -64,8 +64,22 @@ pub struct Face {
     pub holes: Vec<Vec<u64>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStep {
+    #[default]
+    Stock,
+    Cut,
+    Rout,
+    Join,
+    Assemble,
+    Finish,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
+    pub plan_progress: BTreeMap<PlanStep, bool>,
     #[serde(default, deserialize_with = "deserialize_map_or_empty_sequence")]
     pub guides: BTreeMap<u64, crate::ConstructionGuide>,
     #[serde(default)]
@@ -630,7 +644,155 @@ pub struct SharedProject {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrawingSheet {
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub assembly_sequence: String,
+    pub exploded: bool,
+    pub object: Option<u64>,
+    pub machining: DrawingMachining,
+    pub included: bool,
+    /// Plan, front, right and isometric views.
+    pub views: [bool; 4],
+    /// Back, left and bottom views. Kept separately to preserve the saved `views` array.
+    pub additional_views: [bool; 3],
+    pub dimensions: bool,
+    pub back_edges: bool,
+    /// Model length divided by printed length, or camera fit for each view.
+    pub scale: Option<u16>,
+}
+impl Default for DrawingSheet {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            assembly_sequence: String::new(),
+            exploded: false,
+            object: None,
+            machining: DrawingMachining::default(),
+            included: true,
+            views: [true; 4],
+            additional_views: [false; 3],
+            dimensions: true,
+            back_edges: false,
+            scale: None,
+        }
+    }
+}
+
+impl DrawingSheet {
+    pub fn has_views(&self) -> bool {
+        self.views.contains(&true) || self.additional_views.contains(&true)
+    }
+}
+
+/// Feature visibility and machining notes on an object drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrawingMachining {
+    pub joinery: bool,
+    pub shaping: bool,
+}
+
+impl Default for DrawingMachining {
+    fn default() -> Self {
+        Self { joinery: true, shaping: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrawingSet {
+    pub sheets: Vec<DrawingSheet>,
+    pub designer: String,
+    pub client: String,
+    pub revision: String,
+}
+impl Default for DrawingSet {
+    fn default() -> Self {
+        Self {
+            sheets: vec![DrawingSheet::default()],
+            designer: String::new(),
+            client: String::new(),
+            revision: String::new(),
+        }
+    }
+}
+
+/// The viewport controls that follow a modeling stage. Units, snapping and
+/// other general display preferences stay on the document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SectionView {
+    pub camera: Camera,
+    pub orbit_focus: Option<DVec3>,
+    pub orbit_origin: crate::camera::OrbitOrigin,
+    pub face_style: crate::FaceStyle,
+    pub grain_direction: bool,
+    pub x_ray: bool,
+    pub color_by_tag: bool,
+    pub joinery_preview: bool,
+    pub joinery_exploded: bool,
+}
+
+impl SectionView {
+    pub fn capture(doc: &Document, orbit_origin: crate::camera::OrbitOrigin) -> Self {
+        Self {
+            camera: doc.camera.clone(),
+            orbit_focus: doc.orbit_focus,
+            orbit_origin,
+            face_style: doc.display.face_style,
+            grain_direction: doc.display.grain_direction,
+            x_ray: doc.display.x_ray,
+            color_by_tag: doc.display.color_by_tag,
+            joinery_preview: doc.display.joinery_preview,
+            joinery_exploded: doc.display.joinery_exploded,
+        }
+    }
+
+    pub fn restore_display(&self, display: &mut crate::DisplaySettings) {
+        display.face_style = self.face_style;
+        display.grain_direction = self.grain_direction;
+        display.x_ray = self.x_ray;
+        display.color_by_tag = self.color_by_tag;
+        display.joinery_preview = self.joinery_preview;
+        display.joinery_exploded = self.joinery_exploded;
+    }
+}
+
+/// A stage's local selection, including the group being edited.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SectionSelection {
+    pub selected: BTreeSet<u64>,
+    pub context: Option<u64>,
+    /// Objects kept selected after Hide in this section's inspector.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden_in_inspector: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<SectionView>,
+}
+
+/// Commercial details are scoped to the project, including its exported copies.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuoteDetails {
+    pub reference: String,
+    pub client_email: String,
+    pub issuer_email: String,
+    pub description: String,
+    pub validity: String,
+    pub payment: String,
+    pub notes: String,
+}
+impl QuoteDetails {
+    fn is_empty(&self) -> bool { self == &Self::default() }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
+    #[serde(default, skip_serializing_if = "QuoteDetails::is_empty")]
+    pub quote: QuoteDetails,
+    #[serde(default)]
+    pub drawings: DrawingSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_project: Option<SharedProject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -656,6 +818,8 @@ pub struct Document {
     pub selection: BTreeSet<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_context: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
+    pub section_selections: BTreeMap<String, SectionSelection>,
     #[serde(default = "enabled")]
     pub snap_to_geometry: bool,
     #[serde(default = "enabled")]
@@ -669,6 +833,8 @@ fn enabled() -> bool {
 impl Default for Document {
     fn default() -> Self {
         Self {
+            quote: QuoteDetails::default(),
+            drawings: DrawingSet::default(),
             project_id: None,
             shared_project: None,
             project_author: None,
@@ -680,6 +846,7 @@ impl Default for Document {
             orbit_focus: None,
             selection: BTreeSet::new(),
             selection_context: None,
+            section_selections: BTreeMap::new(),
             snap_to_geometry: true,
             snap_to_axes: true,
             display: crate::DisplaySettings::default(),
@@ -691,6 +858,8 @@ impl Document {
     /// the original import in history on every mouse click.
     pub fn checkpoint(&self, base_model: &Model, base_history: &History) -> DocumentCheckpoint {
         let metadata = Self {
+            quote: self.quote.clone(),
+            drawings: self.drawings.clone(),
             shared_project: self.shared_project.clone(),
             project_author: self.project_author.clone(),
             project_id: self.project_id,
@@ -702,6 +871,7 @@ impl Document {
             orbit_focus: self.orbit_focus,
             selection: self.selection.clone(),
             selection_context: self.selection_context,
+            section_selections: self.section_selections.clone(),
             snap_to_geometry: self.snap_to_geometry,
             snap_to_axes: self.snap_to_axes,
             display: self.display.clone(),

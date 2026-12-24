@@ -15,10 +15,12 @@ mod tests;
 
 #[derive(Debug)]
 pub enum Outcome {
-    Opened(Box<Document>, Option<PathBuf>),
+    Opened(Box<Document>, Option<PathBuf>, Option<Thumbnail>),
     #[cfg(target_arch = "wasm32")]
-    BrowserOpened(Box<Document>, String, String),
-    Saved(Option<PathBuf>),
+    BrowserOpened(Box<Document>, String, String, Option<Thumbnail>),
+    #[cfg(target_arch = "wasm32")]
+    Template(Box<Document>, &'static str),
+    Saved(Option<PathBuf>, Option<Thumbnail>),
     Imported {
         model: Box<benchup_core::Model>,
         selected: std::collections::BTreeSet<u64>,
@@ -27,6 +29,27 @@ pub enum Outcome {
     Exported,
     Cancelled,
 }
+/// A bounded copy of the project's saved viewport preview for the recent list.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Thumbnail {
+    pub size: [usize; 2],
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+fn thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
+    if !benchup_tools::files::has_preview(bytes) { return None; }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(512);
+    limits.max_image_height = Some(512);
+    reader.limits(limits);
+    let preview = reader.decode().ok()?.thumbnail(72, 48).to_rgba8();
+    Some(Thumbnail {
+        size: [preview.width() as usize, preview.height() as usize],
+        rgba: preview.into_raw().into(),
+    })
+}
+
 pub type Pending = mpsc::Receiver<Result<Outcome, String>>;
 
 const DEFAULT_PROJECT_EXTENSION: &str = "bup";
@@ -146,7 +169,7 @@ fn read_project(path: PathBuf) -> Result<Outcome, String> {
                         .as_secs();
                 }
             }
-            Outcome::Opened(Box::new(doc), Some(path))
+            Outcome::Opened(Box::new(doc), Some(path), thumbnail(&bytes))
         })
 }
 
@@ -192,8 +215,9 @@ pub fn save(
             };
             project_path(path)?
         };
-        write(&path, &encode(&contents)?)?;
-        Ok(Outcome::Saved(Some(path)))
+        let bytes = encode(&contents)?;
+        write(&path, &bytes)?;
+        Ok(Outcome::Saved(Some(path), thumbnail(&bytes)))
     })
 }
 
@@ -239,13 +263,15 @@ pub fn open(ctx: &eframe::egui::Context) -> Pending {
             .await
         {
             match wasm_bindgen_futures::JsFuture::from(file.inner().array_buffer()).await {
-                Ok(buffer) => decode(&js_sys::Uint8Array::new(&buffer).to_vec()).map(|mut doc| {
+                Ok(buffer) => {
+                    let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+                    decode(&bytes).map(|mut doc| {
                     if let Some(link) = &mut doc.shared_project {
                         link.file_updated_at = (file.inner().last_modified() / 1000.) as u64;
                     }
                     set_document_name(&mut doc, std::path::Path::new(&file.file_name()));
-                    Outcome::BrowserOpened(Box::new(doc), file.file_name(), format!("{}:{}:{}", file.file_name(), file.inner().size(), file.inner().last_modified()))
-                }),
+                    Outcome::BrowserOpened(Box::new(doc), file.file_name(), format!("{}:{}:{}", file.file_name(), file.inner().size(), file.inner().last_modified()), thumbnail(&bytes))
+                })},
                 Err(_) => Err(tr!("project_files.the_browser_could_not_read_this_project").into()),
             }
         } else {
@@ -311,9 +337,12 @@ fn save_payload(
     );
     // This future starts on the next microtask. Open the picker synchronously
     // before compression can consume the browser's transient user activation.
+    let preview = std::rc::Rc::new(std::cell::Cell::new(None));
+    let captured_preview = preview.clone();
     let contents = wasm_bindgen_futures::future_to_promise(async move {
         let bytes = payload.await
             .map_err(|error| eframe::wasm_bindgen::JsValue::from_str(&error))?;
+        captured_preview.set(thumbnail(&bytes));
         Ok(js_sys::Uint8Array::from(bytes.as_slice()).into())
     });
     let result = launch.call3(
@@ -331,7 +360,7 @@ fn save_payload(
                         .await
                         .map(|value| match value.as_string() {
                             // Browsers expose the chosen filename, not its full path.
-                            Some(name) => Outcome::Saved(Some(PathBuf::from(name))),
+                            Some(name) => Outcome::Saved(Some(PathBuf::from(name)), preview.take()),
                             None => Outcome::Cancelled,
                         })
                 }
@@ -340,7 +369,7 @@ fn save_payload(
                     let value = wasm_bindgen_futures::JsFuture::from(contents).await?;
                     let bytes = js_sys::Uint8Array::new(&value).to_vec();
                     download_bytes(&name, &bytes, "application/x-benchup")?;
-                    Ok(Outcome::Saved(None))
+                    Ok(Outcome::Saved(None, preview.take()))
                 }
             }
         }
@@ -513,20 +542,35 @@ pub fn import(
         else {
             return Ok(Outcome::Cancelled);
         };
-        crate::interchange::check_import_size(
-            std::fs::metadata(&path).map_err(|e| e.to_string())?.len(),
-        )?;
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        let name = path
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .unwrap_or(tr!("project_files.sketchup_import"));
-        (if extension == "skp" {
-            crate::interchange::import_skp_with_recovery(&bytes, name)
-        } else {
-            crate::mesh_exchange::import(&bytes, &extension, name).map(|model| (model, false))
-        })
-        .and_then(|(imported, recovered)| prepare_import(model, &imported, recovered))
+        import_path(path, model, &extension)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn import_path(path: PathBuf, model: benchup_core::Model, extension: &str) -> Result<Outcome, String> {
+    crate::interchange::check_import_size(
+        std::fs::metadata(&path).map_err(|e| e.to_string())?.len(),
+    )?;
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let name = path
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or(tr!("project_files.sketchup_import"));
+    (if extension == "skp" {
+        crate::interchange::import_skp_with_recovery(&bytes, name)
+    } else {
+        crate::mesh_exchange::import(&bytes, extension, name).map(|model| (model, false))
+    })
+    .and_then(|(imported, recovered)| prepare_import(model, &imported, recovered))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_start_drop(ctx: &eframe::egui::Context, file: eframe::egui::DroppedFileHandle, model: benchup_core::Model) -> Pending {
+    run(ctx, move || {
+        let path = file.path().to_owned();
+        if has_project_extension(&path) { return read_project(path); }
+        let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        import_path(path, model, &extension)
     })
 }
 
@@ -550,25 +594,7 @@ pub fn import(
             } else {
                 match wasm_bindgen_futures::JsFuture::from(file.inner().array_buffer()).await {
                     Ok(buffer) => {
-                        let name = file.file_name();
-                        let name = std::path::Path::new(&name)
-                            .file_stem()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(tr!("project_files.sketchup_import"));
-                        (if extension == "skp" {
-                            crate::interchange::import_skp_async(
-                                &js_sys::Uint8Array::new(&buffer).to_vec(),
-                                name,
-                            )
-                            .await
-                        } else {
-                            crate::mesh_exchange::import(
-                                &js_sys::Uint8Array::new(&buffer).to_vec(),
-                                &extension,
-                                name,
-                            ).map(|model| (model, false))
-                        })
-                        .and_then(|(imported, recovered)| prepare_import(model, &imported, recovered))
+                        import_browser_bytes(&js_sys::Uint8Array::new(&buffer).to_vec(), &file.file_name(), &extension, model).await
                     }
                     Err(_) => Err(tr!("project_files.the_browser_could_not_read_this_geometry_file").into()),
                 }
@@ -577,6 +603,46 @@ pub fn import(
             Ok(Outcome::Cancelled)
         };
         let _ = sender.send(result);
+        ctx.request_repaint();
+    });
+    receiver
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn import_browser_bytes(bytes: &[u8], name: &str, extension: &str, model: benchup_core::Model) -> Result<Outcome, String> {
+    let stem = std::path::Path::new(name).file_stem().and_then(|n| n.to_str()).unwrap_or(tr!("project_files.sketchup_import"));
+    let (imported, recovered) = if extension == "skp" {
+        crate::interchange::import_skp_async(bytes, stem).await?
+    } else {
+        (crate::mesh_exchange::import(bytes, extension, stem)?, false)
+    };
+    prepare_import(model, &imported, recovered)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn open_start_drop(ctx: &eframe::egui::Context, file: eframe::egui::DroppedFileHandle, model: benchup_core::Model) -> Pending {
+    let (sender, receiver) = mpsc::channel();
+    let ctx = ctx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let path = file.path();
+        let name = path.to_string_lossy();
+        let result = async {
+            let web = file.web_file().ok_or(tr!("project_files.the_browser_could_not_read_this_geometry_file"))?;
+            if has_project_extension(path) {
+                let bytes = file.bytes_async().await?;
+                let mut doc = decode(&bytes)?;
+                set_document_name(&mut doc, path);
+                if let Some(link) = &mut doc.shared_project {
+                    link.file_updated_at = (web.last_modified() / 1000.) as u64;
+                }
+                let identity = format!("{}:{}:{}", name, web.size(), web.last_modified());
+                return Ok(Outcome::BrowserOpened(Box::new(doc), name.into_owned(), identity, thumbnail(&bytes)));
+            }
+            crate::interchange::check_import_size(web.size() as u64)?;
+            let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+            import_browser_bytes(&file.bytes_async().await?, &name, &extension, model).await
+        }.await;
+        let _=sender.send(result);
         ctx.request_repaint();
     });
     receiver
@@ -687,38 +753,42 @@ pub fn export_screenshots(
     pages: Vec<image::RgbaImage>,
 ) -> Pending {
     let (sender, receiver) = mpsc::channel();
-    let result = crate::screenshots::encode_with_title(&settings, &pages, &name).and_then(|export| {
-        download_bytes(
-            &exchange_name(&tr!("project_files.screenshot_2", name = name), export.extension),
-            &export.bytes,
-            export.mime,
-        )
-        .map(|_| Outcome::Exported)
-        .map_err(|e| {
-            e.as_string()
-                .unwrap_or_else(|| tr!("project_files.the_browser_could_not_download_this_screenshot").into())
-        })
+    let ctx = ctx.clone();
+    let chinese = benchup_core::i18n::is_chinese();
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = async {
+            if settings.format == crate::screenshots::Format::Pdf {
+                crate::fonts::cjk_for_pdf([name.as_str()], chinese).await?;
+            }
+            let export = crate::screenshots::encode_with_title(&settings, &pages, &name)?;
+            download_bytes(
+                &exchange_name(&tr!("project_files.screenshot_2", name = name), export.extension),
+                &export.bytes,
+                export.mime,
+            )
+            .map(|_| Outcome::Exported)
+            .map_err(|error| {
+                error.as_string()
+                    .unwrap_or_else(|| tr!("project_files.the_browser_could_not_download_this_screenshot").into())
+            })
+        }.await;
+        let _ = sender.send(result);
+        ctx.request_repaint();
     });
-    let _ = sender.send(result);
-    ctx.request_repaint();
     receiver
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn download_pdf(name: &str, bytes: &[u8]) -> Result<Outcome, String> {
+    download_bytes(&exchange_name(name, "pdf"), bytes, "application/pdf")
+        .map(|_| Outcome::Exported).map_err(browser_save_error)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn save_pdf_contents(name: &str, report: Option<CutReport>, contents: &[u8]) -> Result<Outcome, String> {
-    let (title, file_name) = match report {
-        Some(report) => {
-            let (title, suffix) = match report {
-                CutReport::CuttingPlan => (tr!("project_files.export_woodworking_cutting_plan"), tr!("project_files.cutting_plan")),
-                CutReport::WorkshopLabels => (tr!("project_files.export_workshop_labels"), tr!("project_files.workshop_labels")),
-            };
-            (title, tr!("project_files.report_name", name = name, suffix = suffix))
-        }
-        None => (tr!("project_files.export_time_and_cost_estimates"), tr!("project_files.estimates", name = name)),
-    };
+pub(crate) fn save_named_pdf(title: &str, file_name: &str, contents: &[u8]) -> Result<Outcome, String> {
     let Some(path) = rfd::FileDialog::new().set_title(title)
         .add_filter(tr!("project_files.pdf_document"), &["pdf"])
-        .set_file_name(exchange_name(&file_name, "pdf")).save_file()
+        .set_file_name(exchange_name(file_name, "pdf")).save_file()
     else { return Ok(Outcome::Cancelled) };
     let path = extension_path(path, "pdf")?;
     write(&path, contents)?;

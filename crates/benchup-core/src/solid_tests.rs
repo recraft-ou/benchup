@@ -602,3 +602,76 @@ fn surface_intersections_preserve_holes_and_follow_component_edit_contexts() {
     assert!(!model.objects.contains_key(&object));
     model.validate().unwrap();
 }
+
+#[test]
+fn drill_is_local_to_group_and_rejects_invalid_cuts_atomically() {
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let back = add_box(&mut m, DVec3::new(0., 0., -0.02), DVec3::new(0.3, 0.2, 0.));
+    let behind = m.object_contents(back).unwrap();
+    let center = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, center, false)).unwrap().id;
+    let before = m.clone();
+    for (d, depth) in [(0.2, None), (0.008, Some(0.03)), (0., None)] {
+        assert!(m.drill(face, center, d, depth).is_err());
+        assert_eq!(m, before);
+    }
+    m.drill(face, center, 0.008, None).unwrap();
+    assert!(!m.face_contains(&m.faces[&face], center, false));
+    assert_eq!(m.edit_context, None);
+    assert!(m.drill(face, center + DVec3::X * 0.006, 0.008, None).is_err());
+    m.drill(face, center + DVec3::X * 0.05, 0.008, Some(0.01)).unwrap();
+    let removed = 0.03 * std::f64::consts::PI * 0.004_f64.powi(2);
+    assert!((0.0012 - m.solid_volume(board).unwrap() - removed).abs() < removed * 0.01);
+    assert_eq!(m.object_contents(back).unwrap().faces, behind.faces);
+}
+
+#[test]
+fn drill_follows_rotated_face_normal_and_stops_on_sloping_exit() {
+    let mut model = box_model(DVec3::ZERO, DVec3::new(0.2, 0.1, 0.03));
+    let center = DVec3::new(0.1, 0.05, 0.03);
+    let top = model.faces.values().find(|f| model.face_contains(f, center, false)).unwrap().id;
+    let bottom = model.faces.values().find(|f| model.face_contains(f, center - DVec3::Z * 0.03, false)).unwrap().id;
+    for vertex in model.vertices.values_mut().filter(|v| v.position.z < 0.001) {
+        vertex.position.z += vertex.position.x * 0.05;
+    }
+    model.rotate_selection(&model.root_entities(), center, DVec3::Y, 37.).unwrap();
+    let normal = crate::faces::plane(&model, &model.faces[&top].vertices).unwrap().normal;
+    model.drill(top, center, 0.003, None).unwrap();
+    let entry = &model.faces[&top].holes[0];
+    let exit = &model.faces[&bottom].holes[0];
+    for (a, b) in entry.iter().zip(exit) {
+        let delta = model.vertices[a].position - model.vertices[b].position;
+        assert!(delta.cross(normal).length() < 1e-8);
+        assert!((delta.length() - 0.025).abs() < 0.0001);
+    }
+}
+
+#[test]
+fn drill_edit_and_clean_heal_only_the_selected_hole() {
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let a = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, a, false)).unwrap().id;
+    m.drill(face, a, 0.008, None).unwrap();
+    let before = m.clone();
+    m.drill(face, a + DVec3::X * 0.04, 0.01, None).unwrap();
+    let mut m: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    let id = *m.drills().keys().last().unwrap();
+    let old = m.clone();
+    let mut settings = crate::drill::DrillSettings { diameter: 0.012, depth: Some(0.03) };
+    assert!(m.change_drill(id, Some(settings)).is_err());
+    assert_eq!(m, old);
+    settings.depth = Some(0.006);
+    let new = m.change_drill(id, Some(settings)).unwrap().unwrap();
+    assert_eq!(m.drills().len(), 2);
+    assert!((m.drills()[&new].settings.depth.unwrap() - 0.006).abs() < 1e-9);
+    m.locked.insert(board);
+    assert!(m.change_drill(new, None).is_err());
+    m.locked.remove(&board);
+    m.change_drill(new, None).unwrap();
+    assert_eq!(m.faces, before.faces);
+    assert_eq!(m.edges, before.edges);
+    assert_eq!(m.vertices, before.vertices);
+    assert_eq!(m.hidden, before.hidden);
+}

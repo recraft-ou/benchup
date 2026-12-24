@@ -15,7 +15,7 @@ concurrency:
 env:
   BENCHUP_UPDATE_REPOSITORY: ${{ github.repository }}
   CARGO_TERM_COLOR: always
-  VPK_VERSION: '1.2.161'
+  VPK_VERSION: '1.3.39-g8d2844f'
   TRUNK_VERSION: '0.22.0'
   TRUNK_SHA256: 'f78c1989240c56592d8cfc4df5cc27399a3ff66a3f9cc819e16f1e3d809ce7c2'
 
@@ -235,7 +235,7 @@ jobs:
       - name: Test updates, identity migration, and project compatibility
         run: |
           bash scripts/ci_cargo.sh test -p benchup-app --lib --profile ci-test --locked --target "${{ matrix.target }}" -- \
-            updates:: update_repository:: identity:: storage:: project_files:: server_config::
+            updates:: update_repository:: identity:: storage:: project_files:: server_config:: fonts::
 
       - name: Test native import and export fixtures
         run: bash scripts/ci_cargo.sh test -p benchup-io -p benchup-skp --profile ci-test --locked --target "${{ matrix.target }}"
@@ -288,6 +288,11 @@ jobs:
 
       - name: Build browser app
         run: trunk build --release --locked --dist dist/wasm --public-url ./
+
+      - name: Verify loader and report browser download sizes
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_finalize_web_build.py'
+          python3 scripts/finalize_web_build.py dist/wasm | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Package browser app and assets
         run: |

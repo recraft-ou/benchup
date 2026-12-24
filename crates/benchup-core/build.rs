@@ -62,6 +62,7 @@ const HISTORY_LABEL_KEYS: &[&str] = &[
     "projects.import_geometry",
     "projects.import_sketchup",
     "router.applied",
+    "router.removed",
     "solid_tools.flip_x",
     "solid_tools.flip_y",
     "solid_tools.flip_z",

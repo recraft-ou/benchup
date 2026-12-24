@@ -217,7 +217,7 @@ fn crouching_fits_under_low_ceiling_and_cannot_stand_into_it() {
 #[test]
 fn jump_is_small_has_gravity_lands_and_cannot_repeat_in_midair() {
     let settings = Settings::default();
-    let world = World::new(floor(0.));
+    let world = World::default();
     let mut person = Person::place(&world, DVec3::ZERO, 0., &settings, false).unwrap();
     let mut highest = 0_f64;
     for frame in 0..120 {
@@ -308,11 +308,23 @@ fn walking_off_a_platform_falls_and_floor_holes_are_not_filled() {
         DVec3::new(1., 2., 2.),
         DVec3::new(-1., 2., 2.),
     );
-    let world = World::new(platform.into_iter().chain(floor(0.)));
-    let mut person = Person::place(&world, DVec3::Z * 2., 0., &settings, false).unwrap();
-    move_for(&mut person, &world, &settings, DVec2::Y, 3.);
-    assert!(person.grounded);
-    assert!(person.feet.z.abs() < 1e-8);
+    for world in [
+        World::new(platform),
+        World::new(platform.into_iter().chain(floor(-0.1))),
+    ] {
+        let mut person = Person::place(&world, DVec3::Z * 2., 0., &settings, false).unwrap();
+        assert_eq!(person.feet.z, 2.);
+        let mut fell = false;
+        for _ in 0..360 {
+            person.step(&world, &settings, DVec2::Y, false, false, 1. / 120.);
+            fell |= !person.grounded;
+            assert!(person.feet.z >= 0.);
+        }
+        assert!(fell);
+        assert!(person.feet.x < -1.);
+        assert!(person.grounded);
+        assert_eq!(person.feet.z, 0.);
+    }
     assert!(
         Person::place(
             &World::new(platform),

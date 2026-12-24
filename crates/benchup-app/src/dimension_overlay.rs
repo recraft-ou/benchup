@@ -50,6 +50,8 @@ impl BenchUpApp {
             Tool::Offset => tr!("app.offset"),
             Tool::Move if self.last_move_copy.is_some() => tr!("app.copies"),
             Tool::Move => tr!("app.distance"),
+            Tool::Sketch if self.sketch_thickness().is_some() => tr!("stock_settings.thickness"),
+            Tool::Sketch => tr!("sketch.rectangle_dimensions"),
             tool if tool.is_rectangle() => tr!("app.width_height"),
             Tool::Circle | Tool::Polygon => tr!("app.radius"),
             Tool::Arc
@@ -136,12 +138,22 @@ impl BenchUpApp {
         let [corner, width_end, far, ..] = points.as_slice() else {
             return None;
         };
+        let sketch = (self.tool == Tool::Sketch).then(|| self.sketch_rectangle(&points)).flatten();
+        let ([corner, width_end, far], labels, locks) = if let Some(rectangle) = sketch {
+            let [a, b, c, _] = rectangle.corners;
+            let width = tr!("stock_settings.width");
+            let length = tr!("stock_settings.length");
+            let labels = if rectangle.length_edge == 0 { [length, width] } else { [width, length] };
+            ([a, b, c], labels, rectangle.edge_locks)
+        } else {
+            ([*corner, *width_end, *far], [tr!("app.width"), tr!("app.height")], [false; 2])
+        };
         let units = self.doc.display.units;
         let (width, height) = self.rect_parts();
-        let field = |typed: &str, active: bool, label, a: DVec3, b: DVec3| -> Option<DimensionBox> {
+        let field = |typed: &str, active: bool, locked: bool, label, a: DVec3, b: DVec3| -> Option<DimensionBox> {
             // Trim only to detect an empty side; show the text as typed so a
             // trailing space is visible while entering "2 cm".
-            let empty = typed.trim().is_empty();
+            let empty = locked || typed.trim().is_empty();
             Some(DimensionBox {
                 anchor: OverlayAnchor::Segment(screen(a)?, screen(b)?),
                 label,
@@ -150,16 +162,16 @@ impl BenchUpApp {
                 } else {
                     typed.to_owned()
                 },
-                active,
-                typed: !empty,
+                active: active && !locked,
+                typed: locked || !empty,
                 selected: active && self.rect_field_selected && !empty,
                 note: None,
                 invalid: !empty && precision::positive_length(typed, units.length).is_err(),
             })
         };
         Some(vec![
-            field(&width, !self.rect_height_active, tr!("app.width"), *corner, *width_end)?,
-            field(&height, self.rect_height_active, tr!("app.height"), *width_end, *far)?,
+            field(&width, !self.rect_height_active, locks[0], labels[0], corner, width_end)?,
+            field(&height, self.rect_height_active, locks[1], labels[1], width_end, far)?,
         ])
     }
 
@@ -186,6 +198,11 @@ impl BenchUpApp {
         if self.last_move_copy.is_some() {
             let point = self.viewport_pointer?;
             return Some((OverlayAnchor::Point(point), "/3 · 3x".into()));
+        }
+        if let Some(choice) = self.sketch_thickness() {
+            let stock = self.sketch_stock()?;
+            let depth = self.sketch_depth(choice, stock).unwrap_or_default();
+            return Some((OverlayAnchor::Point(self.viewport_pointer?), units.format_length(depth)));
         }
         let snap = self.snap?;
         if self.tool == Tool::Line {
@@ -274,6 +291,8 @@ impl BenchUpApp {
         let units = self.doc.display.units;
         if self.modeling.is_some() {
             precision::modeling_value_with_units(self.tool, &self.length_input, units).is_err()
+        } else if let (Some(choice), Some(stock)) = (self.sketch_thickness(), self.sketch_stock()) {
+            self.sketch_depth(choice, stock).is_err()
         } else if self.drawing.is_some() {
             self.precise_drawing_points().is_err()
         } else {

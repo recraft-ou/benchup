@@ -22,11 +22,12 @@ pub mod pairing;
 pub mod render;
 pub mod review;
 pub mod scene;
+pub mod viewport;
 
 /// Conventions, workflow and recipes for agents (`get_guide`, `benchup guide`).
 pub const GUIDE: &str = include_str!("../../../docs/agent-guide.md");
 
 pub use ops::{
-    Call, ToolDefinition, ToolEnv, ToolOutcome, definitions, execute, is_known, is_mutating, mcp_tools,
-    openai_tools,
+    Call, ToolDefinition, ToolEnv, ToolOutcome, changes_catalog, definitions, execute, is_catalog_tool,
+    is_known, is_mutating, mcp_tools, openai_tools,
 };

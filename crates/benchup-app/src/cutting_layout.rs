@@ -124,6 +124,13 @@ pub(crate) struct Stock {
     free: Vec<Free>,
 }
 impl Stock {
+    /// The prototype's minimum keep size is 300 × 60 mm along the stock axes.
+    /// Packing already removed kerfs and edge trim from these disjoint rectangles.
+    pub(crate) fn reusable_offcuts(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.free.iter().map(|free| free.rect)
+            .filter(|r| r.length >= 3000 && r.width >= 600)
+    }
+
     fn new(length: u64, width: u64, trim: u64) -> Self {
         let usable = Rect {
             x: trim,

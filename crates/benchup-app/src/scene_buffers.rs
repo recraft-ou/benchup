@@ -186,6 +186,11 @@ mod tests {
         assert_eq!(allocation_size(u64::MAX - 3, u64::MAX), u64::MAX - 3);
     }
 
+    /// Byte budget that fits exactly `count` vertices.
+    fn fits(count: u64) -> u64 {
+        count * std::mem::size_of::<Vertex>() as u64
+    }
+
     fn vertices(count: usize) -> Vec<Vertex> {
         (0..count)
             .map(|i| Vertex {
@@ -204,7 +209,7 @@ mod tests {
         let vertices = vertices(6);
         let indices = [5, 0, 4];
         let mut count = 0;
-        for_each_batch(&vertices, &[], &indices, 168, |start, v, _, i| {
+        for_each_batch(&vertices, &[], &indices, fits(6), |start, v, _, i| {
             assert_eq!(start, 0);
             assert_eq!(v.as_ptr(), vertices.as_ptr());
             assert_eq!(i.as_ptr(), indices.as_ptr());
@@ -233,11 +238,11 @@ mod tests {
         let mut restored = [Vec::new(), Vec::new(), Vec::new()];
         let mut next = 0;
         let mut count = 0;
-        for_each_batch(&vertices, &[], &indices, 84, |start, v, _, i| {
+        for_each_batch(&vertices, &[], &indices, fits(3), |start, v, _, i| {
             assert_eq!(start, next);
             assert_eq!(i.len() % 3, 0);
-            assert!(std::mem::size_of_val(v) <= 84);
-            assert!(std::mem::size_of_val(i) <= 84);
+            assert!(std::mem::size_of_val(v) as u64 <= fits(3));
+            assert!(std::mem::size_of_val(i) as u64 <= fits(3));
             next += i.len() as u32;
             count += 1;
             for (pass, range) in passes.iter().enumerate() {
@@ -265,11 +270,19 @@ mod tests {
         let vertices = vertices(3);
         let indices = [0, 1, 2].repeat(20);
         let mut sizes = Vec::new();
-        for_each_batch(&vertices, &[], &indices, 84, |_, v, _, i| {
+        let limit = fits(3);
+        for_each_batch(&vertices, &[], &indices, limit, |_, v, _, i| {
             assert_eq!(v.len(), 3);
             sizes.push(i.len());
         });
-        assert_eq!(sizes, [21, 21, 18]);
+        // Each batch holds as many whole triangles as the byte limit allows.
+        let per_batch = (limit as usize / std::mem::size_of::<u32>()) / 3 * 3;
+        let mut expected = vec![per_batch; indices.len() / per_batch];
+        if indices.len() % per_batch != 0 {
+            expected.push(indices.len() % per_batch);
+        }
+        assert!(expected.len() > 1, "the index limit must force a split");
+        assert_eq!(sizes, expected);
     }
 
     #[test]
@@ -279,7 +292,7 @@ mod tests {
             grain: [vertex.position[0], 0., 0., 1.],
             finish: [128, 0, 0, 0],
         }).collect();
-        for_each_batch(&vertices, &materials, &[5, 1, 2, 4, 3, 0], 84, |_, vertices, materials, _| {
+        for_each_batch(&vertices, &materials, &[5, 1, 2, 4, 3, 0], fits(3), |_, vertices, materials, _| {
             assert_eq!(vertices.len(), materials.len());
             for (vertex, material) in vertices.iter().zip(materials) {
                 assert_eq!(vertex.position[0], material.grain[0]);

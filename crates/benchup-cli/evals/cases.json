@@ -190,6 +190,7 @@
       ],
       "reference": {
         "batches": [
+          "flip.jsonl",
           "batch.jsonl"
         ],
         "expect": {
@@ -216,6 +217,7 @@
       ],
       "reference": {
         "batches": [
+          "flip.jsonl",
           "organize.jsonl"
         ],
         "expect": {
@@ -240,6 +242,7 @@
       ],
       "reference": {
         "batches": [
+          "flip.jsonl",
           "batch.jsonl"
         ],
         "expect": {
@@ -264,6 +267,7 @@
       ],
       "reference": {
         "batches": [
+          "flip.jsonl",
           "literal.jsonl"
         ],
         "expect": {
@@ -325,6 +329,7 @@
       ],
       "reference": {
         "batches": [
+          "flip.jsonl",
           "finish.jsonl"
         ],
         "expect": {

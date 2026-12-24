@@ -3,6 +3,159 @@ use crate::Document;
 use std::collections::BTreeSet;
 
 #[test]
+fn roundovers_preserve_fitted_insert_pockets_in_a_long_rail() {
+    use crate::{
+        connections::{Connection, ConnectionOperation},
+        joinery::{EvaluationCache, JointKind, JointSettings},
+    };
+
+    let mut model = Model::default();
+    let mut make_board = |name, origin: DVec3, size: DVec3, grain| {
+        let mut drawing = Model::default();
+        drawing
+            .draw_polyline(
+                &[
+                    origin,
+                    origin + DVec3::X * size.x,
+                    origin + DVec3::new(size.x, size.y, 0.),
+                    origin + DVec3::Y * size.y,
+                    origin,
+                ],
+                false,
+            )
+            .unwrap();
+        let face = *drawing.faces.keys().next().unwrap();
+        drawing.push_pull_along(face, DVec3::Z * size.z).unwrap();
+        let roots = model.paste_entities(&drawing, DVec3::ZERO);
+        let board = model.make_object(&roots, false, name).unwrap();
+        model.set_grain_direction(board, Some(grain)).unwrap();
+        board
+    };
+    let stile = make_board(
+        "Stile",
+        DVec3::new(-0.45, -0.0095, 0.),
+        DVec3::new(0.043, 0.019, 0.7575),
+        DVec3::Z,
+    );
+    let rail = make_board(
+        "Rail",
+        DVec3::new(-0.45, -0.0095, 0.757),
+        DVec3::new(0.9, 0.019, 0.043),
+        DVec3::X,
+    );
+    let joint_id = model
+        .add_connection(Connection {
+            members: [stile, rail],
+            entry_face: None,
+            operation: ConnectionOperation::Joinery(JointSettings {
+                kind: JointKind::Domino,
+                depth_axis: 2,
+                width_axis: 0,
+                pocket_width: 0.02,
+                pocket_thickness: 0.006,
+                pocket_depth: 0.02,
+                ..Default::default()
+            }),
+        })
+        .unwrap();
+    let assembly = model
+        .make_object(&BTreeSet::from([stile, rail]), false, "Frame")
+        .unwrap();
+    let rail = model.connections[&joint_id].members[1];
+    let rail_edges: Vec<_> = model.objects[&rail]
+        .entities
+        .iter()
+        .filter_map(|id| model.edges.get(id))
+        .filter(|edge| model.edge_length(edge) > 0.8)
+        .map(|edge| edge.id)
+        .collect();
+    assert_eq!(rail_edges.len(), 4);
+    let rail_volume = |model: &Model| {
+        model
+            .copy_entities(&BTreeSet::from([rail]))
+            .solid_volume(rail)
+            .unwrap()
+    };
+
+    for (kind, width, depth, angle) in [
+        (JointKind::Domino, 0.020, 0.020, 0.),
+        (JointKind::Domino, 0.020, 0.020, -30.),
+        (JointKind::Domino, 0.020, 0.020, -31.),
+        (JointKind::Biscuit, 0.038, 0.010, 0.),
+        (JointKind::Biscuit, 0.038, 0.010, -31.),
+    ] {
+        let mut model = model.clone();
+        let ConnectionOperation::Joinery(settings) =
+            &mut model.connections.get_mut(&joint_id).unwrap().operation
+        else {
+            unreachable!()
+        };
+        settings.kind = kind;
+        settings.pocket_width = width;
+        settings.pocket_depth = depth;
+        let mut pocket_point = DVec3::new(-0.4285, 0., 0.765);
+        if angle != 0. {
+            let selection = BTreeSet::from([assembly]);
+            let translation = DVec3::new(0., -0.1905, -0.00475);
+            model
+                .rotate_selection(&selection, DVec3::ZERO, DVec3::X, angle)
+                .unwrap();
+            model.move_selection(&selection, translation).unwrap();
+            pocket_point =
+                glam::DMat3::from_rotation_x(angle.to_radians()) * pocket_point + translation;
+        }
+        let contains_pocket_point = |model: &Model| {
+            let contents = model.object_contents(rail).unwrap();
+            let frame = Frame::new(&[&contents]).unwrap();
+            let surfaces = solids::import(&contents, frame).unwrap();
+            solids::inside(frame.local(pocket_point), &surfaces)
+        };
+        assert!(contains_pocket_point(&model));
+        let joint = model.evaluate_joinery();
+        assert!(
+            joint.errors.is_empty(),
+            "{kind:?}, {angle}°: {:?}",
+            joint.errors
+        );
+        assert!(!contains_pocket_point(&joint.model));
+        let joint_volume = rail_volume(&joint.model);
+
+        for &edge in &rail_edges {
+            model.routes.insert(
+                edge,
+                Settings {
+                    profile: Profile::Roundover,
+                    width: 0.003,
+                    ..Default::default()
+                },
+            );
+        }
+        for result in [
+            model.evaluate_joinery(),
+            EvaluationCache::default().evaluate(&model),
+        ] {
+            assert!(
+                result.errors.is_empty(),
+                "{kind:?}, {angle}°: {:?}",
+                result.errors
+            );
+            result.model.validate().unwrap();
+            assert!(rail_volume(&result.model) < joint_volume);
+            assert!(!contains_pocket_point(&result.model));
+            for &edge in &rail_edges {
+                assert!(
+                    result
+                        .model
+                        .routing_appearance
+                        .edge_controls
+                        .contains_key(&edge)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn cove_split_box_cleans_generated_vertices_and_retains_editable_stock_endpoints() {
     // Geometry from clean-vertices.bup: a drawn box with a split top face and
     // a Cove route. Its apparent aligned vertices were CSG preview artifacts.
@@ -183,6 +336,86 @@ fn adjacent_edges_evaluate_together_and_routes_round_trip_with_undo() {
     loaded.model.erase(&BTreeSet::from([board]));
     assert!(loaded.model.routes.is_empty());
     loaded.model.validate().unwrap();
+}
+
+#[test]
+fn roundover_strokes_both_tangent_boundaries() {
+    let (mut stock, _, [path, _]) = board();
+    let width = 0.02;
+    stock.routes.insert(
+        path,
+        Settings { profile: Profile::Roundover, width, ..Default::default() },
+    );
+    let evaluated = stock.evaluate_joinery();
+    assert!(evaluated.errors.is_empty(), "{:?}", evaluated.errors);
+    let model = evaluated.model;
+    let cuts = &model.routing_appearance;
+    let (start, end) = stock.points(&stock.edges[&path]);
+    for boundary in [DVec3::Y * width, DVec3::Z * width] {
+        let length: f64 = cuts.edges.iter().filter_map(|id| {
+            let (a, b) = model.points(&model.edges[id]);
+            [a, b].iter().all(|&p| (p - boundary).cross(DVec3::X).length() < 1e-7)
+                .then(|| {
+                    assert!(cuts.sharp_edges.contains(id), "missing stroke at {boundary}");
+                    a.distance(b)
+                })
+        }).sum();
+        assert!((length - start.distance(end)).abs() < 1e-7, "incomplete border at {boundary}");
+    }
+    assert!(!cuts.smooth_edges.is_empty(), "internal facets must stay smooth");
+}
+
+#[test]
+fn adjacent_roundovers_keep_the_entire_corner_crease() {
+    let (mut stock, _, paths) = board();
+    let width = 0.02;
+    for edge in paths {
+        stock.routes.insert(edge, Settings {
+            profile: Profile::Roundover,
+            width,
+            ..Default::default()
+        });
+    }
+    let evaluated = stock.evaluate_joinery();
+    assert!(evaluated.errors.is_empty(), "{:?}", evaluated.errors);
+    let model = evaluated.model;
+    let cuts = &model.routing_appearance;
+    let corner = DVec3::new(0.3, 0., 0.);
+    let surface_end = corner + DVec3::new(-width, width, 0.);
+    let side_end = corner + DVec3::Z * width;
+    let mut endpoints = BTreeMap::<u64, usize>::new();
+    let mut shallow = false;
+    for id in &cuts.edges {
+        let edge = &model.edges[id];
+        let (a, b) = model.points(edge);
+        // Equal roundovers on the perpendicular edges meet on the bisector.
+        if ![a, b].iter().all(|p| (p.x + p.y - corner.x).abs() < 1e-7) {
+            continue;
+        }
+        let neighbors = edge_faces(&model, edge);
+        if !neighbors.iter().all(|face| cuts.faces.contains(&face.id)) {
+            continue;
+        }
+        let [first, second] = neighbors.as_slice() else {
+            panic!("the corner crease should join two faces");
+        };
+        let first = crate::faces::plane(&model, &first.vertices).unwrap().normal;
+        let second = crate::faces::plane(&model, &second.vertices).unwrap().normal;
+        shallow |= first.dot(second).abs() > 20_f64.to_radians().cos();
+        assert!(cuts.sharp_edges.contains(id), "gap in the crease between {a} and {b}");
+        for vertex in [edge.a, edge.b] {
+            *endpoints.entry(vertex).or_default() += 1;
+        }
+    }
+    assert!(shallow, "the corner must include the shallow part of the roundover");
+    assert!(endpoints.values().all(|&degree| degree <= 2));
+    let ends: Vec<_> = endpoints.into_iter().filter(|&(_, degree)| degree == 1)
+        .map(|(vertex, _)| model.vertices[&vertex].position).collect();
+    assert_eq!(ends.len(), 2);
+    for expected in [surface_end, side_end] {
+        assert!(ends.iter().any(|p| p.distance(expected) < 1e-7), "missing end at {expected}");
+    }
+    assert!(!cuts.smooth_edges.is_empty(), "facets along each run should stay smooth");
 }
 
 #[test]

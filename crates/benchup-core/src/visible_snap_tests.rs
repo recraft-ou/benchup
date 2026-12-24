@@ -128,6 +128,7 @@ fn face_centers_require_hovering_their_face_and_hidden_faces_do_not_occlude() {
     );
     let targets = SnapTargets {
         measurements: false,
+        guides: false,
         edges: false,
         faces: false,
         face_centers: true,

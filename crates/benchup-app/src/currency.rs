@@ -8,51 +8,200 @@ use eframe::egui;
 pub(super) const DEFAULT: &str = "USD";
 pub(super) const RESULTS_SCROLL_KEY: &str = "settings/stock/currency/results";
 
-fn currencies() -> [(&'static str, &'static str); 35] {
-    [
-        ("AED", tr!("currency.uae_dirham")),
-        ("AUD", tr!("currency.australian_dollar")),
-        ("BRL", tr!("currency.brazilian_real")),
-        ("CAD", tr!("currency.canadian_dollar")),
-        ("CHF", tr!("currency.swiss_franc")),
-        ("CLP", tr!("currency.chilean_peso")),
-        ("CNY", tr!("currency.chinese_yuan")),
-        ("COP", tr!("currency.colombian_peso")),
-        ("CZK", tr!("currency.czech_koruna")),
-        ("DKK", tr!("currency.danish_krone")),
-        ("EUR", tr!("currency.euro")),
-        ("GBP", tr!("currency.british_pound")),
-        ("HKD", tr!("currency.hong_kong_dollar")),
-        ("HUF", tr!("currency.hungarian_forint")),
-        ("IDR", tr!("currency.indonesian_rupiah")),
-        ("ILS", tr!("currency.israeli_shekel")),
-        ("INR", tr!("currency.indian_rupee")),
-        ("JPY", tr!("currency.japanese_yen")),
-        ("KRW", tr!("currency.south_korean_won")),
-        ("MXN", tr!("currency.mexican_peso")),
-        ("MYR", tr!("currency.malaysian_ringgit")),
-        ("NOK", tr!("currency.norwegian_krone")),
-        ("NZD", tr!("currency.new_zealand_dollar")),
-        ("PHP", tr!("currency.philippine_peso")),
-        ("PLN", tr!("currency.polish_zloty")),
-        ("RON", tr!("currency.romanian_leu")),
-        ("SAR", tr!("currency.saudi_riyal")),
-        ("SEK", tr!("currency.swedish_krona")),
-        ("SGD", tr!("currency.singapore_dollar")),
-        ("THB", tr!("currency.thai_baht")),
-        ("TRY", tr!("currency.turkish_lira")),
-        ("TWD", tr!("currency.taiwan_dollar")),
-        ("USD", tr!("currency.us_dollar")),
-        ("VND", tr!("currency.vietnamese_dong")),
-        ("ZAR", tr!("currency.south_african_rand")),
-    ]
+struct Currency {
+    code: &'static str,
+    decimals: usize,
+    name: fn() -> &'static str,
 }
 
-// Saved preferences used to allow arbitrary text. Upgrade familiar symbols and
-// codes while retaining custom currencies rather than discarding user data.
-pub(super) fn code(value: &str) -> &str {
-    let value = value.trim();
-    match value {
+impl Currency {
+    fn label(&self) -> String {
+        tr!(
+            "currency.code_and_name",
+            code = self.code,
+            name = (self.name)()
+        )
+    }
+}
+
+macro_rules! currency {
+    ($code:literal, $decimals:literal, $key:tt) => {
+        Currency {
+            code: $code,
+            decimals: $decimals,
+            name: || tr!($key),
+        }
+    };
+}
+
+// SIX ISO 4217 List One (2026-09-17), excluding fund and non-currency codes.
+// Display names are localized in assets/i18n, based on Unicode CLDR 48.
+static CURRENCIES: &[Currency] = &[
+    currency!("AED", 2, "currency.uae_dirham"),
+    currency!("AFN", 2, "currency.afn"),
+    currency!("ALL", 2, "currency.all"),
+    currency!("AMD", 2, "currency.amd"),
+    currency!("AOA", 2, "currency.aoa"),
+    currency!("ARS", 2, "currency.ars"),
+    currency!("AUD", 2, "currency.australian_dollar"),
+    currency!("AWG", 2, "currency.awg"),
+    currency!("AZN", 2, "currency.azn"),
+    currency!("BAM", 2, "currency.bam"),
+    currency!("BBD", 2, "currency.bbd"),
+    currency!("BDT", 2, "currency.bdt"),
+    currency!("BHD", 3, "currency.bhd"),
+    currency!("BIF", 0, "currency.bif"),
+    currency!("BMD", 2, "currency.bmd"),
+    currency!("BND", 2, "currency.bnd"),
+    currency!("BOB", 2, "currency.bob"),
+    currency!("BRL", 2, "currency.brazilian_real"),
+    currency!("BSD", 2, "currency.bsd"),
+    currency!("BTN", 2, "currency.btn"),
+    currency!("BWP", 2, "currency.bwp"),
+    currency!("BYN", 2, "currency.byn"),
+    currency!("BZD", 2, "currency.bzd"),
+    currency!("CAD", 2, "currency.canadian_dollar"),
+    currency!("CDF", 2, "currency.cdf"),
+    currency!("CHF", 2, "currency.swiss_franc"),
+    currency!("CLP", 0, "currency.chilean_peso"),
+    currency!("CNY", 2, "currency.chinese_yuan"),
+    currency!("COP", 2, "currency.colombian_peso"),
+    currency!("CRC", 2, "currency.crc"),
+    currency!("CUP", 2, "currency.cup"),
+    currency!("CVE", 2, "currency.cve"),
+    currency!("CZK", 2, "currency.czech_koruna"),
+    currency!("DJF", 0, "currency.djf"),
+    currency!("DKK", 2, "currency.danish_krone"),
+    currency!("DOP", 2, "currency.dop"),
+    currency!("DZD", 2, "currency.dzd"),
+    currency!("EGP", 2, "currency.egp"),
+    currency!("ERN", 2, "currency.ern"),
+    currency!("ETB", 2, "currency.etb"),
+    currency!("EUR", 2, "currency.euro"),
+    currency!("FJD", 2, "currency.fjd"),
+    currency!("FKP", 2, "currency.fkp"),
+    currency!("GBP", 2, "currency.british_pound"),
+    currency!("GEL", 2, "currency.gel"),
+    currency!("GHS", 2, "currency.ghs"),
+    currency!("GIP", 2, "currency.gip"),
+    currency!("GMD", 2, "currency.gmd"),
+    currency!("GNF", 0, "currency.gnf"),
+    currency!("GTQ", 2, "currency.gtq"),
+    currency!("GYD", 2, "currency.gyd"),
+    currency!("HKD", 2, "currency.hong_kong_dollar"),
+    currency!("HNL", 2, "currency.hnl"),
+    currency!("HTG", 2, "currency.htg"),
+    currency!("HUF", 2, "currency.hungarian_forint"),
+    currency!("IDR", 2, "currency.indonesian_rupiah"),
+    currency!("ILS", 2, "currency.israeli_shekel"),
+    currency!("INR", 2, "currency.indian_rupee"),
+    currency!("IQD", 3, "currency.iqd"),
+    currency!("IRR", 2, "currency.irr"),
+    currency!("ISK", 0, "currency.isk"),
+    currency!("JMD", 2, "currency.jmd"),
+    currency!("JOD", 3, "currency.jod"),
+    currency!("JPY", 0, "currency.japanese_yen"),
+    currency!("KES", 2, "currency.kes"),
+    currency!("KGS", 2, "currency.kgs"),
+    currency!("KHR", 2, "currency.khr"),
+    currency!("KMF", 0, "currency.kmf"),
+    currency!("KPW", 2, "currency.kpw"),
+    currency!("KRW", 0, "currency.south_korean_won"),
+    currency!("KWD", 3, "currency.kwd"),
+    currency!("KYD", 2, "currency.kyd"),
+    currency!("KZT", 2, "currency.kzt"),
+    currency!("LAK", 2, "currency.lak"),
+    currency!("LBP", 2, "currency.lbp"),
+    currency!("LKR", 2, "currency.lkr"),
+    currency!("LRD", 2, "currency.lrd"),
+    currency!("LSL", 2, "currency.lsl"),
+    currency!("LYD", 3, "currency.lyd"),
+    currency!("MAD", 2, "currency.mad"),
+    currency!("MDL", 2, "currency.mdl"),
+    currency!("MGA", 2, "currency.mga"),
+    currency!("MKD", 2, "currency.mkd"),
+    currency!("MMK", 2, "currency.mmk"),
+    currency!("MNT", 2, "currency.mnt"),
+    currency!("MOP", 2, "currency.mop"),
+    currency!("MRU", 2, "currency.mru"),
+    currency!("MUR", 2, "currency.mur"),
+    currency!("MVR", 2, "currency.mvr"),
+    currency!("MWK", 2, "currency.mwk"),
+    currency!("MXN", 2, "currency.mexican_peso"),
+    currency!("MYR", 2, "currency.malaysian_ringgit"),
+    currency!("MZN", 2, "currency.mzn"),
+    currency!("NAD", 2, "currency.nad"),
+    currency!("NGN", 2, "currency.ngn"),
+    currency!("NIO", 2, "currency.nio"),
+    currency!("NOK", 2, "currency.norwegian_krone"),
+    currency!("NPR", 2, "currency.npr"),
+    currency!("NZD", 2, "currency.new_zealand_dollar"),
+    currency!("OMR", 3, "currency.omr"),
+    currency!("PAB", 2, "currency.pab"),
+    currency!("PEN", 2, "currency.pen"),
+    currency!("PGK", 2, "currency.pgk"),
+    currency!("PHP", 2, "currency.philippine_peso"),
+    currency!("PKR", 2, "currency.pkr"),
+    currency!("PLN", 2, "currency.polish_zloty"),
+    currency!("PYG", 0, "currency.pyg"),
+    currency!("QAR", 2, "currency.qar"),
+    currency!("RON", 2, "currency.romanian_leu"),
+    currency!("RSD", 2, "currency.rsd"),
+    currency!("RUB", 2, "currency.rub"),
+    currency!("RWF", 0, "currency.rwf"),
+    currency!("SAR", 2, "currency.saudi_riyal"),
+    currency!("SBD", 2, "currency.sbd"),
+    currency!("SCR", 2, "currency.scr"),
+    currency!("SDG", 2, "currency.sdg"),
+    currency!("SEK", 2, "currency.swedish_krona"),
+    currency!("SGD", 2, "currency.singapore_dollar"),
+    currency!("SHP", 2, "currency.shp"),
+    currency!("SLE", 2, "currency.sle"),
+    currency!("SOS", 2, "currency.sos"),
+    currency!("SRD", 2, "currency.srd"),
+    currency!("SSP", 2, "currency.ssp"),
+    currency!("STN", 2, "currency.stn"),
+    currency!("SVC", 2, "currency.svc"),
+    currency!("SYP", 2, "currency.syp"),
+    currency!("SZL", 2, "currency.szl"),
+    currency!("THB", 2, "currency.thai_baht"),
+    currency!("TJS", 2, "currency.tjs"),
+    currency!("TMT", 2, "currency.tmt"),
+    currency!("TND", 3, "currency.tnd"),
+    currency!("TOP", 2, "currency.top"),
+    currency!("TRY", 2, "currency.turkish_lira"),
+    currency!("TTD", 2, "currency.ttd"),
+    currency!("TWD", 2, "currency.taiwan_dollar"),
+    currency!("TZS", 2, "currency.tzs"),
+    currency!("UAH", 2, "currency.uah"),
+    currency!("UGX", 0, "currency.ugx"),
+    currency!("USD", 2, "currency.us_dollar"),
+    currency!("UYU", 2, "currency.uyu"),
+    currency!("UZS", 2, "currency.uzs"),
+    currency!("VED", 2, "currency.ved"),
+    currency!("VES", 2, "currency.ves"),
+    currency!("VND", 0, "currency.vietnamese_dong"),
+    currency!("VUV", 0, "currency.vuv"),
+    currency!("WST", 2, "currency.wst"),
+    currency!("XAF", 0, "currency.xaf"),
+    currency!("XCD", 2, "currency.xcd"),
+    currency!("XCG", 2, "currency.xcg"),
+    currency!("XOF", 0, "currency.xof"),
+    currency!("XPF", 0, "currency.xpf"),
+    currency!("YER", 2, "currency.yer"),
+    currency!("ZAR", 2, "currency.south_african_rand"),
+    currency!("ZMW", 2, "currency.zmw"),
+    currency!("ZWG", 2, "currency.zwg"),
+];
+
+fn find_currency(value: &str) -> Option<&'static Currency> {
+    CURRENCIES
+        .iter()
+        .find(|entry| entry.code.eq_ignore_ascii_case(value))
+}
+
+fn resolve_symbol(value: &str) -> &str {
+    match value.trim() {
         "" | "$" | "US$" => DEFAULT,
         "C$" | "CA$" => "CAD",
         "€" => "EUR",
@@ -66,12 +215,15 @@ pub(super) fn code(value: &str) -> &str {
         "₹" => "INR",
         "₩" => "KRW",
         "R$" => "BRL",
-        _ => currencies()
-            .iter()
-            .find(|(code, _)| code.eq_ignore_ascii_case(value))
-            .map(|(code, _)| *code)
-            .unwrap_or(value),
+        value => value,
     }
+}
+
+// Saved preferences used to allow arbitrary text. Normalize known codes and
+// symbols while retaining custom currency values.
+pub(super) fn code(value: &str) -> &str {
+    let value = resolve_symbol(value);
+    find_currency(value).map_or(value, |entry| entry.code)
 }
 
 pub(super) fn normalize(value: &mut String) {
@@ -81,25 +233,18 @@ pub(super) fn normalize(value: &mut String) {
     }
 }
 
-fn label(value: &str) -> String {
-    let value = code(value);
-    currencies()
-        .iter()
-        .find(|(code, _)| *code == value)
-        .map(|(code, name)| tr!("currency.code_and_name", code = code, name = name))
-        .unwrap_or_else(|| value.to_owned())
-}
-
-fn decimals(value: &str) -> usize {
-    match code(value) {
-        "JPY" | "KRW" | "VND" | "CLP" => 0,
-        _ => 2,
-    }
+pub(super) fn decimals(value: &str) -> usize {
+    find_currency(resolve_symbol(value)).map_or(2, |entry| entry.decimals)
 }
 
 pub(super) fn format_value(currency: &str, amount: f64) -> String {
     let precision = decimals(currency);
-    format!("{amount:.precision$}")
+    let text = format!("{amount:.precision$}");
+    // An empty sum or a tiny negative amount would otherwise read "-0.00".
+    match text.strip_prefix('-') {
+        Some(digits) if digits.chars().all(|ch| ch == '0' || ch == '.') => digits.to_owned(),
+        _ => text,
+    }
 }
 
 pub(super) fn price_input<'a>(currency: &str, value: &'a mut f64) -> egui::DragValue<'a> {
@@ -116,21 +261,34 @@ pub(super) fn selector(
     currency: &mut String,
     filter: &mut String,
 ) -> egui::Response {
-    let current = code(currency).to_owned();
-    let mut choices = Vec::new();
-    if !currencies().iter().any(|(code, _)| *code == current) {
-        choices.push(Choice::new(current.clone(), current));
-    }
+    selector_with_width(ui, currency, filter, 220.)
+}
+
+pub(super) fn selector_with_width(
+    ui: &mut egui::Ui,
+    currency: &mut String,
+    filter: &mut String,
+    width: f32,
+) -> egui::Response {
+    let current = resolve_symbol(currency);
+    let mut choices = Vec::with_capacity(CURRENCIES.len() + 1);
+    let selected = match find_currency(current) {
+        Some(entry) => entry.label(),
+        None => {
+            choices.push(Choice::new(current.to_owned(), current));
+            current.to_owned()
+        }
+    };
     choices.extend(
-        currencies()
+        CURRENCIES
             .iter()
-            .map(|(code, name)| Choice::new((*code).to_owned(), tr!("currency.code_and_name", code = code, name = name))),
+            .map(|entry| Choice::new(entry.code.to_owned(), entry.label())),
     );
     SearchableSelector {
         id_salt: egui::IdSalt::new("settings_material_currency"),
         scroll_key: RESULTS_SCROLL_KEY,
-        selected_label: &label(currency),
-        width: 220.,
+        selected: egui::Atoms::new(selected),
+        width,
         popup_width: 220.,
         hint: tr!("currency.search_code_or_name"),
         empty_text: tr!("currency.no_currencies_match_your_search"),
@@ -336,18 +494,18 @@ mod tests {
         click(&ctx, &mut currency, &mut filter, center);
         let (_, labels) = frame(&ctx, &mut currency, &mut filter, vec![]);
         assert!(labels.iter().any(|(text, _)| text == "credits"));
-        let canadian_dollar = labels
+        let dirham = labels
             .iter()
-            .find(|(text, _)| text == "CAD — Canadian dollar")
+            .find(|(text, _)| text == "AED — UAE dirham")
             .unwrap()
             .1;
-        click(&ctx, &mut currency, &mut filter, canadian_dollar);
-        assert_eq!(currency, "CAD");
+        click(&ctx, &mut currency, &mut filter, dirham);
+        assert_eq!(currency, "AED");
         let (_, labels) = frame(&ctx, &mut currency, &mut filter, vec![]);
         assert!(
             labels
                 .iter()
-                .any(|(text, _)| text == "CAD — Canadian dollar")
+                .any(|(text, _)| text == "AED — UAE dirham")
         );
     }
 
@@ -356,6 +514,7 @@ mod tests {
         for (query, expected, expected_label) in [
             ("cAnAdIaN", "CAD", "CAD — Canadian dollar"),
             (" jPy ", "JPY", "JPY — Japanese yen"),
+            ("tanzanian shilling", "TZS", "TZS — Tanzanian shilling"),
         ] {
             let ctx = egui::Context::default();
             ctx.style_mut_of(ctx.theme(), |style| style.animation_time = 0.);
@@ -424,11 +583,7 @@ mod tests {
         assert!(filter.is_empty());
         assert_eq!(currency, "CAD");
         assert!(labels.iter().any(|(text, _)| text == "AED — UAE dirham"));
-        assert!(
-            labels
-                .iter()
-                .any(|(text, _)| text == "AUD — Australian dollar")
-        );
+        assert!(labels.iter().any(|(text, _)| text == "AFN — Afghan afghani"));
     }
 
     #[test]
@@ -443,6 +598,7 @@ mod tests {
             ("CA$", "CAD"),
             (" R$ ", "BRL"),
             ("ISK", "ISK"),
+            (" tzs ", "TZS"),
             (" credits ", "credits"),
         ] {
             let mut value = saved.to_owned();
@@ -460,6 +616,9 @@ mod tests {
         assert_eq!(format_value("€", 42.5), "42.50");
         assert_eq!(format_value("JPY", 1234.), "1234");
         assert_eq!(format_value("KRW", 0.), "0");
+        assert_eq!(format_value("TZS", 42.5), "42.50");
+        assert_eq!(format_value("XOF", 1234.), "1234");
+        assert_eq!(format_value(" kwd ", 12.345), "12.345");
         assert_eq!(format_value("credits", 12.), "12.00");
     }
 }

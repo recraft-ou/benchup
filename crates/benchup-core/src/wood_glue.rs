@@ -17,6 +17,12 @@ pub enum Coverage {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PatchEdit {
+    Set,
+    Remove,
+}
+
 impl Coverage {
     pub(crate) fn remap(&self, mut id: impl FnMut(u64) -> Option<u64>) -> Option<Self> {
         Some(match self {
@@ -195,12 +201,99 @@ fn lift(plane: faces::Plane, p: DVec2) -> DVec3 {
 }
 
 impl Model {
-    pub fn glue_face(&mut self, id: u64) -> bool {
+    fn glue_face_available(&self, id: u64) -> bool {
         self.faces.contains_key(&id)
             && !self.reference_images.contains_key(&id)
             && !self.is_hidden(id)
             && !self.is_locked(id)
+    }
+
+    pub fn glue_face(&mut self, id: u64) -> bool {
+        self.glue_face_available(id)
             && self.wood_glue.insert(id, Coverage::Whole) != Some(Coverage::Whole)
+    }
+
+    /// Replace or subtract patches specified on the face plane in world metres.
+    /// Patches are clipped to the face, including its holes. Returns None for
+    /// invalid input or if a replacement would leave no coverage on the face.
+    pub fn edit_glue_polygons(
+        &mut self,
+        id: u64,
+        polygons: &[Vec<DVec3>],
+        edit: PatchEdit,
+    ) -> Option<bool> {
+        if !self.glue_face_available(id) || polygons.is_empty() {
+            return None;
+        }
+        let face = &self.faces[&id];
+        let plane = faces::plane(self, &face.vertices)?;
+        let mut masks = vec![];
+        for polygon in polygons {
+            let mut points = polygon.as_slice();
+            if points.len() > 3 && points.first() == points.last() {
+                points = &points[..points.len() - 1];
+            }
+            if points.len() < 3
+                || points.iter().any(|p| {
+                    !p.is_finite() || (*p - plane.origin).dot(plane.normal).abs() > faces::TOL
+                })
+            {
+                return None;
+            }
+            let polygon = ccw(points.iter().map(|&p| plane.project(p)).collect());
+            if signed_area(&polygon) <= AREA || !faces::simple(&polygon) {
+                return None;
+            }
+            let points: Vec<_> = polygon.iter().flat_map(|p| p.to_array()).collect();
+            let triangles = earcutr::earcut(&points, &[], 2).ok()?;
+            if triangles.is_empty() {
+                return None;
+            }
+            masks.extend(
+                triangles
+                    .chunks_exact(3)
+                    .map(|t| ccw(t.iter().map(|&i| polygon[i]).collect()))
+                    .filter(|t| signed_area(t) > AREA),
+            );
+        }
+
+        let triangles = self.face_triangles(face);
+        let mut result = vec![];
+        match edit {
+            PatchEdit::Set => {
+                for t in triangles {
+                    partition(ccw(t.map(|p| plane.project(p)).to_vec()), &masks, |p| {
+                        result.push(p);
+                    });
+                }
+                if result.is_empty() {
+                    return None;
+                }
+            }
+            PatchEdit::Remove => {
+                let mut removed = false;
+                for t in self.glue_mesh(id, &triangles).1 {
+                    result.extend(partition(
+                        ccw(t.map(|p| plane.project(p)).to_vec()),
+                        &masks,
+                        |_| removed = true,
+                    ));
+                }
+                if !removed {
+                    return Some(false);
+                }
+            }
+        }
+        let previous = self.wood_glue.remove(&id);
+        let result: Vec<_> = result
+            .into_iter()
+            .map(|p| p.into_iter().map(|p| lift(plane, p)).collect())
+            .collect();
+        if !result.is_empty() && !self.add_glue_polygons(id, result) {
+            self.wood_glue.extend(previous.map(|coverage| (id, coverage)));
+            return None;
+        }
+        Some(self.wood_glue.get(&id) != previous.as_ref())
     }
 
     pub(crate) fn clean_wood_glue(&mut self) {
@@ -362,9 +455,33 @@ impl Model {
     /// Area of the coated surfaces in square metres. Coplanar matching
     /// coverage contributes once, even when both sides of a joint are coated.
     pub fn wood_glue_area(&self) -> f64 {
+        self.wood_glue_area_in(None)
+    }
+
+    /// Coverage on the finished geometry, optionally limited to selected
+    /// object IDs. Expand the scope after machining replaces their faces.
+    pub fn estimated_wood_glue_area(&self, objects: Option<&BTreeSet<u64>>) -> f64 {
+        if self.wood_glue.is_empty() {
+            return 0.;
+        }
+        let machined = !self.routes.is_empty() || self.connections.values().any(|connection| {
+            matches!(connection.operation, crate::connections::ConnectionOperation::Joinery(_))
+        });
+        if machined {
+            self.evaluate_joinery().model.wood_glue_area_in(objects)
+        } else {
+            self.wood_glue_area_in(objects)
+        }
+    }
+
+    fn wood_glue_area_in(&self, objects: Option<&BTreeSet<u64>>) -> f64 {
+        let scope = objects.map(|ids| self.expand_entities(ids));
         let mut surfaces: Vec<(faces::Plane, Vec<Vec<DVec2>>)> = Vec::new();
         let mut area = 0.;
         for id in self.wood_glue.keys() {
+            if scope.as_ref().is_some_and(|ids| !ids.contains(id)) {
+                continue;
+            }
             let Some(face) = self.faces.get(id) else { continue };
             let Some(plane) = faces::plane(self, &face.vertices) else { continue };
             let (_, coated) = self.glue_mesh(*id, &self.face_triangles(face));
@@ -392,6 +509,11 @@ impl Model {
     }
 
     pub fn glue_contacts(&mut self, selection: &BTreeSet<u64>) -> usize {
+        self.glue_contact_faces(selection).len()
+    }
+
+    /// Coat the selected contact patches and return the faces whose coverage changed.
+    pub fn glue_contact_faces(&mut self, selection: &BTreeSet<u64>) -> BTreeSet<u64> {
         struct Surface {
             id: u64,
             owner: Option<u64>,
@@ -450,7 +572,7 @@ impl Model {
             |(lo, hi), s| (lo.min(s.bounds.0), hi.max(s.bounds.1)),
         );
         if surfaces.len() < 2 {
-            return 0;
+            return BTreeSet::new();
         }
         // Prefer the axis where each face spans the smallest share of the
         // selection. This narrows the sweep for dense, thin assemblies.
@@ -551,8 +673,8 @@ impl Model {
         }
         patches
             .into_iter()
-            .map(|(id, p)| usize::from(self.add_glue_polygons(id, p)))
-            .sum()
+            .filter_map(|(id, p)| self.add_glue_polygons(id, p).then_some(id))
+            .collect()
     }
 }
 

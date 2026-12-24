@@ -1,7 +1,150 @@
 use super::*;
 
 fn projected_grid(camera: &Camera, size: DVec2) -> Vec<grid::GridLine> {
-    grid::visible_lines(camera, &benchup_core::DisplaySettings::default(), size)
+    grid::visible_lines(
+        camera,
+        &benchup_core::DisplaySettings {
+            grid_fade_beyond_model: false,
+            ..Default::default()
+        },
+        size,
+        None,
+    )
+}
+
+#[test]
+fn empty_grid_fades_to_a_three_square_meter_footprint() {
+    let camera = Camera {
+        pitch: std::f64::consts::FRAC_PI_2,
+        projection: benchup_core::Projection::Parallel,
+        distance: 4.,
+        ..Default::default()
+    };
+    let size = DVec2::new(800., 600.);
+    let lines = grid::visible_lines(&camera, &Default::default(), size, None);
+    let outer_half_extent = 3_f64.sqrt() * 0.5;
+    let mut low = DVec2::splat(f64::INFINITY);
+    let mut high = DVec2::splat(f64::NEG_INFINITY);
+    let mut saw_fade = false;
+    for line in lines {
+        for (pixel, alpha) in line.points.into_iter().zip(line.opacity) {
+            let point = camera.ray(pixel, size).plane_z(0.).unwrap().truncate();
+            low = low.min(point);
+            high = high.max(point);
+            let expected = (2. * (1. - point.abs().max_element() / outer_half_extent))
+                .clamp(0., 1.) as f32;
+            assert!((alpha - expected).abs() < 1e-5);
+            saw_fade |= (0.1..0.9).contains(&alpha);
+        }
+    }
+    assert!(saw_fade);
+    assert!(low.distance(DVec2::splat(-outer_half_extent)) < 1e-6);
+    assert!(high.distance(DVec2::splat(outer_half_extent)) < 1e-6);
+}
+
+#[test]
+fn grid_fade_has_a_minimum_width_along_each_model_axis() {
+    let center = DVec3::new(2., -1., 0.);
+    let camera = Camera {
+        pitch: std::f64::consts::FRAC_PI_2,
+        projection: benchup_core::Projection::Parallel,
+        distance: 4.,
+        target: center,
+        ..Default::default()
+    };
+    let display = benchup_core::DisplaySettings {
+        grid_auto_size: false,
+        grid_spacing: 0.2,
+        ..Default::default()
+    };
+    let size = DVec2::new(800., 600.);
+    let minimum = 3_f64.sqrt() / 4.;
+    for (model_half_width, fade_half_width) in [(0.04, minimum), (0.7, 0.7)] {
+        let half_extent = DVec3::new(model_half_width, 0.02, 0.3);
+        let bounds = Some((center - half_extent, center + half_extent));
+        let fade_extent = DVec2::new(fade_half_width, minimum);
+        let mut max_extent = DVec2::ZERO;
+        let mut saw_fade = false;
+        for line in grid::visible_lines(&camera, &display, size, bounds) {
+            for (pixel, alpha) in line.points.into_iter().zip(line.opacity) {
+                let offset = (camera.ray(pixel, size).plane_z(0.).unwrap() - center)
+                    .truncate()
+                    .abs();
+                max_extent = max_extent.max(offset);
+                let expected = (2. - (offset / fade_extent).max_element()).clamp(0., 1.);
+                assert!((f64::from(alpha) - expected).abs() < 1e-5);
+                saw_fade |= (0.1..0.9).contains(&alpha);
+            }
+        }
+        assert!(saw_fade);
+        assert!(max_extent.distance(2. * fade_extent) < 1e-6);
+    }
+}
+
+#[test]
+fn grid_fade_tracks_the_visible_footprint_and_ends_at_twice_its_size() {
+    let size = DVec2::new(1200., 900.);
+    let center = DVec3::new(11., -7., 0.);
+    let half_extent = DVec3::new(3., 2., 1.);
+    let bounds = Some((center - half_extent, center + half_extent));
+    let display = benchup_core::DisplaySettings {
+        grid_auto_size: false,
+        grid_spacing: 2.,
+        ..Default::default()
+    };
+    for projection in [
+        benchup_core::Projection::Parallel,
+        benchup_core::Projection::Perspective,
+    ] {
+        for pitch in [std::f64::consts::FRAC_PI_2, 0.62] {
+            let camera = Camera {
+                projection,
+                pitch,
+                distance: 35.,
+                yaw: 0.3,
+                target: center,
+                ..Default::default()
+            };
+            let mut saw_opaque = false;
+            let mut saw_fade = false;
+            let mut saw_outer_boundary = false;
+            for line in grid::visible_lines(&camera, &display, size, bounds) {
+                for (pixel, alpha) in line.points.into_iter().zip(line.opacity) {
+                    let p = camera.ray(pixel, size).plane_z(0.).unwrap();
+                    let distance = ((p - center) / half_extent).truncate().abs().max_element();
+                    assert!(distance <= 2. + 1e-7);
+                    let expected = (2. - distance).clamp(0., 1.) as f32;
+                    assert!((alpha - expected).abs() < 1e-5);
+                    saw_opaque |= distance <= 1. + 1e-7;
+                    saw_fade |= (0.1..0.9).contains(&alpha);
+                    saw_outer_boundary |= (distance - 2.).abs() < 1e-7;
+                }
+            }
+            assert!(saw_opaque && saw_fade && saw_outer_boundary);
+        }
+    }
+}
+
+#[test]
+fn grid_bounds_are_invalidated_when_a_part_is_hidden() {
+    let mut model = benchup_core::Model::default();
+    model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let outer = model
+        .add_edge(DVec3::splat(10.), DVec3::splat(20.))
+        .unwrap();
+    let group = model
+        .make_object(&BTreeSet::from([outer]), false, "Outer")
+        .unwrap();
+    let mut snapshot = renderer::ModelSnapshot::default();
+    snapshot.update(&model);
+    assert_eq!(
+        snapshot.visible_bounds(),
+        Some((DVec3::ZERO, DVec3::splat(20.)))
+    );
+
+    model.hidden.insert(group);
+    snapshot.update(&model);
+    assert_eq!(snapshot.visible_bounds(), Some((DVec3::ZERO, DVec3::X)));
 }
 
 #[test]
@@ -9,9 +152,10 @@ fn finite_grid_bounds_remain_centered_on_world_origin_during_navigation() {
     let size = DVec2::new(2400., 1800.);
     let display = benchup_core::DisplaySettings {
         grid_infinite: false,
+        grid_fade_beyond_model: false,
         grid_max_length: 8.,
         grid_auto_size: false,
-        grid_spacing: 0.5,
+        grid_spacing: 2.,
         ..Default::default()
     };
     for projection in [
@@ -27,7 +171,7 @@ fn finite_grid_bounds_remain_centered_on_world_origin_during_navigation() {
                     target: DVec3::new(1., -1., 0.),
                     ..Default::default()
                 };
-                let lines = grid::visible_lines(&camera, &display, size);
+                let lines = grid::visible_lines(&camera, &display, size, None);
                 assert!(!lines.is_empty());
                 let mut lo = DVec2::splat(f64::INFINITY);
                 let mut hi = DVec2::splat(f64::NEG_INFINITY);
@@ -170,7 +314,7 @@ fn grid_lattice_and_major_indices_stay_anchored_during_orbit_pan_and_zoom() {
         for delta in [DVec2::ZERO, DVec2::new(20., 10.), DVec2::new(-40., -20.)] {
             camera.orbit_around(delta, DVec3::new(1., 2., 0.));
             camera.pan(DVec2::new(10., -5.), size.y);
-            let spacing = grid::spacing(&camera);
+            let spacing = grid::configured_spacing(&camera, &Default::default());
             let lines = projected_grid(&camera, size);
             for index in [-5, -1, 0, 1, 5] {
                 let p = DVec3::new(index as f64 * spacing, 0.37 * spacing, 0.);
@@ -190,9 +334,56 @@ fn grid_lattice_and_major_indices_stay_anchored_during_orbit_pan_and_zoom() {
                 );
             }
         }
-        let before = grid::spacing(&camera);
+        let before = grid::configured_spacing(&camera, &Default::default());
         camera.zoom(800., size * 0.5, size);
-        assert!(grid::spacing(&camera) < before);
+        assert!(grid::configured_spacing(&camera, &Default::default()) < before);
+    }
+}
+
+#[test]
+fn imperial_grid_renders_clean_major_and_minor_intervals() {
+    use benchup_core::{LengthFormat, LengthUnit};
+
+    let inch = LengthUnit::Inches.factor();
+    let size = DVec2::new(1200., 900.);
+    for (automatic, distance, minor_inches, major_inches, snap_inches) in [
+        (true, 0.05, 0.25, 1., 0.25),
+        (true, 2., 3., 12., 3.),
+        (true, 30., 60., 120., 60.),
+        (false, 2., 3., 12., 12.),
+        (false, 4., 3., 12., 12.),
+    ] {
+        let mut camera = Camera {
+            distance,
+            projection: benchup_core::Projection::Parallel,
+            ..Default::default()
+        };
+        camera.set_standard_view(benchup_core::StandardView::Top);
+        let mut display = benchup_core::DisplaySettings {
+            grid_auto_size: automatic,
+            grid_spacing: 12. * inch,
+            grid_fade_beyond_model: false,
+            ..Default::default()
+        };
+        display.units.length = LengthUnit::Inches;
+        display.units.length_format = LengthFormat::Fractional;
+        display.units.fraction_denominator = 4;
+        let lines = grid::visible_lines(&camera, &display, size, None);
+        for (spacing, major) in [(minor_inches, false), (major_inches, true)] {
+            for coordinate in [-spacing, spacing] {
+                let x = camera
+                    .project(DVec3::X * coordinate * inch, size)
+                    .unwrap()
+                    .x;
+                assert!(
+                    lines.iter().any(|line| {
+                        line.major == major && line.points.iter().all(|p| (p.x - x).abs() < 1e-6)
+                    }),
+                    "Missing grid line at {coordinate} inches (automatic={automatic}, distance={distance})"
+                );
+            }
+        }
+        assert!((grid::configured_spacing(&camera, &display) / inch - snap_inches).abs() < 1e-9);
     }
 }
 
@@ -267,7 +458,7 @@ fn fixed_subpixel_grid_is_culled_without_changing_snap_spacing() {
         ..Default::default()
     };
     assert_eq!(grid::configured_spacing(&camera, &display), 0.000001);
-    assert!(grid::visible_lines(&camera, &display, DVec2::new(1200., 900.)).is_empty());
+    assert!(grid::visible_lines(&camera, &display, DVec2::new(1200., 900.), None).is_empty());
     assert!(projected_grid(&camera, DVec2::ZERO).is_empty());
 }
 
@@ -282,8 +473,8 @@ fn hover(h: &mut Harness, point: DVec3) {
 fn grid_snapping_menu_defaults_off_and_toggles_independently() {
     let mut h = Harness::new();
     assert!(!h.app.snap_to_grid);
-    let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(dropdown_position(&output, |point| point.y >= 64.));
+    let snapping = accessible_control_position(&mut h, tr!("app.snapping"));
+    h.click(snapping);
     let output = h.frame(vec![], egui::Modifiers::NONE);
     let checkbox = text_position(&output, "Snap to grid");
     h.click(checkbox);
@@ -297,13 +488,24 @@ fn grid_snapping_menu_defaults_off_and_toggles_independently() {
 
 #[test]
 fn grid_snapping_line_preview_and_commit_use_the_displayed_spacing() {
-    for distance in [6., 30., 300.] {
+    use benchup_core::{LengthFormat, LengthUnit};
+
+    let inch = LengthUnit::Inches.factor();
+    for (distance, unit, spacing) in [
+        (6., LengthUnit::Meters, 0.1),
+        (30., LengthUnit::Meters, 1.),
+        (300., LengthUnit::Meters, 10.),
+        (0.15, LengthUnit::Inches, inch / 4.),
+        (2., LengthUnit::Inches, 3. * inch),
+        (30., LengthUnit::Feet, 60. * inch),
+    ] {
         let mut h = Harness::new();
         h.app.doc.camera.distance = distance;
+        h.app.doc.display.units.length = unit;
+        h.app.doc.display.units.length_format = LengthFormat::Fractional;
         h.app.doc.snap_to_geometry = false;
         h.app.doc.snap_to_axes = false;
         h.app.set_tool(Tool::Line);
-        let spacing = grid::spacing(&h.app.doc.camera);
         let target = DVec3::new(2.3, -1.7, 0.) * spacing;
         hover(&mut h, target);
         assert!(h.app.snap.unwrap().point.distance(target) < spacing * 1e-4);
@@ -618,10 +820,10 @@ fn geometry_snapping_menu_toggles_are_independent_preferences() {
     assert!(h.app.snap_to_edge);
     assert!(h.app.snap_to_face);
     assert!(h.app.snap_to_face_center);
-    let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(dropdown_position(&output, |point| point.y >= 64.));
+    let snapping = accessible_control_position(&mut h, tr!("app.snapping"));
+    h.click(snapping);
     assert!(!h.app.snap_only_visible);
-    for label in ["Snap to edge", "Snap to face", "Snap to face center", "Only to visible element"] {
+    for label in ["Snap to edge", "Snap to face", "Snap to face center", "Snap to guide", "Only to visible element"] {
         let output = h.frame(vec![], egui::Modifiers::NONE);
         let checkbox = text_position(&output, label);
         h.click(checkbox);
@@ -629,6 +831,7 @@ fn geometry_snapping_menu_toggles_are_independent_preferences() {
         assert_eq!(h.app.snap_to_edge, label != "Snap to edge");
         assert_eq!(h.app.snap_to_face, label != "Snap to face");
         assert_eq!(h.app.snap_to_face_center, label != "Snap to face center");
+        assert_eq!(h.app.snap_to_guide, label != "Snap to guide");
         assert!(h.app.doc.snap_to_geometry);
         assert!(h.app.doc.snap_to_axes);
         assert!(!h.app.project.modified);
@@ -636,6 +839,7 @@ fn geometry_snapping_menu_toggles_are_independent_preferences() {
         assert!(h.app.snap_to_edge);
         assert!(h.app.snap_to_face);
         assert!(h.app.snap_to_face_center);
+        assert!(h.app.snap_to_guide);
         assert!(!h.app.snap_only_visible);
     }
 }

@@ -90,7 +90,7 @@ impl ReleaseNotes {
                     {
                         self.selected -= 1;
                     }
-                    egui::ComboBox::from_id_salt("release_notes_version")
+                    crate::theme::select_box("release_notes_version")
                         .selected_text(format!("v{}", self.releases[self.selected].version))
                         .show_ui(ui, |ui| {
                             for (index, release) in self.releases.iter().enumerate() {

@@ -139,7 +139,7 @@ fn save_to_opened_path_writes_without_showing_a_picker() {
             .unwrap()
             .unwrap()
         {
-            Outcome::Saved(Some(destination)) => assert_eq!(destination, path),
+            Outcome::Saved(Some(destination), _) => assert_eq!(destination, path),
             outcome => panic!("Unexpected save result: {outcome:?}"),
         }
         let saved = std::fs::read(&path).unwrap();
@@ -200,7 +200,7 @@ fn opening_current_and_legacy_extensions_defaults_save_as_to_bup() {
         let path = directory.path().join(format!("My house.{extension}"));
         for bytes in [json.as_bytes(), compressed.as_slice()] {
             write(&path, bytes).unwrap();
-            let Outcome::Opened(mut restored, Some(opened_path)) =
+            let Outcome::Opened(mut restored, Some(opened_path), _) =
                 read_project(path.clone()).unwrap()
             else {
                 panic!("Expected an opened project");
@@ -221,6 +221,9 @@ fn portable_preview_is_a_png_and_preserves_the_project() {
     let contents = super::with_preview(&json, preview).unwrap();
     let bytes = super::encode(&contents).unwrap();
     assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let thumbnail = super::thumbnail(&bytes).expect("recent project preview");
+    assert_eq!(thumbnail.size[0] * thumbnail.size[1] * 4, thumbnail.rgba.len());
+    assert!(thumbnail.size[0] <= 72 && thumbnail.size[1] <= 48);
     let image = image::load_from_memory(&bytes).unwrap();
     assert_eq!((image.width(), image.height()), (32, 24));
     assert_eq!(super::decode(&bytes).unwrap(), doc);

@@ -4,11 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const base = path.resolve(__dirname, '../crates/benchup-io');
-const rust = fs.readFileSync(path.join(base, 'src/interchange.rs'), 'utf8');
-const concat = rust.split('const SKP_READER: &str = concat!(')[1].split('\n);')[0];
-// Read the very same concat/include_str inputs that Rust embeds.
-const source = Array.from(concat.matchAll(/include_str!\("([^"]+)"\)|"(?:\\.|[^"\\])*"/g), m =>
-    m[1] ? fs.readFileSync(path.resolve(base, 'src', m[1]), 'utf8') : JSON.parse(m[0])).join('');
+const {assembleReader, loadReader, readerFiles, runWorker} = require('../crates/benchup-io/src/skp_worker.mjs');
+const source = assembleReader(readerFiles.map(file =>
+    fs.readFileSync(path.join(base, file === 'skp_adapter.js' ? 'src' : 'vendor/skp', file), 'utf8')));
 const read = new Function('bytes', source + '\nreturn JSON.parse(benchupImport(bytes));');
 const modules = new Function(source + '\nreturn benchupModules;')();
 const sdk = modules.openskp;
@@ -215,9 +213,7 @@ function workerHost() {
         }
         terminate() {host.terminated++;this.worker.terminate();}
     }
-    const body=fs.readFileSync(path.join(base,'src/skp_worker.js'),'utf8');
-    const launch=new Function('source','bytes','URL','Blob','Worker',body);
-    host.run=bytes=>launch(source,bytes,URL,Blob,Worker);
+    host.run=bytes=>runWorker(source,bytes,{URL,Blob,Worker});
     return host;
 }
 
@@ -250,10 +246,28 @@ for (const failure of ['constructor', 'postMessage', 'error', 'messageerror']) {
                     ? this.onerror({message: 'worker crashed'}) : this.onmessageerror());
             }
         }
-        const launch = new Function('source','bytes','URL','Blob','Worker',
-            fs.readFileSync(path.join(base,'src/skp_worker.js'),'utf8'));
-        await assert.rejects(launch('', new Uint8Array([1]), URL, Blob, Worker));
+        await assert.rejects(runWorker('', new Uint8Array([1]), {URL, Blob, Worker}));
         assert.equal(revoked, 1);
         assert.equal(terminated, failure === 'constructor' ? 0 : 1);
     });
 }
+
+test('the first import loads the reader relative to the editor and retries a failed load', async t => {
+    const savedDocument = globalThis.document;
+    globalThis.document = {baseURI: 'https://example.test/benchup/play/'};
+    t.after(() => { globalThis.document = savedDocument; });
+    let available = false;
+    const fetch = t.mock.method(globalThis, 'fetch', async url => ({
+        ok: available,
+        text: async () => `// ${url.pathname}\n`,
+    }));
+
+    const failed = loadReader();
+    assert.equal(loadReader(), failed);
+    await assert.rejects(failed, /benchup.skp.worker_failed/);
+    available = true;
+    assert.match(await loadReader(), /benchupModules.openskp/);
+    await loadReader();
+    assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0].pathname),
+        [...readerFiles, ...readerFiles].map(file => `/benchup/play/assets/skp/${file}`));
+});

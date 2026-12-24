@@ -183,6 +183,7 @@ impl Settings {
 
 /// Collect visible content once per capture, using indexed inherited visibility.
 /// Calling Model::is_hidden for every edge/face repeatedly searches all groups.
+#[cfg(test)]
 pub(crate) fn visible_points(model: &Model) -> Vec<DVec3> {
     let mut entities = crate::renderer::EntityCache::default();
     entities.update(model);
@@ -190,6 +191,11 @@ pub(crate) fn visible_points(model: &Model) -> Vec<DVec3> {
 }
 
 pub(crate) fn visible_points_with_entities(model: &Model, entities: &crate::renderer::EntityCache) -> Vec<DVec3> {
+    capture_points(model,entities).0
+}
+
+/// Compute geometry bounds before annotations enlarge the fitted view.
+pub(crate) fn capture_points(model: &Model, entities: &crate::renderer::EntityCache) -> (Vec<DVec3>, Option<(DVec3,DVec3)>) {
     let mut vertices = std::collections::HashSet::new();
     for edge in model.edges.values().filter(|e| !entities.get(e.id).hidden) {
         vertices.extend([edge.a, edge.b]);
@@ -200,13 +206,14 @@ pub(crate) fn visible_points_with_entities(model: &Model, entities: &crate::rend
     // Preserve vertex order for reproducible camera fitting across captures.
     let mut points: Vec<_> = model.vertices.iter().filter(|(id, _)| vertices.contains(id))
         .map(|(_, vertex)| vertex.position).collect();
+    let bounds = points.first().map(|p| points.iter().fold((*p,*p),|(lo,hi),p|(lo.min(*p),hi.max(*p))));
     for dimension in model.dimensions.values().filter(|d| !entities.get(d.id).hidden) {
         points.extend(dimension.annotation_points(model));
     }
     for text in model.texts.values().filter(|t| !entities.get(t.id).hidden) {
         points.extend(text.layout(model));
     }
-    points
+    (points,bounds)
 }
 
 /// Fit visible geometry, excluding vertices belonging only to hidden parts.
@@ -386,39 +393,96 @@ pub(crate) fn encode_with_title(settings: &Settings, pages: &[RgbaImage], title:
 }
 
 /// Lossless RGB images with alpha masks and physical page dimensions in PDF points.
-fn pdf(mm: [f64; 2], pages: &[RgbaImage], title:&str) -> Vec<u8> {
+fn pdf(mm: [f64; 2], pages: &[RgbaImage], title: &str) -> Vec<u8> {
+    pdf_pages(mm, pages, title, tr!("screenshots.model_views"), &[])
+}
+
+/// Page captions correspond one-to-one with the composed drawing sheets.
+pub(crate) fn pdf_pages(
+    mm: [f64; 2],
+    pages: &[RgbaImage],
+    title: &str,
+    report: &str,
+    captions: &[String],
+) -> Vec<u8> {
+    let images = pages
+        .iter()
+        .enumerate()
+        .map(|(i, page)| PdfImage::encode(page, i))
+        .collect();
+    pdf_book(mm, images, title, report, captions)
+}
+
+/// Store compressed RGB and alpha streams while the next sheet renders.
+pub(crate) struct PdfImage {
+    rgb: Vec<u8>,
+    alpha: Vec<u8>,
+    pixels: [u32; 2],
+}
+impl PdfImage {
+    pub fn encode(page: &RgbaImage, index: usize) -> Self {
+        let pixels = [page.width(), page.height()];
+        let rgb = image::RgbImage::from_fn(pixels[0], pixels[1], |x, y| {
+            let [r, g, b, _] = page.get_pixel(x, y).0;
+            image::Rgb([r, g, b])
+        });
+        let alpha = image::GrayImage::from_fn(pixels[0], pixels[1], |x, y| {
+            image::Luma([page.get_pixel(x, y)[3]])
+        });
+        Self {
+            rgb: pdf_image_stream(
+                DynamicImage::ImageRgb8(rgb),
+                "DeviceRGB",
+                3,
+                Some(6 + index * 4),
+            ),
+            alpha: pdf_image_stream(DynamicImage::ImageLuma8(alpha), "DeviceGray", 1, None),
+            pixels,
+        }
+    }
+}
+
+pub(crate) fn pdf_book(
+    mm: [f64; 2],
+    pages: Vec<PdfImage>,
+    title: &str,
+    report: &str,
+    captions: &[String],
+) -> Vec<u8> {
     let [w, h] = mm.map(|v| v * 72. / 25.4);
     let mut objects: Vec<Vec<u8>> = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), Vec::new()];
-    let logo_id=3+pages.len()*4;
-    let font_id=logo_id+1;
-    let date=crate::estimate_pdf::generation_date().unwrap_or_else(|_| tr!("screenshots.date_unavailable").into());
-    let header=crate::pdf_header::layout(title,tr!("screenshots.model_views"),&date,[w,h],crate::pdf_header::base_width);
+    let logo_id = 3 + pages.len() * 4;
+    let font_id = logo_id + 1;
+    let date = crate::estimate_pdf::generation_date()
+        .unwrap_or_else(|_| tr!("screenshots.date_unavailable").into());
+    let header =
+        crate::pdf_header::layout(title, report, &date, [w, h], crate::pdf_header::paper_width);
     let mut kids = Vec::new();
-    for page in pages {
+    for (index, page) in pages.into_iter().enumerate() {
         let id = objects.len() + 1;
         kids.push(format!("{id} 0 R"));
         objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4} {h:.4}] /Resources << /Font << /FH {font_id} 0 R >> /XObject << /Logo {logo_id} 0 R /View {} 0 R >> >> /Contents {} 0 R >>", id + 1, id + 2).into_bytes());
-        let rgb = DynamicImage::ImageRgba8(page.clone()).to_rgb8();
-        let alpha = image::GrayImage::from_fn(page.width(), page.height(), |x, y| {
-            image::Luma([page.get_pixel(x, y)[3]])
-        });
-        objects.push(pdf_image_stream(
-            DynamicImage::ImageRgb8(rgb),
-            tr!("screenshots.devicergb"),
-            3,
-            Some(id + 3),
-        ));
-        let scale=((w-84.)/f64::from(page.width())).min((header.body_top-42.).max(1.)/f64::from(page.height()));
-        let image_w=f64::from(page.width())*scale;
-        let image_h=f64::from(page.height())*scale;
-        let x=(w-image_w)*0.5;
-        let y=42.+(header.body_top-42.-image_h).max(0.)*0.5;
-        let mut commands=header.graphics.clone();
+        let scale = image_points_per_pixel(w, header.body_top, page.pixels);
+        let [image_w, image_h] = page.pixels.map(|px| f64::from(px) * scale);
+        objects.push(page.rgb);
+        let x = (w - image_w) * 0.5;
+        let y = 42. + (header.body_top - 42. - image_h).max(0.) * 0.5;
+        let mut commands = header.graphics.clone();
         for text in &header.text {
-            use std::fmt::Write;
-            let _=writeln!(commands,"0.15 0.20 0.17 rg BT /FH {} Tf 1 0 0 1 {:.3} {:.3} Tm ({}) Tj ET",text.size,text.x,text.y,crate::pdf_header::literal(&text.value));
+            crate::pdf_header::paper_text(&mut commands, text.x, text.y, text.size, &text.value);
         }
-        commands.push_str(&format!("q {image_w:.4} 0 0 {image_h:.4} {x:.4} {y:.4} cm /View Do Q\n"));
+        if let Some(caption) = captions.get(index) {
+            crate::pdf_header::paper_text(
+                &mut commands,
+                42.,
+                23.,
+                caption_size(caption, w),
+                caption,
+            );
+        }
+        commands.push_str(&format!(
+            "q {image_w:.4} 0 0 {image_h:.4} {x:.4} {y:.4} cm /View Do Q\n"
+        ));
         objects.push(
             format!(
                 "<< /Length {} >>\nstream\n{commands}endstream",
@@ -426,18 +490,16 @@ fn pdf(mm: [f64; 2], pages: &[RgbaImage], title:&str) -> Vec<u8> {
             )
             .into_bytes(),
         );
-        objects.push(pdf_image_stream(
-            DynamicImage::ImageLuma8(alpha),
-            tr!("screenshots.devicegray"),
-            1,
-            None,
-        ));
+        objects.push(page.alpha);
     }
     objects.push(crate::pdf_header::logo_hex_object().into_bytes());
-    objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
+    objects.push(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+    );
     objects[1] = format!(
         "<< /Type /Pages /Count {} /Kids [{}] >>",
-        pages.len(),
+        kids.len(),
         kids.join(" ")
     )
     .into_bytes();
@@ -464,6 +526,14 @@ fn pdf(mm: [f64; 2], pages: &[RgbaImage], title:&str) -> Vec<u8> {
     out
 }
 
+pub(crate) fn image_points_per_pixel(width: f64, body_top: f64, pixels: [u32; 2]) -> f64 {
+    ((width - 84.) / f64::from(pixels[0])).min((body_top - 42.).max(1.) / f64::from(pixels[1]))
+}
+
+pub(crate) fn caption_size(caption: &str, width: f64) -> f64 {
+    10.0_f64.min((width - 84.) / crate::pdf_header::paper_width(caption, 1.).max(1.))
+}
+
 fn pdf_image_stream(
     image: DynamicImage,
     color_space: &str,
@@ -486,7 +556,7 @@ fn pdf_image_stream(
         }
         at += len + 12;
     }
-    let mask = mask.map_or_else(String::new, |id| tr!("screenshots.smask_0_r", id = id));
+    let mask = mask.map_or_else(String::new, |id| format!(" /SMask {id} 0 R"));
     let mut stream = format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{color_space} /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors {channels} /BitsPerComponent 8 /Columns {} >>{mask} /Length {} >>\nstream\n", image.width(), image.height(), image.width(), compressed.len()).into_bytes();
     stream.extend(compressed);
     stream.extend_from_slice(b"\nendstream");

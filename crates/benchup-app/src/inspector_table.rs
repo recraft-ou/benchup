@@ -12,25 +12,7 @@ pub(crate) fn inspector_field(
     contents: impl FnOnce(&mut egui::Ui) -> egui::Response,
 ) -> egui::Response {
     let mut table = InspectorTable::new(ui.available_width(), [Column::flex(1.); 2]).centered();
-    let mut label = Some(label.into());
-    let mut contents = Some(contents);
-    let mut label_id = None;
-    let mut response = None;
-    table.row(ui, key, |column, cell| {
-        if column == 0 {
-            label_id = Some(
-                cell.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.add(crate::natural_text::Label::new(label.take().unwrap()).wrap())
-                })
-                .inner
-                .id,
-            );
-        } else {
-            cell.spacing_mut().slider_width = (cell.available_width() - 60.).max(20.);
-            response = Some(contents.take().unwrap()(cell).labelled_by(label_id.unwrap()));
-        }
-    });
-    response.unwrap()
+    table.field(ui, key, label, contents)
 }
 
 /// Product descriptions share a three-line budget, including status messages.
@@ -100,6 +82,8 @@ pub(crate) struct InspectorTable<const N: usize> {
     striped: bool,
     column_spacing: f32,
     cell_padding: f32,
+    row_height: f32,
+    row_radius: u8,
     centered: bool,
 }
 
@@ -129,6 +113,8 @@ impl<const N: usize> InspectorTable<N> {
             striped: false,
             column_spacing,
             cell_padding: 0.,
+            row_height: ROW_HEIGHT,
+            row_radius: 0,
             centered: true,
         }
     }
@@ -143,6 +129,16 @@ impl<const N: usize> InspectorTable<N> {
         self
     }
 
+    pub(crate) fn row_height(mut self, height: f32) -> Self {
+        self.row_height = height;
+        self
+    }
+
+    pub(crate) fn row_radius(mut self, radius: u8) -> Self {
+        self.row_radius = radius;
+        self
+    }
+
     /// Cells are vertically centered by default, including wrapped text and controls.
     /// Keep this builder for existing callers of the shared field layout.
     pub(crate) fn centered(mut self) -> Self {
@@ -151,8 +147,18 @@ impl<const N: usize> InspectorTable<N> {
     }
 
     pub(crate) fn header(&mut self, ui: &mut egui::Ui, labels: [&str; N]) {
+        self.header_aligned(ui, labels, [egui::Align::Min; N]);
+    }
+
+    /// A header whose labels line up with right-aligned columns, such as numbers.
+    pub(crate) fn header_aligned(
+        &mut self,
+        ui: &mut egui::Ui,
+        labels: [&str; N],
+        align: [egui::Align; N],
+    ) {
         self.row(ui, "header", |column, cell| {
-            cell.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            cell.with_layout(egui::Layout::top_down(align[column]), |ui| {
                 // Truncated labels already show their full text on hover in egui.
                 ui.add(
                     crate::natural_text::Label::new(egui::RichText::new(labels[column]).strong())
@@ -169,21 +175,32 @@ impl<const N: usize> InspectorTable<N> {
         &mut self,
         ui: &mut egui::Ui,
         key: impl std::hash::Hash + std::fmt::Debug,
+        contents: impl FnMut(usize, &mut egui::Ui),
+    ) -> Rect {
+        self.row_filled(ui, key, None, contents)
+    }
+
+    /// A row with its own background, such as a selected row. The fill replaces the stripe.
+    pub(crate) fn row_filled(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: impl std::hash::Hash + std::fmt::Debug,
+        fill: Option<egui::Color32>,
         mut contents: impl FnMut(usize, &mut egui::Ui),
     ) -> Rect {
         let origin = ui.available_rect_before_wrap().min;
         let background = ui.painter().add(egui::Shape::Noop);
         let mut x = origin.x;
-        let mut height = ROW_HEIGHT;
+        let mut height = self.row_height;
         let id = ui.make_persistent_id(key);
         let heights_id = id.with("centered_cell_heights");
         let previous: [f32; N] = if self.centered {
             ui.data(|data| data.get_temp(heights_id))
-                .unwrap_or([ROW_HEIGHT; N])
+                .unwrap_or([self.row_height; N])
         } else {
-            [ROW_HEIGHT; N]
+            [self.row_height; N]
         };
-        let previous_height = previous.iter().copied().fold(ROW_HEIGHT, f32::max);
+        let previous_height = previous.iter().copied().fold(self.row_height, f32::max);
         let mut measured = [0.; N];
         for (column, width) in self.widths.into_iter().enumerate() {
             let offset = if self.centered {
@@ -205,7 +222,7 @@ impl<const N: usize> InspectorTable<N> {
             );
             cell.set_width(content_width);
             cell.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            cell.spacing_mut().interact_size.y = ROW_HEIGHT;
+            cell.spacing_mut().interact_size.y = self.row_height;
             cell.spacing_mut().text_edit_width = content_width;
             cell.spacing_mut().combo_width = content_width;
             let clip = ui.clip_rect();
@@ -235,14 +252,47 @@ impl<const N: usize> InspectorTable<N> {
             (x - origin.x - self.column_spacing).max(0.),
             height,
         ));
-        if self.striped && self.row % 2 == 1 {
+        let fill = fill
+            .or_else(|| (self.striped && self.row % 2 == 1).then_some(ui.visuals().faint_bg_color));
+        if let Some(fill) = fill {
             ui.painter().set(
                 background,
-                egui::Shape::rect_filled(row, 0., ui.visuals().faint_bg_color),
+                egui::Shape::rect_filled(row, self.row_radius, fill),
             );
         }
         self.row += 1;
         row
+    }
+}
+
+impl InspectorTable<2> {
+    pub(crate) fn field(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: impl std::hash::Hash + std::fmt::Debug,
+        label: impl Into<egui::WidgetText>,
+        contents: impl FnOnce(&mut egui::Ui) -> egui::Response,
+    ) -> egui::Response {
+        let mut label = Some(label.into());
+        let mut contents = Some(contents);
+        let mut label_id = None;
+        let mut response = None;
+        self.row(ui, key, |column, cell| {
+            if column == 0 {
+                label_id = Some(
+                    cell.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        let text = label.take().unwrap().weak();
+                        ui.add(crate::natural_text::Label::new(text).wrap())
+                    })
+                    .inner
+                    .id,
+                );
+            } else {
+                cell.spacing_mut().slider_width = (cell.available_width() - 60.).max(20.);
+                response = Some(contents.take().unwrap()(cell).labelled_by(label_id.unwrap()));
+            }
+        });
+        response.unwrap()
     }
 }
 

@@ -9,6 +9,9 @@ mod cutting_plan;
 mod environment;
 mod empty_state;
 mod estimate_pdf;
+mod fonts;
+#[cfg(target_arch = "wasm32")]
+mod web_assets;
 mod pdf_header;
 mod icons;
 mod inspector_table;

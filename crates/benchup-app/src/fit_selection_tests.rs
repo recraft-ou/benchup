@@ -2,6 +2,51 @@ use super::*;
 use benchup_core::Projection;
 
 #[test]
+fn viewport_camera_menu_runs_the_three_framing_commands() {
+    let mut h = Harness::new();
+    let edge = h.app.doc.model.add_edge(DVec3::X, DVec3::X * 4.).unwrap();
+    h.app
+        .doc
+        .model
+        .add_edge(DVec3::splat(100.), DVec3::splat(110.))
+        .unwrap();
+    h.app.doc.camera.target = DVec3::splat(50.);
+    let before = h.app.doc.camera.clone();
+    let origin = tr!("app.center_view_on_axis_origin_0_0_0");
+    let selection = tr!("app.fit_selection_to_view");
+    let model = tr!("app.fit_model_to_view");
+    let button = accessible_control_position(&mut h, tr!("view_controls.camera"));
+
+    h.click(button);
+    let menu = h.frame(vec![], egui::Modifiers::NONE);
+    for label in [origin, selection, model] {
+        assert_menu_icon(&menu, label);
+    }
+    h.click(menu_text_position(&menu, selection));
+    assert_eq!(h.app.doc.camera, before);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.click(menu_text_position(&menu, origin));
+    assert_eq!(h.app.doc.camera.target, DVec3::ZERO);
+    assert_eq!(h.app.doc.camera.distance, before.distance);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+
+    h.click(button);
+    let menu = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(menu_text_position(&menu, model));
+    let model_distance = h.app.doc.camera.distance;
+    assert_ne!(h.app.doc.camera.target, DVec3::ZERO);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+
+    h.app.selected.insert(edge);
+    h.click(button);
+    let menu = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(menu_text_position(&menu, selection));
+    assert!(h.app.doc.camera.distance < model_distance);
+    assert_eq!(h.app.selected, BTreeSet::from([edge]));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+}
+
+#[test]
 fn fit_selection_frames_nested_geometry_and_annotations_without_unselected_entities() {
     let mut h = Harness::new();
     let model = &mut h.app.doc.model;
@@ -41,7 +86,10 @@ fn fit_selection_frames_nested_geometry_and_annotations_without_unselected_entit
             h.app.fit(&h.ctx);
             let model_distance = h.app.doc.camera.distance;
             h.app.fit_selection(&h.ctx);
-            assert_eq!(h.app.doc.camera.target, hi * 0.5);
+            let viewport = h.app.viewport;
+            let rail = h.app.tool_rail_rect(viewport).unwrap();
+            let center = egui::pos2(viewport.center().x, (viewport.top() + rail.top()) * 0.5);
+            assert!(h.at(hi * 0.5).distance(center) < 0.01);
             assert!(h.app.doc.camera.distance < model_distance);
             assert_eq!(h.app.doc.camera.projection, projection);
             assert_eq!(h.app.doc.camera.yaw, yaw);
@@ -76,10 +124,13 @@ fn keyboard_view_actions_fit_the_selection_or_the_model_and_zoom_in_steps() {
     h.app.selected.clear();
     h.app.fit_selection_or_model(&h.ctx);
     let whole = h.app.doc.camera.clone();
-    assert_eq!(whole.target, (DVec3::ZERO + DVec3::splat(110.)) * 0.5, "the whole model is framed");
+    let viewport = h.app.viewport;
+    let rail = h.app.tool_rail_rect(viewport).unwrap();
+    let center = egui::pos2(viewport.center().x, (viewport.top() + rail.top()) * 0.5);
+    assert!(h.at(DVec3::splat(55.)).distance(center) < 0.01, "the whole model is framed");
     h.app.selected = BTreeSet::from([part]);
     h.app.fit_selection_or_model(&h.ctx);
-    assert_eq!(h.app.doc.camera.target, DVec3::new(2., 0., 0.));
+    assert!(h.at(DVec3::new(2., 0., 0.)).distance(center) < 0.01);
     assert!(h.app.doc.camera.distance < whole.distance);
 
     for reverse in [false, true] {

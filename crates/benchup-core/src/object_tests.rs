@@ -131,6 +131,7 @@ fn drawing_on_a_hidden_grouped_import_preserves_geometry_and_undo() {
                 surface_treatment_customized: false,
                 stock_material: None,
                 stock_material_id: None,
+                cut_allowance_tenths_mm: 0,
                 outliner_order: None,
                 kind: ObjectKind::Group,
                 entities,
@@ -154,6 +155,7 @@ fn drawing_on_a_hidden_grouped_import_preserves_geometry_and_undo() {
             surface_treatment_customized: false,
             stock_material: None,
             stock_material_id: None,
+            cut_allowance_tenths_mm: 0,
             outliner_order: None,
             kind: ObjectKind::Group,
             entities: groups,
@@ -548,6 +550,26 @@ fn material_ids_survive_rename_copy_paste_and_document_round_trip() {
     let saved = serde_json::to_value(&doc.model.objects[&*pasted.first().unwrap()]).unwrap();
     assert!(saved.get("stock_material").is_none());
     assert_eq!(saved["stock_material_id"], id.to_string());
+}
+
+#[test]
+fn cut_allowance_defaults_to_zero_and_survives_project_round_trip() {
+    let mut doc = Document::default();
+    let edge = doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let id = doc.model.make_object(&BTreeSet::from([edge]), true, "Part").unwrap();
+    let saved = serde_json::to_string(&doc).unwrap();
+    assert!(!saved.contains("cut_allowance_tenths_mm"));
+    assert_eq!(Document::from_json(&saved).unwrap().model.objects[&id].cut_allowance_mm(), 0.);
+
+    let allowance = Object::cut_allowance_from_mm(7.65).unwrap();
+    doc.model.objects.get_mut(&id).unwrap().cut_allowance_tenths_mm = allowance;
+    let saved = serde_json::to_string(&doc).unwrap();
+    let mut model = Document::from_json(&saved).unwrap().model;
+    assert_eq!(model.objects[&id].cut_allowance_mm(), 7.7);
+
+    let copied = model.copy_entities(&BTreeSet::from([id]));
+    let pasted = model.paste_entities(&copied, DVec3::Y);
+    assert_eq!(model.objects[pasted.first().unwrap()].cut_allowance_tenths_mm, allowance);
 }
 
 #[test]

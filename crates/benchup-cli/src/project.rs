@@ -38,7 +38,6 @@ impl Project {
         let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let doc = load(&path, &bytes, allow_shared)?;
         let env = ToolEnv {
-            catalog: doc.model.stock_materials.clone(),
             selection: doc.selection.clone(),
             ..ToolEnv::default()
         };
@@ -55,7 +54,6 @@ impl Project {
         }
         let mut doc = load(&self.path, &bytes, self.allow_shared)?;
         doc.model.edit_context = self.doc.model.edit_context.filter(|id| doc.model.objects.contains_key(id));
-        self.env.catalog = doc.model.stock_materials.clone();
         self.env.selection = doc.selection.clone();
         self.doc = doc;
         self.stamp = stamp(&bytes);

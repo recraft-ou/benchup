@@ -128,6 +128,8 @@ impl Modal {
                     let max_size = (ctx.content_rect().size() - egui::vec2(32., 32.))
                         .max(egui::vec2(80., 80.));
                     let min_size = egui::vec2(400., 280.).min(max_size);
+                    // Clamp the displayed size to the viewport. Only a resize
+                    // gesture should update the preferred size.
                     let size = crate::app::modal_size(ctx, self.key)
                         .unwrap_or(egui::vec2(self.width, 790.))
                         .max(min_size)
@@ -144,7 +146,6 @@ impl Modal {
                                 resizable: true,
                             });
                             if !ui.is_sizing_pass() {
-                                crate::app::remember_modal_size(ctx, self.key, size);
                                 self.resize_borders(ui, size, min_size, max_size);
                             }
                             inner
@@ -566,14 +567,38 @@ impl ModalSlots<'_> {
 }
 
 pub(crate) fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
-    let colors = Palette::for_ui(ui);
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(egui::RichText::new(label).color(colors.paper).strong())
-            .fill(colors.ink)
-            .stroke(Stroke::NONE)
-            .corner_radius(7),
-    )
+    primary_button_with_icon(ui, label, enabled, None)
+}
+
+pub(crate) fn primary_button_with_icon(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    icon: Option<&'static str>,
+) -> egui::Response {
+    let colors = crate::theme::ControlPalette::for_ui(ui);
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for (state, fill, border) in [
+            (&mut widgets.inactive, colors.ink, colors.ink),
+            (
+                &mut widgets.hovered,
+                colors.primary_hover,
+                colors.primary_hover,
+            ),
+            (&mut widgets.active, colors.primary_hover, colors.focus),
+        ] {
+            state.weak_bg_fill = fill;
+            state.bg_stroke = Stroke::new(1., border);
+        }
+        let label = egui::RichText::new(label).color(colors.surface).strong();
+        let button = match icon {
+            Some(icon) => icons::labeled_button(icon, label, colors.surface),
+            None => egui::Button::new(label),
+        };
+        ui.add_enabled(enabled, button)
+    })
+    .inner
 }
 
 #[cfg(test)]

@@ -33,8 +33,9 @@
 //! `name` may be `run_batch` (`{calls, dry_run, single}`, one undo step;
 //! `single: true` with one call runs it as written, without `$N`
 //! references, and answers with that call's own result), `undo`
-//! (`{redo}`) or `render_view` (`{view, width, height}`, answered with
-//! `png_base64` and `info`).
+//! (`{redo}`), `render_view` (`{view, width, height}`, answered with
+//! `png_base64` and `info`), or a viewport framing command (`fit_view`,
+//! `fit_selection_view`, `center_view_on_origin`; all take `{}`).
 use crate::mcp::Backend;
 use benchup_tools::pairing;
 use serde_json::{Value, json};
@@ -53,7 +54,7 @@ use tungstenite::{
 
 pub const DEFAULT_PORT: u16 = pairing::DEFAULT_PORT;
 /// The published web app. Local development servers are always allowed too.
-pub const DEFAULT_ORIGIN: &str = "https://benchup3d.github.io";
+pub const DEFAULT_ORIGIN: &str = "https://zerobuck3d.github.io";
 /// Origins that serve the published web app: the GitHub Pages address
 /// redirects to the custom domain, so pages actually load from the latter.
 pub const PUBLISHED_ORIGINS: [&str; 2] = [DEFAULT_ORIGIN, "https://benchup.io"];
@@ -80,11 +81,22 @@ struct Refusal {
     message: &'static str,
 }
 /// Refusal sent to an app while another one is connected.
-const APP_BUSY: Refusal =
-    Refusal { code: pairing::refusal::APP_BUSY, message: "another BenchUp window is already connected to this bridge" };
-const UNKNOWN_ROLE: Refusal = Refusal { code: pairing::refusal::UNKNOWN_ROLE, message: "unknown role" };
-const TOKEN_MISMATCH: Refusal = Refusal { code: pairing::refusal::TOKEN_MISMATCH, message: "pairing token does not match" };
-const UNEXPECTED: Refusal = Refusal { code: pairing::refusal::UNEXPECTED, message: "unexpected message during pairing" };
+const APP_BUSY: Refusal = Refusal {
+    code: pairing::refusal::APP_BUSY,
+    message: "another BenchUp window is already connected to this bridge",
+};
+const UNKNOWN_ROLE: Refusal = Refusal {
+    code: pairing::refusal::UNKNOWN_ROLE,
+    message: "unknown role",
+};
+const TOKEN_MISMATCH: Refusal = Refusal {
+    code: pairing::refusal::TOKEN_MISMATCH,
+    message: "pairing token does not match",
+};
+const UNEXPECTED: Refusal = Refusal {
+    code: pairing::refusal::UNEXPECTED,
+    message: "unexpected message during pairing",
+};
 /// Connections that have not finished authenticating; extras are closed at once.
 const MAX_UNAUTHENTICATED: usize = 8;
 const SERVER: &str = "benchup-bridge";
@@ -125,7 +137,9 @@ pub fn token_from_env() -> Result<String, String> {
         ));
     }
     if token.len() < MIN_TOKEN_LEN {
-        return Err(format!("{TOKEN_ENV} is too short to be a BenchUp pairing token"));
+        return Err(format!(
+            "{TOKEN_ENV} is too short to be a BenchUp pairing token"
+        ));
     }
     Ok(token.to_owned())
 }
@@ -133,21 +147,25 @@ pub fn token_from_env() -> Result<String, String> {
 /// The bridge port: `BENCHUP_BRIDGE_PORT`, or the default.
 pub fn port_from_env() -> Result<u16, String> {
     match std::env::var(PORT_ENV) {
-        Ok(port) if !port.trim().is_empty() => {
-            port.trim().parse().map_err(|_| format!("{PORT_ENV} must be a port number"))
-        }
+        Ok(port) if !port.trim().is_empty() => port
+            .trim()
+            .parse()
+            .map_err(|_| format!("{PORT_ENV} must be a port number")),
         _ => Ok(DEFAULT_PORT),
     }
 }
 
 fn random_nonce() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| format!("the operating system has no secure randomness: {e}"))?;
+    getrandom::fill(&mut bytes)
+        .map_err(|e| format!("the operating system has no secure randomness: {e}"))?;
     Ok(pairing::to_hex(&bytes))
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Whether a WebSocket `Origin` may connect: none (a native program), the
@@ -161,7 +179,9 @@ pub fn origin_allowed(origin: Option<&str>, extra: &[String]) -> bool {
     ["http://localhost", "http://127.0.0.1"].iter().any(|base| {
         origin.strip_prefix(base).is_some_and(|rest| {
             rest.is_empty()
-                || rest.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                || rest
+                    .strip_prefix(':')
+                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
         })
     })
 }
@@ -177,14 +197,20 @@ enum Failure {
 
 fn failure_answer(failure: Failure) -> (Value, bool) {
     let value = match failure {
-        Failure::NotConnected => json!({"ok": false, "error": "BenchUp is not connected to the bridge",
-            "hint": "Open BenchUp, go to Settings → Agent connection, turn on Allow agent connection and check that the pairing token matches BENCHUP_AGENT_TOKEN."}),
+        Failure::NotConnected => {
+            json!({"ok": false, "error": "BenchUp is not connected to the bridge",
+            "hint": "Open BenchUp, go to Settings → Agent connection, turn on Allow agent connection and check that the pairing token matches BENCHUP_AGENT_TOKEN."})
+        }
         Failure::Timeout => json!({"ok": false, "error": "BenchUp did not answer in time",
             "hint": "The call was cancelled. The designer may be asked to grant access; call get_scene to check the current state before retrying."}),
-        Failure::Disconnected => json!({"ok": false, "error": "BenchUp disconnected before answering",
-            "hint": "Check with get_scene whether the change was applied once BenchUp reconnects."}),
-        Failure::TooLarge => json!({"ok": false, "error": format!("the call is larger than BenchUp accepts ({} MB)", MAX_CALL_BYTES / (1024 * 1024)),
-            "hint": "Split the work into several smaller calls or batches."}),
+        Failure::Disconnected => {
+            json!({"ok": false, "error": "BenchUp disconnected before answering",
+            "hint": "Check with get_scene whether the change was applied once BenchUp reconnects."})
+        }
+        Failure::TooLarge => {
+            json!({"ok": false, "error": format!("the call is larger than BenchUp accepts ({} MB)", MAX_CALL_BYTES / (1024 * 1024)),
+            "hint": "Split the work into several smaller calls or batches."})
+        }
     };
     (value, false)
 }
@@ -262,7 +288,10 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InUse(port) => write!(f, "port {port} on 127.0.0.1 is already in use (is another bridge running?)"),
+            Self::InUse(port) => write!(
+                f,
+                "port {port} on 127.0.0.1 is already in use (is another bridge running?)"
+            ),
             Self::Other(message) => f.write_str(message),
         }
     }
@@ -284,18 +313,27 @@ impl Hub {
     /// Binds 127.0.0.1 only and accepts connections in the background.
     pub fn start(config: Config) -> Result<Self, StartError> {
         if config.token.len() < MIN_TOKEN_LEN {
-            return Err(StartError::Other(format!("the pairing token must be at least {MIN_TOKEN_LEN} characters")));
+            return Err(StartError::Other(format!(
+                "the pairing token must be at least {MIN_TOKEN_LEN} characters"
+            )));
         }
         random_nonce().map_err(StartError::Other)?; // refuse to start without OS randomness
-        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, config.port))).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AddrInUse {
-                StartError::InUse(config.port)
-            } else {
-                StartError::Other(format!("cannot listen on 127.0.0.1:{}: {e}", config.port))
-            }
-        })?;
-        let port = listener.local_addr().map_err(|e| StartError::Other(e.to_string()))?.port();
-        let inner = Arc::new(Inner { shared: Mutex::new(Shared::default()), config });
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, config.port)))
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AddrInUse {
+                    StartError::InUse(config.port)
+                } else {
+                    StartError::Other(format!("cannot listen on 127.0.0.1:{}: {e}", config.port))
+                }
+            })?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| StartError::Other(e.to_string()))?
+            .port();
+        let inner = Arc::new(Inner {
+            shared: Mutex::new(Shared::default()),
+            config,
+        });
         let accept = inner.clone();
         let unauthenticated = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
@@ -319,12 +357,23 @@ impl Hub {
     /// The connected app's name, if one is connected.
     #[cfg(test)]
     pub fn app(&self) -> Option<String> {
-        self.inner.shared.lock().unwrap().app.as_ref().map(|app| app.name.clone())
+        self.inner
+            .shared
+            .lock()
+            .unwrap()
+            .app
+            .as_ref()
+            .map(|app| app.name.clone())
     }
 
     /// When a call last went through, for `--idle-exit`.
     fn idle_for(&self) -> Option<Duration> {
-        self.inner.shared.lock().unwrap().last_activity.map(|at| at.elapsed())
+        self.inner
+            .shared
+            .lock()
+            .unwrap()
+            .last_activity
+            .map(|at| at.elapsed())
     }
 
     /// Sends one call to the app and waits for its answer. When no app is
@@ -336,7 +385,12 @@ impl Hub {
         }
     }
 
-    fn try_forward(&self, client: &str, name: &str, arguments: Value) -> Result<(Value, bool), Failure> {
+    fn try_forward(
+        &self,
+        client: &str,
+        name: &str,
+        arguments: Value,
+    ) -> Result<(Value, bool), Failure> {
         let config = &self.inner.config;
         let waited = Instant::now();
         let (answer_tx, answer_rx) = mpsc::channel();
@@ -349,9 +403,10 @@ impl Hub {
                     shared.next_call += 1;
                     let call_id = format!("c{}", shared.next_call);
                     let deadline_ms = now_ms() + config.call_timeout.as_millis() as u64;
-                    let frame = json!({"type": "call", "id": call_id, "name": name, "arguments": arguments,
+                    let frame =
+                        json!({"type": "call", "id": call_id, "name": name, "arguments": arguments,
                         "client": client, "deadline_ms": deadline_ms})
-                    .to_string();
+                        .to_string();
                     if frame.len() > MAX_CALL_BYTES {
                         return Err(Failure::TooLarge);
                     }
@@ -383,7 +438,12 @@ impl Hub {
     /// Exits the process once no call has gone through for `idle` (the
     /// bridge `benchup call --live` starts on its own does not linger).
     pub fn exit_when_idle(&self, idle: Duration) {
-        self.inner.shared.lock().unwrap().last_activity.get_or_insert_with(Instant::now);
+        self.inner
+            .shared
+            .lock()
+            .unwrap()
+            .last_activity
+            .get_or_insert_with(Instant::now);
         let hub = self.clone();
         std::thread::spawn(move || {
             loop {
@@ -467,7 +527,9 @@ fn authenticate(
                             Role::App => pairing::app_proof(token, &bridge_nonce, peer_nonce),
                             Role::Client => pairing::client_proof(token, &bridge_nonce, peer_nonce),
                         };
-                        if !pairing::valid_nonce(peer_nonce) || !pairing::proofs_match(proof, &expected) {
+                        if !pairing::valid_nonce(peer_nonce)
+                            || !pairing::proofs_match(proof, &expected)
+                        {
                             reject(ws, TOKEN_MISMATCH);
                             return None;
                         }
@@ -505,10 +567,17 @@ fn handle_connection(stream: TcpStream, inner: Arc<Inner>, mut slot: Slot) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_write_timeout(Some(AUTH_TIMEOUT));
     let deadline = Instant::now() + AUTH_TIMEOUT;
-    let guarded = Guarded { stream, deadline: Some(deadline), poll: AUTH_TIMEOUT };
+    let guarded = Guarded {
+        stream,
+        deadline: Some(deadline),
+        poll: AUTH_TIMEOUT,
+    };
     let extra_origins = inner.config.extra_origins.clone();
     let check_origin = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
-        let origin = request.headers().get("origin").map(|v| v.to_str().unwrap_or("\u{0}invalid"));
+        let origin = request
+            .headers()
+            .get("origin")
+            .map(|v| v.to_str().unwrap_or("\u{0}invalid"));
         if origin_allowed(origin, &extra_origins) {
             Ok(response)
         } else {
@@ -518,9 +587,13 @@ fn handle_connection(stream: TcpStream, inner: Arc<Inner>, mut slot: Slot) {
             Err(rejection)
         }
     };
-    let limits =
-        WebSocketConfig::default().max_message_size(Some(PRE_AUTH_MAX_BYTES)).max_frame_size(Some(PRE_AUTH_MAX_BYTES));
-    let Ok(mut ws) = tungstenite::accept_hdr_with_config(guarded, check_origin, Some(limits)) else { return };
+    let limits = WebSocketConfig::default()
+        .max_message_size(Some(PRE_AUTH_MAX_BYTES))
+        .max_frame_size(Some(PRE_AUTH_MAX_BYTES));
+    let Ok(mut ws) = tungstenite::accept_hdr_with_config(guarded, check_origin, Some(limits))
+    else {
+        return;
+    };
     ws.get_mut().poll = POLL;
     // The app is registered while pairing, atomically, so a second one is
     // refused instead of replacing it.
@@ -536,7 +609,11 @@ fn handle_connection(stream: TcpStream, inner: Arc<Inner>, mut slot: Slot) {
         let (tx, rx) = mpsc::channel();
         guard.next_conn += 1;
         let id = guard.next_conn;
-        guard.app = Some(App { id, tx, name: name.to_owned() });
+        guard.app = Some(App {
+            id,
+            tx,
+            name: name.to_owned(),
+        });
         registered = Some((id, rx));
         Ok(())
     };
@@ -551,7 +628,10 @@ fn handle_connection(stream: TcpStream, inner: Arc<Inner>, mut slot: Slot) {
     // Authenticated: the unauthenticated slot and the small limits go away.
     slot.release();
     ws.get_mut().deadline = None;
-    let _ = ws.get_mut().stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let _ = ws
+        .get_mut()
+        .stream
+        .set_write_timeout(Some(Duration::from_secs(30)));
     ws.set_config(|c| {
         c.max_message_size = Some(MAX_MESSAGE_BYTES);
         c.max_frame_size = Some(MAX_MESSAGE_BYTES);
@@ -571,7 +651,12 @@ fn unregister_app(inner: &Inner, conn_id: u64) {
         guard.app = None;
         eprintln!("benchup bridge: BenchUp disconnected");
     }
-    let lost: Vec<String> = guard.pending.iter().filter(|(_, (c, _))| *c == conn_id).map(|(k, _)| k.clone()).collect();
+    let lost: Vec<String> = guard
+        .pending
+        .iter()
+        .filter(|(_, (c, _))| *c == conn_id)
+        .map(|(k, _)| k.clone())
+        .collect();
     for key in lost {
         if let Some((_, answer)) = guard.pending.remove(&key) {
             let _ = answer.send(Err(Failure::Disconnected));
@@ -579,7 +664,13 @@ fn unregister_app(inner: &Inner, conn_id: u64) {
     }
 }
 
-fn serve_app(mut ws: WebSocket<Guarded>, inner: &Inner, name: &str, conn_id: u64, rx: Receiver<String>) {
+fn serve_app(
+    mut ws: WebSocket<Guarded>,
+    inner: &Inner,
+    name: &str,
+    conn_id: u64,
+    rx: Receiver<String>,
+) {
     eprintln!("benchup bridge: BenchUp connected ({name})");
     'connection: loop {
         loop {
@@ -610,22 +701,35 @@ fn serve_app(mut ws: WebSocket<Guarded>, inner: &Inner, name: &str, conn_id: u64
 }
 
 fn handle_app_frame(text: &str, conn_id: u64, shared: &Mutex<Shared>) {
-    let Ok(frame) = serde_json::from_str::<Value>(text) else { return };
+    let Ok(frame) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
     match frame.get("type").and_then(Value::as_str) {
         Some("result") => {
-            let Some(id) = frame.get("id").and_then(Value::as_str) else { return };
+            let Some(id) = frame.get("id").and_then(Value::as_str) else {
+                return;
+            };
             let mut guard = shared.lock().unwrap();
             // Only the connection that was asked may answer.
             if guard.pending.get(id).is_some_and(|(c, _)| *c == conn_id)
                 && let Some((_, answer)) = guard.pending.remove(id)
             {
                 let ok = frame.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                let _ = answer.send(Ok((frame.get("result").cloned().unwrap_or(Value::Null), ok)));
+                let _ = answer.send(Ok((
+                    frame.get("result").cloned().unwrap_or(Value::Null),
+                    ok,
+                )));
             }
         }
         Some("status") => {
-            let message: String =
-                frame.get("message").and_then(Value::as_str).unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect();
+            let message: String = frame
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect();
             eprintln!("benchup bridge: BenchUp: {message}");
         }
         _ => {}
@@ -642,10 +746,18 @@ fn serve_client(mut ws: WebSocket<Guarded>, hub: Hub, name: String) {
                     continue;
                 }
                 let id = frame.get("id").cloned().unwrap_or(Value::Null);
-                let (result, ok) = match frame.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
-                    None => (json!({"ok": false, "error": "the request names no tool"}), false),
+                let (result, ok) = match frame
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.is_empty())
+                {
+                    None => (
+                        json!({"ok": false, "error": "the request names no tool"}),
+                        false,
+                    ),
                     Some(tool) => {
-                        let arguments = frame.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                        let arguments =
+                            frame.get("arguments").cloned().unwrap_or_else(|| json!({}));
                         let client = frame.get("client").and_then(Value::as_str).unwrap_or(&name);
                         hub.forward(client, tool, arguments)
                     }
@@ -693,18 +805,33 @@ impl std::fmt::Display for ClientError {
 
 impl Client {
     pub fn new(port: u16, token: impl Into<String>, name: impl Into<String>) -> Self {
-        Self { port, token: token.into(), name: name.into(), timeout: Duration::from_secs(150) }
+        Self {
+            port,
+            token: token.into(),
+            name: name.into(),
+            timeout: Duration::from_secs(150),
+        }
     }
 
     fn read_frame(ws: &mut WebSocket<TcpStream>) -> Result<Value, ClientError> {
         loop {
             match ws.read() {
                 Ok(Message::Text(text)) => {
-                    return serde_json::from_str(&text).map_err(|e| ClientError::Failed(format!("bad frame from the bridge: {e}")));
+                    return serde_json::from_str(&text).map_err(|e| {
+                        ClientError::Failed(format!("bad frame from the bridge: {e}"))
+                    });
                 }
-                Ok(Message::Close(_)) => return Err(ClientError::Failed("the bridge closed the connection".into())),
+                Ok(Message::Close(_)) => {
+                    return Err(ClientError::Failed(
+                        "the bridge closed the connection".into(),
+                    ));
+                }
                 Ok(_) => {}
-                Err(e) if is_timeout(&e) => return Err(ClientError::Failed("the bridge did not answer in time".into())),
+                Err(e) if is_timeout(&e) => {
+                    return Err(ClientError::Failed(
+                        "the bridge did not answer in time".into(),
+                    ));
+                }
                 Err(e) => return Err(ClientError::Failed(format!("lost the bridge: {e}"))),
             }
         }
@@ -716,24 +843,43 @@ impl Client {
         // Windows can take more than two seconds to report a refused loopback
         // connection. Let that refusal arrive so bridge startup and takeover
         // distinguish an absent listener from an unresponsive one.
-        let stream = TcpStream::connect_timeout(&address, AUTH_TIMEOUT).map_err(|e| match e.kind() {
-            std::io::ErrorKind::ConnectionRefused => ClientError::NoBridge,
-            _ => ClientError::Failed(format!("cannot reach the bridge on 127.0.0.1:{}: {e}", self.port)),
-        })?;
+        let stream =
+            TcpStream::connect_timeout(&address, AUTH_TIMEOUT).map_err(|e| match e.kind() {
+                std::io::ErrorKind::ConnectionRefused => ClientError::NoBridge,
+                _ => ClientError::Failed(format!(
+                    "cannot reach the bridge on 127.0.0.1:{}: {e}",
+                    self.port
+                )),
+            })?;
         let _ = stream.set_nodelay(true);
-        stream.set_read_timeout(Some(AUTH_TIMEOUT)).map_err(|e| ClientError::Failed(e.to_string()))?;
+        stream
+            .set_read_timeout(Some(AUTH_TIMEOUT))
+            .map_err(|e| ClientError::Failed(e.to_string()))?;
         let url = format!("ws://127.0.0.1:{}/", self.port);
-        let limits = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE_BYTES * 2)).max_frame_size(Some(MAX_MESSAGE_BYTES * 2));
-        let (mut ws, _) = tungstenite::client::client_with_config(url.as_str(), stream, Some(limits))
-            .map_err(|e| ClientError::Failed(format!("the bridge refused the connection: {e}")))?;
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE_BYTES * 2))
+            .max_frame_size(Some(MAX_MESSAGE_BYTES * 2));
+        let (mut ws, _) =
+            tungstenite::client::client_with_config(url.as_str(), stream, Some(limits)).map_err(
+                |e| ClientError::Failed(format!("the bridge refused the connection: {e}")),
+            )?;
         let send = |ws: &mut WebSocket<TcpStream>, frame: Value| {
-            ws.send(Message::text(frame.to_string())).map_err(|e| ClientError::Failed(format!("lost the bridge: {e}")))
+            ws.send(Message::text(frame.to_string()))
+                .map_err(|e| ClientError::Failed(format!("lost the bridge: {e}")))
         };
-        send(&mut ws, json!({"type": "authenticate", "role": "client", "connection": self.name}))?;
+        send(
+            &mut ws,
+            json!({"type": "authenticate", "role": "client", "connection": self.name}),
+        )?;
         let challenge = Self::read_frame(&mut ws)?;
-        let bridge_nonce = challenge.get("nonce").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let bridge_nonce = challenge
+            .get("nonce")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         if challenge.get("type").and_then(Value::as_str) != Some("challenge")
-            || challenge.get("protocol").and_then(Value::as_u64) != Some(u64::from(pairing::PROTOCOL))
+            || challenge.get("protocol").and_then(Value::as_u64)
+                != Some(u64::from(pairing::PROTOCOL))
             || !pairing::valid_nonce(&bridge_nonce)
         {
             return Err(ClientError::Failed(format!(
@@ -743,23 +889,41 @@ impl Client {
         }
         let nonce = random_nonce().map_err(ClientError::Failed)?;
         let proof = pairing::client_proof(&self.token, &bridge_nonce, &nonce);
-        send(&mut ws, json!({"type": "prove", "nonce": nonce, "proof": proof}))?;
+        send(
+            &mut ws,
+            json!({"type": "prove", "nonce": nonce, "proof": proof}),
+        )?;
         let ready = Self::read_frame(&mut ws)?;
         match ready.get("type").and_then(Value::as_str) {
             Some("ready") => {}
             Some("error") => {
                 return Err(ClientError::Failed(format!(
                     "the bridge refused this client: {}. Is {TOKEN_ENV} the token shown in BenchUp?",
-                    ready.get("message").and_then(Value::as_str).unwrap_or("pairing failed")
+                    ready
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("pairing failed")
                 )));
             }
-            _ => return Err(ClientError::Failed("unexpected answer from the bridge while pairing".into())),
+            _ => {
+                return Err(ClientError::Failed(
+                    "unexpected answer from the bridge while pairing".into(),
+                ));
+            }
         }
         let expected = pairing::bridge_proof(&self.token, &bridge_nonce, &nonce);
-        if !ready.get("proof").and_then(Value::as_str).is_some_and(|proof| pairing::proofs_match(proof, &expected)) {
-            return Err(ClientError::Failed("the bridge could not prove it knows the pairing token".into()));
+        if !ready
+            .get("proof")
+            .and_then(Value::as_str)
+            .is_some_and(|proof| pairing::proofs_match(proof, &expected))
+        {
+            return Err(ClientError::Failed(
+                "the bridge could not prove it knows the pairing token".into(),
+            ));
         }
-        ws.get_mut().set_read_timeout(Some(self.timeout)).map_err(|e| ClientError::Failed(e.to_string()))?;
+        ws.get_mut()
+            .set_read_timeout(Some(self.timeout))
+            .map_err(|e| ClientError::Failed(e.to_string()))?;
         Ok(ws)
     }
 
@@ -767,12 +931,15 @@ impl Client {
     pub fn request(&self, name: &str, arguments: Value) -> Result<(Value, bool), ClientError> {
         let mut ws = self.connect()?;
         let request = json!({"type": "request", "id": 1, "name": name, "arguments": arguments, "client": self.name});
-        ws.send(Message::text(request.to_string())).map_err(|e| ClientError::Failed(format!("lost the bridge: {e}")))?;
+        ws.send(Message::text(request.to_string()))
+            .map_err(|e| ClientError::Failed(format!("lost the bridge: {e}")))?;
         let response = Self::read_frame(&mut ws)?;
         let _ = ws.close(None);
         let _ = ws.flush();
         if response.get("type").and_then(Value::as_str) != Some("response") {
-            return Err(ClientError::Failed("unexpected answer from the bridge".into()));
+            return Err(ClientError::Failed(
+                "unexpected answer from the bridge".into(),
+            ));
         }
         let ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false);
         Ok((response.get("result").cloned().unwrap_or(Value::Null), ok))
@@ -799,16 +966,29 @@ pub fn cli_request(name: &str, arguments: Value) -> Result<(Value, bool), String
             Err(ClientError::NoBridge) if started.elapsed() < Duration::from_secs(5) => {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            Err(ClientError::NoBridge) => return Err("the background bridge did not start; run `benchup bridge --no-mcp` to see why".into()),
+            Err(ClientError::NoBridge) => {
+                return Err(
+                    "the background bridge did not start; run `benchup bridge --no-mcp` to see why"
+                        .into(),
+                );
+            }
             other => return other.map_err(|e| e.to_string()),
         }
     }
 }
 
 fn start_background_bridge(port: u16) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find the benchup executable: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("cannot find the benchup executable: {e}"))?;
     std::process::Command::new(exe)
-        .args(["bridge", "--no-mcp", "--port", &port.to_string(), "--idle-exit", &AUTO_IDLE.as_secs().to_string()])
+        .args([
+            "bridge",
+            "--no-mcp",
+            "--port",
+            &port.to_string(),
+            "--idle-exit",
+            &AUTO_IDLE.as_secs().to_string(),
+        ])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -870,21 +1050,34 @@ pub struct Live {
 
 impl Live {
     pub fn new(target: Target) -> Self {
-        Self { target, takeover: None, client: "agent".into() }
+        Self {
+            target,
+            takeover: None,
+            client: "agent".into(),
+        }
     }
 
     /// Forwards through the bridge that holds the port, and listens on the
     /// port itself with `config` if that bridge exits.
     pub fn forwarding(client: Client, config: Config) -> Self {
-        Self { target: Target::Client(client), takeover: Some(config), client: "agent".into() }
+        Self {
+            target: Target::Client(client),
+            takeover: Some(config),
+            client: "agent".into(),
+        }
     }
 
     /// The bridge calls were forwarded through is gone: listen on its port.
     fn take_over(&mut self) -> bool {
-        let Some(config) = &self.takeover else { return false };
+        let Some(config) = &self.takeover else {
+            return false;
+        };
         match Hub::start(config.clone()) {
             Ok(hub) => {
-                eprintln!("benchup bridge: the other bridge exited; waiting for BenchUp on ws://127.0.0.1:{}", hub.port());
+                eprintln!(
+                    "benchup bridge: the other bridge exited; waiting for BenchUp on ws://127.0.0.1:{}",
+                    hub.port()
+                );
                 self.target = Target::Hub(hub);
                 self.takeover = None;
                 true
@@ -898,8 +1091,9 @@ const LIVE_INSTRUCTIONS: &str = "Edits the BenchUp 3D woodworking project open i
 Begin each task with agent_activity {phase: \"analyzing\"}; use phase: \"preparing\" while planning changes. \
 Always send agent_activity {phase: \"finished\"} after the final check and before your reply, including when stopping after an error. \
 The robot remains visible throughout the task, including pauses between tool calls. \
-Lengths are millimetres, Z is up. Call get_scene first to see the model. Each changing call (and each run_batch) is one undo \
-step labelled \"Agent: …\" in BenchUp's history. Every call starts in the scope the designer is in, so put enter_object and \
+Lengths are millimetres, Z is up. Call get_scene first to see the model. Project edits are one undo step per call or run_batch, \
+labelled \"Agent: …\" in BenchUp's history. Catalog edits persist in device settings outside project history. \
+Every call starts in the scope the designer is in, so put enter_object and \
 the calls that need it in one run_batch. The current selection is what the designer has selected, so \"this\" usually means \
 get_selection. When the designer is in the middle of a tool or has taken control, they are asked to grant access first; a \
 refusal comes back as an error: wait and ask them before retrying. Shared projects keep their read-only state and edit leases. \
@@ -909,7 +1103,10 @@ impl Live {
     fn forward(&mut self, name: &str, arguments: Value) -> (Value, bool) {
         let bridge = match &self.target {
             Target::Hub(hub) => return hub.forward(&self.client, name, arguments),
-            Target::Client(bridge) => Client { name: self.client.clone(), ..bridge.clone() },
+            Target::Client(bridge) => Client {
+                name: self.client.clone(),
+                ..bridge.clone()
+            },
         };
         let mut answer = bridge.request(name, arguments.clone());
         if answer == Err(ClientError::NoBridge) {
@@ -921,23 +1118,37 @@ impl Live {
             // Another process took the port first: go through it.
             answer = bridge.request(name, arguments);
         }
-        answer.unwrap_or_else(|error| (json!({"ok": false, "error": format!("cannot reach the bridge: {error}")}), false))
+        answer.unwrap_or_else(|error| {
+            (
+                json!({"ok": false, "error": format!("cannot reach the bridge: {error}")}),
+                false,
+            )
+        })
     }
 }
 
 impl Backend for Live {
-    fn supports_activity(&self) -> bool { true }
+    fn is_live(&self) -> bool {
+        true
+    }
 
     fn call(&mut self, _client: &str, name: &str, arguments: Value) -> (Value, bool) {
         self.forward(name, arguments)
     }
 
     fn set_client(&mut self, client: &str) {
-        self.client = client.chars().filter(|c| !c.is_control()).take(pairing::MAX_CLIENT_CHARS).collect();
+        self.client = client
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(pairing::MAX_CLIENT_CHARS)
+            .collect();
     }
 
     fn batch(&mut self, calls: Vec<(String, Value)>, dry_run: bool) -> (Value, bool) {
-        let calls: Vec<Value> = calls.into_iter().map(|(tool, arguments)| json!({"tool": tool, "arguments": arguments})).collect();
+        let calls: Vec<Value> = calls
+            .into_iter()
+            .map(|(tool, arguments)| json!({"tool": tool, "arguments": arguments}))
+            .collect();
         self.forward("run_batch", json!({"calls": calls, "dry_run": dry_run}))
     }
 
@@ -946,13 +1157,22 @@ impl Backend for Live {
     }
 
     fn render(&mut self, view: &str, width: u32, height: u32) -> Result<(String, Value), String> {
-        let (mut result, ok) = self.forward("render_view", json!({"view": view, "width": width, "height": height}));
+        let (mut result, ok) = self.forward(
+            "render_view",
+            json!({"view": view, "width": width, "height": height}),
+        );
         if !ok {
-            return Err(result.get("error").and_then(Value::as_str).unwrap_or("BenchUp could not render the view").to_owned());
+            return Err(result
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("BenchUp could not render the view")
+                .to_owned());
         }
         // Passed on as it came: MCP wants base64 too.
         match result.get_mut("png_base64").map(Value::take) {
-            Some(Value::String(png)) if !png.is_empty() => Ok((png, result.get("info").cloned().unwrap_or(Value::Null))),
+            Some(Value::String(png)) if !png.is_empty() => {
+                Ok((png, result.get("info").cloned().unwrap_or(Value::Null)))
+            }
             _ => Err("BenchUp sent no image".into()),
         }
     }

@@ -17,7 +17,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "io.github.BenchUp3D.BenchUp"
-VPK_VERSION = "1.2.161"  # Must match the exact Rust dependency.
+VPK_VERSION = "1.3.39-g8d2844f"  # Must match the exact Rust dependency.
 RELEASE_NOTES = ROOT / "assets/release-notes.json"
 STABLE_VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 PLATFORMS = {

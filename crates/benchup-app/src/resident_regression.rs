@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 impl SceneCache {
     pub(crate) fn validate_shadow_cache(doc: &benchup_core::Document) -> Result<usize, String> {
         let key = SceneKey {
-            joinery_members: None,
+            stage_joint: false, joinery_members: None,
             joint_preview: None,
             model_revision: 1,
             edit_context: doc.model.edit_context,
@@ -17,8 +17,10 @@ impl SceneCache {
             dark: false,
             tool: benchup_core::Tool::Select,
             selected: Default::default(),
+            hidden_wireframes: Default::default(),
             hover: None,
             outliner_hover: Default::default(),
+            solid_sidebar_hover: false,
             erasing: Default::default(),
             reference_bounds: None,
         };
@@ -122,7 +124,7 @@ impl SceneCache {
             }
             checks += 1;
             let key = SceneKey {
-                joinery_members: None,
+                stage_joint: false, joinery_members: None,
                 joint_preview: None,
                 model_revision: step + 1,
                 edit_context: doc.model.edit_context,
@@ -134,8 +136,10 @@ impl SceneCache {
                 dark: false,
                 tool: benchup_core::Tool::Select,
                 selected: Default::default(),
+                hidden_wireframes: Default::default(),
                 hover: None,
                 outliner_hover: Default::default(),
+                solid_sidebar_hover: false,
                 erasing: Default::default(),
                 reference_bounds: None,
             };

@@ -436,3 +436,16 @@ fn invalid_stock_settings_are_rejected() {
     }
     assert!(Settings::default().validate().is_ok());
 }
+
+#[test]
+fn reusable_rectangles_exclude_kerf_and_waste_at_the_keep_threshold() {
+    let layout = pack(&[piece(0, 7700, 2500, 1)], settings(1250., 625., 5.), Order::Area, Split::Strips);
+    let mut kept: Vec<_> = layout.stock[0].reusable_offcuts()
+        .map(|r| (r.x, r.y, r.length, r.width)).collect();
+    kept.sort();
+    assert_eq!(kept, [(0, 2550, 12500, 3700), (7750, 0, 4750, 2500)]);
+    for (length, width, expected) in [(605., 60., 1), (604.9, 60., 0), (605., 59.9, 0)] {
+        let layout = sheets(&[piece(0, 3000, tenths(width), 1)], settings(length, width, 5.));
+        assert_eq!(layout.stock[0].reusable_offcuts().count(), expected);
+    }
+}

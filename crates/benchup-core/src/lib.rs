@@ -14,6 +14,7 @@ pub mod camera;
 mod csg;
 pub mod display;
 pub mod document;
+mod drawing_parts;
 pub mod edit_context;
 pub mod faces;
 mod history;
@@ -22,12 +23,12 @@ pub mod guides;
 pub mod inference;
 pub mod measurements;
 pub mod modeling;
-pub mod follow_me;
 pub mod objects;
 pub mod wood_species;
 mod reparent;
 pub mod selection;
 pub mod solids;
+pub mod drill;
 pub mod surface_treatment;
 pub mod tags;
 pub mod units;
@@ -37,7 +38,7 @@ pub use weld::Welded;
 pub use guides::ConstructionGuide;
 pub use camera::{Camera, CameraView, Projection, Ray, StandardView};
 pub use display::{DisplaySettings, FaceStyle};
-pub use document::{Document, DocumentCheckpoint, Edge, Face, History, Model, Vertex};
+pub use document::{DrawingMachining, DrawingSheet, DrawingSet, Document, DocumentCheckpoint, Edge, Face, History, Model, Vertex};
 pub use edit_context::InstanceTransform;
 pub use glam::{DVec2, DVec3};
 pub use inference::{
@@ -93,6 +94,7 @@ pub enum Tool {
     Intersect,
     Trim,
     Split,
+    #[serde(alias = "follow_me")]
     Scale,
     Offset,
     Move,
@@ -108,7 +110,7 @@ pub enum Tool {
     Walk,
     WoodGlue,
     Router,
-    FollowMe,
+    Clean,
 }
 
 impl Tool {
@@ -141,22 +143,33 @@ impl Tool {
         Self::Text,
         Self::Image,
     ];
-    /// Tools offered by the Line flyout. Sketch has a standalone toolbar slot.
-    pub const DRAWING: [Self; 6] = [
+    /// Tools offered by the Sketch flyout.
+    pub const DRAWING: [Self; 7] = [
         Self::Line,
         Self::Rectangle,
         Self::Circle,
         Self::Polygon,
         Self::Arc,
         Self::Freehand,
+        Self::Sketch,
     ];
+    pub const DRAWING_GROUPS: [&'static [Self]; 2] = {
+        let (shapes, stock) = Self::DRAWING.split_at(Self::DRAWING.len() - 1);
+        [shapes, stock]
+    };
     pub fn is_rectangle(self) -> bool {
         matches!(self, Self::Rectangle | Self::Image | Self::Sketch)
     }
     pub fn is_drawing(self) -> bool {
-        matches!(self, Self::Image | Self::Sketch) || Self::DRAWING.contains(&self)
+        self == Self::Image || Self::DRAWING.contains(&self)
     }
-    pub const ADVANCED: [Self; 3] = [Self::FollowMe, Self::Scale, Self::Offset];
+    pub const ADVANCED: [Self; 2] = [Self::Scale, Self::Offset];
+    pub const ADVANCED_GROUPS: [&'static [Self]; 3] =
+        [&Self::ADVANCED, &Self::MEASUREMENT_MENU, &Self::SOLID];
+
+    pub fn is_advanced(self) -> bool {
+        Self::ADVANCED_GROUPS.iter().any(|group| group.contains(&self))
+    }
     pub const ALL: [Self; 32] = [
         Self::Select,
         Self::Line,
@@ -188,28 +201,25 @@ impl Tool {
         Self::Walk,
         Self::WoodGlue,
         Self::Router,
-        Self::FollowMe,
         Self::Sketch,
+        Self::Clean,
     ];
-    pub const RAIL: [Self; 11] = [
+    pub const RAIL: [Self; 8] = [
         Self::Select,
-        Self::Sketch,
         Self::Line,
         Self::Orbit,
         Self::PushPull,
         Self::Move,
         Self::Rotate,
         Self::TapeMeasure,
-        Self::Dimensions,
-        Self::Union,
-        Self::FollowMe,
+        Self::Scale,
     ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Select => tr!("tools.select"),
             Self::Line => tr!("tools.line"),
             Self::Rectangle => tr!("tools.rectangle"),
-            Self::Sketch => tr!("sketch.tool"),
+            Self::Sketch => tr!("stock_settings.stock"),
             Self::Image => tr!("image_tools.image"),
             Self::Circle => tr!("tools.circle"),
             Self::Polygon => tr!("tools.polygon"),
@@ -237,7 +247,7 @@ impl Tool {
             Self::Walk => "Walk",
             Self::WoodGlue => tr!("wood_glue.tool"),
             Self::Router => tr!("router.router"),
-            Self::FollowMe => tr!("follow_me.tool"),
+            Self::Clean => tr!("shaping.clean"),
         }
     }
     pub fn shortcut(self) -> &'static str {
@@ -265,7 +275,7 @@ impl Tool {
             Self::TapeMeasure => "T",
             Self::Protractor => "A",
             Self::Dimensions => "I",
-            Self::Arc | Self::Text | Self::GrainDirection | Self::Walk | Self::WoodGlue | Self::Router | Self::FollowMe => "",
+            Self::Arc | Self::Text | Self::GrainDirection | Self::Walk | Self::WoodGlue | Self::Router | Self::Clean => "",
             Self::Erase => "E",
             Self::Orbit => "O",
         }
@@ -328,8 +338,8 @@ impl Tool {
             Self::GrainDirection => tr!("tools.place_the_grain_anchor"),
             Self::WoodGlue => tr!("wood_glue.instructions"),
             Self::Router => tr!("router.click_edges"),
-            Self::FollowMe => tr!("follow_me.instructions"),
-            Self::Walk => "Click a floor face to start walking at eye level. Escape exits Walk.",
+            Self::Clean => tr!("shaping.clean_instructions"),
+            Self::Walk => tr!("walk.walk_through_the_model_click_a_floor_face_to_place_yourself_at_eye_level"),
         }
     }
 }

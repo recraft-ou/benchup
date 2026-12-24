@@ -31,7 +31,7 @@ fn perpendicular_face_queries_filter_surfaces_and_centers_but_keep_edges() {
             let snap = infer_with_targets(
                 &model, &camera, size, camera.view(size).project(center).unwrap(),
                 None, None, true, false, Some(&query),
-                SnapTargets { measurements: false, edges: false, faces: true, face_centers, only_visible: false },
+                SnapTargets { measurements: false, guides: false, edges: false, faces: true, face_centers, only_visible: false },
             );
             assert_eq!(snap.is_some_and(|snap| matches!(snap.kind, Inference::OnFace | Inference::FaceCenter)), allowed);
         }
@@ -548,6 +548,7 @@ fn indexed_drawing_inference_matches_full_queries() {
                         SnapTargets::default(),
                         SnapTargets {
                             measurements: false,
+                            guides: false,
                             edges: true,
                             faces: false,
                             face_centers: false,
@@ -555,6 +556,7 @@ fn indexed_drawing_inference_matches_full_queries() {
                         },
                         SnapTargets {
                             measurements: false,
+                            guides: false,
                             edges: false,
                             faces: true,
                             face_centers: true,
@@ -674,7 +676,7 @@ fn indexed_eraser_sweeps_match_visible_unlocked_geometry_in_nested_scopes() {
                 })
                 .collect();
             assert_eq!(
-                picking.sweep_edges(&model, &faces, &entities, &camera, size, from, to, 9.),
+                picking.sweep_edges(&model, &faces, &entities, &camera, size, from, to, 9., |_| true),
                 expected
             );
         }
@@ -697,7 +699,7 @@ fn short_eraser_strokes_reuse_projection_and_prune_distant_edges() {
         let pixel = camera.project(point, size).unwrap();
         assert!(
             !picking
-                .sweep_edges(&model, &faces, &entities, &camera, size, pixel, pixel, 2.)
+                .sweep_edges(&model, &faces, &entities, &camera, size, pixel, pixel, 2., |_| true)
                 .is_empty()
         );
         assert!(picking.edges.tested_edges < 256);
@@ -870,7 +872,7 @@ fn translated_cap_also_blocks_background_face_snaps_and_centers() {
         let snap = infer_with_targets(
             &model, &camera, size, camera.project(DVec3::new(2., 2., 1.), size).unwrap(),
             None, None, true, false, Some(&query),
-            SnapTargets { measurements: false, edges: false, faces: true, face_centers, only_visible: true },
+            SnapTargets { measurements: false, guides: false, edges: false, faces: true, face_centers, only_visible: true },
         ).unwrap();
         assert_eq!(snap.kind, Inference::Plane);
     }

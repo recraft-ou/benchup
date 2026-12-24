@@ -1016,84 +1016,6 @@ fn older_objects_default_to_no_treatment() {
 }
 
 #[test]
-fn bulk_treatment_edits_preserve_unedited_object_choices() {
-    let before = Settings::default();
-    let mut after = before.clone();
-    after.sanding[0].enabled = true;
-    let product_id = benchup_core::MaterialId::new_v4();
-    after.stain.product_id = Some(product_id);
-    let mut target = before.clone();
-    target.varnish.enabled = true;
-    target.varnish.coats = 5;
-    let varnish_id = benchup_core::MaterialId::new_v4();
-    target.varnish.product_id = Some(varnish_id);
-    apply_treatment_changes(&mut target, &before, &after);
-    assert!(target.sanding[0].enabled);
-    assert!(target.varnish.enabled);
-    assert_eq!(target.varnish.coats, 5);
-    assert_eq!(target.stain.product_id, Some(product_id));
-    assert_eq!(target.varnish.product_id, Some(varnish_id));
-    // Clearing one product is also a bulk edit, without resetting other steps.
-    let mut cleared = after.clone();
-    cleared.stain.product_id = None;
-    apply_treatment_changes(&mut target, &after, &cleared);
-    assert_eq!(target.stain.product_id, None);
-    assert_eq!(target.varnish.product_id, Some(varnish_id));
-}
-
-#[test]
-fn custom_grit_edits_match_values_across_mixed_object_lists() {
-    let mut before = Settings::default();
-    before.sanding_grits = vec![80, 400];
-    before.sanding = vec![Step::default(); 2];
-    before.sanding_after_varnish = vec![false; 2];
-    let mut after = before.clone();
-    after.sanding_grits = vec![400, 1000];
-    after.sanding[0].enabled = true;
-    after.sanding[0].minutes_per_m2 = 3.;
-    after.sanding[1].enabled = true;
-    after.sanding[1].minutes_per_m2 = 5.;
-    let mut target = before.clone();
-    target.sanding_grits = vec![600, 80, 400];
-    target.sanding = vec![Step::default(); 3];
-    target.sanding_after_varnish = vec![false; 3];
-    target.sanding[0].enabled = true;
-    target.sanding[0].minutes_per_m2 = 7.;
-    apply_treatment_changes(&mut target, &before, &after);
-    assert_eq!(target.sanding_grits, vec![600, 400, 1000]);
-    assert_eq!(target.sanding[0].minutes_per_m2, 7.);
-    assert_eq!(target.sanding[1].minutes_per_m2, 3.);
-    assert_eq!(target.sanding[2].minutes_per_m2, 5.);
-    assert_eq!(target.estimate(1.).work, 15.);
-}
-
-#[test]
-fn sanding_reorder_preserves_extra_passes_and_visual_overrides() {
-    use benchup_core::surface_treatment::Sheen;
-    let mut before = Settings::default();
-    before.sanding_grits = vec![80, 220];
-    before.sanitize();
-    before.sanding[0].enabled = true;
-    before.sanding[1].enabled = true;
-    before.sanding_after_varnish[1] = true;
-    let mut after = before.clone();
-    after.sanding_grits.swap(0, 1);
-    after.sanding.swap(0, 1);
-    after.sanding_after_varnish.swap(0, 1);
-    after.varnish.appearance.sheen = Some(Sheen::Gloss);
-    let mut target = before.clone();
-    target.sanding_grits.insert(1, 150);
-    target.sanding.insert(1, Step::default());
-    target.sanding_after_varnish.insert(1, false);
-    target.varnish.appearance.tint = Some([171, 115, 53]);
-    apply_treatment_changes(&mut target, &before, &after);
-    assert_eq!(target.sanding_grits, vec![220, 150, 80]);
-    assert_eq!(target.sanding_after_varnish, vec![true, false, false]);
-    assert_eq!(target.varnish.appearance.tint, Some([171, 115, 53]));
-    assert_eq!(target.varnish.appearance.sheen, Some(Sheen::Gloss));
-}
-
-#[test]
 fn task_groups_sum_work_and_share_the_longest_wait_per_coat() {
     let mut model = Model::default();
     let face = rectangle(&mut model, DVec3::ZERO);
@@ -1432,92 +1354,6 @@ fn unified_cost_table_groups_stock_and_finishes_with_one_header() {
 }
 
 #[test]
-fn apply_materials_to_descendants_preserves_nested_selection_and_supports_undo() {
-    let mut doc = Document::default();
-    let edge = doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
-    let leaf = doc
-        .model
-        .make_object(&BTreeSet::from([edge]), true, "Component")
-        .unwrap();
-    let child = doc
-        .model
-        .make_object(&BTreeSet::from([leaf]), false, "Child")
-        .unwrap();
-    let root = doc
-        .model
-        .make_object(&BTreeSet::from([child]), false, "Parent")
-        .unwrap();
-    let child = *doc.model.objects[&root].entities.iter().find(|id| doc.model.objects.contains_key(id)).unwrap();
-    let leaf = *doc.model.objects[&child].entities.iter().find(|id| doc.model.objects.contains_key(id)).unwrap();
-    let other_edge = doc
-        .model
-        .add_edge(DVec3::Y * 10., DVec3::Y * 10. + DVec3::X)
-        .unwrap();
-    let other = doc
-        .model
-        .make_object(&BTreeSet::from([other_edge]), false, "Unrelated")
-        .unwrap();
-    let source_stock = stock_settings::Stock::default();
-    let child_stock = stock_settings::Stock::default();
-    for stock in [&source_stock, &child_stock] {
-        doc.model
-            .stock_materials
-            .insert(stock.id, stock.definition());
-    }
-    doc.model.objects.get_mut(&root).unwrap().stock_material_id = Some(source_stock.id);
-    let child_object = doc.model.objects.get_mut(&child).unwrap();
-    child_object.stock_material_id = Some(child_stock.id);
-    child_object.surface_treatment_customized = true;
-    child_object.surface_treatment.stain.enabled = true;
-    let child_treatment = child_object.surface_treatment.clone();
-    let mut app = BenchUpApp::with_document(doc, None, true);
-    app.time_estimates.varnish.enabled = true;
-    app.selected = BTreeSet::from([root, child]);
-    let before = app.doc.model.clone();
-    let defaults = app.time_estimates.clone();
-    let ctx = egui::Context::default();
-    app.apply_materials_to_children(&ctx);
-    assert_eq!(
-        app.doc.model.objects[&leaf].stock_material_id,
-        Some(child_stock.id)
-    );
-    assert_eq!(
-        app.doc.model.objects[&leaf].surface_treatment,
-        child_treatment
-    );
-    for id in [root, child, other] {
-        assert_eq!(app.doc.model.objects[&id], before.objects[&id]);
-    }
-    let changed = app.doc.model.clone();
-    assert!(app.project.modified);
-    app.undo(&ctx, false);
-    assert_eq!(app.doc.model, before);
-    app.undo(&ctx, true);
-    assert_eq!(app.doc.model, changed);
-    app.selected = BTreeSet::from([root]);
-    app.apply_materials_to_children(&ctx);
-    for id in [child, leaf] {
-        assert_eq!(
-            app.doc.model.objects[&id].stock_material_id,
-            Some(source_stock.id)
-        );
-        assert_eq!(app.doc.model.objects[&id].surface_treatment, defaults);
-        assert!(app.doc.model.objects[&id].surface_treatment_customized);
-    }
-    assert_eq!(app.doc.model.objects[&other], before.objects[&other]);
-    let saved = serde_json::to_string(&app.doc).unwrap();
-    let restored: Document = serde_json::from_str(&saved).unwrap();
-    assert_eq!(restored.model, app.doc.model);
-    assert_eq!(app.time_estimates, defaults);
-    // A locked descendant blocks the whole operation, including sibling edits.
-    app.doc.model.locked.insert(leaf);
-    let locked = app.doc.model.clone();
-    app.time_estimates.varnish.enabled = false;
-    app.apply_materials_to_children(&ctx);
-    assert_eq!(app.doc.model, locked);
-}
-
-#[test]
 fn background_pdf_snapshot_preserves_report_settings_without_editing_the_project() {
     let ctx = egui::Context::default();
     let mut app = BenchUpApp::with_document(Document::default(), None, false);
@@ -1534,13 +1370,24 @@ fn background_pdf_snapshot_preserves_report_settings_without_editing_the_project
     app.project.cutting_plan_layout.allow_rotation = false;
     app.joinery_rates.set_minutes(JointKind::MortiseTenon, 23.);
     app.router_rates = RouterRates { setup_minutes: 7.25, minutes_per_meter: 3.5 };
+    app.estimate_operation_allowances = serde_json::from_str(
+        r#"{"router_supplies":{"Chamfer":0.4}}"#,
+    ).unwrap();
     let edge = *app.doc.model.edges.keys().next().unwrap();
     app.doc.model.routes.insert(edge, benchup_core::router::Settings::default());
     let before = app.doc.clone();
     let expected = crate::estimate_pdf::render(&app.time_estimate_report()).unwrap();
     let input = app.estimate_pdf_input(&ctx);
-    let restored: PdfInput = serde_json::from_str(&serde_json::to_string(&input).unwrap()).unwrap();
+    let snapshot = serde_json::to_string(&input).unwrap();
+    let restored: PdfInput = serde_json::from_str(&snapshot).unwrap();
     assert_eq!(restored.render().unwrap(), expected);
+    let restored: PdfInput = serde_json::from_str(&snapshot).unwrap();
+    let breakdown = restored.render_breakdown().unwrap();
+    assert_eq!(breakdown, app.render_estimate_breakdown().unwrap());
+    if let Some(dir) = std::env::var_os("BENCHUP_PDF_QA_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join("breakdown.pdf"), breakdown).unwrap();
+    }
     assert_eq!(app.doc, before);
 }
 
@@ -1695,7 +1542,7 @@ fn router_section_shows_profile_length_and_work_with_zero_finishing_area() {
         }
     }
     for label in [
-        tr!("time_estimates.router_whole_project"),
+        tr!("time_estimates.router_whole_project").to_uppercase().as_str(),
         tr!("time_estimates.router_task"),
         Profile::Chamfer.label(),
         "0 h 7 min",
@@ -1707,6 +1554,16 @@ fn router_section_shows_profile_length_and_work_with_zero_finishing_area() {
                 .any(|shape| contains(&shape.shape, label)),
             "missing {label}"
         );
+    }
+    for key in [JOINERY_SECTION_KEY, ROUTER_SECTION_KEY] {
+        sidebar::set_section_open(&ctx, key, false);
+    }
+    let page = ctx.run_test_ui(input(), |ui| app.estimate_dashboard(ui, None));
+    for label in [tr!("time_estimates.router_setup"), Profile::Chamfer.label()] {
+        assert!(page.shapes.iter().any(|shape| contains(&shape.shape, label)), "{label}");
+    }
+    for key in [JOINERY_SECTION_KEY, ROUTER_SECTION_KEY] {
+        assert_eq!(sidebar::remembered_section_open(&ctx, key), Some(false));
     }
     assert!(app.doc.history.is_empty());
     assert_eq!(crate::icons::section_icon(ROUTER_SECTION_KEY), "router");

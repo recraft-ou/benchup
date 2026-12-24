@@ -48,18 +48,14 @@ impl BenchUpApp {
         &self,
         pos: Pos2,
         start: Option<DVec3>,
-        lock: Option<Axis>,
+        constraint: Option<AxisConstraint>,
     ) -> Option<Snap> {
-        if !self.doc.display.guides || !self.doc.snap_to_geometry {
+        if !self.doc.display.guides || !self.snap_to_guide {
             return None;
         }
         let size = dv(self.viewport.size());
         let cursor = dv(pos - self.viewport.min);
         let ray = self.doc.camera.ray(cursor, size);
-        let constraint = lock.map(|axis| {
-            self.plane_lock()
-                .map_or(AxisConstraint::Axis(axis), AxisConstraint::Plane)
-        });
         let visible = |point| !self.snap_only_visible || self.picking_cache.marker_visible(
             &self.face_cache, &self.entity_cache, &self.doc.camera, size, point, &BTreeSet::new(),
         );

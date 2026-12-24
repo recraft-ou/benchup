@@ -1,4 +1,5 @@
 //! Newline-delimited JSON-RPC 2.0 for MCP over stdio.
+use benchup_tools::viewport::ViewportAction;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -23,8 +24,8 @@ pub trait Backend {
     fn instructions(&self) -> &'static str {
         INSTRUCTIONS
     }
-    /// Only live sessions can report activity in the open app.
-    fn supports_activity(&self) -> bool { false }
+    /// Whether this backend serves the open app.
+    fn is_live(&self) -> bool { false }
     /// The MCP client introduced itself (`clientInfo.name`).
     fn set_client(&mut self, _client: &str) {}
 }
@@ -43,7 +44,7 @@ fn render_view_tool() -> Value {
     })
 }
 
-pub(crate) fn agent_activity_tool() -> Value {
+fn agent_activity_tool() -> Value {
     json!({
         "name": "agent_activity",
         "description": "Report the lifetime of your work in the open BenchUp app. Call with phase: analyzing BEFORE you start reading/planning, preparing while preparing changes, and finished AFTER your final verification and BEFORE replying to the user, including when stopping after an error. The robot stays visible between tool calls until finished. Ordinary calls update its looking/gear animation automatically. This changes no model data, selection or undo history. Only available in live mode, and as a call of its own: inside a batch it is ignored.",
@@ -52,6 +53,17 @@ pub(crate) fn agent_activity_tool() -> Value {
         }, "required": ["phase"], "additionalProperties": false},
         "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     })
+}
+
+pub(crate) fn live_tools() -> impl Iterator<Item = Value> {
+    std::iter::once(agent_activity_tool()).chain(ViewportAction::ALL.into_iter().map(|action| {
+        json!({
+            "name": action.name(),
+            "description": format!("{} Live mode only. Takes no arguments and must be called on its own. Changes no model data or undo history.", action.description()),
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        })
+    }))
 }
 
 /// Tools that only make sense for a file served over MCP: batches with dry
@@ -144,9 +156,12 @@ fn handle(message: &Value, backend: &mut dyn Backend, client: &mut String) -> Op
         "ping" => ok(json!({})),
         "tools/list" => {
             let mut tools = benchup_tools::mcp_tools();
+            if !backend.is_live() {
+                tools.retain(|tool| !tool["name"].as_str().is_some_and(benchup_tools::is_catalog_tool));
+            }
             tools.push(render_view_tool());
             tools.extend(session_tools());
-            if backend.supports_activity() { tools.push(agent_activity_tool()); }
+            if backend.is_live() { tools.extend(live_tools()); }
             ok(json!({"tools": tools}))
         }
         "tools/call" => {
@@ -200,9 +215,9 @@ pub fn serve<R: BufRead, W: Write>(reader: R, mut writer: W, backend: &mut dyn B
 mod tests {
     use super::*;
     #[derive(Default)]
-    struct ActivityBackend { live: bool, calls: Vec<(String, Value)> }
-    impl Backend for ActivityBackend {
-        fn supports_activity(&self) -> bool { self.live }
+    struct TestBackend { live: bool, calls: Vec<(String, Value)> }
+    impl Backend for TestBackend {
+        fn is_live(&self) -> bool { self.live }
         fn call(&mut self, _: &str, name: &str, arguments: Value) -> (Value, bool) {
             self.calls.push((name.into(), arguments));
             (json!({"ok": true}), true)
@@ -214,7 +229,7 @@ mod tests {
 
     #[test]
     fn activity_tool_is_advertised_only_for_live_backends_and_reports_are_forwarded() {
-        let mut backend = ActivityBackend::default();
+        let mut backend = TestBackend::default();
         let mut client = "test-agent".into();
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let offline = handle(&list, &mut backend, &mut client).unwrap();
@@ -228,6 +243,29 @@ mod tests {
             let answer = handle(&call, &mut backend, &mut client).unwrap();
             assert_eq!(answer["result"]["isError"], false);
             assert_eq!(backend.calls.last().unwrap(), &("agent_activity".to_owned(), json!({"phase": phase})));
+        }
+    }
+
+    #[test]
+    fn viewport_tools_are_advertised_only_for_live_backends_and_forwarded() {
+        let mut backend = TestBackend::default();
+        let mut client = "test-agent".into();
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let offline = handle(&list, &mut backend, &mut client).unwrap();
+        backend.live = true;
+        let live = handle(&list, &mut backend, &mut client).unwrap();
+
+        for name in ["fit_view", "fit_selection_view", "center_view_on_origin"] {
+            let tools = |response: &Value| response["result"]["tools"].as_array().unwrap()
+                .iter().find(|tool| tool["name"] == name).cloned();
+            assert!(tools(&offline).is_none());
+            let tool = tools(&live).unwrap();
+            assert_eq!(tool["inputSchema"], json!({"type": "object", "properties": {}, "additionalProperties": false}));
+
+            let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name}});
+            let answer = handle(&call, &mut backend, &mut client).unwrap();
+            assert_eq!(answer["result"]["isError"], false);
+            assert_eq!(backend.calls.last().unwrap(), &(name.into(), json!({})));
         }
     }
 }

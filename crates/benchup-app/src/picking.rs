@@ -8,6 +8,28 @@ mod snapping_index;
 #[path = "box_selection_regression.rs"]
 mod box_selection_regression;
 
+#[derive(Clone, Copy)]
+pub(crate) struct PickHit {
+    pub primitive: u64,
+    pub target: u64,
+    pub profile: bool,
+}
+
+impl PickHit {
+    pub(crate) fn entity(id: u64) -> Self {
+        Self { primitive: id, target: id, profile: false }
+    }
+
+    fn geometry(model: &Model, entities: &EntityCache, primitive: u64) -> Option<Self> {
+        Some(Self {
+            primitive,
+            target: entities.get(primitive).context?,
+            profile: model.routing_appearance.faces.contains(&primitive)
+                || model.routing_appearance.edges.contains(&primitive),
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Bounds {
     lo: DVec3,
@@ -117,6 +139,7 @@ impl benchup_core::inference::FaceQuery for SnapQuery<'_> {
             cursor,
             SnapTargets {
                 measurements: false,
+                guides: false,
                 edges: kind == Inference::OnEdge,
                 faces: kind == Inference::OnFace,
                 face_centers: false,
@@ -246,6 +269,7 @@ impl PickingCache {
                     pixel,
                     benchup_core::inference::SnapTargets {
                         measurements: false,
+                        guides: false,
                         edges: true,
                         faces: false,
                         face_centers: false,
@@ -443,6 +467,25 @@ impl PickingCache {
     ) -> Option<(u64, f64, DVec3)> {
         self.nearest_filtered(faces, entities, ray, editable, &mut 0)
     }
+    /// Query the retained faces in each board's local position. The same ray
+    /// parameter measures distance for both translations, even during reversal.
+    pub(crate) fn joint_hit(
+        &self,
+        faces: &FaceCache,
+        entities: &EntityCache,
+        ray: Ray,
+        pose: crate::renderer::JointPose,
+    ) -> Option<(u64, DVec3)> {
+        pose.members.into_iter().zip(pose.offsets()).filter_map(|(member, offset)| {
+            let local = Ray { origin: ray.origin - offset, ..ray };
+            let (_, distance, hit) = self.nearest_matching(
+                faces, entities, local, false, false, &mut 0,
+                |face| entities.get(face).context == Some(member),
+            )?;
+            Some((member, distance, hit + offset))
+        }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(member, _, hit)| (member, hit))
+    }
+
     /// Navigation can place a camera on geometry outside the current group's
     /// editing context, without changing or closing that context.
     pub fn nearest_unscoped(&self, faces: &FaceCache, entities: &EntityCache, ray: Ray) -> Option<(u64, f64, DVec3)> {
@@ -610,6 +653,7 @@ impl PickingCache {
         }
         best
     }
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn pick(
         &mut self,
         model: &Model,
@@ -621,21 +665,37 @@ impl PickingCache {
         radius: f64,
         include_faces: bool,
     ) -> Option<u64> {
-        if include_faces {
+        self.pick_hit(model, faces, entities, camera, size, pixel, radius, include_faces, true)
+            .map(|hit| hit.target)
+    }
+
+    pub(crate) fn pick_hit(
+        &mut self,
+        model: &Model,
+        faces: &FaceCache,
+        entities: &EntityCache,
+        camera: &Camera,
+        size: DVec2,
+        pixel: DVec2,
+        radius: f64,
+        include_faces: bool,
+        annotations: bool,
+    ) -> Option<PickHit> {
+        if include_faces && annotations {
             if let Some(id) = selection::pick_text(model, camera, size, pixel, radius) {
-                return Some(id);
+                return Some(PickHit::entity(id));
             }
             if let Some(id) = selection::pick_dimension_with_visibility(model, camera, size, pixel, radius,
                 |position| self.visible(faces, entities, camera, size, position)) {
-                return Some(id);
+                return Some(PickHit::entity(id));
             }
         }
         if let Some((edge, _)) = self.pick_edge(model, faces, entities, camera, size, pixel, radius) {
-            return entities.get(edge).context;
+            return PickHit::geometry(model, entities, edge);
         }
         if include_faces {
             self.nearest(faces, entities, camera.ray(pixel, size), false)
-                .and_then(|(id, _, _)| entities.get(id).context)
+                .and_then(|(id, _, _)| PickHit::geometry(model, entities, id))
         } else {
             None
         }
@@ -689,6 +749,7 @@ impl PickingCache {
         from: DVec2,
         to: DVec2,
         radius: f64,
+        editable: impl Fn(u64) -> bool,
     ) -> std::collections::BTreeSet<u64> {
         self.prepare_view(model, faces, camera, size);
         let view = camera.view(size);
@@ -697,7 +758,7 @@ impl PickingCache {
             .into_iter()
             .filter_map(|(id, _)| {
                 let state = entities.get(id);
-                if state.locked {
+                if state.locked || !editable(id) {
                     return None;
                 }
                 let (a, b) = model.points(&model.edges[&id]);

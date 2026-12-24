@@ -73,7 +73,7 @@ In a batch, `"$N.field"` is a value from the result of call N (counting from 1):
 - **Atomic saves:** the file is written through a temporary file and a rename. If the file changed on disk since it was read (for example, BenchUp saved it), the command refuses to overwrite it. `benchup mcp` reads the file again before each call, so it carries on from what BenchUp saved.
 - **Views and cameras:** the CLI keeps the camera of each view saved in the file, so editing a project does not move the user's views. It cannot list or change saved views yet, and `benchup render` draws the standard views (iso, front, back, left, right, top, bottom), not saved cameras; use BenchUp's [views](controls.md#views-and-cameras) and Tools → Screenshot for those.
 - **Shared projects:** local copies of shared projects are refused unless you pass `--allow-shared`, because edits would diverge from the server.
-- **Opening in the app:** `benchup open` hands the file to the installed desktop app (by bundle id on macOS, through the `.bup` file association on Linux and Windows). On macOS, when BenchUp is not running yet, it starts the app with the file as a launch argument. `--app <executable>`, or the `BENCHUP_APP` environment variable, starts that executable instead, which is handy for a development build. The app must be installed separately: [download it](https://github.com/regenova/benchup/releases/latest).
+- **Opening in the app:** `benchup open` hands the file to the installed desktop app (by bundle id on macOS, through the `.bup` file association on Linux and Windows). On macOS, when BenchUp is not running yet, it starts the app with the file as a launch argument. `--app <executable>`, or the `BENCHUP_APP` environment variable, starts that executable instead, which is handy for a development build. The app must be installed separately: [download it](https://github.com/zerobuck3d/benchup/releases/latest).
 - **Files and reloading:** without `--live`, the CLI edits the file, not a running BenchUp window. BenchUp versions after 0.7.1 that have the project open reload it about a second after the CLI saves, keeping the camera. If the project has unsaved changes in the app, BenchUp asks whether to keep them or reload from disk; keeping them and saving overwrites the CLI's edits. With BenchUp 0.7.1 or older, run `benchup open` again after a change to reload it, and save or discard your app edits before editing with the CLI. To edit the open project directly, use [live editing](#live-editing-in-the-open-app).
 
 ## Live editing in the open app
@@ -98,6 +98,27 @@ agent ──MCP (stdio) or benchup … --live──▶ benchup bridge (127.0.0.1
    ```
 
    `scene`, `get`, `call` (with `--batch` and `--dry-run`), `undo`, `redo` and `render` take `--live` instead of a file. When no bridge is running, the first `--live` command starts one in the background, which exits after 30 minutes without calls. A `benchup bridge` that finds another bridge on its port forwards MCP calls through it, and listens on the port itself once that bridge exits. `BENCHUP_BRIDGE_PORT`, or `benchup bridge --port`, changes the port; set the same port in BenchUp.
+
+Use these commands to frame the viewport in Design, Joinery or Shaping:
+
+```sh
+benchup call --live fit_view
+benchup call --live fit_selection_view
+benchup call --live center_view_on_origin
+```
+
+The same tool names are available over live MCP. Call each tool on its own with no arguments. These commands leave the model, selection and undo history unchanged. `fit_selection_view` uses the designer's current selection and returns `framed: false` if it finds nothing to frame. `center_view_on_origin` keeps the current zoom and orientation.
+
+### Purchasing catalog and costs
+
+```sh
+benchup call --live list_stock_catalog
+benchup call --live set_stock_price '{"name":"Oak rail","thickness_mm":18,"width_mm":40,"length_mm":2500,"price_per_piece":5.60,"currency":"EUR"}'
+benchup call --live set_finish_product '{"name":"Clear varnish","finish_type":"Varnish","container_size":0.75,"price_per_container":18,"coverage_m2_per_container":8}'
+benchup call --live get_estimate
+```
+
+Pass the returned `material_id` to `set_material` and the `product_id` to a stage in `set_finish`. To link a file recipe to the catalog across rebuilds, pass that material UUID as `create_stock_material.id` and keep the finishing UUID in the recipe. The live estimate's `costs` field includes currency, quantities, and subtotals. A partial subtotal covers the entries that could be priced. File-mode estimates report price availability as false.
 
 For **Codex CLI**, also connect its turn-completion notification to BenchUp.
 This clears the robot and activity text when Codex replies, even if the model
@@ -131,7 +152,7 @@ How it behaves:
 - **Scope and selection:** every call starts in the scope the designer is in, so put `enter_object` and the calls that need it in one batch. The agent sees the designer's selection (`get_selection`), so the designer can say "change this".
 - **Project switches:** every result names the open project. A call that was waiting when another project was opened is refused, so the agent can look again with `get_scene`. A collaborator's new revision of the same shared project does not refuse waiting calls.
 - **Timeouts and size:** a call waits up to 15 seconds for BenchUp to connect and up to 120 seconds for its answer, then fails with a hint. A call larger than 16 MB is refused by the bridge; split it into smaller batches. An answer larger than 32 MB comes back as an error (with `applied: true` when the call still changed the model); filter `get_scene` or render a smaller view.
-- **Security:** only programs that know the token can use the bridge, and the token is never sent: both sides prove they know it with a challenge-response (HMAC-SHA256 over fresh nonces). Browsers must come from the published web app (`https://benchup3d.github.io`, which redirects to `https://benchup.io`) or a local development server (`--allow-origin` adds another), so other web pages cannot reach it. Pass the token in the environment, never as a command-line argument, which other users on the computer can see.
+- **Security:** only programs that know the token can use the bridge, and the token is never sent: both sides prove they know it with a challenge-response (HMAC-SHA256 over fresh nonces). Browsers must come from the published web app (`https://zerobuck3d.github.io`, which redirects to `https://benchup.io`) or a local development server (`--allow-origin` adds another), so other web pages cannot reach it. Pass the token in the environment, never as a command-line argument, which other users on the computer can see.
 - **Web browsers:** Chrome and Safari may ask whether the site may connect to devices on your local network the first time BenchUp connects to the bridge; allow it.
 
 ## Using it from an agent

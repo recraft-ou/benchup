@@ -103,8 +103,9 @@ pub struct Snap {
 /// Independent geometry targets; edges include endpoints and midpoints.
 #[derive(Clone, Copy, Debug)]
 pub struct SnapTargets {
-    /// Snap to saved measurements, text leaders, image boundaries and guides.
+    /// Snap to saved measurements, text leaders and image boundaries.
     pub measurements: bool,
+    pub guides: bool,
     pub edges: bool,
     pub faces: bool,
     pub face_centers: bool,
@@ -116,6 +117,7 @@ impl Default for SnapTargets {
     fn default() -> Self {
         Self {
             measurements: false,
+            guides: false,
             edges: true,
             faces: true,
             face_centers: true,
@@ -137,6 +139,7 @@ pub struct SnapGeometry {
 pub struct MeasurementGeometry {
     pub points: Vec<(u64, DVec3)>,
     pub segments: Vec<(u64, DVec3, DVec3)>,
+    pub guide_points: Vec<(u64, DVec3)>,
     pub lines: Vec<(u64, DVec3, DVec3)>,
 }
 impl MeasurementGeometry {
@@ -160,7 +163,7 @@ impl MeasurementGeometry {
             }
         }
         for (&id, guide) in &model.guides {
-            result.points.push((id, guide.origin));
+            result.guide_points.push((id, guide.origin));
             if let Some(direction) = guide.direction { result.lines.push((id, guide.origin, direction)); }
         }
         for &(id, a, b) in &result.segments { result.points.push((id, (a + b) * 0.5)); }
@@ -331,12 +334,10 @@ impl MoveSnapCache {
             guides: None,
         }
     }
-    pub fn with_measurement_visibility(mut self, dimensions: bool, guides: bool) -> Self {
-        let allowed = |id: &u64| (dimensions || !self.geometry.dimensions.contains_key(id))
-            && (guides || !self.geometry.guides.contains_key(id));
+    pub fn with_measurement_visibility(mut self, dimensions: bool) -> Self {
+        let allowed = |id: &u64| dimensions || !self.geometry.dimensions.contains_key(id);
         self.faces.2.points.retain(|(id, _)| allowed(id));
         self.faces.2.segments.retain(|(id, _, _)| allowed(id));
-        self.faces.2.lines.retain(|(id, _, _)| allowed(id));
         self
     }
 
@@ -960,6 +961,8 @@ pub fn infer_with_constraint(
 ) -> Option<Snap> {
     let snap_to_geometry =
         snap_to_geometry && (targets.edges || targets.faces || targets.face_centers || targets.measurements);
+    let measurements_enabled = snap_to_geometry && targets.measurements;
+    let guides_enabled = targets.guides && !model.guides.is_empty();
     let is_hidden = |id| match faces {
         Some(query) => query.is_hidden(model, id),
         None => model.is_hidden(id),
@@ -1039,19 +1042,24 @@ pub fn infer_with_constraint(
             );
         }
     }
+    if !snap_to_geometry {
+        candidates.clear();
+    }
     let measurement_fallback;
-    let measurements = if snap_to_geometry && targets.measurements {
+    let measurements = if measurements_enabled || guides_enabled {
         Some(if let Some(cached) = faces.and_then(|q| q.measurement_geometry()) { cached } else {
             measurement_fallback = MeasurementGeometry::new(model);
             &measurement_fallback
         })
     } else { None };
     if let Some(measurements) = measurements {
-        candidates.extend(measurements.points.iter().filter(|(id, _)| !is_hidden(*id)).map(|(_, p)| (*p, Inference::GuidePoint)));
+        candidates.extend(measurements.points.iter().filter(|_| measurements_enabled)
+            .chain(measurements.guide_points.iter().filter(|_| guides_enabled))
+            .filter(|(id, _)| !is_hidden(*id))
+            .map(|(_, point)| (*point, Inference::GuidePoint)));
     }
     let nearby = candidates
         .into_iter()
-        .filter(|_| snap_to_geometry)
         .filter(|(p, _)| {
             // Do not let the point just committed swallow short following segments.
             if away_from_start && start.is_some_and(|start| p.distance(start) < 1e-7) {
@@ -1087,8 +1095,10 @@ pub fn infer_with_constraint(
         return Some(snap);
     }
     if let Some(measurements) = measurements {
-        let segment = measurements.segments.iter().map(|&(id, a, b)| (id, a, b - a, true))
-            .chain(measurements.lines.iter().map(|&(id, a, direction)| (id, a, direction, false)))
+        let segment = measurements.segments.iter().filter(|_| measurements_enabled)
+            .map(|&(id, a, b)| (id, a, b - a, true))
+            .chain(measurements.lines.iter().filter(|_| guides_enabled)
+                .map(|&(id, a, direction)| (id, a, direction, false)))
             .filter(|(id, _, _, _)| !is_hidden(*id))
             .filter_map(|(_, a, direction, bounded)| {
                 let direction_unit = direction.try_normalize()?;
@@ -1223,7 +1233,7 @@ pub fn infer_with_constraint(
                         start
                             + axis.vector()
                                 * ((plane.origin - start).dot(plane.normal) / denominator)
-                    } else if (start - plane.origin).dot(plane.normal).abs() < 1e-6 {
+                    } else if axis_lock.is_some() && (start - plane.origin).dot(plane.normal).abs() < 1e-6 {
                         ray.axis(start, axis.vector())?
                     } else {
                         return None;
@@ -1399,6 +1409,10 @@ fn axis_target(
     world: bool,
 ) -> Option<AxisTarget> {
     let screen_origin = view.project(origin)?;
+    let drag = cursor - screen_origin;
+    // Give all three drawing directions the same screen-space tolerance.
+    // Widen the corridor with the drag so distant targets need less precision.
+    let tolerance = (6. + drag.length() * 0.06).clamp(10., 18.);
     let targets = [Axis::X, Axis::Y, Axis::Z].map(|axis| {
         let screen_direction = view
             .project(origin + axis.vector() * camera.distance)
@@ -1408,11 +1422,9 @@ fn axis_target(
             return None;
         }
         let projected = screen_origin
-            + screen_direction
-                * ((cursor - screen_origin).dot(screen_direction)
-                    / screen_direction.length_squared());
+            + screen_direction * (drag.dot(screen_direction) / screen_direction.length_squared());
         let distance = projected.distance(cursor);
-        if distance > 10. {
+        if distance > tolerance {
             return None;
         }
         let point = view.ray(projected).axis(origin, axis.vector())?;
@@ -1428,10 +1440,15 @@ fn axis_target(
             distance,
         })
     });
+    // Weight foreshortening by at most half a pixel to resolve overlapping axes.
+    let view_direction = view.ray(screen_origin).direction;
+    let score = |target: &AxisTarget| {
+        target.distance + 0.5 * view_direction.dot(target.axis.vector()).abs()
+    };
     let mut target = targets
         .iter()
         .flatten()
-        .min_by(|a, b| a.distance.total_cmp(&b.distance))
+        .min_by(|a, b| score(a).total_cmp(&score(b)))
         .copied()?;
     // Nearby world axes share an exact intersection. Acquire it even when
     // geometry snapping is disabled, rather than sliding along just one axis.
@@ -1571,6 +1588,74 @@ fn query_visible_opaque(
 }
 
 #[cfg(test)]
+mod axis_target_tests {
+    use super::*;
+
+    #[test]
+    fn each_projected_axis_acquires_and_releases_at_the_same_screen_distance() {
+        let model = Model::default();
+        let size = DVec2::new(1100., 800.);
+        for projection in [crate::Projection::Perspective, crate::Projection::Parallel] {
+            let camera = Camera {
+                projection,
+                ..Camera::default()
+            };
+            let origin = camera.project(DVec3::ZERO, size).unwrap();
+            for start in [None, Some(DVec3::ZERO)] {
+                let infer_at = |cursor| {
+                    infer_with_snapping(&model, &camera, size, cursor, start, None, false, true)
+                        .unwrap()
+                };
+                // Sweep across both sides of the vertical direction between horizontal targets.
+                for axis in [Axis::X, Axis::Z, Axis::Y, Axis::Z] {
+                    let direction =
+                        (camera.project(axis.vector(), size).unwrap() - origin).normalize();
+                    let across = DVec2::new(-direction.y, direction.x);
+                    let expected = if start.is_some() {
+                        Inference::Axis(axis)
+                    } else {
+                        Inference::OnAxis(axis)
+                    };
+                    for sign in [-1., 1.] {
+                        let along = origin + direction * (180. * sign);
+                        let snap = infer_at(along + across * 13.);
+                        assert_eq!(snap.kind, expected, "{projection:?} {start:?} {sign}");
+                        assert!(camera.project(snap.point, size).unwrap().distance(along) < 1e-7);
+                        assert_eq!(infer_at(along + across * 24.).kind, Inference::Plane);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_axes_favor_the_one_seen_more_side_on() {
+        let model = Model::default();
+        let size = DVec2::new(1100., 800.);
+        for (pitch, axis) in [(0.35, Axis::Z), (0.95, Axis::X)] {
+            let camera = Camera {
+                yaw: 0.,
+                pitch,
+                ..Camera::default()
+            };
+            let cursor = camera.project(DVec3::ZERO, size).unwrap() - DVec2::Y * 100.;
+            let snap = infer_with_snapping(
+                &model,
+                &camera,
+                size,
+                cursor,
+                Some(DVec3::ZERO),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+            assert_eq!(snap.kind, Inference::Axis(axis));
+        }
+    }
+}
+
+#[cfg(test)]
 mod plane_lock_tests {
     use super::*;
 
@@ -1692,7 +1777,7 @@ mod measurement_snap_tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn annotation_targets_are_opt_in_hidden_aware_and_available_to_cached_moves() {
+    fn measurement_and_guide_targets_are_independent_for_drawing_and_cached_moves() {
         let mut model = Model::default();
         let a = DVec3::new(4., 3., 2.);
         let b = DVec3::new(8., 3., 2.);
@@ -1700,7 +1785,6 @@ mod measurement_snap_tests {
         let dimension = model.add_dimension(a + DVec3::Y * 3., b + DVec3::Y * 3., DVec3::Z).unwrap();
         let angular = model.add_angular_dimension(DVec3::new(4., 8., 0.), DVec3::new(6., 8., 0.), DVec3::new(4., 10., 0.)).unwrap();
         let guide = model.add_guide(DVec3::new(5., 12., 1.), None).unwrap();
-        let targets = SnapTargets { measurements: true, edges: false, faces: false, face_centers: false, only_visible: false };
         let camera = Camera::default();
         let size = DVec2::new(1200., 800.);
         let checks = [(text, b), (text, a.lerp(b, 0.25)),
@@ -1708,15 +1792,29 @@ mod measurement_snap_tests {
             (angular, model.dimensions[&angular].label_position(&model)),
             (guide, model.guides[&guide].origin)];
         for (id, point) in checks {
+            let is_guide = id == guide;
+            let targets = SnapTargets {
+                measurements: !is_guide,
+                guides: is_guide,
+                edges: false,
+                faces: false,
+                face_centers: false,
+                only_visible: false,
+            };
             let cursor = camera.project(point, size).unwrap();
-            let snap = infer_with_constraint(&model, &camera, size, cursor, None, None, true, false, None, targets).unwrap();
+            let snap = infer_with_constraint(&model, &camera, size, cursor, None, None, !is_guide, false, None, targets).unwrap();
             assert!(snap.point.distance(point) < 1e-6, "{id}: {snap:?}");
             assert!(matches!(snap.kind, Inference::GuidePoint | Inference::OnGuide));
-            let disabled = infer_with_constraint(&model, &camera, size, cursor, None, None, true, false, None, SnapTargets { measurements: false, ..targets });
-            assert!(!disabled.is_some_and(|s| matches!(s.kind, Inference::GuidePoint | Inference::OnGuide)));
             let mut cached = MoveSnapCache::excluding(&model, &BTreeSet::new());
-            let snap = cached.infer_with_constraint(&camera, size, cursor, DVec3::ZERO, None, true, false, targets).unwrap().snap;
+            let snap = cached.infer_with_constraint(&camera, size, cursor, DVec3::ZERO, None, !is_guide, false, targets).unwrap().snap;
             assert!(snap.point.distance(point) < 1e-6);
+            let other_targets = SnapTargets { measurements: is_guide, guides: !is_guide, ..targets };
+            let disabled = infer_with_constraint(&model, &camera, size, cursor, None, None, true, false, None, other_targets);
+            let disabled_move = cached.infer_with_constraint(&camera, size, cursor, DVec3::ZERO, None, true, false, other_targets);
+            for snap in [disabled, disabled_move.map(|inference| inference.snap)] {
+                assert!(!snap.is_some_and(|s| s.point.distance(point) < 1e-6
+                    && matches!(s.kind, Inference::GuidePoint | Inference::OnGuide)));
+            }
             model.hidden.insert(id);
             let hidden = infer_with_constraint(&model, &camera, size, cursor, None, None, true, false, None, targets);
             assert!(!hidden.is_some_and(|s| s.point.distance(point) < 1e-6 && matches!(s.kind, Inference::GuidePoint | Inference::OnGuide)));

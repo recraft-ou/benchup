@@ -284,6 +284,7 @@ pub fn benchup_validate_snapping(source: &str) -> Result<String, JsValue> {
                 let targets = match i % 3 {
                     1 => SnapTargets {
                         measurements: false,
+                        guides: false,
                         edges: true,
                         faces: false,
                         face_centers: false,
@@ -291,6 +292,7 @@ pub fn benchup_validate_snapping(source: &str) -> Result<String, JsValue> {
                     },
                     2 => SnapTargets {
                         measurements: false,
+                        guides: false,
                         edges: false,
                         faces: true,
                         face_centers: true,

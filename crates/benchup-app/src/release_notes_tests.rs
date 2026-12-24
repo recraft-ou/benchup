@@ -161,7 +161,8 @@ fn unseen_release_opens_once_at_startup_in_full_and_compact_layouts() {
         h.size.x = width;
         assert!(h.app.release_notes.has_unread());
         // Match startup: restore preferences before checking the read version.
-        h.app.restore_inspector_preferences(&h.ctx, None);
+        // A first launch follows the system language; pin it so labels match.
+        h.app.restore_inspector_preferences_with_language(&h.ctx, None, || "en_US");
         h.app.release_notes.open_if_unread();
         h.frame(vec![], egui::Modifiers::NONE);
         let notes = h.frame(vec![], egui::Modifiers::NONE);

@@ -47,6 +47,7 @@ impl BenchUpApp {
         }
     }
 
+    #[allow(dead_code, reason = "Retained after removing its Tools menu entry")]
     pub(super) fn glue_selection(&mut self, ctx: &egui::Context) {
         if !self.wood_glue_edit_allowed(ctx) {
             return;

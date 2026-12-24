@@ -3,14 +3,15 @@
 use super::{finish_settings, stock_settings};
 use crate::renderer::EntityCache;
 use benchup_core::{
-    DVec3, MaterialId, Model, StockMaterial,
+    DVec3, FaceStyle, MaterialId, Model, StockMaterial,
+    connections::ConnectionOperation,
     surface_treatment::{Appearance, Settings, Sheen, Step},
 };
 use eframe::egui;
 use finish_settings::{FinishType, Formula};
 use glam::{DMat3, Vec3};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -61,20 +62,19 @@ impl Default for Wood {
     }
 }
 
-/// The look of stock only the project knows (its definition names a wood species, e.g. stock an
-/// agent created); stock listed in the app's catalog takes its look from the catalog instead.
-fn project_wood(model: &Model, id: MaterialId) -> Wood {
-    model
-        .stock_materials
-        .get(&id)
-        .and_then(|stock| stock.species.as_deref())
-        .and_then(benchup_core::wood_species::find)
-        .and_then(|species| stock_settings::WoodType::from_species(species.shader_id))
-        .map(|wood_type| {
-            let (color, grain) = wood_type.appearance();
-            Wood { color, grain, species: wood_type.species() }
-        })
-        .unwrap_or_default()
+impl Wood {
+    /// The look of stock that is not in the app's catalog: its species when the definition names one.
+    fn for_material(material: Option<&StockMaterial>) -> Self {
+        let Some(material) = material else {
+            return Self::default();
+        };
+        let kind = stock_settings::WoodType::of_material(material);
+        Self {
+            color: stock_settings::default_wood_color(&material.name, kind),
+            grain: kind.appearance().1,
+            species: kind.species(),
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -83,7 +83,12 @@ pub(crate) struct Catalog {
     legacy_wood: BTreeMap<StockMaterial, Wood>,
     products: BTreeMap<MaterialId, Layer>,
     defaults: Recipe,
+    stock_tints: Option<Arc<BTreeMap<u64, [u8; 3]>>>,
+    /// Where the grain starts in parts that joints or routing cut, relative to the part's frame.
+    grain_anchors: Option<Arc<GrainAnchors>>,
 }
+
+type GrainAnchors = BTreeMap<u64, DVec3>;
 
 impl Catalog {
     #[cfg(test)]
@@ -92,13 +97,10 @@ impl Catalog {
     }
 
     pub(super) fn new(stock: &stock_settings::Settings, defaults: &Settings) -> Self {
-        let wood = |stock: &stock_settings::Stock| {
-            let (color, grain) = stock.wood_type.appearance();
-            Wood {
-                color: stock.appearance_color.unwrap_or(color),
-                grain,
-                species: stock.wood_type.species(),
-            }
+        let wood = |stock: &stock_settings::Stock| Wood {
+            color: stock.rgb(),
+            grain: stock.wood_type.appearance().1,
+            species: stock.wood_type.species(),
         };
         Self {
             wood: stock.wood.iter().map(|s| (s.id, wood(s))).collect(),
@@ -123,6 +125,8 @@ impl Catalog {
                 })
                 .collect(),
             defaults: Recipe::from_settings(defaults),
+            stock_tints: None,
+            grain_anchors: None,
         }
     }
 
@@ -130,8 +134,41 @@ impl Catalog {
         ctx: &egui::Context,
         stock: &stock_settings::Settings,
         defaults: &Settings,
+        revision: u64,
+        source: &Model,
     ) -> Arc<Self> {
-        let candidate = Self::new(stock, defaults);
+        // Legacy projects paint every face of a board. Read only uniform tints
+        // from uncut stock, before CSG can create faces or copy a tool's color.
+        let stock_tints = (!source.face_colors.is_empty()).then(|| {
+            type Tints = (u64, Arc<BTreeMap<u64, [u8; 3]>>);
+            let id = egui::Id::unique("viewport stock colors");
+            if let Some((_, tints)) = ctx.data(|d| d.get_temp::<Tints>(id)).filter(|t| t.0 == revision) {
+                return tints;
+            }
+            let tints = Arc::new(source.objects.iter().filter_map(|(&id, board)| {
+                let mut faces = board.entities.iter().filter(|f| source.faces.contains_key(f));
+                let tint = *source.face_colors.get(faces.next()?)?;
+                faces.all(|f| source.face_colors.get(f) == Some(&tint)).then_some((id, tint))
+            }).collect::<BTreeMap<_,_>>());
+            ctx.data_mut(|d| d.insert_temp(id, (revision, tints.clone())));
+            tints
+        });
+        // Measure cut parts on their stock: a cut can change a part's bounds, and
+        // the grain must not move with it.
+        let grain_anchors = source.has_machining().then(|| {
+            let id = egui::Id::unique("viewport grain anchors");
+            if let Some((_, anchors)) = ctx.data(|d| d.get_temp::<(u64, Arc<GrainAnchors>)>(id)).filter(|t| t.0 == revision) {
+                return anchors;
+            }
+            let anchors = Arc::new(grain_anchors(source));
+            ctx.data_mut(|d| d.insert_temp(id, (revision, anchors.clone())));
+            anchors
+        });
+        let candidate = Self {
+            stock_tints,
+            grain_anchors,
+            ..Self::new(stock, defaults)
+        };
         ctx.data_mut(|data| {
             let key = egui::Id::unique("viewport surface appearance catalog");
             if let Some(current) = data.get_temp::<Arc<Self>>(key)
@@ -417,6 +454,66 @@ pub(crate) struct Materials<'a> {
     objects: HashMap<u64, Option<FaceMaterial>>,
 }
 
+/// The part's grain frame: world to grain (grain axis first), and grain to world.
+fn grain_frame(object: &benchup_core::Object) -> (DMat3, DMat3) {
+    let linear = object.transform.unwrap_or_default().linear();
+    let axis = object
+        .grain_axis()
+        .and_then(DVec3::try_normalize)
+        .unwrap_or(DVec3::X);
+    let helper = if axis.z.abs() < 0.9 {
+        DVec3::Z
+    } else {
+        DVec3::Y
+    };
+    let across = helper.cross(axis).normalize();
+    let rows = DMat3::from_cols(axis, across, axis.cross(across)).transpose();
+    (rows * linear.inverse(), linear * rows.transpose())
+}
+
+/// World-space start of the grain in `object`, whose stock is assigned to `stock_owner`.
+/// Groups carry no transform, so their translation is zero and the wood would be sampled at
+/// world coordinates, far from its pith: anchor to the bounds of the stock-owning part.
+fn grain_origin(model: &Model, object: &benchup_core::Object, stock_owner: u64) -> DVec3 {
+    let (_, basis) = grain_frame(object);
+    model
+        .selection_bounds_in_basis(&BTreeSet::from([stock_owner]), basis)
+        .map_or(object.transform.unwrap_or_default().translation, |(lo, hi)| {
+            anchored_origin(basis, lo, hi, stock_owner)
+        })
+}
+
+fn grain_anchors(source: &Model) -> GrainAnchors {
+    let mut entities = EntityCache::default();
+    entities.update(source);
+    let owner = |id: u64| {
+        std::iter::successors(Some(id), |&id| entities.parent(id)).find(|id| {
+            source
+                .objects
+                .get(id)
+                .is_some_and(|o| o.stock_material_id.is_some() || o.stock_material.is_some())
+        })
+    };
+    let joined = source
+        .connections
+        .values()
+        .filter(|c| matches!(c.operation, ConnectionOperation::Joinery(_)))
+        .flat_map(|c| c.members);
+    let cut: BTreeSet<u64> = joined
+        .chain(source.routes.keys().copied())
+        .filter_map(owner)
+        .collect();
+    source
+        .objects
+        .values()
+        .filter_map(|object| {
+            let stock_owner = owner(object.id).filter(|id| cut.contains(id))?;
+            let frame = object.transform.unwrap_or_default().translation;
+            Some((object.id, grain_origin(source, object, stock_owner) - frame))
+        })
+        .collect()
+}
+
 impl<'a> Materials<'a> {
     pub fn new(model: &'a Model, entities: &'a EntityCache, catalog: Option<&'a Catalog>) -> Self {
         Self {
@@ -427,28 +524,57 @@ impl<'a> Materials<'a> {
         }
     }
 
+    // The evaluated solid stores the router marker as face paint. Use the
+    // board's uniform paint or normal stock material on machined faces.
+    fn paint(&self, face: u64) -> Option<[u8; 3]> {
+        if !self.model.routing_appearance.faces.contains(&face) {
+            return self.model.face_colors.get(&face).copied();
+        }
+        let owner = self.entities.parent(face)?;
+        self.catalog?.stock_tints.as_ref()?.get(&owner).copied()
+    }
+
+    pub fn appearance(
+        &mut self, face: u64, display: &benchup_core::DisplaySettings,
+        show_finish: bool,
+    ) -> (Option<FaceMaterial>, Option<[u8; 3]>) {
+        if display.color_by_tag {
+            return (None, self.entities.get(face).tag_color);
+        }
+        if !matches!(display.face_style, FaceStyle::Shaded | FaceStyle::Materials) {
+            return (None, None);
+        }
+        let finish = show_finish.then(|| self.for_face(face)).flatten();
+        let color = finish.map(|s| s.color).or_else(|| self.paint(face));
+        let texture = finish.filter(|_| display.face_style == FaceStyle::Materials);
+        (texture, color)
+    }
+
     pub fn for_face(&mut self, face: u64) -> Option<FaceMaterial> {
         let catalog = self.catalog?;
         let owner = self.entities.parent(face)?;
+        let tint = catalog.stock_tints.as_ref()
+            .and_then(|colors| colors.get(&owner));
+        if tint.is_none() && self.paint(face).is_some() { return None; }
         *self.objects.entry(owner).or_insert_with(|| {
             let object = self.model.objects.get(&owner)?;
             let mut stock_owner = object;
-            let wood = loop {
+            let mut wood = loop {
                 if let Some(id) = stock_owner.stock_material_id {
-                    break catalog
-                        .wood
-                        .get(&id)
-                        .copied()
-                        .unwrap_or_else(|| project_wood(self.model, id));
+                    break catalog.wood.get(&id).copied().unwrap_or_else(|| {
+                        Wood::for_material(self.model.stock_materials.get(&id))
+                    });
                 }
                 if let Some(legacy) = &stock_owner.stock_material {
-                    break catalog.legacy_wood.get(legacy).copied().unwrap_or_default();
+                    break catalog.legacy_wood.get(legacy).copied()
+                        .unwrap_or_else(|| Wood::for_material(Some(legacy)));
                 }
                 stock_owner = self
                     .model
                     .objects
                     .get(&self.entities.parent(stock_owner.id)?)?;
             };
+            if let Some(&color) = tint { wood.color = color; }
             let recipe = object
                 .surface_treatment_override()
                 .map(Recipe::from_settings);
@@ -457,29 +583,15 @@ impl<'a> Materials<'a> {
                 recipe.as_ref().unwrap_or(&catalog.defaults),
                 &catalog.products,
             );
-            let frame = object.transform.unwrap_or_default();
-            let axis = object
-                .grain_axis()
-                .and_then(DVec3::try_normalize)
-                .unwrap_or(DVec3::X);
-            let helper = if axis.z.abs() < 0.9 {
-                DVec3::Z
-            } else {
-                DVec3::Y
-            };
-            let across = helper.cross(axis).normalize();
-            let rows = DMat3::from_cols(axis, across, axis.cross(across)).transpose();
-            let local = rows * frame.linear().inverse();
-            // Groups carry no transform, so `frame.translation` is zero and the
-            // wood would be sampled at world coordinates, far from its pith.
-            // Anchor to the stock-owning part instead.
-            let basis = frame.linear() * rows.transpose();
-            let origin = self
-                .model
-                .selection_bounds_in_basis(&std::collections::BTreeSet::from([stock_owner.id]), basis)
-                .map_or(frame.translation, |(lo, hi)| {
-                    anchored_origin(basis, lo, hi, stock_owner.id)
-                });
+            let (local, _) = grain_frame(object);
+            let origin = catalog
+                .grain_anchors
+                .as_ref()
+                .and_then(|anchors| anchors.get(&owner))
+                .map_or_else(
+                    || grain_origin(self.model, object, stock_owner.id),
+                    |anchor| object.transform.unwrap_or_default().translation + *anchor,
+                );
             local.is_finite().then_some(FaceMaterial {
                 color: surface.color,
                 params: surface.params,
@@ -655,11 +767,12 @@ mod tests {
         model.stock_materials.insert(oak, stock(Some("oak")));
         model.stock_materials.insert(plain, stock(None));
         let (want_color, want_grain) = stock_settings::WoodType::Pine.appearance();
-        let wood = project_wood(&model, pine);
+        let look = |id| Wood::for_material(model.stock_materials.get(&id));
+        let wood = look(pine);
         assert_eq!((wood.color, wood.grain, wood.species), (want_color, want_grain, 3));
         // No ring model yet (oak), no species, or no definition at all: generic wood.
         for id in [oak, plain, unlisted] {
-            assert_eq!(project_wood(&model, id), Wood::default());
+            assert_eq!(look(id), Wood::default());
         }
     }
 

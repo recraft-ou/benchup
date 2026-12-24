@@ -18,6 +18,8 @@ struct SavedSelection {
     token: String,
     selected: BTreeSet<u64>,
     context: Option<u64>,
+    #[serde(default)]
+    section_selections: std::collections::BTreeMap<String, benchup_core::document::SectionSelection>,
 }
 pub(crate) fn invalidate_selection_source() {
     *AUTOSAVE_TOKEN.lock().unwrap() = None;
@@ -74,6 +76,7 @@ fn restore_autosave(
     {
         doc.selection = selection.selected;
         doc.selection_context = selection.context;
+        doc.section_selections = selection.section_selections;
     }
     *AUTOSAVE_TOKEN.lock().unwrap() = Some(token);
     Ok(doc)
@@ -102,6 +105,7 @@ fn selection_json(doc: &Document) -> Result<Option<String>, String> {
         token,
         selected: doc.selection.clone(),
         context: doc.selection_context,
+        section_selections: doc.section_selections.clone(),
     })
     .map(Some)
     .map_err(|e| e.to_string())
@@ -112,6 +116,21 @@ pub(crate) fn data_dir() -> Result<std::path::PathBuf, String> {
     if let Some(path) = crate::identity::data_override() {
         return Ok(path);
     }
+    // UI tests exercise real end-of-frame selection autosaves. Isolate each
+    // test thread from the user's recovery files and from simultaneous tests.
+    #[cfg(test)]
+    {
+        thread_local! {
+            static DATA: std::io::Result<tempfile::TempDir> = tempfile::tempdir();
+        }
+        return DATA.with(|dir| dir.as_ref().map(|d| d.path().to_owned()).map_err(ToString::to_string));
+    }
+    #[cfg(not(test))]
+    default_data_dir()
+}
+
+#[cfg(not(any(test, target_arch = "wasm32")))]
+fn default_data_dir() -> Result<std::path::PathBuf, String> {
     let new = directories::ProjectDirs::from("", "BenchUp", "BenchUp")
         .map(|d| d.data_local_dir().to_path_buf())
         .ok_or_else(|| tr!("storage.cannot_locate_the_application_data_directory").to_owned())?;
@@ -234,6 +253,7 @@ mod tests {
             token,
             selected: BTreeSet::from([edge]),
             context: None,
+            section_selections: Default::default(),
         })
         .unwrap();
         assert_eq!(

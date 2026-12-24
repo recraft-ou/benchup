@@ -428,9 +428,40 @@ fn guide_intersections_and_explicit_axis_locks_remain_exact() {
     h.app.lock = Some(Axis::Y);
     let snap = h
         .app
-        .construction_snap(cursor, Some(origin), Some(Axis::Y))
+        .construction_snap(cursor, Some(origin), Some(AxisConstraint::Axis(Axis::Y)))
         .unwrap();
     assert!((snap.point - origin).cross(DVec3::Y).length() < 1e-6);
+}
+
+#[test]
+fn guide_snapping_is_independent_of_object_and_measurement_snapping() {
+    let mut h = Harness::new();
+    let point = DVec3::new(1.2, -0.7, 1.);
+    h.app.doc.model.add_guide(point, Some(DVec3::X)).unwrap();
+    h.app.doc.model.add_guide(point, Some(DVec3::Y)).unwrap();
+    let measurement = point + DVec3::Y * 2.;
+    h.app.doc.model.add_text(measurement, DVec3::Z, "Reference").unwrap();
+    h.app.set_tool(Tool::Line);
+    h.app.snap_to_edge = false;
+    h.app.snap_to_face = false;
+    h.app.snap_to_face_center = false;
+    h.app.sync_geometry_snapping();
+    assert!(!h.app.doc.snap_to_geometry);
+
+    let cursor = h.at(point) + egui::vec2(2., 2.);
+    h.app.update_pointer(cursor);
+    let snap = h.app.snap.unwrap();
+    assert_eq!(snap.kind, Inference::GuidePoint);
+    assert!(snap.point.distance(point) < 1e-6);
+
+    h.app.snap_to_guide = false;
+    h.app.snap_to_measurements = true;
+    h.app.sync_geometry_snapping();
+    h.app.update_pointer(cursor);
+    assert!(!h.app.snap.is_some_and(|snap| matches!(snap.kind, Inference::GuidePoint | Inference::OnGuide)));
+    let cursor = h.at(measurement);
+    h.app.update_pointer(cursor);
+    assert!(h.app.snap.unwrap().point.distance(measurement) < 1e-6);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! available for every other display mode and transient editing preview.
 use super::*;
 
-use crate::theme::{FacePalette, Palette};
+use crate::theme::{FacePalette, JOINERY_PART_COLORS, JOINERY_PART_TINT, Palette};
 use crate::app::surface_appearance::{Materials, appearance_changed};
 #[path = "resident_appearance.rs"]
 mod appearance;
@@ -19,6 +19,7 @@ mod markers;
 #[path = "resident_regression.rs"]
 mod regression;
 const VISIBILITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+const PAPER_VISIBILITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -53,6 +54,7 @@ struct EdgeInstance {
     width: f32,
     faces: [u32; 4],
     interaction: [u32; 2],
+    silhouette_only: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -83,10 +85,14 @@ struct Uniform {
     edge_normal: [f32; 4],
     marker_fill: [f32; 4],
     scale_pivot: [f32; 4],
-    scale_factors: [f32; 4],
+    scale_factors: [f32; 3],
+    joint_first: u32,
+    joint_offset: [f32; 3],
+    joint_second: u32,
     agent_effect: [f32; 4],
     volume_low: [f32; 4],
     volume_high: [f32; 4],
+    joint_colors: [[f32; 4]; 2],
 }
 #[derive(Default)]
 pub(super) struct Cache {
@@ -111,6 +117,8 @@ struct Geometry {
     faces: Vec<FaceVertex>,
     materials: Vec<SurfaceVertex>,
     edges: Vec<EdgeInstance>,
+    visible_edge_count: u32,
+    hidden_edge_ranges: BTreeMap<u64, std::ops::Range<u32>>,
     markers: Vec<MarkerInstance>,
     origin: DVec3,
     bounds: (DVec3, DVec3),
@@ -146,6 +154,7 @@ struct Draw {
     uniform: Uniform,
     shadows: Option<Arc<shadows::Map>>,
     markers: bool,
+    hidden_wireframes: std::collections::BTreeSet<u64>,
     appearance: Arc<Vec<u32>>,
     references: Vec<Vertex>,
     reference_indices: Vec<u32>,
@@ -158,8 +167,10 @@ struct Pipelines {
     shadow: wgpu::RenderPipeline,
     unshadowed: wgpu::TextureView,
     visibility: wgpu::RenderPipeline,
+    paper_visibility: wgpu::RenderPipeline,
     edge_depth: wgpu::RenderPipeline,
     edge: wgpu::RenderPipeline,
+    paper_edge: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     visibility_layout: wgpu::BindGroupLayout,
     srgb: bool,
@@ -167,20 +178,23 @@ struct Pipelines {
 
 fn geometry_key(key: &SceneKey) -> SceneKey {
     let mut key = SceneKey {
-        joinery_members: key.joinery_members,
+        stage_joint: key.stage_joint, joinery_members: key.joinery_members,
         joint_preview: key.joint_preview.clone(),
         model_revision: key.model_revision,
         edit_context: None, camera: Camera::default(), size: DVec2::ZERO,
         pixels_per_point: 1., display: key.display.clone(), surface_catalog: key.surface_catalog.clone(), dark: key.dark,
         tool: benchup_core::Tool::Orbit, selected: Default::default(), hover: None,
-        outliner_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
+        hidden_wireframes: Default::default(),
+        outliner_hover: Default::default(), solid_sidebar_hover: false, erasing: Default::default(), reference_bounds: None,
     };
     key.display.group_emphasis = false;
     // Reference overlays are submitted separately from the retained geometry.
     key.display.axes = false;
     key.display.grid = false;
     key.display.guides = false;
+    key.display.wood_joinery = false;
     key.display.edges = true;
+    key.display.ground_shadow = false;
     // Light, intensity and filtering affect the cached shadow map/uniform,
     // never the retained world geometry.
     key.display.shadows = false;
@@ -342,6 +356,11 @@ pub(crate) fn edited_geometry(
         );
     }
     let mut edges = changed(&source.edges, &model.edges);
+    let before = &source.routing_appearance;
+    let after = &model.routing_appearance;
+    edges.extend(before.edges.symmetric_difference(&after.edges));
+    edges.extend(before.sharp_edges.symmetric_difference(&after.sharp_edges));
+    edges.extend(before.smooth_edges.symmetric_difference(&after.smooth_edges));
     edges.extend(changed(&source.dimensions, &model.dimensions));
     if !vertices.is_empty() {
         edges.extend(model.dimensions.values().filter(|d| {
@@ -424,6 +443,10 @@ pub(crate) fn edited_geometry(
 }
 
 pub(crate) fn supported(key: &SceneKey, model: &Model, faces: &FaceCache) -> bool {
+    supported_capture(key, model, faces, false)
+}
+
+pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache, paper: bool) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         thread_local! {
@@ -438,10 +461,8 @@ pub(crate) fn supported(key: &SceneKey, model: &Model, faces: &FaceCache) -> boo
     let d = &key.display;
     model.faces.len() >= 1024
         && faces.max_edge_faces <= 4
-        && matches!(
-            d.face_style,
-            benchup_core::FaceStyle::Materials | benchup_core::FaceStyle::Shaded
-        )
+        && (matches!(d.face_style, benchup_core::FaceStyle::Materials | benchup_core::FaceStyle::Shaded)
+            || (paper && d.face_style == benchup_core::FaceStyle::HiddenLine && !d.shadows))
         && key.joinery_members.is_none()
         && key.joint_preview.is_none()
         && !(d.x_ray
@@ -551,6 +572,10 @@ impl SceneCache {
                 .flatten();
             let dirty = dirty.and_then(|mut dirty| {
                 let catalog_changed = self.resident.source_catalog != key.surface_catalog;
+                // A change to the original board paint can affect routed faces.
+                if catalog_changed {
+                    dirty.extend(&model.routing_appearance.faces);
+                }
                 if key.surface_catalog.is_some() || self.resident.source_catalog.is_some() {
                     let source = self.resident.source.as_ref().unwrap();
                     // Only treatments and the part's grain direction change
@@ -634,6 +659,14 @@ impl SceneCache {
         let geometry = Arc::clone(self.resident.geometry.as_ref().unwrap());
         let source_bounds = self.resident.bounds.unwrap_or(geometry.bounds);
         let bounds = scaled_scene_bounds(source_bounds, self.scale_transform);
+        let bounds = self.joint_pose.map_or(bounds, |pose| {
+            let padding = pose.first_offset.abs();
+            (bounds.0 - padding, bounds.1 + padding)
+        });
+        let [joint_first, joint_second] = self.joint_pose.map_or([0; 2], |pose| {
+            let hierarchy = self.resident.hierarchy.as_ref().unwrap();
+            pose.members.map(|member| hierarchy.slot(member))
+        });
         let clip_bounds = include_reference_bounds(Some(bounds), key.reference_bounds).unwrap();
         let (near, far) = clip_planes(&key.camera, clip_bounds);
         let matrix = key.camera.matrix_with_clip_planes(key.size, near, far)
@@ -666,6 +699,7 @@ impl SceneCache {
         }
         let callback = Draw {
             shadows: shadows.clone(),
+            hidden_wireframes: key.hidden_wireframes.clone(),
             markers: key.selected.iter().any(|id| model.edges.contains_key(id)
                 || model.routing_appearance.endpoint_control(*id).is_some()),
             appearance,
@@ -702,13 +736,18 @@ impl SceneCache {
                     u32::from(key.edit_context.is_some() && key.display.group_emphasis),
                     u32::from(key.display.edges),
                     u32::from(key.tool == benchup_core::Tool::Erase)
-                        | (u32::from(!self.resident.removed.is_empty()) << 1),
+                        | (u32::from(!self.resident.removed.is_empty()) << 1)
+                        | (u32::from(key.solid_sidebar_hover) << 3),
                 ],
                 face_selected: rgba(face_palette.selected),
                 face_hovered: rgba(face_palette.hovered),
                 face_inactive: rgba(face_palette.inactive),
                 edge_selected: rgba(crate::theme::ACCENT),
-                edge_hovered: rgba(if key.tool == benchup_core::Tool::Router { palette.accent } else { palette.green }),
+                edge_hovered: rgba(if matches!(key.tool, benchup_core::Tool::Router | benchup_core::Tool::Clean) && !key.solid_sidebar_hover {
+                    palette.accent
+                } else {
+                    palette.green
+                }),
                 edge_inactive: rgba(if key.dark {
                     palette.border
                 } else {
@@ -719,20 +758,26 @@ impl SceneCache {
                 marker_fill: rgba(palette.paper),
                 scale_pivot: self.scale_transform.map_or([0.; 4], |scale|
                     (scale.pivot - geometry.origin).extend(1.).as_vec4().to_array()),
-                scale_factors: self.scale_transform.map_or([1.; 4], |scale|
-                    scale.factors.extend(0.).as_vec4().to_array()),
+                scale_factors: self.scale_transform.map_or([1.; 3], |scale| scale.factors.as_vec3().to_array()),
+                joint_first,
+                joint_offset: self.joint_pose.map_or([0.; 3], |pose| pose.first_offset.as_vec3().to_array()),
+                joint_second,
                 agent_effect: self.agent_effects.parameters(&key.camera, rect),
                 volume_low: key.reference_bounds.map_or([0.; 4], |(low, _)|
                     (low - geometry.origin).extend(1.).as_vec4().to_array()),
                 volume_high: key.reference_bounds.map_or([0.; 4], |(_, high)|
                     (high - geometry.origin).extend(0.).as_vec4().to_array()),
+                joint_colors: JOINERY_PART_COLORS.map(|color| {
+                    let [r, g, b, _] = rgba(color);
+                    [r, g, b, JOINERY_PART_TINT]
+                }),
                 flags: [
                     0.,
                     key.camera.projection_blend.map_or_else(
                         || f32::from(u8::from(key.camera.projection == benchup_core::Projection::Parallel)),
                         |weight| (1. - weight) as f32,
                     ),
-                    0.,
+                    f32::from(u8::from(key.display.face_style == benchup_core::FaceStyle::HiddenLine)),
                     0.,
                 ],
             },
@@ -813,20 +858,15 @@ impl Geometry {
             // Visibility IDs also address interaction states. Retained edges
             // can then ignore depth allowances from an erased incident face.
             let face_id = hierarchy.slot(face.id);
-            let entity = entities.get(face.id);
             let cached = faces.get(face.id);
-            let material = if key.display.color_by_tag {
-                entity.tag_color.as_ref()
-            } else if key.display.face_style == benchup_core::FaceStyle::Materials {
-                model.face_colors.get(&face.id)
-            } else {
-                None
-            };
-            let finish = if material.is_none() { materials.for_face(face.id) } else { None };
-            let material = if model.routing_appearance.faces.contains(&face.id) {
-                Some(&benchup_core::router::CUT_COLOR)
-            } else { material };
-            let color = material.copied().or(finish.map(|surface| surface.color))
+            let (finish, rgb) = materials.appearance(face.id, &key.display, true);
+            let paper = key.display.face_style == benchup_core::FaceStyle::HiddenLine;
+            // In the isolated joinery detail, other owners are loose connectors.
+            let connector_color = key.joinery_members.filter(|_| key.stage_joint)
+                .filter(|members| entities.parent(face.id).is_some_and(|owner| !members.contains(&owner)))
+                .and_then(|_| model.face_colors.get(&face.id)).copied();
+            let surface_color = connector_color.or(if paper { Some(key.display.background) } else { rgb });
+            let color = surface_color
                 .map_or(face_palette.front, |[r, g, b]| Color32::from_rgb(r, g, b));
             let anchor = model.vertices[&face.vertices[0]].position;
             let (bare, coated, glue) = cached.glue.as_ref().map_or(
@@ -837,7 +877,7 @@ impl Geometry {
                 .chain(coated.iter().map(|triangle| (triangle, glue)))
             {
                 for &p in triangle {
-                    if let Some(surface) = finish {
+                    if let Some(surface) = finish.filter(|_| !paper) {
                         material_vertices.resize(vertices.len(), SurfaceVertex::default());
                         material_vertices.push(SurfaceVertex {
                             grain: surface.coordinates(p),
@@ -894,7 +934,7 @@ impl Geometry {
                         .normalize_or_zero()
                         * sign;
                     surfaces.entry((a.min(b), a.max(b))).or_default().push((
-                        cached.normal,
+                        cached.winding_normal,
                         inward,
                         face_id,
                     ));
@@ -902,12 +942,22 @@ impl Geometry {
             }
         }
         let mut edges = Vec::new();
+        let mut hidden_edges: BTreeMap<u64, Vec<EdgeInstance>> = BTreeMap::new();
         let mut endpoints: std::collections::BTreeMap<u64, Vec<u32>> = Default::default();
-        for edge in model.edges.values().filter(|e| {
-            dirty.is_none_or(|dirty| dirty.contains(&e.id))
-                && entities.get(e.id).displayed(&key.display)
-                && (!model.routing_appearance.smooth_edges.contains(&e.id) || key.display.hidden_geometry)
-        }) {
+        for edge in stroke_edges(model).filter(|e| dirty.is_none_or(|dirty| dirty.contains(&e.id))) {
+            let state = entities.get(edge.id);
+            let silhouette_only = model.routing_appearance.smooth_edges.contains(&edge.id);
+            if !state.displayed(&key.display) {
+                if !silhouette_only && let Some(owner) = state.hidden_wireframe_owner() {
+                    let (a, b) = model.points(edge);
+                    hidden_edges.entry(owner).or_default().push(EdgeInstance {
+                        a: point(a), b: point(b), width: -3.,
+                        interaction: hierarchy.pair(edge.id),
+                        ..bytemuck::Zeroable::zeroed()
+                    });
+                }
+                continue;
+            }
             // Evaluated machining vertices describe tessellation, not editable
             // drawing endpoints. Their controls are retained from the stock.
             if !model.routing_appearance.sources.contains_key(&edge.id) {
@@ -915,11 +965,7 @@ impl Geometry {
                     endpoints.entry(vertex).or_default().push(hierarchy.slot(edge.id));
                 }
             }
-            let state = entities.get(edge.id);
-            let color = if model.routing_appearance.edges.contains(&edge.id) {
-                let [r, g, b] = benchup_core::router::EDGE_COLOR;
-                Color32::from_rgb(r, g, b)
-            } else if key.display.color_by_tag {
+            let color = if key.display.color_by_tag {
                 state
                     .tag_color
                     .map_or(palette.ink, |rgb| Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
@@ -954,6 +1000,7 @@ impl Geometry {
                 width,
                 faces: [f0, f1, f2, f3],
                 interaction: hierarchy.pair(edge.id),
+                silhouette_only: u32::from(silhouette_only),
             });
         }
         // Original routed paths are interaction-only instances. The shader
@@ -1005,10 +1052,20 @@ impl Geometry {
         if !material_vertices.is_empty() {
             material_vertices.resize(vertices.len(), SurfaceVertex::default());
         }
+        let visible_edge_count = edges.len() as u32;
+        // Keep all strokes in one retained instance buffer. Only draw the
+        // slices for the selected hidden objects, even in large scenes.
+        let hidden_edge_ranges = hidden_edges.into_iter().map(|(owner, strokes)| {
+            let start = edges.len() as u32;
+            edges.extend(strokes);
+            (owner, start..edges.len() as u32)
+        }).collect();
         Self {
             materials: material_vertices,
             faces: vertices,
             edges,
+            visible_edge_count,
+            hidden_edge_ranges,
             markers,
             origin,
             bounds,
@@ -1084,9 +1141,24 @@ pub(super) fn install(
         immediate_size: 0,
     });
     let material_attributes = wgpu::vertex_attr_array![6=>Float32x3,7=>Unorm8x4];
-    let create = |edge: bool, depth: bool, visibility: bool, material: bool| {
+    use Pass::*;
+    #[derive(Clone, Copy)]
+    enum Pass {
+        Face,
+        Material,
+        Visibility,
+        PaperVisibility,
+        EdgeDepth,
+        Edge,
+        PaperEdge,
+    }
+    let create = |pass: Pass| {
+        let edge = matches!(pass, Edge | EdgeDepth | PaperEdge);
+        let depth = matches!(pass, EdgeDepth);
+        let visibility = matches!(pass, Visibility | PaperVisibility);
+        let material = matches!(pass, Material);
         let attributes = if edge {
-            wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Float32x3,6=>Float32x3,7=>Float32x3,8=>Float32x3,9=>Float32x3,10=>Unorm8x4,11=>Float32,12=>Uint32x4,13=>Uint32x2].to_vec()
+            wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Float32x3,6=>Float32x3,7=>Float32x3,8=>Float32x3,9=>Float32x3,10=>Unorm8x4,11=>Float32,12=>Uint32x4,13=>Uint32x2,14=>Uint32].to_vec()
         } else {
             wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Unorm8x4,4=>Uint32,5=>Uint32x2]
                 .to_vec()
@@ -1117,22 +1189,19 @@ pub(super) fn install(
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some(if visibility {
-                    "fragment_visibility_effect"
-                } else if depth {
-                    "edge_depth"
-                } else if edge {
-                    "edge_color"
-                } else if material {
-                    "material_color"
-                } else {
-                    "face_color"
+                entry_point: Some(match pass {
+                    Visibility => "fragment_visibility_effect",
+                    PaperVisibility => "paper_visibility",
+                    EdgeDepth => "edge_depth",
+                    Edge | PaperEdge => "edge_color",
+                    Material => "material_color",
+                    Face => "face_color",
                 }),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: if visibility {
-                        VISIBILITY_FORMAT
-                    } else {
-                        format
+                    format: match pass {
+                        Visibility => VISIBILITY_FORMAT,
+                        PaperVisibility => PAPER_VISIBILITY_FORMAT,
+                        _ => format,
                     },
                     blend: if visibility {
                         None
@@ -1151,7 +1220,12 @@ pub(super) fn install(
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: Some(!edge || depth),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_compare: Some(if matches!(pass, PaperEdge) {
+                    // The color pass masks the centerline in the shader.
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::LessEqual
+                }),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -1161,14 +1235,16 @@ pub(super) fn install(
         })
     };
     renderer.callback_resources.insert(Pipelines {
-        face: create(false, false, false, false),
-        material: create(false, false, false, true),
+        face: create(Face),
+        material: create(Material),
         marker: markers::pipeline(device, &shader, &pipeline_layout, format),
         shadow: shadows::pipeline(device, &shader, &pipeline_layout),
         unshadowed: shadows::target(device, 1).faces,
-        visibility: create(false, false, true, false),
-        edge_depth: create(true, true, false, false),
-        edge: create(true, false, false, false),
+        visibility: create(Visibility),
+        paper_visibility: create(PaperVisibility),
+        edge_depth: create(EdgeDepth),
+        edge: create(Edge),
+        paper_edge: create(PaperEdge),
         layout,
         visibility_layout,
         srgb: format.is_srgb(),
@@ -1265,7 +1341,11 @@ impl egui_wgpu::CallbackTrait for Draw {
                         wgpu::TextureUsages::RENDER_ATTACHMENT,
                     ),
                     faces: texture(
-                        VISIBILITY_FORMAT,
+                        if self.uniform.flags[2] != 0. {
+                            PAPER_VISIBILITY_FORMAT
+                        } else {
+                            VISIBILITY_FORMAT
+                        },
                         wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                     ),
@@ -1376,7 +1456,9 @@ impl egui_wgpu::CallbackTrait for Draw {
         if new_shadow {
             self.shadows.as_ref().unwrap().prepared.get_or_init(|| ());
         }
-        if geometries.iter().any(|geometry| !geometry.edges.is_empty()) {
+        if geometries.iter().any(|geometry| geometry.visible_edge_count != 0
+            || self.hidden_wireframes.iter().any(|id| geometry.hidden_edge_ranges.contains_key(id)))
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Resident edge centerline visibility"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1398,7 +1480,11 @@ impl egui_wgpu::CallbackTrait for Draw {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&pipelines.visibility);
+            pass.set_pipeline(if self.uniform.flags[2] != 0. {
+                &pipelines.paper_visibility
+            } else {
+                &pipelines.visibility
+            });
             for (geometry, layer) in geometries.iter().zip(&draw.layers) {
                 pass.set_bind_group(0, &layer.bind, &[]);
                 pass.set_vertex_buffer(0, geometry.gpu.get().unwrap().faces.slice(..));
@@ -1436,16 +1522,26 @@ impl egui_wgpu::CallbackTrait for Draw {
             pass.set_vertex_buffer(0, buffers.faces.slice(..));
             pass.draw(0..geometry.faces.len() as u32, 0..1);
         }
+        let edge_pipeline = if self.uniform.flags[2] != 0. {
+            &pipelines.paper_edge
+        } else {
+            &pipelines.edge
+        };
         for (pipeline, reference_pipeline) in [
             (&pipelines.edge_depth, &references.edge_depth_pipeline),
-            (&pipelines.edge, &references.edge_pipeline),
+            (edge_pipeline, &references.edge_pipeline),
         ] {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(1, &draw.visibility_bind, &[]);
             for (geometry, layer) in geometries.iter().zip(&draw.layers) {
                 pass.set_bind_group(0, &layer.bind, &[]);
                 pass.set_vertex_buffer(0, geometry.gpu.get().unwrap().edges.slice(..));
-                pass.draw(0..12, 0..geometry.edges.len() as u32);
+                if geometry.visible_edge_count > 0 {
+                    pass.draw(0..12, 0..geometry.visible_edge_count);
+                }
+                for range in self.hidden_wireframes.iter().filter_map(|id| geometry.hidden_edge_ranges.get(id)) {
+                    pass.draw(0..12, range.clone());
+                }
             }
             if !self.reference_indices.is_empty() {
                 pass.set_pipeline(reference_pipeline);
@@ -1596,7 +1692,7 @@ mod tests {
     }
     fn key() -> SceneKey {
         SceneKey {
-            joinery_members: None,
+            stage_joint: false, joinery_members: None,
             joint_preview: None,
             model_revision: 1,
             edit_context: None,
@@ -1612,11 +1708,63 @@ mod tests {
             dark: false,
             tool: benchup_core::Tool::Orbit,
             selected: Default::default(),
+            hidden_wireframes: Default::default(),
             hover: None,
             outliner_hover: Default::default(),
+            solid_sidebar_hover: false,
             erasing: Default::default(),
             reference_bounds: None,
         }
+    }
+
+    #[test]
+    fn inspector_hide_wireframes_reuse_resident_edges_and_respect_independent_visibility() {
+        use std::collections::BTreeSet;
+        let mut model = model(1026);
+        let child = model.make_object(&BTreeSet::from([7]), false, "Nested").unwrap();
+        let first = model.make_object(&BTreeSet::from([14, child]), false, "Assembly").unwrap();
+        let second = model.make_object(&BTreeSet::from([21]), false, "Part").unwrap();
+        let child = *model.objects[&first].entities.iter().find(|id| model.objects.contains_key(id)).unwrap();
+        let mut second_edges = model.objects[&second].entities.iter().copied()
+            .filter(|id| model.edges.contains_key(id));
+        let hidden_edge = second_edges.next().unwrap();
+        let tagged_edge = second_edges.next().unwrap();
+        let tag = model.add_tag("Hidden edge tag").unwrap();
+        model.tags.get_mut(&tag).unwrap().visible = false;
+        model.entity_tags.insert(tagged_edge, tag);
+        model.hidden.extend([first, second, child, hidden_edge]);
+
+        let mut faces = FaceCache::default();
+        faces.update(&model);
+        let mut entities = EntityCache::default();
+        entities.update(&model);
+        let ctx = egui::Context::default();
+        let mut cache = SceneCache::default();
+        let mut key = key();
+        let _ = ctx.run_test_ui(Default::default(), |ui| {
+            cache.prepare_resident(&key, &model, &faces, &entities, ui);
+            let geometry = cache.resident.geometry.as_ref().unwrap().clone();
+            let hierarchy = cache.resident.hierarchy.as_ref().unwrap().clone();
+            for (selection, expected) in [
+                (BTreeSet::new(), 0),
+                (BTreeSet::from([first, second]), 4),
+                (BTreeSet::from([second]), 1),
+                (BTreeSet::new(), 0),
+            ] {
+                key.selected = selection.clone();
+                key.hidden_wireframes = selection;
+                cache.prepare_resident(&key, &model, &faces, &entities, ui);
+                assert!(Arc::ptr_eq(cache.resident.geometry.as_ref().unwrap(), &geometry));
+                let wireframes = key.hidden_wireframes.iter().filter_map(|id| geometry.hidden_edge_ranges.get(id));
+                assert_eq!(wireframes.map(|range| range.len()).sum::<usize>(), expected);
+                assert!(geometry_key(&key).hidden_wireframes.is_empty(), "capture must omit selection strokes");
+            }
+            assert!(geometry.edges[..geometry.visible_edge_count as usize].iter().all(|edge| edge.width != -3.));
+            assert!(geometry.edges[geometry.visible_edge_count as usize..].iter().all(|edge| edge.width == -3.));
+            for id in model.expand_entities(&BTreeSet::from([first, second])) {
+                assert!(geometry.faces.iter().all(|face| face.face_id != hierarchy.slot(id)));
+            }
+        });
     }
 
     #[test]
@@ -1656,6 +1804,16 @@ mod tests {
         render(&key, &mut cache);
         assert_eq!(cache.resident.builds, 1);
         assert!(Arc::ptr_eq(cache.resident.overlay.as_ref().unwrap(), &overlay));
+
+        let finished_color = overlay.faces[0].color;
+        key.display.face_style = benchup_core::FaceStyle::Shaded;
+        render(&key, &mut cache);
+        let geometry = cache.resident.geometry.as_ref().unwrap();
+        let slot = cache.resident.hierarchy.as_ref().unwrap().slot(face);
+        let board_vertices: Vec<_> = geometry.faces.iter().filter(|v| v.face_id == slot).collect();
+        assert_eq!(board_vertices.len(), 3);
+        assert!(board_vertices.iter().all(|vertex| vertex.color == finished_color));
+        assert!(geometry.materials.is_empty());
     }
 
     #[test]
@@ -1848,6 +2006,23 @@ mod tests {
             let hierarchy = cache.resident.hierarchy.as_ref().unwrap();
             let control_slot = hierarchy.slot(edge);
             assert_ne!(control_slot, 0);
+            let strokes: BTreeMap<_, _> = geometry.edges.iter().filter(|e| e.width > 0.)
+                .map(|e| (e.interaction[1], e.silhouette_only)).collect();
+            assert!(!strokes.is_empty());
+            let cuts = &model.routing_appearance;
+            assert!(!cuts.sharp_edges.is_empty() && !cuts.smooth_edges.is_empty());
+            for &id in &cuts.edges {
+                let expected = if cuts.sharp_edges.contains(&id) {
+                    Some(0)
+                } else if cuts.smooth_edges.contains(&id) {
+                    Some(1)
+                } else {
+                    None
+                };
+                assert_eq!(strokes.get(&hierarchy.slot(id)).copied(), expected);
+            }
+            assert!(model.routing_appearance.faces.iter().all(|&id|
+                geometry.faces.iter().any(|vertex| vertex.face_id == hierarchy.slot(id))));
             let mut appearance = appearance::Cache::default();
             let state = hierarchy.update(&mut appearance, &key, &BTreeSet::new());
             let controls: Vec<_> = geometry.edges.iter().filter(|e| e.width == -2.).collect();
@@ -1861,6 +2036,30 @@ mod tests {
                 assert!(world.distance(point) < 1e-5);
             }
             let builds = cache.resident.builds;
+            let cut_face = *cuts.faces.iter().next().unwrap();
+            let cut_slot = hierarchy.slot(cut_face) as usize;
+            let stock_face = *model.objects[&board].entities.iter()
+                .find(|&&id| model.faces.contains_key(&id) && !cuts.faces.contains(&id)).unwrap();
+            let stock_slot = hierarchy.slot(stock_face) as usize;
+            let board_slot = hierarchy.slot(board) as usize;
+            let vertex = geometry.faces.iter().find(|v| v.face_id as usize == cut_slot).unwrap();
+            assert_ne!(vertex.color[..3], benchup_core::router::CUT_COLOR);
+
+            key.outliner_hover = cuts.render_entities(&BTreeSet::from([edge]));
+            key.solid_sidebar_hover = true;
+            cache.prepare_resident(&key, &model, &faces, &entities, ui);
+            assert_eq!(cache.resident.builds, builds, "profile hover must reuse the GPU buffers");
+            assert!(cache.resident.overlay.is_none());
+            let hierarchy = cache.resident.hierarchy.as_ref().unwrap();
+            let state = hierarchy.update(&mut appearance, &key, &BTreeSet::new());
+            assert_ne!(state[cut_slot] & appearance::OUTLINER, 0);
+            assert_eq!(state[stock_slot] & appearance::OUTLINER, 0);
+            assert_eq!(state[board_slot] & appearance::OUTLINER, 0);
+            key.outliner_hover.clear();
+            key.solid_sidebar_hover = false;
+            let state = hierarchy.update(&mut appearance, &key, &BTreeSet::new());
+            assert_eq!(state[cut_slot] & appearance::OUTLINER, 0);
+
             key.selected.clear();
             cache.prepare_resident(&key, &model, &faces, &entities, ui);
             key.selected.insert(board);
@@ -2021,7 +2220,10 @@ mod tests {
         assert_eq!(flags(&values, loose) & ACTIVE, 0);
         key.hover = None;
         key.edit_context = Some(child);
+        let base = geometry_key(&key);
         key.outliner_hover.insert(root);
+        key.solid_sidebar_hover = true;
+        assert!(geometry_key(&key) == base);
         let values = hierarchy.update(&mut cache, &key, &Default::default());
         assert_eq!(
             flags(&values, face) & (ACTIVE | OUTLINER),
@@ -2030,6 +2232,7 @@ mod tests {
         assert_eq!(flags(&values, face) & HOVERED, 0);
         key.edit_context = None;
         key.outliner_hover.clear();
+        key.solid_sidebar_hover = false;
         let values = hierarchy.update(&mut cache, &key, &Default::default());
         assert_eq!(flags(&values, face) & (SELECTED | HOVERED | OUTLINER), 0);
         assert_ne!(flags(&values, loose) & ACTIVE, 0);

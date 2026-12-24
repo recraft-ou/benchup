@@ -201,6 +201,7 @@ impl Model {
                 surface_treatment_customized: false,
                 stock_material: None,
                 stock_material_id: None,
+                cut_allowance_tenths_mm: 0,
                 outliner_order: None,
                 transform: Some(Default::default()),
                 grain_axis: None,
@@ -254,7 +255,7 @@ mod tests {
         let size = crate::DVec2::new(1200., 800.);
         for point in [a, a + DVec3::new(2., 1.5, 0.), a + DVec3::X] {
             let snap = infer_with_constraint(&model, &camera, size, camera.project(point, size).unwrap(), None, None, true, false, None,
-                SnapTargets { measurements: true, edges: false, faces: false, face_centers: false, only_visible: true }).unwrap();
+                SnapTargets { measurements: true, guides: false, edges: false, faces: false, face_centers: false, only_visible: true }).unwrap();
             assert!(snap.point.distance(point) < 1e-6, "{snap:?}");
             assert!(matches!(snap.kind, Inference::GuidePoint | Inference::OnGuide));
         }

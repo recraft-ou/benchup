@@ -69,7 +69,7 @@ impl BenchUpApp {
         let colors = Palette::for_ui(ui);
         ui.text_weak(tr!("agent_link.help"));
         let prefs = &mut self.general_settings.agent;
-        ui.checkbox(&mut prefs.enabled, tr!("agent_link.allow")).on_hover_text(tr!("agent_link.allow_help"));
+        ui.control_checkbox(&mut prefs.enabled, tr!("agent_link.allow")).on_hover_text(tr!("agent_link.allow_help"));
         inspector_field(ui, "settings/agent_connection/port", tr!("agent_link.port"), |ui| {
             ui.add(egui::DragValue::new(&mut prefs.port).range(1024..=65535).speed(1))
                 .on_hover_text(tr!("agent_link.port_help"))
@@ -123,7 +123,7 @@ impl BenchUpApp {
         ui.separator();
         ui.text_strong(tr!("agent_link.setup"));
         ui.text_weak(tr!("agent_link.setup_help"));
-        ui.horizontal_wrapped(|ui| {
+        crate::theme::segment_group_sized(ui, 2, ui.spacing().interact_size.y, ui.spacing().button_padding, |ui| {
             for tab in SetupTab::ALL {
                 ui.selectable_value(&mut self.agent_link.setup_tab, tab, tab.label());
             }
@@ -212,6 +212,7 @@ impl BenchUpApp {
         if !self.general_settings.agent.enabled || !self.agent_link.connected() {
             return;
         }
+        ui.add_space(8.);
         let colors = Palette::for_ui(ui);
         let now = super::clock();
         let client = self.agent_link.client_name().map(str::to_owned);

@@ -612,6 +612,7 @@ fn edge_and_face_targets_toggle_independently_with_points_controlled_by_edges() 
         for faces in [false, true] {
             let targets = SnapTargets {
                 measurements: false,
+                guides: false,
                 edges,
                 faces,
                 face_centers: false,

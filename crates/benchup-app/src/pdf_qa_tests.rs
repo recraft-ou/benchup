@@ -41,6 +41,7 @@ fn all_pdf_exports_use_the_standard_header_and_keep_content_below_it() {
             rectangular: true,
             grain: Default::default(),
             joinery: Default::default(),
+            objects: Vec::new(),
             parts: (0..32)
                 .map(|i| format!("Shelf {} / Bookcase", i + 1))
                 .collect(),

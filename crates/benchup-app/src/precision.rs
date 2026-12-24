@@ -387,6 +387,7 @@ impl BenchUpApp {
         self.measurement_precision_available()
             || (self.tool == Tool::Line && self.line_start.is_some())
             || (self.drawing.is_some() && self.sketch_thickness().is_none())
+            || self.sketch_thickness_input_available()
             || self.modeling.as_ref().is_some_and(|edit| {
                 self.tool != Tool::Rotate
                     || edit
@@ -427,19 +428,32 @@ impl BenchUpApp {
                     .unwrap_or((self.length_input.as_str(), ""));
                 let side = |typed: &str, live: f64| {
                     if typed.trim().is_empty() {
-                        (live > 1e-7)
+                        (live > 1e-7 || self.tool == Tool::Sketch)
                             .then_some(live)
                             .ok_or(tr!("precision.enter_width_height_such_as_5m_50mm"))
                     } else {
                         positive_length(typed, self.doc.display.units.length)
                     }
                 };
-                let width = side(width, delta.dot(drawing.u).abs())?;
-                let height = side(height, delta.dot(drawing.v).abs())?;
                 let direction = |value: f64| if value < 0. { -1. } else { 1. };
-                let a = drawing.u * width * direction(delta.dot(drawing.u));
-                let b = drawing.v * height * direction(delta.dot(drawing.v));
-                Ok(vec![origin, origin + a, origin + a + b, origin + b, origin])
+                let [u, v] = [delta.dot(drawing.u), delta.dot(drawing.v)];
+                let rectangle = |width, height| {
+                    let a = drawing.u * width * direction(u);
+                    let b = drawing.v * height * direction(v);
+                    vec![origin, origin + a, origin + a + b, origin + b, origin]
+                };
+                let width = side(width, u.abs());
+                let height = side(height, v.abs());
+                if self.tool == Tool::Sketch && (width.is_err() || height.is_err()) {
+                    let candidate = rectangle(width.unwrap_or(u.abs()), height.unwrap_or(v.abs()));
+                    if let Some(fit) = self.sketch_rectangle(&candidate)
+                        && (width.is_ok() || fit.edge_locks[0])
+                        && (height.is_ok() || fit.edge_locks[1])
+                    {
+                        return Ok(candidate);
+                    }
+                }
+                Ok(rectangle(width?, height?))
             }
             Tool::Circle | Tool::Polygon => {
                 let radius = positive_length(&self.length_input, self.doc.display.units.length)?;

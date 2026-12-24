@@ -1,6 +1,13 @@
 //! UI-only tests inspect shapes and interactions without uploading GPU textures.
 use eframe::egui;
 
+/// A minimal Parts entry, separate from any loose test geometry on the XY plane.
+pub(crate) fn add_part(model: &mut benchup_core::Model) -> u64 {
+    use glam::DVec3;
+    let edge = model.add_edge(DVec3::Z, DVec3::Z + DVec3::X).unwrap();
+    model.make_object(&[edge].into(), false, "Rail").unwrap()
+}
+
 pub(crate) trait ContextExt {
     fn run_test_ui(
         &self,

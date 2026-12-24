@@ -84,7 +84,7 @@ fn own_save_does_not_reload_the_project() {
     app.doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
     app.project.modified = true;
     write_project_file(&path, &app.doc);
-    deliver(&mut app, Ok(Outcome::Saved(Some(path))), &ctx);
+    deliver(&mut app, Ok(Outcome::Saved(Some(path), None)), &ctx);
     app.poll_external_file(&ctx);
     assert!(app.project.pending.is_none());
     assert!(!app.project.external_change);
@@ -218,6 +218,70 @@ fn selection_restores_for_its_project_and_ignores_missing_or_hidden_entities() {
 }
 
 #[test]
+fn section_views_open_legacy_joinery_with_a_separate_starting_view_for_shaping() {
+    let ctx = egui::Context::default();
+    let mut app = BenchUpApp::with_document(Document::default(), None, true);
+    app.main_section = MainSection::Joinery;
+    let mut legacy = Document::default();
+    let edge = legacy.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    legacy.camera.target = DVec3::new(-2., 3., 6.);
+    legacy.camera.distance = 34.;
+    legacy.section_selections = serde_json::from_value(serde_json::json!({
+        "design": {"selected": [edge], "context": null},
+        "joinery": {"selected": [], "context": null}
+    })).unwrap();
+    let original = legacy.camera.clone();
+    app.replace_project(legacy, None, &ctx);
+    assert_eq!(app.doc.camera, original);
+    app.doc.camera.distance = 0.07;
+    app.doc.display.joinery_exploded = true;
+    app.switch_main_section(MainSection::Shaping, &ctx);
+    assert_eq!(app.doc.camera, original);
+    assert!(!app.doc.display.joinery_exploded);
+    app.switch_main_section(MainSection::Design, &ctx);
+    assert_eq!(app.selected, BTreeSet::from([edge]));
+    assert_eq!(app.doc.camera, original);
+    app.switch_main_section(MainSection::Joinery, &ctx);
+    assert_eq!(app.doc.camera.distance, 0.07);
+    assert!(app.doc.display.joinery_exploded);
+}
+
+#[test]
+fn workspace_selections_restore_except_in_the_project_wide_estimate() {
+    let ctx = egui::Context::default();
+    let mut doc = Document::default();
+    crate::test_ui::add_part(&mut doc.model);
+    let sections: Vec<_> = MainSection::NUMBERED.into_iter().chain(MainSection::PLANNING)
+        .enumerate().map(|(i, section)| {
+            let start = DVec3::Y * i as f64;
+            (section, doc.model.add_edge(start, start + DVec3::X).unwrap())
+        }).collect();
+    let mut app = BenchUpApp::with_document(doc, None, true);
+    for &(section, id) in &sections {
+        app.switch_main_section(section, &ctx);
+        app.selected = BTreeSet::from([id]);
+    }
+    for &(section, id) in sections.iter().rev() {
+        app.switch_main_section(section, &ctx);
+        let expected = if section == MainSection::Estimate { BTreeSet::new() } else { BTreeSet::from([id]) };
+        assert_eq!(app.selected, expected, "{section:?}");
+    }
+    app.selected.clear();
+    app.doc.model.hidden.insert(sections[1].1);
+    app.doc.model.edges.remove(&sections[2].1);
+    for section in [MainSection::Joinery, MainSection::Shaping, MainSection::Design] {
+        app.switch_main_section(section, &ctx);
+        assert!(app.selected.is_empty(), "{section:?}");
+    }
+    let &(report, id) = sections.iter().find(|(section, _)| *section == MainSection::Drawings).unwrap();
+    app.switch_main_section(report, &ctx);
+    assert_eq!(app.selected, BTreeSet::from([id]));
+    app.replace_project(Document::default(), None, &ctx);
+    assert!(app.doc.section_selections.is_empty());
+    assert!(app.selected.is_empty());
+}
+
+#[test]
 fn nested_selection_restores_its_editing_context_and_discards_invalid_contexts() {
     let mut doc = Document::default();
     let edge = doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
@@ -250,6 +314,61 @@ fn nested_selection_restores_its_editing_context_and_discards_invalid_contexts()
     let app = BenchUpApp::with_document(doc, None, true);
     assert_eq!(app.doc.model.edit_context, None);
     assert!(app.selected.is_empty());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn autosave_off_preserves_recovery_and_allows_manual_save() {
+    const CHILD: &str = "BENCHUP_AUTOSAVE_PREFERENCE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "app::project_tests::autosave_off_preserves_recovery_and_allows_manual_save"])
+            .env(CHILD, "1")
+            .env("BENCHUP_DATA_DIR", directory.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+
+    let ctx = egui::Context::default();
+    let mut doc = Document::default();
+    let edge = doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let original_model = doc.model.clone();
+    let mut app = BenchUpApp::with_document(doc, None, true);
+    app.persist();
+
+    app.general_settings.autosave = false;
+    app.selected.insert(edge);
+    app.persist_inspector_changes(&ctx, None, false);
+    assert!(storage::load().unwrap().unwrap().selection.is_empty());
+
+    app.doc.model.add_edge(DVec3::Y, DVec3::Y + DVec3::X).unwrap();
+    assert!(app.commit_changed_edit("Add edge", original_model.clone(), &ctx));
+    assert!(app.project.modified);
+    assert_eq!(storage::load().unwrap().unwrap().model, original_model);
+
+    let path = storage::data_dir().unwrap().join("Manual.bup");
+    app.project.path = Some(path.clone());
+    app.save_project(&ctx, false);
+    settle(&mut app, &ctx);
+    assert!(!app.project.modified);
+    let saved = crate::project_files::decode(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved.model, app.doc.model);
+    eframe::App::on_exit(&mut app);
+    assert_eq!(storage::load().unwrap().unwrap().model, original_model);
+
+    app.general_settings.autosave = true;
+    app.persist_inspector_changes(&ctx, None, false);
+    let recovered = storage::load().unwrap().unwrap();
+    assert_eq!(recovered.model, app.doc.model);
+    assert_eq!(recovered.selection, BTreeSet::from([edge]));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -322,6 +441,33 @@ fn selection_changes_save_immediately_without_model_edits_or_preference_storage(
     let restarted = BenchUpApp::with_document(storage::load().unwrap().unwrap(), None, true);
     assert_eq!(restarted.doc.model.edit_context, Some(group));
     assert_eq!(restarted.selected, BTreeSet::from([child]));
+    app.switch_main_section(MainSection::Shaping, &ctx);
+    assert!(app.selected.is_empty());
+    assert_eq!(app.doc.model.edit_context, None);
+    app.selected.insert(b);
+    app.persist_inspector_changes(&ctx, None, false);
+    // A later camera or display-only change must update the recovery overlay
+    // even when both the selection and the model are unchanged.
+    app.doc.camera.target = DVec3::new(1., 2., 3.);
+    app.doc.camera.distance = 3.25;
+    app.doc.display.x_ray = true;
+    app.doc.orbit_focus = Some(DVec3::Y);
+    app.orbit_origin = sidebar::OrbitOrigin::Focused;
+    let shaping = SectionView::capture(&app.doc, app.orbit_origin);
+    app.persist_inspector_changes(&ctx, None, false);
+    let saved = storage::load().unwrap().unwrap();
+    assert_eq!(saved.selection, BTreeSet::from([b]));
+    let mut restored = BenchUpApp::with_document(saved, None, true);
+    restored.restore_initial_section_selection();
+    assert_eq!(restored.selected, BTreeSet::from([child]));
+    assert_eq!(restored.doc.model.edit_context, Some(group));
+    restored.switch_main_section(MainSection::Shaping, &ctx);
+    assert_eq!(SectionView::capture(&restored.doc, restored.orbit_origin), shaping);
+    assert_eq!(restored.selected, BTreeSet::from([b]));
+    assert_eq!(restored.doc.model.edit_context, None);
+    app.switch_main_section(MainSection::Design, &ctx);
+    assert_eq!(app.selected, BTreeSet::from([child]));
+    assert_eq!(app.doc.model.edit_context, Some(group));
     app.close_edit_context(&ctx);
     app.persist_inspector_changes(&ctx, None, false);
     assert_eq!(storage::load().unwrap().unwrap().selection_context, None);
@@ -352,7 +498,12 @@ fn new_project_clears_geometry_history_and_previous_file() {
     app.line_start = Some(DVec3::X);
     app.new_model(&ctx);
     assert_eq!(app.doc.model, Model::default());
-    assert_eq!(app.doc.camera, Camera::default());
+    let camera = &app.doc.camera;
+    let expected = Camera {
+        distance: 1.5 / (Camera::FOV * 0.5).tan(),
+        ..Camera::default()
+    };
+    assert_eq!(camera, &expected);
     assert_eq!(app.doc.name, Document::default().name);
     assert!(!app.doc.snap_to_axes);
     assert!(app.selected.is_empty());
@@ -407,7 +558,7 @@ fn opening_project_replaces_state_and_resets_history() {
     let path = std::path::PathBuf::from("opened.bup");
     deliver(
         &mut app,
-        Ok(Outcome::Opened(Box::new(doc), Some(path.clone()))),
+        Ok(Outcome::Opened(Box::new(doc), Some(path.clone()), None)),
         &ctx,
     );
     assert_eq!(app.doc.model, model);
@@ -493,7 +644,7 @@ fn successful_save_continues_new_only_when_all_current_changes_were_saved() {
         }
         deliver(
             &mut app,
-            Ok(Outcome::Saved(Some("saved.bup".into()))),
+            Ok(Outcome::Saved(Some("saved.bup".into()), None)),
             &ctx,
         );
         assert_eq!(app.doc.model.edges.is_empty(), !edited_during_save);
@@ -510,10 +661,11 @@ fn save_as_updates_the_name_without_marking_the_project_modified() {
     app.project.snapshot = Some(serde_json::to_string(&app.doc).unwrap());
     deliver(
         &mut app,
-        Ok(Outcome::Saved(Some("New house.bup".into()))),
+        Ok(Outcome::Saved(Some("New house.bup".into()), None)),
         &ctx,
     );
     assert_eq!(app.doc.name, "New house");
+    assert_eq!(app.project.recent[0].name, "New house");
     assert_eq!(app.project.path, Some("New house.bup".into()));
     assert!(!app.project.modified);
     assert!(app.dirty_since.is_some());
@@ -613,9 +765,11 @@ fn invalid_import_keeps_current_geometry_selection_and_history() {
 
 #[test]
 fn cutting_plan_section_defaults_to_selection_and_keeps_project_actions_available() {
+    let ctx = egui::Context::default();
     let mut app = BenchUpApp::with_document(Document::default(), None, true);
+    crate::test_ui::add_part(&mut app.doc.model);
     assert!(app.project.cutting_plan_layout.allow_rotation);
-    app.prepare_cut_report(CutReport::CuttingPlan);
+    app.prepare_cut_report(CutReport::CuttingPlan, &ctx);
     assert_eq!(app.main_section, MainSection::CutList);
     assert!(!app.project.blocked());
     assert!(!app.cut_report_selection());
@@ -628,16 +782,17 @@ fn cutting_plan_section_defaults_to_selection_and_keeps_project_actions_availabl
 fn cutting_plan_remembers_scope_and_falls_back_when_no_parts_are_selected() {
     let ctx = egui::Context::default();
     let mut app = BenchUpApp::with_document(Document::default(), None, true);
+    crate::test_ui::add_part(&mut app.doc.model);
     app.project.cutting_plan_selection_preference = Some(true);
-    app.prepare_cut_report(CutReport::CuttingPlan);
+    app.prepare_cut_report(CutReport::CuttingPlan, &ctx);
     assert!(!app.cut_report_selection());
     assert_eq!(app.project.cutting_plan_selection_preference, Some(true));
     let edge = app.doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
     app.selected.insert(edge);
-    app.prepare_cut_report(CutReport::CuttingPlan);
+    app.prepare_cut_report(CutReport::CuttingPlan, &ctx);
     assert!(app.cut_report_selection());
     app.project.cutting_plan_selection_preference = Some(false);
-    app.prepare_cut_report(CutReport::CuttingPlan);
+    app.prepare_cut_report(CutReport::CuttingPlan, &ctx);
     assert!(!app.cut_report_selection());
     app.new_model(&ctx);
     assert_eq!(app.project.cutting_plan_selection_preference, Some(false));

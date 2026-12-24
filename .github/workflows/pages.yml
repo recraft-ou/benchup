@@ -5,6 +5,11 @@ on:
     workflows: ['Build releases']
     types: [completed]
   workflow_dispatch:
+    inputs:
+      compare_wasm_opt:
+        description: Compare the default WASM optimizer with the s and z size modes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,8 +48,8 @@ jobs:
       - name: Test browser 3D Mouse connection
         run: node --test scripts/test_space_mouse_web.mjs
 
-      - name: Test browser loading progress and translations
-        run: node --test scripts/test_web_loading.mjs scripts/test_web_i18n.cjs
+      - name: Test browser loading, assets, and workers
+        run: node --test scripts/test_web_loading.mjs scripts/test_web_i18n.cjs scripts/test_web_workers.mjs scripts/test_skp_import.cjs
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -95,6 +100,36 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: trunk build --release --locked --dist dist/site/play --public-url ./
 
+      - name: Verify loader and report browser download sizes
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_finalize_web_build.py'
+          python3 scripts/finalize_web_build.py dist/site/play | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare WebAssembly optimizer levels
+        if: github.event_name == 'workflow_dispatch' && inputs.compare_wasm_opt
+        run: |
+          variants="$RUNNER_TEMP/benchup-wasm-variants"
+          target=$(mktemp --suffix=.html .benchup-wasm-opt.XXXXXX)
+          trap 'rm -f "$target"' EXIT
+          mkdir -p "$variants"
+          cp -a dist/site/play "$variants/default"
+          python3 scripts/finalize_web_build.py dist/site/play --label Default > "$variants/sizes.md"
+          for level in s z; do
+            sed "s/rel=\"rust\"/rel=\"rust\" data-wasm-opt=\"$level\"/" index.html > "$target"
+            trunk build "$target" --release --locked --dist "$variants/$level" --public-url ./
+            python3 scripts/finalize_web_build.py "$variants/$level" --row --label="-O$level" >> "$variants/sizes.md"
+          done
+          tee -a "$GITHUB_STEP_SUMMARY" < "$variants/sizes.md"
+
+      - name: Upload size-optimized browser variants for performance testing
+        if: github.event_name == 'workflow_dispatch' && inputs.compare_wasm_opt
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchup-wasm-size-comparison
+          path: ${{ runner.temp }}/benchup-wasm-variants
+          retention-days: 7
+
       - name: Stage landing page and discovery files
         run: |
           python3 -m unittest discover -s scripts -p 'test_stage_site.py'
@@ -113,7 +148,9 @@ jobs:
   deploy:
     name: Publish GitHub Pages
     needs: build
-    if: github.event_name == 'workflow_run' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    if: >
+      ${{ !(github.event_name == 'workflow_dispatch' && inputs.compare_wasm_opt) &&
+          (github.event_name == 'workflow_run' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

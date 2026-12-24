@@ -7,7 +7,7 @@ mod launch;
 mod mcp;
 mod project;
 
-use benchup_tools::{definitions, is_mutating, mcp_tools};
+use benchup_tools::{definitions, is_catalog_tool, is_mutating, mcp_tools};
 use project::Project;
 use serde_json::{Value, json};
 use std::io::{Read, stdin, stdout};
@@ -178,37 +178,48 @@ fn pretty(value: &Value) -> String {
 }
 
 fn tools(args: Args) -> Result<Output, String> {
-    // `agent_activity` is answered by BenchUp itself, not by the tool layer,
-    // so it only exists with --live; list it anyway, marked as such, since
-    // the guide asks agents to call it.
-    let mut activity = mcp::agent_activity_tool();
-    activity["live_only"] = json!(true);
-    let activity_name = activity["name"].as_str().unwrap_or_default().to_owned();
+    // Commands handled by the app are discoverable even without a connection.
+    let mut session_tools = mcp::live_tools().map(|mut tool| {
+        tool["live_only"] = json!(true);
+        tool["changes_model"] = json!(false);
+        tool
+    });
+    let shared_tools = || mcp_tools().into_iter().map(|mut tool| {
+        if tool["name"].as_str().is_some_and(is_catalog_tool) {
+            tool["live_only"] = json!(true);
+            tool["changes_model"] = json!(false);
+        }
+        tool
+    });
     match args.positional.as_slice() {
         [] if args.flag("--json") => {
-            let mut list = mcp_tools();
-            list.push(activity);
-            Ok(ok(Value::Array(list)))
+            Ok(ok(Value::Array(shared_tools().chain(session_tools).collect())))
         }
         [] if args.flag("--names") => {
             let mut names: Vec<String> = definitions().into_iter().map(|d| d.name).collect();
-            names.push(activity_name);
+            names.extend(session_tools.map(|tool| tool["name"].as_str().unwrap().to_owned()));
             Ok(ok(json!(names)))
         }
         [] => {
             let mut list: Vec<Value> = definitions()
                 .into_iter()
-                .map(|d| json!({"name": d.name, "changes_model": is_mutating(&d.name), "description": d.description}))
+                .map(|d| {
+                    let mut tool = json!({"name": d.name, "changes_model": is_mutating(&d.name), "description": d.description});
+                    if is_catalog_tool(&d.name) {
+                        tool["live_only"] = json!(true);
+                    }
+                    tool
+                })
                 .collect();
-            list.push(json!({"name": activity_name, "changes_model": false, "live_only": true, "description": activity["description"]}));
+            list.extend(session_tools.map(|tool| json!({
+                "name": tool["name"], "changes_model": false, "live_only": true, "description": tool["description"]
+            })));
             Ok(ok(Value::Array(list)))
         }
-        [name] if *name == activity_name => Ok(ok(json!({"name": activity_name, "live_only": true,
-            "description": activity["description"], "inputSchema": activity["inputSchema"]}))),
-        [name] => definitions()
-            .into_iter()
-            .find(|d| &d.name == name)
-            .map(|d| ok(json!({"name": d.name, "description": d.description, "inputSchema": d.input_schema})))
+        [name] => session_tools
+            .find(|tool| tool["name"] == name.as_str())
+            .or_else(|| shared_tools().find(|tool| tool["name"] == name.as_str()))
+            .map(ok)
             .ok_or(format!("unknown tool {name}; run `benchup tools` for the list")),
         _ => Err(USAGE.into()),
     }

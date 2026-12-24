@@ -41,6 +41,7 @@ fn face_center_target_respects_its_toggle_master_visibility_and_axis_lock() {
             None,
             SnapTargets {
                 measurements: false,
+                guides: false,
                 edges: false,
                 faces: false,
                 face_centers: enabled,

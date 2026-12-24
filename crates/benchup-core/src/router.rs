@@ -22,6 +22,9 @@ pub struct EdgeControl {
 pub struct Appearance {
     pub faces: BTreeSet<u64>,
     pub edges: BTreeSet<u64>,
+    /// Cut boundaries and creases that can receive ordinary edge strokes.
+    pub sharp_edges: BTreeSet<u64>,
+    /// Non-coplanar smooth seams that are only stroked on silhouettes.
     pub smooth_edges: BTreeSet<u64>,
     pub normals: BTreeMap<(u64, u64), DVec3>,
     /// Evaluated primitives resolve back to editable stock, in either direction.
@@ -38,6 +41,7 @@ impl Appearance {
         Self {
             faces: self.faces.intersection(ids).copied().collect(),
             edges: self.edges.intersection(ids).copied().collect(),
+            sharp_edges: self.sharp_edges.intersection(ids).copied().collect(),
             smooth_edges: self.smooth_edges.intersection(ids).copied().collect(),
             sources: self
                 .sources
@@ -146,6 +150,7 @@ impl Appearance {
     pub(crate) fn remove(&mut self, ids: &BTreeSet<u64>) {
         self.faces.retain(|id| !ids.contains(id));
         self.edges.retain(|id| !ids.contains(id));
+        self.sharp_edges.retain(|id| !ids.contains(id));
         self.smooth_edges.retain(|id| !ids.contains(id));
         self.normals.retain(|(face, _), _| !ids.contains(face));
         self.sources.retain(|id, _| !ids.contains(id));
@@ -162,6 +167,7 @@ impl Appearance {
     pub(crate) fn extend(&mut self, other: &Self) {
         self.faces.extend(&other.faces);
         self.edges.extend(&other.edges);
+        self.sharp_edges.extend(&other.sharp_edges);
         self.smooth_edges.extend(&other.smooth_edges);
         self.normals.extend(&other.normals);
         self.sources.extend(&other.sources);
@@ -186,6 +192,35 @@ impl Appearance {
 pub const CUT_COLOR: [u8; 3] = [218, 144, 72];
 pub const EDGE_COLOR: [u8; 3] = [190, 112, 40];
 
+pub(crate) fn smooth_surface_normals(
+    model: &Model,
+    normals: &BTreeMap<u64, DVec3>,
+    smoothed_faces: &BTreeSet<u64>,
+    threshold: f64,
+) -> BTreeMap<(u64, u64), DVec3> {
+    let mut incident = BTreeMap::<u64, Vec<u64>>::new();
+    for &id in normals.keys() {
+        let face = &model.faces[&id];
+        for &vertex in face.vertices.iter().chain(face.holes.iter().flatten()) {
+            incident.entry(vertex).or_default().push(id);
+        }
+    }
+    let mut result = BTreeMap::new();
+    for &id in smoothed_faces {
+        let Some(&normal) = normals.get(&id) else { continue; };
+        let face = &model.faces[&id];
+        for &vertex in face.vertices.iter().chain(face.holes.iter().flatten()) {
+            let smooth = incident[&vertex].iter()
+                .map(|other| normals[other])
+                .filter(|other| normal.dot(*other) > threshold)
+                .sum::<DVec3>()
+                .normalize_or_zero();
+            result.insert((id, vertex), smooth);
+        }
+    }
+    result
+}
+
 fn finish_appearance(current: &Model, stock: &Model, applied: &[u64], contents: &mut Model) {
     let mut appearance = Appearance::default();
     let normals: BTreeMap<_, _> = contents
@@ -209,7 +244,6 @@ fn finish_appearance(current: &Model, stock: &Model, applied: &[u64], contents: 
             })
             .unwrap()
     };
-    let mut incident = BTreeMap::<u64, Vec<u64>>::new();
     let mut boundaries = BTreeMap::<(u64, u64), Vec<u64>>::new();
     for face in contents.faces.values() {
         let triangle = contents.face_triangles(face)[0];
@@ -231,7 +265,6 @@ fn finish_appearance(current: &Model, stock: &Model, applied: &[u64], contents: 
         for ring in std::iter::once(&face.vertices).chain(&face.holes) {
             for i in 0..ring.len() {
                 let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-                incident.entry(a).or_default().push(face.id);
                 boundaries
                     .entry((a.min(b), a.max(b)))
                     .or_default()
@@ -239,9 +272,13 @@ fn finish_appearance(current: &Model, stock: &Model, applied: &[u64], contents: 
             }
         }
     }
-    // Hide only shallow seams around a routed surface; keep sharp shoulders,
-    // rebates, grooves and the stock's unrelated creases intact.
+    // Suppress planar subdivisions. Keep the boundaries of each cut, even
+    // where the profile meets an uncut face tangentially.
     let threshold = 20_f64.to_radians().cos();
+    let route_directions: BTreeMap<_, _> = applied.iter().map(|&id| {
+        let (a, b) = stock.points(&stock.edges[&id]);
+        (id, (b - a).normalize())
+    }).collect();
     for edge in contents.edges.values() {
         let Some(neighbors) = boundaries.get(&(edge.a.min(edge.b), edge.a.max(edge.b))) else {
             continue;
@@ -272,27 +309,32 @@ fn finish_appearance(current: &Model, stock: &Model, applied: &[u64], contents: 
             continue;
         }
         appearance.edges.insert(edge.id);
-        if let [a, b] = neighbors.as_slice()
-            && normals[a].dot(normals[b]) > threshold
-        {
-            appearance.smooth_edges.insert(edge.id);
+        if let [first, second] = neighbors.as_slice() {
+            let alignment = normals[first].dot(normals[second]).abs();
+            if alignment >= 1. - 1e-8 {
+                continue;
+            }
+            if alignment > threshold
+                && appearance.faces.contains(first)
+                && appearance.faces.contains(second)
+            {
+                // A profile's facet seams run along the cutter path. Where
+                // two cut surfaces meet across their paths, the corner must
+                // keep its crease even as the roundover approaches tangency.
+                let direction = (b - a).normalize();
+                let crosses_cut_paths = [first, second].into_iter().all(|face| {
+                    route_directions.get(&appearance.sources[face])
+                        .is_some_and(|axis| direction.dot(*axis).abs() < 1. - 1e-7)
+                });
+                if !crosses_cut_paths {
+                    appearance.smooth_edges.insert(edge.id);
+                    continue;
+                }
+            }
         }
+        appearance.sharp_edges.insert(edge.id);
     }
-    for &face in &appearance.faces {
-        for &vertex in contents.faces[&face]
-            .vertices
-            .iter()
-            .chain(contents.faces[&face].holes.iter().flatten())
-        {
-            let normal = incident[&vertex]
-                .iter()
-                .filter(|id| normals[&face].dot(normals[id]) > threshold)
-                .map(|id| normals[id])
-                .sum::<DVec3>()
-                .normalize_or_zero();
-            appearance.normals.insert((face, vertex), normal);
-        }
-    }
+    appearance.normals = smooth_surface_normals(contents, &normals, &appearance.faces, threshold);
     for (&derived, &source) in &appearance.sources {
         appearance
             .by_source
@@ -331,7 +373,7 @@ fn finish_appearance(current: &Model, stock: &Model, applied: &[u64], contents: 
     contents.routing_appearance = appearance;
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Profile {
     #[default]
     Chamfer,
@@ -408,6 +450,11 @@ impl Settings {
             .into_iter()
             .all(|v| Self::SIZE.contains(&v))
             && Self::ANGLE.contains(&self.angle_degrees)
+    }
+
+    /// Profile boundary in meters for a right-angle stock corner.
+    pub fn square_corner_boundary(self) -> Result<Vec<DVec2>, &'static str> {
+        self.boundary(std::f64::consts::FRAC_PI_2)
     }
 
     /// Cutting boundary from the second face to the first face in an edge cross section.
@@ -611,6 +658,24 @@ fn surface_cutter(
     Ok(result)
 }
 
+fn edge_faces<'a>(stock: &'a Model, edge: &crate::Edge) -> Vec<&'a crate::Face> {
+    stock
+        .faces
+        .values()
+        .filter(|face| {
+            std::iter::once(&face.vertices)
+                .chain(&face.holes)
+                .any(|ring| {
+                    ring.iter()
+                        .zip(ring.iter().cycle().skip(1))
+                        .any(|(&a, &b)| {
+                            (a == edge.a && b == edge.b) || (b == edge.a && a == edge.b)
+                        })
+                })
+        })
+        .collect()
+}
+
 fn cutter(
     stock: &Model,
     surfaces: &[Polygon],
@@ -626,21 +691,7 @@ fn cutter(
     let eps = frame.epsilon;
     let pad = eps * 32.;
     let boundary_error = tr!("router.convex_edge_required");
-    let adjacent: Vec<_> = stock
-        .faces
-        .values()
-        .filter(|face| {
-            std::iter::once(&face.vertices)
-                .chain(&face.holes)
-                .any(|ring| {
-                    ring.iter()
-                        .zip(ring.iter().cycle().skip(1))
-                        .any(|(&a, &b)| {
-                            (a == edge.a && b == edge.b) || (b == edge.a && a == edge.b)
-                        })
-                })
-        })
-        .collect();
+    let adjacent = edge_faces(stock, edge);
     let surface_path = match adjacent.as_slice() {
         [first, second] => {
             let a = crate::faces::plane(stock, &first.vertices).ok_or(boundary_error)?;
@@ -709,12 +760,39 @@ fn cutter(
     if settings.profile != Profile::Groove {
         ring.push(DVec2::new(left, start.y * scale));
     }
-    // Profile coordinates are monotone, so both caps can be triangulated
-    // from the lower left. Extend just beyond the source ends to avoid
-    // coplanar cutter caps on square stock.
-    let (a, b) = (a - tangent * pad, b + tangent * pad);
-    let near: Vec<_> = ring.iter().map(|p| a + u * p.x + v * p.y).collect();
-    let far: Vec<_> = ring.iter().map(|p| b + u * p.x + v * p.y).collect();
+    let offsets: Vec<_> = ring.iter().map(|p| u * p.x + v * p.y).collect();
+    // An angled end face can extend beyond the picked edge inside the cutter
+    // footprint. Clear that face so the roundover runs out through the stock.
+    // Only extend through a supporting plane, which leaves split or stopped
+    // edges bounded by their original endpoints.
+    let cap = |end: DVec3, outward: DVec3| {
+        let extension = surfaces
+            .iter()
+            .filter_map(|face| {
+                let slope = face.normal.dot(outward);
+                if slope <= 1e-7
+                    || !on_polygon(face, end, eps)
+                    || surfaces
+                        .iter()
+                        .flat_map(|p| &p.vertices)
+                        .any(|p| face.normal.dot(*p) - face.w > eps)
+                {
+                    return None;
+                }
+                let reach = offsets
+                    .iter()
+                    .map(|offset| -face.normal.dot(*offset))
+                    .fold(0., f64::max);
+                Some(reach / slope)
+            })
+            .min_by(f64::total_cmp)
+            .unwrap_or(0.);
+        end + outward * (extension + pad)
+    };
+    let a = cap(a, -tangent);
+    let b = cap(b, tangent);
+    let near: Vec<_> = offsets.iter().map(|offset| a + *offset).collect();
+    let far: Vec<_> = offsets.iter().map(|offset| b + *offset).collect();
     let flip = u.cross(v).dot(tangent) < 0.;
     let mut result = Vec::new();
     let mut add = |mut ring: Vec<_>| {
@@ -724,6 +802,7 @@ fn cutter(
         result.push(Polygon::new(ring, first.color, eps).ok_or(tr!("router.profile_too_small"))?);
         Ok::<_, &'static str>(())
     };
+    // The profile is monotone, so triangulate both caps from the lower left.
     for i in 1..near.len() - 1 {
         add(vec![near[0], near[i + 1], near[i]])?;
         add(vec![far[0], far[i], far[i + 1]])?;
@@ -766,20 +845,8 @@ impl Model {
         let Some(edge) = self.edges.get(&edge) else {
             return false;
         };
-        let normals: Vec<_> = self
-            .faces
-            .values()
-            .filter(|face| {
-                std::iter::once(&face.vertices)
-                    .chain(&face.holes)
-                    .any(|ring| {
-                        ring.iter()
-                            .zip(ring.iter().cycle().skip(1))
-                            .any(|(&a, &b)| {
-                                (a == edge.a && b == edge.b) || (a == edge.b && b == edge.a)
-                            })
-                    })
-            })
+        let normals: Vec<_> = edge_faces(self, edge)
+            .into_iter()
             .filter_map(|face| crate::faces::plane(self, &face.vertices).map(|p| p.normal))
             .collect();
         !matches!(normals.as_slice(), [a, b] if a.dot(*b).abs() < 1. - 1e-7)
@@ -861,9 +928,39 @@ pub(crate) fn evaluate(source: &Model, model: &mut Model, errors: &mut Vec<(u64,
         }
     }
     model.routes.clear();
-    for (board, routes) in boards {
+    let mut neighbors = BTreeMap::<u64, Vec<u64>>::new();
+    let has_chamfer = |board| {
+        boards.get(&board).is_some_and(|routes| {
+            routes.iter().any(|(_, settings)| {
+                settings.profile == Profile::Chamfer && settings.valid()
+            })
+        })
+    };
+    for (&id, connection) in &source.connections {
+        let [a, b] = connection.members;
+        if matches!(connection.operation, crate::connections::ConnectionOperation::Joinery(_))
+            && has_chamfer(a)
+            && has_chamfer(b)
+            && !errors.iter().any(|(failed, _)| *failed == id)
+        {
+            neighbors.entry(a).or_default().push(b);
+            neighbors.entry(b).or_default().push(a);
+        }
+    }
+    for (&board, routes) in &boards {
+        let neighbors: Vec<_> = neighbors
+            .get(&board)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| {
+                Some(ChamferNeighbor {
+                    stock: source.object_contents(*id)?,
+                    routes: &boards[id],
+                })
+            })
+            .collect();
         let mut applied = Vec::new();
-        let result = cut_board(source, model, board, &routes, &mut applied, errors);
+        let result = cut_board(source, model, board, routes, &neighbors, &mut applied, errors);
         if let Err(error) = result {
             if applied.is_empty() {
                 applied.extend(routes.iter().map(|(edge, _)| *edge));
@@ -892,7 +989,7 @@ pub(crate) fn evaluate(source: &Model, model: &mut Model, errors: &mut Vec<(u64,
         }
         let stock = source.copy_entities(&ids);
         let mut applied = Vec::new();
-        match cut_stock(model.next_id, &stock, &stock, &routes, &mut applied, errors) {
+        match cut_stock(model.next_id, &stock, &stock, &routes, &[], &mut applied, errors) {
             Ok(Some((mut container, mut contents))) => {
                 inherit_loose_state(&stock, &mut contents, edge);
                 // A temporary derived container reuses the shared replacement
@@ -982,6 +1079,7 @@ fn cut_board(
     model: &mut Model,
     board: u64,
     routes: &[(u64, Settings)],
+    neighbors: &[ChamferNeighbor<'_>],
     applied: &mut Vec<u64>,
     errors: &mut Vec<(u64, String)>,
 ) -> Result<(), &'static str> {
@@ -1010,6 +1108,7 @@ fn cut_board(
         &stock,
         current.as_ref().unwrap_or(&stock),
         routes,
+        neighbors,
         applied,
         errors,
     )?
@@ -1059,12 +1158,93 @@ fn routing_surfaces(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'stati
     solids::import(&shell, frame)
 }
 
+struct ChamferNeighbor<'a> {
+    stock: Model,
+    routes: &'a [(u64, Settings)],
+}
+
+fn chamfer_paths_cross(stock: &Model, edge: u64, peer: &Model, peer_edge: u64) -> bool {
+    let edge = &stock.edges[&edge];
+    let peer_edge = &peer.edges[&peer_edge];
+    let (a, b) = stock.points(edge);
+    let (c, d) = peer.points(peer_edge);
+    let (ab, cd) = (b - a, d - c);
+    let cross = ab.cross(cd);
+    let length = cross.length();
+    if length <= 1e-7 * ab.length() * cd.length() {
+        return false;
+    }
+    let normal = cross / length;
+    if (c - a).dot(normal).abs() > crate::faces::TOL {
+        return false;
+    }
+    let along = (c - a).cross(cd).dot(normal) / length;
+    let across = (c - a).cross(ab).dot(normal) / length;
+    if !(-1e-7..=1. + 1e-7).contains(&along) || !(-1e-7..=1. + 1e-7).contains(&across) {
+        return false;
+    }
+    // Both paths must border the common surface, such as the top of a rim.
+    [(stock, edge), (peer, peer_edge)]
+        .into_iter()
+        .all(|(stock, edge)| {
+            edge_faces(stock, edge).iter().any(|face| {
+                crate::faces::plane(stock, &face.vertices)
+                    .is_some_and(|plane| plane.normal.dot(normal).abs() > 1. - 1e-7)
+            })
+        })
+}
+
+fn join_chamfer_cutter(
+    stock: &Model,
+    frame: Frame,
+    edge: u64,
+    settings: Settings,
+    neighbors: &[ChamferNeighbor<'_>],
+    mut tool: Vec<Polygon>,
+) -> Result<Vec<Polygon>, &'static str> {
+    let eps = frame.epsilon;
+    for ChamferNeighbor { stock: peer, routes } in neighbors {
+        let mut matching = routes
+            .iter()
+            .filter(|&&(peer_edge, peer_settings)| {
+                peer_settings.profile == Profile::Chamfer
+                    && peer_settings.valid()
+                    && (settings.width - peer_settings.width).abs() <= crate::faces::TOL
+                    && chamfer_paths_cross(stock, edge, peer, peer_edge)
+                    && !peer.route_on_surface(peer_edge)
+            })
+            .peekable();
+        if matching.peek().is_none() {
+            continue;
+        }
+        let Ok(surfaces) = routing_surfaces(peer, frame) else {
+            continue;
+        };
+        let mut support = None;
+        for &(peer_edge, peer_settings) in matching {
+            let Ok(peer_tool) = cutter(peer, &surfaces, frame, peer_edge, peer_settings) else {
+                continue;
+            };
+            let remaining = support.take().unwrap_or_else(|| surfaces.clone());
+            support = Some(csg::apply(remaining, peer_tool, Boolean::Difference, eps)?);
+        }
+        if let Some(support) = support {
+            // In the joint overlap either board may own the top finger. Keep
+            // the material under either chamfer plane on whichever board owns
+            // it, so the two faces meet on their intersection.
+            tool = csg::apply(tool, support, Boolean::Difference, eps)?;
+        }
+    }
+    Ok(tool)
+}
+
 /// Machine original stock while retaining any incoming joinery cuts.
 fn cut_stock(
     next_id: u64,
     stock: &Model,
     current: &Model,
     routes: &[(u64, Settings)],
+    neighbors: &[ChamferNeighbor<'_>],
     applied: &mut Vec<u64>,
     errors: &mut Vec<(u64, String)>,
 ) -> Result<Option<(crate::Object, Model)>, &'static str> {
@@ -1080,7 +1260,13 @@ fn cut_stock(
             if !settings.valid() {
                 return Err(tr!("router.invalid_settings"));
             }
-            let tool = cutter(stock, &surfaces, frame, edge, settings)?;
+            let mut tool = cutter(stock, &surfaces, frame, edge, settings)?;
+            if settings.profile == Profile::Chamfer
+                && !neighbors.is_empty()
+                && !stock.route_on_surface(edge)
+            {
+                tool = join_chamfer_cutter(stock, frame, edge, settings, neighbors, tool)?;
+            }
             let next = csg::apply(output.clone(), tool, Boolean::Difference, frame.epsilon)?;
             let volume = csg::volume(&next);
             let before = csg::volume(&output);

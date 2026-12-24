@@ -120,7 +120,7 @@ fn offset_tracks_slanted_edges_using_the_same_miters_as_the_created_geometry() {
             let point = a.lerp(b, 0.3);
             h.app.update_modeling(h.at(point));
             let edit = h.app.modeling.as_ref().unwrap();
-            assert!((edit.value - distance).abs() < 1e-6, "{point:?}");
+            assert!((edit.value - distance).abs() < POINTER_EPSILON, "{point:?}");
             assert_offset_edge_at(&before, edit.preview.as_ref().unwrap(), point);
         }
     }
@@ -266,7 +266,7 @@ fn offset_from_a_hole_boundary_and_typed_markers_use_the_source_edge() {
     ] {
         h.app.update_modeling(h.at(point));
         let edit = h.app.modeling.as_ref().unwrap();
-        assert!((edit.value - distance).abs() < 1e-6, "{point:?}");
+        assert!((edit.value - distance).abs() < POINTER_EPSILON, "{point:?}");
         assert_offset_edge_at(&edit.base, edit.preview.as_ref().unwrap(), point);
     }
     let point = DVec3::new(2., 0.6, 0.);
@@ -274,7 +274,7 @@ fn offset_from_a_hole_boundary_and_typed_markers_use_the_source_edge() {
     let edit = h.app.modeling.as_ref().unwrap();
     assert_eq!(edit.face, Some(face));
     assert!(edit.direction.distance(-DVec3::Y) < 1e-6);
-    assert!((edit.value - 0.4).abs() < 1e-6);
+    assert!((edit.value - 0.4).abs() < POINTER_EPSILON);
     assert_offset_edge_at(&edit.base, edit.preview.as_ref().unwrap(), point);
     // Typed distances and their live marker also start at the hole's edge.
     h.app.length_input = "30cm".into();
@@ -653,7 +653,7 @@ fn offset_respects_face_and_face_center_snapping_preferences() {
     h.app.update_modeling(h.at(target));
     let snap = h.app.modeling.as_ref().unwrap().snap.unwrap();
     assert_eq!(snap.kind, Inference::OnFace);
-    assert!(snap.point.distance(target) < 1e-6);
+    assert!(snap.point.distance(target) < POINTER_EPSILON);
 }
 
 #[test]

@@ -159,6 +159,14 @@ impl Default for Sharing {
         }
     }
 }
+fn shared_document(doc: &Document) -> Value {
+    let mut value = serde_json::to_value(doc).unwrap_or(Value::Null);
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("section_selections");
+    }
+    value
+}
+
 fn shared_content(doc: &Document) -> Value {
     json!({"name":doc.name,"model":doc.model})
 }
@@ -302,7 +310,7 @@ impl BenchUpApp {
             .project_id
             .get_or_insert_with(benchup_core::MaterialId::new_v4);
         self.persist_shared_state();
-        let document = serde_json::to_value(&self.doc).unwrap_or(Value::Null);
+        let document = shared_document(&self.doc);
         self.sharing_request(
             ctx,
             Kind::Create,
@@ -370,27 +378,36 @@ impl BenchUpApp {
         // A collaborator's revision of the same project is not a different
         // project: waiting agent calls still apply.
         let other_project = self.doc.shared_project.as_ref().is_none_or(|open| open.id != remote.id);
+        // A first acknowledgement can arrive before the project link is installed.
+        // Keep the active lease in that case, but never reuse it across linked projects.
+        let changed_link = other_project && self.doc.shared_project.is_some();
         // Do not replace the whole project: preserve file operation / unsaved prompts.
         let edit_context = self.doc.model.edit_context;
         let previous_selection = self.sharing.desired.clone();
         self.doc.project_author = doc.project_author;
         self.doc.model = doc.model;
         if other_project {
+            self.doc.section_selections.clear();
+            self.section_selection_dirty = false;
+            if changed_link {
+                self.sharing.desired.clear();
+                self.sharing.confirmed.clear();
+            }
             self.doc_epoch += 1;
             self.view_transition = None;
             self.touch_zoom = Default::default();
         }
         self.doc.model.edit_context =
-            edit_context.filter(|id| self.doc.model.objects.contains_key(id));
+            edit_context.filter(|id| !changed_link && self.doc.model.objects.contains_key(id));
         self.doc.name = doc.name;
         self.doc.history = doc.history;
         self.doc.shared_project = doc.shared_project;
-        self.sharing.desired.retain(|id| {
-            self.doc.model.entity_in_context(*id) == Some(*id) && !self.doc.model.is_hidden(*id)
-        });
-        self.sharing.confirmed.retain(|id| {
-            self.doc.model.entity_in_context(*id) == Some(*id) && !self.doc.model.is_hidden(*id)
-        });
+        self.prune_inspector_hidden_selections();
+        let kept = self.doc.section_selections.get(self.main_section.selection_key())
+            .map(|saved| &saved.hidden_in_inspector);
+        let restorable = |id: &u64| Self::selection_can_restore(&self.doc.model, *id, kept);
+        self.sharing.desired.retain(restorable);
+        self.sharing.confirmed.retain(restorable);
         self.selected = self.sharing.desired.clone();
         self.doc.selection = self.sharing.desired.clone();
         self.doc.selection_context = self.doc.model.edit_context;
@@ -693,7 +710,7 @@ impl BenchUpApp {
                     let mut body = json!({"connection":self.sharing.connection,"selection":self.sharing.desired,
                         "base_revision":link.as_ref().map_or(0, |l| l.revision)});
                     if sent.is_some() {
-                        body["document"] = serde_json::to_value(&self.doc).unwrap_or(Value::Null);
+                        body["document"] = shared_document(&self.doc);
                     }
                     self.sharing_request(
                         ctx,
@@ -1308,6 +1325,20 @@ mod tests {
         assert!(app.sharing.conflict.is_none());
         assert_eq!(app.doc.shared_project.as_ref().unwrap().revision, 2);
     }
+    #[test]
+    fn section_selections_stay_local_to_one_shared_project() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.doc.section_selections.insert("design".into(), Default::default());
+        assert!(shared_document(&app.doc).get("section_selections").is_none());
+        let mut revision = remote(&app, "Same project", 2);
+        app.apply_shared_remote(&ctx, &revision).unwrap();
+        assert!(app.doc.section_selections.contains_key("design"));
+        revision.id = "b".repeat(48);
+        app.apply_shared_remote(&ctx, &revision).unwrap();
+        assert!(app.doc.section_selections.is_empty());
+    }
+
     #[test]
     fn remote_updates_preserve_local_camera_and_display() {
         let ctx = egui::Context::default();
