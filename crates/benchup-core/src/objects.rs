@@ -202,6 +202,21 @@ impl Model {
 
     /// Upgrade old inline assignments once and refresh project stock definitions.
     /// A missing catalog item retains its project definition for portability.
+    /// A stock of this species sized to the object (thickness <= width <= length): an existing one
+    /// when its name, size and species match, otherwise a new one. `None` when the object has no size.
+    pub fn species_stock(&mut self, object: u64, species: &crate::wood_species::WoodSpecies) -> Option<crate::MaterialId> {
+        let (lo, hi) = self.selection_bounds(&BTreeSet::from([object]))?;
+        let mut dimensions = (hi - lo).to_array().map(|v| (v * 10_000.).round() as u64); // metres -> tenths of a millimetre
+        dimensions.sort_unstable();
+        let stock = StockMaterial { name: species.label.into(), dimensions, species: Some(species.key.into()) };
+        if let Some((&id, _)) = self.stock_materials.iter().find(|(_, existing)| **existing == stock) {
+            return Some(id);
+        }
+        let id = crate::MaterialId::new_v4();
+        self.stock_materials.insert(id, stock);
+        Some(id)
+    }
+
     pub fn sync_stock_materials(
         &mut self,
         catalog: &BTreeMap<crate::MaterialId, StockMaterial>,

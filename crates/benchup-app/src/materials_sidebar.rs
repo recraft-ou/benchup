@@ -91,8 +91,7 @@ fn material_rows(
         inputs.insert((required.material_id, &required.material), Some(required));
     }
     for ((id, material), requirement) in inputs {
-        let stock = catalog.wood.iter().find(|stock| Some(stock.id) == id);
-        let kind = stock.map_or_else(|| WoodType::of_material(material), |stock| stock.wood_type);
+        let kind = catalog.wood_kind(id, material);
         let thickness = material.dimensions[0];
         let row = rows
             .entry((material.name.clone(), kind))
@@ -612,7 +611,7 @@ impl BenchUpApp {
         let mut choices: Vec<_> = definitions
             .iter()
             .filter(|&(id, _)| !sources.contains(id))
-            .map(|(&id, stock)| (selection_toolbar::material_label(stock), id, stock))
+            .map(|(&id, stock)| (selection_toolbar::typed_material_label(catalog, id, stock), id, stock))
             .collect();
         choices.sort_unstable_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
 
@@ -681,7 +680,7 @@ impl BenchUpApp {
             ui.text_weak(tr!("design.no_project_materials"));
         }
         for (key, material) in rows {
-            let (name, _) = key;
+            let name = &stock_settings::typed_name(&key.0, key.1);
             let selected = material.variants.iter().any(|&(id, _)| Some(id) == active);
             let id = material
                 .variants

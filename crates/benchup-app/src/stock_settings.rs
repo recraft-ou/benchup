@@ -279,6 +279,14 @@ impl Settings {
         self.wood.iter().map(|stock| (stock.id, stock.definition())).collect()
     }
 
+    /// The wood type of project stock: the one set in Settings, else the species it names.
+    pub(super) fn wood_kind(&self, id: Option<benchup_core::MaterialId>, material: &benchup_core::StockMaterial) -> WoodType {
+        self.wood
+            .iter()
+            .find(|stock| Some(stock.id) == id)
+            .map_or_else(|| WoodType::of_material(material), |stock| stock.wood_type)
+    }
+
     pub(super) fn wood_color(
         &self,
         id: Option<benchup_core::MaterialId>,
@@ -501,10 +509,7 @@ impl Stock {
     /// What a stock picker lists: the name, the wood type or species when there is one, and the
     /// sizes ("Wood stock · Sugi (Japanese cedar) (19 × 89 × 2440 mm)").
     pub(super) fn label(&self) -> String {
-        let name = match self.wood_type {
-            WoodType::Unspecified | WoodType::Other => self.name.clone(),
-            kind => format!("{} · {}", self.name, kind.label()),
-        };
+        let name = typed_name(&self.name, self.wood_type);
         tr!(
             "stock_settings.mm",
             name,
@@ -731,6 +736,14 @@ impl BenchUpApp {
             self.material_removal = None;
         }
     }
+}
+
+/// A stock name with its wood type, unless the name already says it.
+pub(super) fn typed_name(name: &str, kind: WoodType) -> String {
+    if matches!(kind, WoodType::Unspecified | WoodType::Other) || name.to_lowercase().contains(&kind.label().to_lowercase()) {
+        return name.to_owned();
+    }
+    format!("{name} · {}", kind.label())
 }
 
 pub(super) fn wood_swatch(color: Color32) -> egui::Atom<'static> {

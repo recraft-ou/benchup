@@ -1,5 +1,6 @@
 //! Controls anchored to the current selection's projected bounds.
 use super::*;
+use benchup_core::wood_species::WoodSpecies;
 use benchup_core::{CameraView, DisplaySettings, MaterialId, StockMaterial, tr};
 use glam::DMat3;
 
@@ -54,6 +55,7 @@ pub(super) enum Action {
     Command(ContextAction),
     Resize { axis: usize, value: String },
     AssignMaterial(Option<MaterialId>),
+    AssignSpecies(&'static WoodSpecies),
 }
 
 #[derive(Clone)]
@@ -76,18 +78,15 @@ pub(super) fn cancel_dimension_input(ctx: &egui::Context) -> bool {
     true
 }
 
-fn used_materials(model: &Model) -> Vec<MaterialId> {
-    if model.stock_materials.is_empty() {
-        return Vec::new();
-    }
-    let ids: BTreeSet<_> = model
+/// Every material of the project, the ones assigned to parts first.
+fn offered_materials(model: &Model) -> Vec<MaterialId> {
+    let used: BTreeSet<_> = model
         .objects
         .values()
         .filter_map(|object| object.stock_material_id)
-        .filter(|id| model.stock_materials.contains_key(id))
         .collect();
-    let mut materials: Vec<_> = ids.into_iter().collect();
-    materials.sort_unstable_by_key(|id| (&model.stock_materials[id], *id));
+    let mut materials: Vec<_> = model.stock_materials.keys().copied().collect();
+    materials.sort_unstable_by_key(|id| (!used.contains(id), &model.stock_materials[id], *id));
     materials
 }
 
@@ -438,7 +437,7 @@ impl BenchUpApp {
         let language = Some(benchup_core::i18n::current_language());
         let toolbar = &mut self.selection_toolbar;
         if toolbar.revision != Some(revision) {
-            toolbar.materials = used_materials(model);
+            toolbar.materials = offered_materials(model);
         }
         if toolbar.revision != Some(revision)
             || toolbar.context != model.edit_context
@@ -590,6 +589,11 @@ impl BenchUpApp {
                     }
                 }
             }
+            Action::AssignSpecies(species) => {
+                if self.selected_part_edit_allowed(ctx) {
+                    self.assign_species(species, ctx);
+                }
+            }
             Action::Resize { axis, value } => {
                 let Some(summary) = self.selection_toolbar.summary.as_ref() else {
                     return;
@@ -599,6 +603,46 @@ impl BenchUpApp {
         }
         ctx.request_repaint();
     }
+    /// Makes the selected parts of this wood, whatever their size. A selected group passes it on
+    /// to the parts inside, which would otherwise keep the materials they have.
+    fn assign_species(&mut self, species: &'static WoodSpecies, ctx: &egui::Context) {
+        let before = self.doc.model.clone();
+        let mut parts = BTreeSet::new();
+        for &id in self.selected.iter().filter(|id| before.objects.contains_key(id)) {
+            if before.is_hidden(id) || before.entity_in_context(id) != Some(id) {
+                return;
+            }
+            let inside = |&part: &u64| std::iter::successors(Some(part), |&at| before.parent(at)).any(|at| at == id);
+            let boards: Vec<_> = before
+                .objects
+                .keys()
+                .copied()
+                .filter(|part| before.is_board_object(*part) && !before.is_hidden(*part) && !before.is_locked(*part) && inside(part))
+                .collect();
+            if boards.is_empty() {
+                parts.insert(id);
+            } else {
+                parts.extend(boards);
+            }
+        }
+        for part in parts {
+            let Some(stock) = self.doc.model.species_stock(part, species) else {
+                continue;
+            };
+            let object = self.doc.model.objects.get_mut(&part).unwrap();
+            object.stock_material_id = Some(stock);
+            object.stock_material = None;
+            self.doc.model.default_grain_to_longest_axis(part);
+        }
+        if self.doc.model == before {
+            return;
+        }
+        if self.doc.project_id.is_none() {
+            self.doc.project_id = Some(MaterialId::new_v4());
+        }
+        self.finish_edit(tr!("app.assign_stock_material"), before, ctx);
+    }
+
     pub(super) fn resize_selection_dimension(
         &mut self,
         ctx: &egui::Context,
@@ -900,11 +944,8 @@ fn footer(
     let material_editable = editable && summary.has_parts;
     let choice_count = materials.len() + usize::from(summary.has_parts);
     let capacity = ((right - content.left()) / step).floor() as usize;
-    let inline_count = if choice_count > capacity {
-        capacity.saturating_sub(1)
-    } else {
-        choice_count
-    };
+    // The last place is the menu with the wood species and every material by name.
+    let inline_count = choice_count.min(capacity.saturating_sub(1));
     let choices = materials
         .iter()
         .copied()
@@ -918,7 +959,7 @@ fn footer(
                 format!(
                     "{} · {}",
                     tr!("app.assign_stock_material"),
-                    material_label(material)
+                    typed_material_label(catalog, id, material)
                 ),
                 Some(catalog.wood_color(Some(id), material)),
                 summary.material == Some(id),
@@ -959,7 +1000,7 @@ fn footer(
             action = Some(Action::AssignMaterial(id));
         }
     }
-    if choice_count > inline_count {
+    if summary.has_parts || choice_count > inline_count {
         let rect = button_rect(content.left() + inline_count as f32 * step);
         let label = tr!("design.project_materials");
         let response = compact_button(ui, rect, "more_materials", label, material_editable);
@@ -972,11 +1013,24 @@ fn footer(
                 .accessible_name(label)
                 .gap(5.)
                 .show(|ui| {
-                    let max_height = (ui.ctx().content_rect().height() * 0.4).min(240.);
+                    let max_height = (ui.ctx().content_rect().height() * 0.5).min(360.);
                     ui.set_width(content.width());
                     egui::ScrollArea::vertical()
                         .max_height(max_height)
                         .show(ui, |ui| {
+                            ui.text_weak(tr!("selection_toolbar.wood_species"));
+                            for species in benchup_core::wood_species::ALL {
+                                let Some(kind) = stock_settings::WoodType::from_species(species.shader_id) else {
+                                    continue;
+                                };
+                                let [r, g, b] = kind.appearance().0;
+                                let swatch = stock_settings::wood_swatch(Color32::from_rgb(r, g, b));
+                                if ui.add(egui::Button::new((swatch, kind.label()))).clicked() {
+                                    action = Some(Action::AssignSpecies(species));
+                                }
+                            }
+                            ui.separator();
+                            ui.text_weak(label);
                             for &id in materials {
                                 let material = &model.stock_materials[&id];
                                 let swatch = stock_settings::wood_swatch(
@@ -985,7 +1039,7 @@ fn footer(
                                 let selected = summary.material == Some(id);
                                 if ui
                                     .add(
-                                        egui::Button::new((swatch, material_label(material)))
+                                        egui::Button::new((swatch, typed_material_label(catalog, id, material)))
                                             .selected(selected)
                                             .wrap(),
                                     )
@@ -1078,6 +1132,12 @@ pub(super) fn material_label(material: &StockMaterial) -> String {
     tr!("stock_settings.mm", material.name, thickness, width, length)
 }
 
+/// The label with the wood type, for stock whose name does not say what wood it is.
+pub(super) fn typed_material_label(catalog: &stock_settings::Settings, id: MaterialId, material: &StockMaterial) -> String {
+    let name = stock_settings::typed_name(&material.name, catalog.wood_kind(Some(id), material));
+    material_label(&StockMaterial { name, ..material.clone() })
+}
+
 fn compact_button(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1164,7 +1224,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_toolbar_offers_only_assigned_project_materials() {
+    fn selection_toolbar_offers_every_project_material_with_the_assigned_ones_first() {
         let ctx = egui::Context::default();
         let mut app = BenchUpApp::with_document(Document::default(), None, true);
         let model = &mut app.doc.model;
@@ -1181,7 +1241,7 @@ mod tests {
                 },
             );
         }
-        assert!(used_materials(model).is_empty());
+        assert_eq!(offered_materials(model), [unused, oak, walnut]);
         let mut parts = Vec::new();
         for (index, material) in [Some(walnut), Some(oak), Some(oak), None]
             .into_iter()
@@ -1195,7 +1255,7 @@ mod tests {
             model.objects.get_mut(&part).unwrap().stock_material_id = material;
             parts.push(part);
         }
-        assert_eq!(used_materials(model), [oak, walnut]);
+        assert_eq!(offered_materials(model), [oak, walnut, unused]);
 
         let target = parts[3];
         app.selected.insert(target);
@@ -1223,7 +1283,7 @@ mod tests {
                 .unwrap()
                 .unassigned
         );
-        assert_eq!(used_materials(&app.doc.model), [oak]);
+        assert_eq!(offered_materials(&app.doc.model), [oak, unused, walnut]);
         app.undo(&ctx, false);
         assert_eq!(
             app.doc.model.objects[&parts[0]].stock_material_id,
@@ -1233,6 +1293,57 @@ mod tests {
             app.doc.model.objects[&parts[1]].stock_material_id,
             Some(oak)
         );
+    }
+
+    #[test]
+    fn choosing_a_species_reaches_the_parts_of_a_group_at_their_own_sizes() {
+        let ctx = egui::Context::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let model = &mut app.doc.model;
+        let walnut = MaterialId::new_v4();
+        model.stock_materials.insert(walnut, StockMaterial { name: "Walnut".into(), dimensions: [330, 330, 20000], species: None });
+        let mut parts = BTreeSet::new();
+        for (index, length) in [0.5, 0.5, 0.75].into_iter().enumerate() {
+            let before = model.root_entities();
+            let y = index as f64;
+            let corners = [(0., 0.), (length, 0.), (length, 0.033), (0., 0.033), (0., 0.)];
+            model.draw_polyline(&corners.map(|(x, dy)| DVec3::new(x, y + dy, 0.)), false).unwrap();
+            let face = *model.faces.keys().max().unwrap();
+            model.push_pull(face, 0.033).unwrap();
+            let created = model.root_entities().difference(&before).copied().collect();
+            let part = model.make_object(&created, false, "Leg").unwrap();
+            model.objects.get_mut(&part).unwrap().stock_material_id = Some(walnut);
+            parts.insert(part);
+        }
+        let chair = model.make_object(&parts, false, "Chair").unwrap();
+        // Grouping gives the parts new ids.
+        let parts: Vec<_> = model.objects.keys().copied().filter(|&id| model.parent(id) == Some(chair)).collect();
+        assert_eq!(parts.len(), 3);
+        let spruce = benchup_core::wood_species::find("spruce").unwrap();
+        app.selected = BTreeSet::from([chair]);
+        app.apply_selection_toolbar_action(&ctx, Action::AssignSpecies(spruce));
+        let stock = |app: &BenchUpApp, id: u64| app.doc.model.objects[&id].stock_material_id;
+        let mut sizes = Vec::new();
+        for &part in &parts {
+            let material = &app.doc.model.stock_materials[&stock(&app, part).unwrap()];
+            assert_eq!(material.species.as_deref(), Some("spruce"));
+            sizes.push(material.dimensions);
+        }
+        sizes.sort_unstable();
+        assert_eq!(sizes, [[330, 330, 5000], [330, 330, 5000], [330, 330, 7500]]);
+        // Equal parts share a stock, the group itself has none, and it is one undo step.
+        assert_eq!(app.doc.model.stock_materials.len(), 3);
+        assert_eq!(stock(&app, chair), None);
+        app.undo(&ctx, false);
+        assert!(parts.iter().all(|&part| stock(&app, part) == Some(walnut)));
+    }
+
+    #[test]
+    fn stock_labels_add_the_wood_type_only_when_the_name_lacks_it() {
+        use stock_settings::{WoodType, typed_name};
+        assert_eq!(typed_name("Wood stock", WoodType::Pine), "Wood stock · Scots pine");
+        assert_eq!(typed_name("Norway spruce", WoodType::Spruce), "Norway spruce");
+        assert_eq!(typed_name("Wood stock", WoodType::Unspecified), "Wood stock");
     }
 
     #[test]

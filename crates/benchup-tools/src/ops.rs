@@ -1376,7 +1376,10 @@ fn create_stock_material(model: &mut Model, env: &ToolEnv, a: StockArgs) -> Res 
 }
 /// The key of the species a caller named, or a failure that lists what is known.
 fn species_key(name: &str) -> Result<String, Fail> {
-    benchup_core::wood_species::find(name).map(|s| s.key.to_owned()).ok_or_else(|| {
+    known_species(name).map(|s| s.key.to_owned())
+}
+fn known_species(name: &str) -> Result<&'static benchup_core::wood_species::WoodSpecies, Fail> {
+    benchup_core::wood_species::find(name).ok_or_else(|| {
         let keys: Vec<_> = benchup_core::wood_species::ALL.iter().map(|s| s.key).collect();
         fail(format!("unknown wood species '{name}'"), format!("Use one of: {}. See list_wood_species.", keys.join(", ")))
     })
@@ -1477,7 +1480,7 @@ fn set_material(model: &mut Model, env: &mut ToolEnv, a: MaterialArgs) -> Res {
         if a.material_id.is_some() {
             return Err(fail("give material_id or species, not both", "species finds or creates a stock of that wood sized to each object; material_id names a stock you already have."));
         }
-        return set_species_material(model, env, set, species_key(name)?);
+        return set_species_material(model, env, set, known_species(name)?);
     }
     if let Some(id) = a.material_id {
         find_material(model, env, id)?;
@@ -1489,25 +1492,10 @@ fn set_material(model: &mut Model, env: &mut ToolEnv, a: MaterialArgs) -> Res {
 }
 /// Assigns each object a stock of this species, sized to the object's own extents (thickness <= width <= length,
 /// along the grain): an existing stock with that name, size and species is reused, otherwise one is created.
-fn set_species_material(model: &mut Model, env: &ToolEnv, set: BTreeSet<u64>, species: String) -> Res {
-    let label = benchup_core::wood_species::find(&species).map_or(species.clone(), |s| s.label.to_owned());
+fn set_species_material(model: &mut Model, env: &ToolEnv, set: BTreeSet<u64>, species: &benchup_core::wood_species::WoodSpecies) -> Res {
     let mut ids = Vec::new();
     for object in &set {
-        let (lo, hi) = model.selection_bounds(&BTreeSet::from([*object])).ok_or_else(|| fail(format!("object {object} has no size"), "Pick a solid object."))?;
-        let mut extents = (hi - lo).to_array().map(|v| (v * 10_000.).round() as u64); // metres -> tenths of a millimetre
-        extents.sort_unstable();
-        let found = model
-            .stock_materials
-            .iter()
-            .chain(env.catalog.iter())
-            .find(|(_, m)| m.name == label && m.dimensions == extents && m.species.as_deref() == Some(species.as_str()))
-            .map(|(id, _)| *id);
-        let id = found.unwrap_or_else(|| {
-            let id = MaterialId::new_v4();
-            let material = StockMaterial { name: label.clone(), dimensions: extents, species: Some(species.clone()) };
-            model.stock_materials.insert(id, material);
-            id
-        });
+        let id = model.species_stock(*object, species).ok_or_else(|| fail(format!("object {object} has no size"), "Pick a solid object."))?;
         assign_material(model, env, *object, Some(id))?;
         if !ids.contains(&id) {
             ids.push(id);
