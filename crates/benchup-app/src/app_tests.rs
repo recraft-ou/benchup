@@ -4340,14 +4340,13 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
             app = feature_audit::render_workspace(snapshot);
         }
         if snapshot == "species-woods" {
-            // Five 15 x 15 cm members, 60 cm long, with the generic wood and the four species
-            // woods, grain along x, seen from above one end: end grain and long grain of each.
+            // 15 x 15 cm members, 60 cm long, with the generic wood and every species wood, grain along x, seen from above one end: end grain and long grain of each.
             use stock_settings::{Stock, WoodType};
             app = BenchUpApp::with_document(Document::default(), None, true);
             app.doc.display.grid = false;
-            let kinds = [WoodType::Unspecified, WoodType::Sugi, WoodType::Hinoki, WoodType::Pine, WoodType::Spruce];
+            app.doc.display.grain_direction = false;
+            let kinds = std::iter::once(WoodType::Unspecified).chain(WoodType::ALL.into_iter().filter(|w| w.species() != 0));
             app.general_settings.stock.wood = kinds
-                .into_iter()
                 .map(|wood_type| Stock { wood_type, ..Default::default() })
                 .collect();
             for (index, stock) in app.general_settings.stock.wood.clone().into_iter().enumerate() {

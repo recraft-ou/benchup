@@ -762,16 +762,16 @@ mod tests {
             dimensions: [1524, 2200, 65000],
             species: species.map(Into::into),
         };
-        let (pine, oak, plain, unlisted) = (MaterialId::new_v4(), MaterialId::new_v4(), MaterialId::new_v4(), MaterialId::new_v4());
+        let (pine, ash, plain, unlisted) = (MaterialId::new_v4(), MaterialId::new_v4(), MaterialId::new_v4(), MaterialId::new_v4());
         model.stock_materials.insert(pine, stock(Some("pine")));
-        model.stock_materials.insert(oak, stock(Some("oak")));
+        model.stock_materials.insert(ash, stock(Some("ash")));
         model.stock_materials.insert(plain, stock(None));
         let (want_color, want_grain) = stock_settings::WoodType::Pine.appearance();
         let look = |id| Wood::for_material(model.stock_materials.get(&id));
         let wood = look(pine);
         assert_eq!((wood.color, wood.grain, wood.species), (want_color, want_grain, 3));
-        // No ring model yet (oak), no species, or no definition at all: generic wood.
-        for id in [oak, plain, unlisted] {
+        // No ring model yet (ash), no species, or no definition at all: generic wood.
+        for id in [ash, plain, unlisted] {
             assert_eq!(look(id), Wood::default());
         }
     }

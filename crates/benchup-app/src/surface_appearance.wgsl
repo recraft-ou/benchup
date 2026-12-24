@@ -30,10 +30,32 @@ fn reference_overflow_tint(color: vec4<f32>, point: vec3<f32>, low: vec4<f32>, h
 // shader needs no maps and no uniforms. Distances are in KNOT_UNIT so the
 // paper's constants carry over unchanged.
 const KNOT_UNIT: f32 = 0.12;   // metres per paper unit (~ trunk radius); tune
-const KNOT_PITCH: f32 = 0.45;  // metres along x per knot cell
-const KNOT_SLOTS: u32 = 2u;    // candidate branches per cell
-const KNOT_TILT: f32 = 0.3;    // branch rise along x per metre of radius
 const KNOT_SEED: u32 = 17u;    // should become a per-part seed
+
+// How a species branches.
+struct Knots {
+    pitch: f32,    // metres along x per knot cell
+    slots: u32,    // candidate branches per cell
+    skip: f32,     // share of the candidates that are missing
+    whorl: f32,    // 0 = scattered along the cell, 1 = all at one height, spread around the stem
+    tilt: f32,     // branch rise along x per metre of radius
+    size: vec2<f32>,  // smallest and largest thickness; 1 is about 20 mm across, 90 mm from the pith
+    death: vec2<f32>, // range of the radius (KNOT_UNIT) where a branch died
+    dark: f32,     // darkness of the knot
+}
+fn species_knots(id: u32) -> Knots {
+    switch id {
+        // Scots pine: about 2 knots per stem diameter of length, in regular whorls (counted on the
+        // whorled log of Fig. 17 of the knot paper).
+        case 3u: { return Knots(0.40, 4u, 0.15, 1.0, 0.3, vec2<f32>(0.6, 1.05), vec2<f32>(0.3, 1.6), 0.24); }
+        // Norway spruce: from a CT-scanned 4 m log (Gran_1 in the paper's repository): 27 knots per
+        // metre between and in the whorls, 6 mm across (90th percentile 10 mm) 90 mm from the pith.
+        case 4u: { return Knots(0.15, 4u, 0.0, 0.0, 0.17, vec2<f32>(0.18, 0.5), vec2<f32>(0.4, 1.2), 0.2); }
+        // Hardwoods: furniture timber is nearly clear.
+        case 5u, 6u, 7u, 8u, 9u, 10u: { return Knots(0.45, 1u, 0.75, 0.0, 0.3, vec2<f32>(0.5, 0.9), vec2<f32>(0.3, 1.6), 0.3); }
+        default: { return Knots(0.45, 2u, 0.35, 0.0, 0.3, vec2<f32>(1.0), vec2<f32>(0.3, 1.6), 0.3); }
+    }
+}
 
 fn knot_hash(n: u32) -> u32 {
     var h = n * 747796405u + 2891336453u;
@@ -59,7 +81,7 @@ struct WoodField {
     weight: f32,  // 0..1 knot influence; ring detail is denser where it is high
 }
 
-fn wood_field(p: vec3<f32>, center: vec2<f32>) -> WoodField {
+fn wood_field(p: vec3<f32>, center: vec2<f32>, kn: Knots) -> WoodField {
     let rel = p.yz - center;
     let d_m = length(rel);
     let ts = d_m / KNOT_UNIT;                      // Eq. 1 with a constant growth rate
@@ -71,14 +93,17 @@ fn wood_field(p: vec3<f32>, center: vec2<f32>) -> WoodField {
     var dead_core = 0.0;
     var outline = 1.0;
     var weight = 0.0;
-    let c0 = i32(floor(p.x / KNOT_PITCH));
+    let c0 = i32(floor((p.x - kn.tilt * d_m) / kn.pitch));
     for (var c = c0 - 1; c <= c0 + 1; c++) {
-        for (var s = 0u; s < KNOT_SLOTS; s++) {
-            if knot_rand(c, s, 0u) < 0.35 { continue; }
-            let omega = 6.2831853 * knot_rand(c, s, 2u);
+        for (var s = 0u; s < kn.slots; s++) {
+            if knot_rand(c, s, 0u) < kn.skip { continue; }
+            // A whorl shares one height (within 30 mm) and spreads its branches around the stem.
+            let turn = mix(knot_rand(c, s, 2u), knot_rand(c, 0u, 2u) + (f32(s) + 0.6 * knot_rand(c, s, 7u)) / f32(kn.slots), kn.whorl);
+            let start = mix(knot_rand(c, s, 1u), 0.35 + 0.3 * knot_rand(c, 0u, 1u) + 0.03 / kn.pitch * knot_rand(c, s, 8u), kn.whorl);
+            let omega = 6.2831853 * turn;
             let dir = vec2<f32>(cos(omega), sin(omega));
             // Pseudo-nearest point on the branch skeleton at the same pith distance.
-            let sb = vec3<f32>((f32(c) + knot_rand(c, s, 1u)) * KNOT_PITCH + KNOT_TILT * d_m,
+            let sb = vec3<f32>((f32(c) + start) * kn.pitch + kn.tilt * d_m,
                 center + dir * d_m);
             let v = p - sb;
             let db = length(v) / KNOT_UNIT;
@@ -88,7 +113,7 @@ fn wood_field(p: vec3<f32>, center: vec2<f32>) -> WoodField {
             let ph = 6.2831853 * vec3<f32>(knot_rand(c, s, 3u), knot_rand(c, s, 4u), knot_rand(c, s, 5u));
             let wobble = 0.5 * sin(beta + ph.x + 3.0 * ts) + 0.3 * sin(2.0 * beta + ph.y + 5.0 * ts)
                 + 0.2 * sin(5.0 * beta + ph.z + 7.0 * ts);
-            let rb = max(0.2 - 0.1 * sqrt(ts) + 0.03 * wobble, 0.04);
+            let rb = max(0.2 - 0.1 * sqrt(ts) + 0.03 * wobble, 0.04) * mix(kn.size.x, kn.size.y, knot_rand(c, s, 9u));
             var tb = db / rb;
             if db > range0 { tb = mix(tb, 9.0, (db - range0) / (range1 - range0)); }
 
@@ -98,7 +123,7 @@ fn wood_field(p: vec3<f32>, center: vec2<f32>) -> WoodField {
             let t_i = knot_smooth_min(ts, tb, k);
             var delta = t_i - min(ts, tb);
             // Section 4.2.2: a dead branch stops growing and its smoothing inverts.
-            let death = mix(0.3, 1.6, knot_rand(c, s, 6u));
+            let death = mix(kn.death.x, kn.death.y, knot_rand(c, s, 6u));
             if t_i > death {
                 let after = abs(ts - death);
                 tb += after;
@@ -123,14 +148,14 @@ fn wood_field(p: vec3<f32>, center: vec2<f32>) -> WoodField {
     let t = min(ts, min_t) + delta_sum * (1.0 - inside);
     // Section 4.3: darken inside the knot; dead knots a little more, with an outline.
     let g = 1.0 / pow(clamp(1.2 * t_b_min - ts, 0.001, 1.0) + 1.0, 14.0);
-    let shade = (1.0 - g * 0.3 * (1.0 + clamp(3.0 * dead_core, 0.0, 0.5))) * outline;
+    let shade = (1.0 - g * kn.dark * (1.0 + clamp(3.0 * dead_core, 0.0, 0.5))) * outline;
     return WoodField(t * KNOT_UNIT, shade, weight);
 }
 
 // Species woods (0 = the generic procedural wood above and below; the id rides in the low
-// nibble of finish.z, see `Wood::species` in surface_appearance.rs). Measured on single
-// cubes of the Mokume dataset (Larsson et al., SIGGRAPH 2025, MIT; sugi SG01, hinoki H01),
-// whose cube size is not known yet: the ring widths below ASSUME a 5 cm cube. What the
+// nibble of finish.z, see `Wood::species` in surface_appearance.rs). Measured on cubes of the
+// Mokume dataset (Larsson et al., SIGGRAPH 2025, MIT; sugi SG01, hinoki H01, the hardwoods on
+// all 10 cubes of each), whose cube size is not known yet: the ring widths below ASSUME a 5 cm cube. What the
 // photographs show, and the model follows: the ring width falls from the pith to the bark
 // (inner -> outer, relaxing with `falloff`), colour hardly varies across a ring except for
 // a thin dark line at the ring boundary, and the colour drifts with the radius: the
@@ -145,19 +170,33 @@ struct Species {
     sap_radius: f32, // radius where the sapwood begins
     band: f32,     // half width of the dark band at each ring boundary (fraction of a ring)
     warm: f32,     // how much the dark band turns orange (0 none, 1 as measured on pine)
+    end: f32,      // brightness of end grain relative to the long faces (sRGB values)
+    pore: vec3<f32>, // vessels: darkness, spacing and radius (metres)
+    ring_porous: f32, // 1 = vessels only in the earlywood
+    fleck: f32,    // darkness of the ray flecks
+}
+const NO_PORES: vec3<f32> = vec3<f32>(0.0, 0.001, 0.0001);
+fn hardwood(width: f32, line: f32, end: f32, pore: vec3<f32>, ring_porous: f32, fleck: f32) -> Species {
+    return Species(width, width, 1.0, line, 0.0, 0.0, 1.0, 0.04, 0.0, end, pore, ring_porous, fleck);
 }
 fn species_params(id: u32) -> Species {
     switch id {
-        case 1u: { return Species(0.012, 0.007, 0.05, 0.28, 0.09, 0.12, 0.085, 0.04, 0.0); }   // sugi
-        case 2u: { return Species(0.0040, 0.0026, 0.04, 0.20, 0.07, 0.10, 0.085, 0.04, 0.0); } // hinoki
+        case 1u: { return Species(0.012, 0.007, 0.05, 0.28, 0.09, 0.12, 0.085, 0.04, 0.0, 0.86, NO_PORES, 0.0, 0.0); }   // sugi
+        case 2u: { return Species(0.0040, 0.0026, 0.04, 0.20, 0.07, 0.10, 0.085, 0.04, 0.0, 0.90, NO_PORES, 0.0, 0.0); } // hinoki
         // Scots pine: measured on a CC0 600 dpi scan of a 14 cm Dalarna wall log (about 2000
         // rings): 1.0-1.2 mm rings, a broad latewood band (about 25% of a ring, 0.75 x the
         // ring mean at the boundary, turning orange), heartwood darker, outer sapwood paler.
-        case 3u: { return Species(0.0012, 0.0010, 0.04, 0.30, 0.10, 0.10, 0.060, 0.14, 1.0); }
+        case 3u: { return Species(0.0012, 0.0010, 0.04, 0.30, 0.10, 0.10, 0.060, 0.14, 1.0, 0.885, NO_PORES, 0.0, 0.0); }
         // Norway spruce: PROVISIONAL, not measured. Pale, creamy, with finer rings and a modest
         // latewood band; no heartwood colour. Replace with numbers from real spruce photos.
-        case 4u: { return Species(0.0020, 0.0012, 0.05, 0.16, 0.0, 0.04, 0.070, 0.10, 0.5); }
-        default: { return Species(0.0097, 0.0097, 1.0, 0.0, 0.0, 0.0, 1.0, 0.04, 0.0); }
+        case 4u: { return Species(0.0020, 0.0012, 0.05, 0.16, 0.0, 0.04, 0.070, 0.10, 0.5, 0.885, NO_PORES, 0.0, 0.0); }
+        case 5u: { return hardwood(0.0044, 0.06, 0.87, vec3<f32>(0.55, 0.0007, 0.00013), 0.0, 0.0); }  // black walnut
+        case 6u: { return hardwood(0.0048, 0.08, 0.86, vec3<f32>(0.15, 0.0004, 0.00006), 0.0, 0.0); }  // cherry
+        case 7u: { return hardwood(0.0036, 0.17, 0.845, NO_PORES, 0.0, 0.0); }                          // maple
+        case 8u: { return hardwood(0.0029, 0.05, 0.855, vec3<f32>(0.50, 0.00045, 0.00014), 1.0, 0.0); } // oak (nara, a white oak)
+        case 9u: { return hardwood(0.0036, 0.05, 0.81, vec3<f32>(0.50, 0.00045, 0.00014), 1.0, 0.0); } // red oak
+        case 10u: { return hardwood(0.0034, 0.16, 0.87, NO_PORES, 0.0, 0.30); }                        // beech
+        default: { return Species(0.0097, 0.0097, 1.0, 0.0, 0.0, 0.0, 1.0, 0.04, 0.0, 1.0, NO_PORES, 0.0, 0.0); }
     }
 }
 // Ring width at the radius r, and the ring phase (radians): the integral of 2 pi / width.
@@ -173,6 +212,38 @@ fn species_tint(sp: Species, r: f32) -> vec3<f32> {
     let sap = smoothstep(sp.sap_radius - 0.01, sp.sap_radius + 0.02, r);
     let level = 1.0 - sp.heart * heart + sp.sap * sap;
     return vec3<f32>(level + 0.2 * sp.heart * heart, level, level - 0.25 * sp.heart * heart);
+}
+
+fn cell_rand(a: i32, b: i32, c: i32) -> f32 {
+    return f32(knot_hash(bitcast<u32>(a) ^ knot_hash(bitcast<u32>(b) ^ knot_hash(bitcast<u32>(c) + 977u)))) * (1.0 / 4294967296.0);
+}
+// Vessels: thin cylinders along the grain, so end grain shows dots and long grain dashes.
+// Zero on average, so the board keeps its colour where the detail fades with distance.
+fn vessels(p: vec3<f32>, pore: vec3<f32>, pixel: f32) -> f32 {
+    let q = p.yz / pore.y;
+    let cell = vec2<i32>(floor(q));
+    let x = p.x / 0.004 + cell_rand(cell.x, cell.y, 0);
+    let piece = i32(floor(x));
+    let middle = vec2<f32>(0.3) + 0.4 * vec2<f32>(cell_rand(cell.x, cell.y, piece * 2 + 1), cell_rand(cell.y, cell.x, piece * 2 + 2));
+    let off = length(fract(q) - middle) * pore.y;
+    let inside = (1.0 - smoothstep(0.6 * pore.z, 1.2 * pore.z, off)) * (1.0 - smoothstep(0.38, 0.45, abs(fract(x) - 0.5)));
+    // Four cells in ten are empty, the others differ in darkness (0.75 on average).
+    let lot = cell_rand(cell.x + 7, cell.y, piece);
+    let strength = select(0.0, 0.5 + 0.5 * fract(lot * 97.0), lot > 0.4);
+    let covered = 0.95 * pore.z * pore.z / (pore.y * pore.y);
+    return pore.x * (covered - inside * strength) * (1.0 - smoothstep(pore.z, 4.0 * pore.z, pixel));
+}
+// Ray flecks: thin radial plates, short along the grain.
+fn ray_flecks(rel: vec2<f32>, x: f32, pixel: f32) -> f32 {
+    let r = length(rel);
+    let turn = atan2(rel.y, rel.x) * (160.0 / 6.2831853);
+    let plate = i32(floor(turn));
+    let along = x / 0.0045 + cell_rand(plate, 1, 5);
+    let out = r / 0.008 + cell_rand(plate, 2, 5);
+    if cell_rand(plate, i32(floor(along)), i32(floor(out))) < 0.4 { return 0.0; }
+    let off = abs(fract(turn) - 0.5) * r * (6.2831853 / 160.0);
+    let inside = (1.0 - smoothstep(0.0001, 0.0002, off)) * (1.0 - smoothstep(0.2, 0.32, abs(fract(along) - 0.5)));
+    return -inside * (1.0 - smoothstep(0.0002, 0.0008, pixel));
 }
 
 fn finish_color(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finish: vec4<f32>) -> vec3<f32> {
@@ -248,9 +319,9 @@ fn finish_color_with_derivatives(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finis
     let bend = 0.007 * sin(p.x * 16.0 + p.z * 13.0) + 0.003 * sin(p.x * 43.0);
     let center = -vec2<f32>(0.035 + bend, 0.082);
     var field = WoodField(length(p.yz - center), 1.0, 0.0);
-    if finish.x > 0.0 { field = wood_field(p, center); }
-    let radius = field.t;
     let species = (u32(round(finish.z * 255.0)) & 15u);
+    if finish.x > 0.0 { field = wood_field(p, center, species_knots(species)); }
+    let radius = field.t;
     let sp = species_params(species);
     var phase = radius * 650.0 + 0.8 * sin(radius * 83.0);
     var ring_frequency = 650.0;
@@ -261,11 +332,23 @@ fn finish_color_with_derivatives(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finis
     let ring = sin(phase);
     var latewood = smoothstep(0.33, 0.96, ring);
     var late_profile = 0.0;
+    var detail = 0.0;
+    var end_light = 1.0;
     if species != 0u {
         // The dark band is centred on the ring boundary, where the phase is a multiple of 2 pi.
         let across = abs(fract(phase / 6.2831853 + 0.5) - 0.5);
         late_profile = 1.0 - smoothstep(0.0, sp.band, across);
         latewood = late_profile * sp.line / 0.15;
+        let pixel = max(footprint.y, footprint.z);
+        if sp.pore.x > 0.0 && field.weight < 1.0 {
+            // Ring-porous woods have their vessels in the first third of each ring.
+            let early = 1.0 - smoothstep(0.3, 0.45, fract(phase / 6.2831853));
+            detail = vessels(p, sp.pore, pixel) * mix(1.0, 0.12 + 0.88 * early, sp.ring_porous);
+        }
+        if sp.fleck > 0.0 { detail += sp.fleck * ray_flecks(p.yz - center, p.x, pixel); }
+        // On end grain the position along the grain does not change across the screen (within the
+        // rounding of a coordinate that can be 100 m from the origin).
+        end_light = mix(sp.end, 1.0, smoothstep(0.03, 0.12, max(footprint.x - 0.00001, 0.0) / max(pixel, 0.000001)));
     }
     let pores = sin(phase * 3.0 + 0.62 * sin(p.x * 79.0 + p.y * 113.0));
     // Rings are up to ~5x denser near a knot, so widen the footprint there.
@@ -293,9 +376,9 @@ fn finish_color_with_derivatives(rgb: vec3<f32>, alpha: f32, p: vec3<f32>, finis
     let scratches = (smoothstep(0.74, 1.0, sin(scratch_phase)) - 0.12) * 0.087
         * (1.0 - smoothstep(0.38, 2.0, scratch_px));
     // Paint and varnish films lower finish.x, which also hides the knot shading.
-    let warm = mix(vec3<f32>(1.0), vec3<f32>(1.10, 0.99, 0.86), late_profile * sp.warm);
+    let warm = mix(vec3<f32>(1.0), vec3<f32>(1.10, 0.99, 0.86), late_profile * sp.warm * (1.0 - smoothstep(0.38, 2.5, grain_px)));
     let tint = select(vec3<f32>(1.0), species_tint(sp, radius) * warm, species != 0u);
-    let diffuse = rgb * mix(vec3<f32>(1.0), tint, finish.x) * (1.0 + grain * finish.x - scratches * finish.y) * mix(1.0, field.shade, finish.x);
+    let diffuse = rgb * mix(vec3<f32>(1.0), tint, finish.x) * (1.0 + (grain + detail) * finish.x - scratches * finish.y) * mix(1.0, end_light, finish.x) * mix(1.0, field.shade, finish.x);
     return min(vec3<f32>(alpha), mix(diffuse, vec3<f32>(alpha), finish.w));
 }
 

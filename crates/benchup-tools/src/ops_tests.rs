@@ -1275,7 +1275,7 @@ fn stock_names_its_wood_species_and_lists_the_known_ones() {
     let keys: Vec<_> = species["species"].as_array().unwrap().iter().map(|s| s["key"].as_str().unwrap()).collect();
     assert!(keys.contains(&"pine") && keys.contains(&"oak") && keys.contains(&"ash"));
     let rendered = |key: &str| species["species"].as_array().unwrap().iter().find(|s| s["key"] == key).unwrap()["rendered"].as_bool().unwrap();
-    assert!(rendered("pine") && !rendered("oak"));
+    assert!(rendered("pine") && rendered("oak") && !rendered("ash"));
 
     // A name in any case or language resolves to the key and rides with the project's definition.
     let made = ok(&mut model, &mut env, "create_stock_material", json!({"name": "Log", "thickness_mm": 152.4, "width_mm": 220, "length_mm": 6500, "species": "Furu"}));

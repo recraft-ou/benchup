@@ -2,7 +2,7 @@
 //!
 //! A species is recorded by its `key`. `shader_id` is the ring model the wood shader draws it with
 //! (`0` is generic procedural wood): species without a measured model are still recorded, so a
-//! project that says "oak" keeps saying it and picks up the look when a model exists.
+//! project that says "ash" keeps saying it and picks up the look when a model exists.
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct WoodSpecies {
@@ -26,10 +26,17 @@ pub const ALL: &[WoodSpecies] = &[
     WoodSpecies { key: "spruce", label: "Norway spruce", aliases: &["norway spruce", "gran", "picea abies"], shader_id: 4 },
     WoodSpecies { key: "sugi", label: "Sugi (Japanese cedar)", aliases: &["japanese cedar", "cryptomeria japonica"], shader_id: 1 },
     WoodSpecies { key: "hinoki", label: "Hinoki (Japanese cypress)", aliases: &["japanese cypress", "chamaecyparis obtusa"], shader_id: 2 },
-    WoodSpecies { key: "oak", label: "Oak", aliases: &["ek", "quercus"], shader_id: 0 },
+    WoodSpecies { key: "oak", label: "Oak", aliases: &["ek", "white oak", "nara", "quercus"], shader_id: 8 },
     WoodSpecies { key: "ash", label: "Ash", aliases: &["ask", "fraxinus"], shader_id: 0 },
     WoodSpecies { key: "birch", label: "Birch", aliases: &["bjork", "bj\u{f6}rk", "betula"], shader_id: 0 },
-    WoodSpecies { key: "beech", label: "Beech", aliases: &["bok", "fagus"], shader_id: 0 },
+    WoodSpecies { key: "beech", label: "Beech", aliases: &["bok", "fagus"], shader_id: 10 },
+    WoodSpecies { key: "red oak", label: "Red oak", aliases: &["r\u{f6}dek", "quercus rubra"], shader_id: 9 },
+    WoodSpecies { key: "walnut", label: "Black walnut", aliases: &["black walnut", "valn\u{f6}t", "juglans nigra"], shader_id: 5 },
+    WoodSpecies { key: "cherry", label: "Cherry", aliases: &["black cherry", "k\u{f6}rsb\u{e4}r", "prunus serotina"], shader_id: 6 },
+    WoodSpecies { key: "maple", label: "Maple", aliases: &["l\u{f6}nn", "acer"], shader_id: 7 },
+    WoodSpecies { key: "douglas fir", label: "Douglas fir", aliases: &["douglasgran", "pseudotsuga menziesii"], shader_id: 0 },
+    WoodSpecies { key: "cypress", label: "Cypress", aliases: &["bald cypress", "taxodium distichum"], shader_id: 0 },
+    WoodSpecies { key: "cedar", label: "Western red cedar", aliases: &["thuja plicata"], shader_id: 0 },
 ];
 
 /// Looks a species up by key, label or alias, ignoring case and surrounding space.
@@ -73,6 +80,6 @@ mod tests {
     fn species_with_a_ring_model_are_found_by_shader_id() {
         assert_eq!(by_shader_id(3).map(|s| s.key), Some("pine"));
         assert!(by_shader_id(0).is_none());
-        assert!(find("oak").is_some_and(|s| !s.has_look()));
+        assert!(find("ash").is_some_and(|s| !s.has_look()));
     }
 }
