@@ -9,6 +9,16 @@ if CARGO_TERM_COLOR=never cargo "$@" 2>&1 | tee "$log"; then
     exit 0
 fi
 
+# A failed cache daemon must not prevent Cargo from invoking rustc.
+# Retry only this startup failure, preserving normal compiler and test failures.
+if [[ ${RUSTC_WRAPPER:-} == sccache ]] &&
+    grep -Fq 'sccache: error: Timed out waiting for server startup' "$log"; then
+    echo '::warning::Compiler cache startup timed out. Retrying Cargo without sccache.'
+    if CARGO_TERM_COLOR=never RUSTC_WRAPPER= cargo "$@" 2>&1 | tee "$log"; then
+        exit 0
+    fi
+fi
+
 awk '
     function escape(line) {
         gsub(/%/, "%25", line)
