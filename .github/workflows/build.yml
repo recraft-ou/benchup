@@ -269,6 +269,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Node.js for browser input tests
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Test browser 3D Mouse connection
+        run: node --test scripts/test_space_mouse_web.mjs
+
+      - name: Test browser loading, assets, and workers
+        run: node --test scripts/test_web_loading.mjs scripts/test_web_i18n.cjs scripts/test_web_workers.mjs scripts/test_skp_import.cjs
+
       - name: Install Rust and WebAssembly target
         uses: dtolnay/rust-toolchain@1.97.1
         with:
@@ -326,6 +338,32 @@ jobs:
         with:
           name: benchup-wasm
           path: dist/benchup-*-wasm.zip
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      # Stage the tagged site here so workflow_run never executes release code.
+      - name: Add the released browser app to the site
+        run: |
+          mkdir -p dist/site
+          mv dist/wasm dist/site/play
+
+      - name: Stage landing page and discovery files
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_stage_site.py'
+          python3 scripts/stage_site.py
+          test -f dist/site/index.html
+          test -f dist/site/sitemap.xml
+          test -f dist/site/llms.txt
+          test -f dist/site/play/index.html
+          test -n "$(find dist/site/play -name '*.wasm' -print -quit)"
+
+      - name: Upload staged site for Pages
+        uses: actions/upload-artifact@v7
+        with:
+          name: pages-site
+          path: dist/site
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
