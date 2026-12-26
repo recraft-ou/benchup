@@ -96,10 +96,7 @@ impl BenchUpApp {
     fn tool_rail_width(&self) -> f32 {
         match self.main_section {
             MainSection::Joinery => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
-            MainSection::Shaping => Self::rail_width(
-                NAVIGATION_TOOLS.len() + 2 + router::SHAPING_PROFILES.len(),
-                2,
-            ),
+            MainSection::Shaping => Self::rail_width(NAVIGATION_TOOLS.len() + 3, 1),
             _ => Self::rail_width(self.tool_rail_order.len(), self.tool_rail_separators.len()),
         }
     }
@@ -543,6 +540,11 @@ impl BenchUpApp {
         } else {
             self.shaping_brush_profile().map_or(RailItem::Tool(self.tool), RailItem::Profile)
         };
+        let profile_choice = if router::SHAPING_PROFILES.contains(&self.router.settings.profile) {
+            self.router.settings.profile
+        } else {
+            router::SHAPING_PROFILES[0]
+        };
         let mut button = |ui: &mut egui::Ui, item: RailItem| {
             let (rect, response) = ui.allocate_exact_size(BUTTON_SIZE, Sense::click());
             let active = current == item;
@@ -556,7 +558,7 @@ impl BenchUpApp {
                 let fill = ControlPalette::for_ui(ui).selected;
                 ui.painter().set(selection, egui::Shape::rect_filled(rect, 10, fill));
             }
-            self.paint_rail_slot(ui, &response, item, None, active, false);
+            let color = self.paint_rail_slot(ui, &response, item, None, active, false);
             match item {
                 RailItem::Drill => {
                     if self.doc.display.tool_tooltips {
@@ -567,14 +569,20 @@ impl BenchUpApp {
                     }
                 }
                 RailItem::Profile(profile) => {
-                    let response = if self.doc.display.tool_tooltips {
-                        response.on_hover_ui(|ui| {
+                    Self::flyout_arrow(ui, rect, color);
+                    let current = self.shaping_brush_profile();
+                    Self::rail_flyout(ui, &response, false, router::SHAPING_PROFILES.len(), |ui| {
+                        if let Some(choice) = router::profile_menu_items(ui, current) {
+                            self.choose_shaping_profile(choice, ui.ctx());
+                            ui.close();
+                        }
+                    });
+                    if self.doc.display.tool_tooltips {
+                        response.clone().on_hover_ui(|ui| {
                             ui.text_strong(profile.label());
                             ui.text_label(tr!("shaping.apply_profile"));
-                        })
-                    } else {
-                        response
-                    };
+                        });
+                    }
                     if response.clicked() {
                         self.choose_shaping_profile(profile, ui.ctx());
                     }
@@ -591,19 +599,13 @@ impl BenchUpApp {
         }
         if shaping {
             button(ui, RailItem::Tool(Tool::Clean));
-            let separator = |ui: &mut egui::Ui| {
-                let (_, rect) = ui.allocate_space(egui::vec2(SEPARATOR_WIDTH, BUTTON_SIZE.y));
-                ui.painter().vline(
-                    rect.center().x,
-                    rect.shrink2(egui::vec2(0., 6.)).y_range(),
-                    Stroke::new(1., Palette::for_ui(ui).border),
-                );
-            };
-            separator(ui);
-            for profile in router::SHAPING_PROFILES {
-                button(ui, RailItem::Profile(profile));
-            }
-            separator(ui);
+            let (_, rect) = ui.allocate_space(egui::vec2(SEPARATOR_WIDTH, BUTTON_SIZE.y));
+            ui.painter().vline(
+                rect.center().x,
+                rect.shrink2(egui::vec2(0., 6.)).y_range(),
+                Stroke::new(1., Palette::for_ui(ui).border),
+            );
+            button(ui, RailItem::Profile(profile_choice));
             button(ui, RailItem::Drill);
         }
     }
@@ -620,14 +622,14 @@ impl BenchUpApp {
         let rect = response.rect;
         let label = match (item, group) {
             (RailItem::Drill, _) => tr!("drill.tool"),
-            (RailItem::Profile(profile), _) => profile.label(),
+            (RailItem::Profile(_), _) => tr!("sidebar.profiles"),
             (RailItem::Tool(_), Some(GroupKind::Drawing)) => tr!("sketch.tool"),
             (RailItem::Tool(_), Some(GroupKind::Advanced)) => tr!("tools.advanced"),
             (RailItem::Tool(tool), _) => tool.label(),
         };
         response.widget_info(|| {
             egui::WidgetInfo::selected(
-                if group.is_none() {
+                if group.is_none() && !matches!(item, RailItem::Profile(_)) {
                     egui::Role::RadioButton
                 } else {
                     egui::Role::ComboBox
@@ -710,12 +712,7 @@ impl BenchUpApp {
             placeholder,
         );
         if let Some(group) = group {
-            // Point toward the flyout without taking space from the label.
-            let tip = egui::pos2(rect.right() - 9., rect.top() + 10.);
-            ui.painter().line(
-                vec![tip + egui::vec2(-3., 2.), tip, tip + egui::vec2(3., 2.)],
-                Stroke::new(1., color),
-            );
+            Self::flyout_arrow(ui, rect, color);
             if !placeholder && !suppress_flyouts {
                 self.tool_rail_flyout(ui, &response, &group, grouping);
             }
@@ -733,6 +730,69 @@ impl BenchUpApp {
         grouping: bool,
     ) {
         let payload = egui::DragAndDrop::payload::<RailDrag>(ui.ctx());
+        Self::rail_flyout(ui, response, grouping, group.members.len(), |ui| {
+            let sections: &[&[Tool]] = match group.kind {
+                GroupKind::Drawing => &Tool::DRAWING_GROUPS,
+                GroupKind::Advanced => &Tool::ADVANCED_GROUPS,
+                GroupKind::Custom => &[],
+            };
+            let mut previous = None;
+            for (index, &option) in group.members.iter().enumerate() {
+                let section = sections.iter().position(|s| s.contains(&option));
+                if index > 0 && section != previous {
+                    ui.separator();
+                }
+                previous = section;
+                let item = self.tool_menu_item(ui, option, self.tool == option);
+                item.dnd_set_drag_payload(RailDrag::Member(option));
+                if let Some(&source) = payload.as_deref()
+                    && self.can_group(source)
+                    && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+                    && item.interact_rect.contains(pos)
+                {
+                    let after = pos.y >= item.rect.center().y;
+                    let y = if after {
+                        item.rect.bottom()
+                    } else {
+                        item.rect.top()
+                    };
+                    ui.painter().hline(
+                        item.rect.x_range(),
+                        y,
+                        Stroke::new(2., ControlPalette::for_ui(ui).focus),
+                    );
+                    if ui.input(|i| i.pointer.primary_released()) {
+                        self.drop_rail_tool(
+                            source,
+                            RailDrop::Group(group.slot, index + usize::from(after)),
+                        );
+                        egui::DragAndDrop::clear_payload(ui.ctx());
+                        ui.close();
+                    }
+                } else if item.clicked() {
+                    self.activate_rail_tool(option, ui.ctx());
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    fn flyout_arrow(ui: &egui::Ui, rect: Rect, color: Color32) {
+        // Point toward the flyout without taking space from the label.
+        let tip = egui::pos2(rect.right() - 9., rect.top() + 10.);
+        ui.painter().line(
+            vec![tip + egui::vec2(-3., 2.), tip, tip + egui::vec2(3., 2.)],
+            Stroke::new(1., color),
+        );
+    }
+
+    fn rail_flyout(
+        ui: &egui::Ui,
+        response: &egui::Response,
+        grouping: bool,
+        rows: usize,
+        items: impl FnOnce(&mut egui::Ui),
+    ) {
         let open = grouping
             || (!egui::DragAndDrop::has_any_payload(ui.ctx())
                 && (response.hovered() || response.clicked()));
@@ -742,53 +802,7 @@ impl BenchUpApp {
             .gap(0.)
             .width(190.)
             .show(|ui| {
-                let mut items = |ui: &mut egui::Ui| {
-                    let sections: &[&[Tool]] = match group.kind {
-                        GroupKind::Drawing => &Tool::DRAWING_GROUPS,
-                        GroupKind::Advanced => &Tool::ADVANCED_GROUPS,
-                        GroupKind::Custom => &[],
-                    };
-                    let mut previous = None;
-                    for (index, &option) in group.members.iter().enumerate() {
-                        let section = sections.iter().position(|s| s.contains(&option));
-                        if index > 0 && section != previous {
-                            ui.separator();
-                        }
-                        previous = section;
-                        let item = self.tool_menu_item(ui, option, self.tool == option);
-                        item.dnd_set_drag_payload(RailDrag::Member(option));
-                        if let Some(&source) = payload.as_deref()
-                            && self.can_group(source)
-                            && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
-                            && item.interact_rect.contains(pos)
-                        {
-                            let after = pos.y >= item.rect.center().y;
-                            let y = if after {
-                                item.rect.bottom()
-                            } else {
-                                item.rect.top()
-                            };
-                            ui.painter().hline(
-                                item.rect.x_range(),
-                                y,
-                                Stroke::new(2., ControlPalette::for_ui(ui).focus),
-                            );
-                            if ui.input(|i| i.pointer.primary_released()) {
-                                self.drop_rail_tool(
-                                    source,
-                                    RailDrop::Group(group.slot, index + usize::from(after)),
-                                );
-                                egui::DragAndDrop::clear_payload(ui.ctx());
-                                ui.close();
-                            }
-                        } else if item.clicked() {
-                            self.activate_rail_tool(option, ui.ctx());
-                            ui.close();
-                        }
-                    }
-                };
                 let available = response.rect.top() - ui.ctx().content_rect().top() - 20.;
-                let rows = group.members.len();
                 let spacing = ui.spacing().item_spacing.y;
                 if rows as f32 * (crate::menu::ITEM_HEIGHT + spacing) + 2. * (6. + spacing) > available {
                     egui::ScrollArea::vertical()

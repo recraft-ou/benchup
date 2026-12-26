@@ -142,12 +142,12 @@ fn check_navigation_rail(section: MainSection) {
     let mut choices = vec![(Tool::Select, None), (Tool::Orbit, None)];
     if section == MainSection::Shaping {
         choices.push((Tool::Clean, None));
-        choices.extend(router::SHAPING_PROFILES.map(|profile| (Tool::Router, Some(profile))));
+        choices.push((Tool::Router, Some(router::SHAPING_PROFILES[0])));
     } else {
         assert!(rail.width() < design_rail.width());
     }
     let mut expected: Vec<_> = choices.iter().map(|(tool, profile)|
-        profile.map_or_else(|| tool.label(), |p| p.label())).collect();
+        profile.map_or_else(|| tool.label(), |_| tr!("sidebar.profiles"))).collect();
     if section == MainSection::Shaping {
         choices.push((Tool::Router, None));
         expected.push(tr!("drill.tool"));

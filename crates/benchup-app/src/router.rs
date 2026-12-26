@@ -55,8 +55,7 @@ impl Preferences {
             .retain(|preset| SHAPING_PROFILES.contains(&preset.profile) && preset.valid());
     }
 
-    fn select_brush(&mut self, profile: Profile) {
-        self.brush = true;
+    fn select_profile(&mut self, profile: Profile) {
         self.settings = self
             .brush_presets
             .iter()
@@ -424,14 +423,24 @@ pub(super) enum ShapingMenuAction {
 fn shaping_profile_menu(ui: &mut egui::Ui, current: Option<Profile>) -> Option<Profile> {
     let mut chosen = None;
     BenchUpApp::menu_submenu(ui, tr!("shaping.routing"), Some("router"), |ui| {
-        for profile in SHAPING_PROFILES {
-            let item = BenchUpApp::menu_item_button(ui, profile.label(), None)
-                .selected(current == Some(profile));
-            if ui.add(item).menu_activated() {
-                chosen = Some(profile);
-            }
-        }
+        chosen = profile_menu_items(ui, current);
     });
+    chosen
+}
+
+pub(super) fn profile_menu_items(ui: &mut egui::Ui, current: Option<Profile>) -> Option<Profile> {
+    let mut chosen = None;
+    for profile in SHAPING_PROFILES {
+        let icon = egui::Atom::paint(egui::Vec2::splat(ui.spacing().icon_width), move |ui, args| {
+            profile_tile_icon(ui.painter(), args.rect, profile, args.fallback_text_color);
+        });
+        let item = egui::Button::new((icon, profile.label()))
+            .gap(ui.spacing().icon_spacing)
+            .selected(current == Some(profile));
+        if ui.add(item).menu_activated() {
+            chosen = Some(profile);
+        }
+    }
     chosen
 }
 
@@ -1054,15 +1063,16 @@ impl BenchUpApp {
     pub(super) fn arm_shaping_brush(&mut self, profile: Profile) {
         self.set_tool(Tool::Router);
         self.router_editor.duplicate = None;
-        self.router.select_brush(profile);
+        self.router.brush = true;
+        self.router.select_profile(profile);
     }
 
     pub(super) fn choose_shaping_profile(&mut self, profile: Profile, ctx: &egui::Context) {
         let edges = self.selected_route_edges();
         if edges.is_empty() {
             self.arm_shaping_brush(profile);
-        } else {
-            self.apply_shaping_profile(edges, ctx, |settings| settings.profile = profile);
+        } else if self.apply_shaping_profile(edges, ctx, |settings| settings.profile = profile) {
+            self.router.select_profile(profile);
         }
     }
 

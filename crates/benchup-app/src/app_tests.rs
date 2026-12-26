@@ -1617,6 +1617,15 @@ fn drawings_add_menu_disables_existing_sheet_sources() {
     }));
 }
 
+fn choose_rail_profile(h: &mut Harness, button: Pos2, profile: benchup_core::router::Profile) {
+    h.frame(vec![egui::Event::PointerMoved(button)], egui::Modifiers::NONE);
+    h.frame(vec![], egui::Modifiers::NONE);
+    let menu = h.frame(vec![], egui::Modifiers::NONE);
+    let item = menu_text_position(&menu, profile.label());
+    assert!(item.y < button.y);
+    h.click(item);
+}
+
 #[test]
 fn shaping_rail_applies_the_chosen_profile_to_successive_edges_without_selecting() {
     for profile in router::SHAPING_PROFILES {
@@ -1636,19 +1645,18 @@ fn shaping_rail_applies_the_chosen_profile_to_successive_edges_without_selecting
         h.frame(vec![], egui::Modifiers::NONE);
         let output = h.frame(vec![], egui::Modifiers::NONE);
         let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
-        let button = text_position(&output, profile.label());
+        let button = text_position(&output, tr!("sidebar.profiles"));
         assert!(rail.contains(button));
         assert!(find_text_position(&output, tr!("app.tools")).is_none());
         let separators = rail_separator_positions(&output);
         let separators: Vec<_> = separators.into_iter().filter(|p| rail.contains(*p)).collect();
-        assert_eq!(separators.len(), 2);
-        assert!(button.x < separators[1].x);
-        assert!(separators[1].x < text_position(&output, tr!("drill.tool")).x);
+        assert_eq!(separators.len(), 1);
+        assert!(button.x < text_position(&output, tr!("drill.tool")).x);
         let clean = text_position(&output, Tool::Clean.label());
         assert!(text_position(&output, Tool::Orbit.label()).x < clean.x);
         assert!(clean.x < separators[0].x);
-        assert!(separators[0].x < text_position(&output, router::SHAPING_PROFILES[0].label()).x);
-        h.click(button);
+        assert!(separators[0].x < button.x);
+        choose_rail_profile(&mut h, button, profile);
         assert_eq!(h.app.tool, Tool::Router);
         assert!(h.app.router.brush);
         assert_eq!(h.app.router.settings.profile, profile);
@@ -2012,15 +2020,12 @@ fn shaping_profile_controls_apply_to_multiple_selected_edges_in_one_edit() {
         h.frame(vec![], egui::Modifiers::NONE);
         let output = h.frame(vec![], egui::Modifiers::NONE);
         let profile = Profile::Chamfer;
-        let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
-        let button = [
-            text_position(&output, profile.label()),
-            menu_text_position(&output, profile.label()),
-        ]
-        .into_iter()
-        .find(|&point| rail.contains(point) == use_rail)
-        .unwrap();
-        h.click(button);
+        if use_rail {
+            choose_rail_profile(&mut h, text_position(&output, tr!("sidebar.profiles")), profile);
+            assert_eq!(h.app.router.settings.profile, profile);
+        } else {
+            h.click(menu_text_position(&output, profile.label()));
+        }
         assert_eq!(h.app.selected, selected);
         assert_eq!(h.app.doc.model.routes.len(), selected.len());
         for edge in selected {
@@ -2046,7 +2051,7 @@ fn shaping_viewport_context_menu_only_offers_shaping_actions() {
     };
     h.frame(vec![], egui::Modifiers::NONE);
     let frame = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(text_position(&frame, Profile::Roundover.label()));
+    h.click(text_position(&frame, tr!("sidebar.profiles")));
     h.click(h.at(DVec3::new(0.5, 0., 0.2)));
     let edge = *h.app.doc.model.routes.keys().next().unwrap();
     let point = h.at(DVec3::new(0.5, 0., 0.2));
@@ -2063,7 +2068,7 @@ fn shaping_viewport_context_menu_only_offers_shaping_actions() {
 }
 
 #[test]
-fn shaping_rail_scrolls_to_bead_on_a_narrow_viewport() {
+fn shaping_rail_reuses_bead_after_drill_on_a_narrow_viewport() {
     let mut h = Harness::new();
     h.app.main_section = MainSection::Shaping;
     h.size.x = 1000.;
@@ -2072,21 +2077,14 @@ fn shaping_rail_scrolls_to_bead_on_a_narrow_viewport() {
     let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
     assert!(h.app.viewport.contains_rect(rail));
     let camera = h.app.doc.camera.clone();
-    h.frame(vec![
-        egui::Event::PointerMoved(rail.center()),
-        egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Unknown,
-            delta: egui::vec2(0., -10000.),
-            modifiers: egui::Modifiers::NONE,
-        },
-    ], egui::Modifiers::NONE);
     let output = h.frame(vec![egui::Event::PointerGone], egui::Modifiers::NONE);
     let profile = benchup_core::router::Profile::Bead;
-    let button = text_position(&output, profile.label());
+    let button = text_position(&output, tr!("sidebar.profiles"));
     assert!(rail.contains(button));
     assert_eq!(h.app.doc.camera, camera);
+    choose_rail_profile(&mut h, button, profile);
+    h.click(text_position(&output, tr!("drill.tool")));
+    assert!(h.app.drilling());
     h.click(button);
     assert_eq!(h.app.tool, Tool::Router);
     assert_eq!(h.app.shaping_brush_profile(), Some(profile));
