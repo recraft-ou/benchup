@@ -114,6 +114,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("set_stock_price", false),
     ("set_finish_product", false),
     ("check_model", false),
+    ("check_parts", false),
     ("get_cut_list", false),
     ("get_guide", false),
     ("get_estimate", false),
@@ -155,6 +156,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("make_unique", true),
     ("replace_with_instance", true),
     ("tag", true),
+    ("set_hidden", true),
     ("paint", true),
     ("erase", true),
     ("add_joint", true),
@@ -615,6 +617,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     list.extend(components::definitions());
     list.extend(imports::definitions());
     list.extend(images::definitions());
+    list.extend(parts::definitions());
     list
 }
 
@@ -2282,6 +2285,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
             }
             read(crate::review::check(model))
         }
+        "check_parts" => parts::check_parts(model, &parse(arguments)?),
         "get_cut_list" => {
             parse::<Empty>(arguments)?;
             read(crate::review::cut_list(model))
@@ -2308,6 +2312,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "group" => group(model, parse(arguments)?),
         "ungroup" => ungroup(model, parse(arguments)?),
         "tag" => tag(model, parse(arguments)?),
+        "set_hidden" => parts::set_hidden(model, env, parse(arguments)?),
         "paint" => paint(model, parse(arguments)?),
         "erase" => erase(model, parse(arguments)?),
         "add_joint" => add_joint(model, parse(arguments)?),
@@ -2324,7 +2329,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "get_vertices" => more::get_vertices(model, parse(arguments)?),
         "clean_aligned_vertices" => more::clean_aligned_vertices(model, parse(arguments)?),
         "weld_vertices" => more::weld_vertices(model, parse(arguments)?),
-        "import_model" => imports::import_model(model, parse(arguments)?),
+        "import_model" => imports::import_model(model, env, parse(arguments)?),
         "union" => solids::union(model, parse(arguments)?),
         "intersect" => solids::intersect(model, parse(arguments)?),
         "trim" => solids::trim(model, parse(arguments)?),
@@ -2508,7 +2513,7 @@ fn named_ids(arguments: &str) -> Vec<u64> {
             .filter_map(Value::as_u64),
     );
     ids.extend(
-        ["id", "face_id", "a", "b"]
+        ["id", "face_id", "a", "b", "into"]
             .iter()
             .filter_map(|key| map.get(*key)?.as_u64()),
     );
@@ -2811,6 +2816,8 @@ mod components;
 mod imports;
 #[path = "ops_images.rs"]
 mod images;
+#[path = "ops_parts.rs"]
+mod parts;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]
@@ -2831,3 +2838,7 @@ mod import_tests;
 #[cfg(test)]
 #[path = "ops_images_tests.rs"]
 mod images_tests;
+
+#[cfg(test)]
+#[path = "ops_parts_tests.rs"]
+mod parts_tests;

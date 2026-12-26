@@ -49,7 +49,7 @@ impl Activity {
             "find_objects" | "find_surfaces" => Self::Finding,
             "create_board" | "create_profile_board" | "create_copy" | "draw_polyline" | "add_dimension" | "add_text" | "add_image" => Self::Creating,
             "move" | "move_to" | "rotate" | "scale" | "resize_board" | "push_pull" | "rename" | "group" | "ungroup"
-            | "tag" | "split_face" | "merge_faces" | "change_thickness" | "distribute" | "union" | "intersect" | "trim" | "split"
+            | "tag" | "set_hidden" | "split_face" | "merge_faces" | "change_thickness" | "distribute" | "union" | "intersect" | "trim" | "split"
             | "mirror"
             | "split_by_plane" => Self::Updating,
             "create_stock_material" | "set_material" | "set_grain" | "set_cut_allowance" | "paint" | "set_finish"
@@ -58,7 +58,7 @@ impl Activity {
             | "apply_glue" | "set_glue" | "remove_glue" => Self::Joints,
             "erase" => Self::Deleting,
             "select" | "enter_object" | "exit_to_root" => Self::Selecting,
-            "check_model" => Self::Checking,
+            "check_model" | "check_parts" => Self::Checking,
             "get_cut_list" | "get_estimate" => Self::Estimating,
             "render_view" => Self::Rendering,
             _ => Self::Working,

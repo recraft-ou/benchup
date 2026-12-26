@@ -24,6 +24,7 @@ pub mod inference;
 pub mod measurements;
 pub mod modeling;
 pub mod objects;
+pub mod part_contact;
 pub mod wood_species;
 mod reparent;
 pub mod selection;
