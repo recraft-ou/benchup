@@ -390,6 +390,8 @@ struct Modeling {
     move_snap: Option<benchup_core::inference::MoveSnapCache>,
     snap_excluded: BTreeSet<u64>,
     move_preview: Option<benchup_core::modeling::MovePreview>,
+    /// Copies placed over their source, moved in place while dragging.
+    copy_preview: Option<Option<(Model, benchup_core::modeling::MovePreview)>>,
     preview_delta: Option<DVec3>,
     snap: Option<Snap>,
     error: Option<&'static str>,
@@ -2372,6 +2374,7 @@ impl BenchUpApp {
                     benchup_core::modeling::MovePreview::new(&self.doc.model, &self.selected).ok()
                 })
                 .flatten(),
+            copy_preview: None,
             preview_delta: None,
             snap: None,
             error: None,
@@ -2723,7 +2726,10 @@ impl BenchUpApp {
             edit.error = None;
             return;
         }
-        if self.tool == Tool::Move && !edit.copy {
+        if self.tool == Tool::Move {
+            if edit.copy && edit.copy_preview.is_none() {
+                edit.copy_preview = Some(Self::plan_move_copy(&edit.base, &edit.entities));
+            }
             let delta = if value.abs() < 1e-7 {
                 Some(DVec3::ZERO)
             } else {
@@ -2731,11 +2737,19 @@ impl BenchUpApp {
                     .try_normalize()
                     .map(|direction| direction * value)
             };
-            if let (Some(plan), Some(delta)) = (&edit.move_preview, delta) {
+            let plan = if edit.copy {
+                edit.copy_preview
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|(base, plan)| (base, plan))
+            } else {
+                edit.move_preview.as_ref().map(|plan| (&edit.base, plan))
+            };
+            if let (Some((base, plan)), Some(delta)) = (plan, delta) {
                 if edit.preview_delta == Some(delta) {
                     return;
                 }
-                let mut preview = edit.preview.take().unwrap_or_else(|| edit.base.clone());
+                let mut preview = edit.preview.take().unwrap_or_else(|| base.clone());
                 match plan.update(&mut preview, delta) {
                     Ok(()) => {
                         edit.preview = Some(preview);
@@ -7700,6 +7714,7 @@ impl BenchUpApp {
         // Plain model redraws retain the complete CPU/GPU mesh until an input
         // affecting its appearance changes. Screen overlays below stay live.
         let cache_static = self.drawing.is_none()
+            && (self.modeling.is_none() || self.tool != Tool::Move)
             && self.line_start.is_none()
             && self.measurement.as_ref().is_none_or(|m| {
                 m.complete && m.dimension_id.is_some() && self.length_input.trim().is_empty()
@@ -7710,7 +7725,22 @@ impl BenchUpApp {
             .visible
             .then(|| self.general_settings.volume.bounds());
         let has_joint_preview = joint_preview.is_some();
-        let key = ((self.modeling.is_none() || self.tool == Tool::Scale)
+        // Moving parts leaves the rest of the scene unchanged. Copies replace
+        // the source as the highlighted parts until they are placed.
+        let moving = self
+            .modeling
+            .as_ref()
+            .filter(|_| self.tool == Tool::Move && self.history_preview.is_none());
+        let moving_copies: Option<BTreeSet<u64>> = moving
+            .filter(|edit| edit.copy && edit.preview.is_some())
+            .map(|edit| {
+                model
+                    .selectable_entities()
+                    .into_iter()
+                    .filter(|id| !edit.base.contains_entity(id))
+                    .collect()
+            });
+        let key = ((self.modeling.is_none() || self.tool == Tool::Scale || moving.is_some())
             && self.grain_anchor.is_none()
             && self.paste_preview.is_none()
             && (self.measurement.is_none()
@@ -7734,7 +7764,7 @@ impl BenchUpApp {
             dark: ui.visuals().dark_mode,
             reference_bounds,
             tool: self.tool,
-            selected: selected.clone(),
+            selected: moving_copies.unwrap_or_else(|| selected.clone()),
             hidden_wireframes: hidden_wireframes.clone(),
             hover,
             outliner_hover: rendered_hover.clone(),
@@ -7788,6 +7818,9 @@ impl BenchUpApp {
                 self.general_settings.volume.paint(&mut references);
             }
             self.add_drawing_preview(&mut references, camera, ui);
+            if let Some((axis, start, end)) = move_axis_guide {
+                references.overlay_line(start, end, 1.5, self.axis_color(axis), false);
+            }
             if has_joint_preview {
                 self.paint_joinery_extension(&mut references);
             }

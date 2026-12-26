@@ -294,35 +294,37 @@ impl MoveSnapCache {
     pub fn excluding(model: &Model, excluded: &std::collections::BTreeSet<u64>) -> Self {
         // Snapping needs world geometry and scoped occluders, not the full
         // hierarchy. Resolve inherited visibility/membership once per gesture.
+        let hidden = model.hidden_entities();
         let mut geometry = Model {
             vertices: model.vertices.clone(),
             edges: model
                 .edges
                 .iter()
-                .filter(|(id, _)| !excluded.contains(*id) && !model.is_hidden(**id))
+                .filter(|(id, _)| !excluded.contains(*id) && !hidden.contains(*id))
                 .map(|(id, edge)| (*id, edge.clone()))
                 .collect(),
             faces: model
                 .faces
                 .iter()
-                .filter(|(id, _)| !excluded.contains(*id) && !model.is_hidden(**id))
+                .filter(|(id, _)| !excluded.contains(*id) && !hidden.contains(*id))
                 .map(|(id, face)| (*id, face.clone()))
                 .collect(),
-            dimensions: model.dimensions.iter().filter(|(id, _)| !excluded.contains(*id) && !model.is_hidden(**id)).map(|(id, v)| (*id, v.clone())).collect(),
-            texts: model.texts.iter().filter(|(id, _)| !excluded.contains(*id) && !model.is_hidden(**id)).map(|(id, v)| (*id, v.clone())).collect(),
-            reference_images: model.reference_images.iter().filter(|(id, _)| !excluded.contains(*id) && !model.is_hidden(**id)).map(|(id, v)| (*id, v.clone())).collect(),
-            guides: model.guides.iter().filter(|(id, _)| !excluded.contains(*id) && !model.is_hidden(**id)).map(|(id, v)| (*id, v.clone())).collect(),
+            dimensions: model.dimensions.iter().filter(|(id, _)| !excluded.contains(*id) && !hidden.contains(*id)).map(|(id, v)| (*id, v.clone())).collect(),
+            texts: model.texts.iter().filter(|(id, _)| !excluded.contains(*id) && !hidden.contains(*id)).map(|(id, v)| (*id, v.clone())).collect(),
+            reference_images: model.reference_images.iter().filter(|(id, _)| !excluded.contains(*id) && !hidden.contains(*id)).map(|(id, v)| (*id, v.clone())).collect(),
+            guides: model.guides.iter().filter(|(id, _)| !excluded.contains(*id) && !hidden.contains(*id)).map(|(id, v)| (*id, v.clone())).collect(),
             edit_context: model.edit_context,
             ..Model::default()
         };
         if let Some(scope) = model.edit_context.and_then(|id| model.objects.get(&id)) {
             let context = scope.id;
+            let members = model.expand_entities(&scope.entities);
             let mut scope = scope.clone();
             scope.entities = geometry
                 .edges
                 .keys()
                 .chain(geometry.faces.keys())
-                .filter(|id| model.entity_in_context(**id).is_some())
+                .filter(|id| members.contains(*id))
                 .copied()
                 .collect();
             geometry.objects.insert(context, scope);

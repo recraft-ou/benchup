@@ -7019,6 +7019,35 @@ fn assert_copy_positions(h: &Harness, expected: &[f64]) {
 }
 
 #[test]
+fn move_copy_of_objects_previews_the_committed_result_and_follows_the_toggle() {
+    let mut h = Harness::new();
+    let edge = h.app.doc.model.add_edge(DVec3::ZERO, DVec3::Y).unwrap();
+    let part = h.app.doc.model.make_object(&BTreeSet::from([edge]), true, "Part").unwrap();
+    h.app.selected = BTreeSet::from([part]);
+    let before = h.app.doc.model.clone();
+    h.key(Key::M);
+    let start = h.at(DVec3::ZERO);
+    h.click(start);
+    h.key(Key::ArrowRight);
+    h.frame(vec![], egui::Modifiers::CTRL);
+    for x in [2., 6., 4.] {
+        let end = h.at(DVec3::X * x);
+        h.frame(vec![egui::Event::PointerMoved(end)], egui::Modifiers::NONE);
+        let edit = h.app.modeling.as_ref().unwrap();
+        assert!(edit.copy && edit.copy_preview.as_ref().unwrap().is_some());
+        let committed = BenchUpApp::modeling_result(Tool::Move, edit, edit.value).unwrap();
+        assert_eq!(edit.preview.as_ref().unwrap(), &committed);
+        assert_eq!(committed.objects.len(), 2);
+    }
+    // Back to a plain move: the copy disappears from the preview.
+    h.frame(vec![], egui::Modifiers::CTRL);
+    let edit = h.app.modeling.as_ref().unwrap();
+    assert!(!edit.copy);
+    assert_eq!(edit.preview.as_ref().unwrap().objects.len(), 1);
+    assert_eq!(h.app.doc.model, before);
+}
+
+#[test]
 fn move_copy_modifier_toggles_live_preview_on_windows_and_mac() {
     for mac in [false, true] {
         let mut h = Harness::new();

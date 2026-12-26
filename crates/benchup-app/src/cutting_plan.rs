@@ -230,9 +230,10 @@ impl CuttingPlan {
             .values()
             .flat_map(|object| object.entities.iter().map(move |id| (*id, object.id)))
             .collect();
+        let hidden = model.hidden_entities();
         let mut scopes: BTreeMap<Option<u64>, BTreeSet<u64>> = BTreeMap::new();
         for id in model.edges.keys().chain(model.faces.keys()) {
-            if model.is_hidden(*id) {
+            if hidden.contains(id) {
                 continue;
             }
             scopes

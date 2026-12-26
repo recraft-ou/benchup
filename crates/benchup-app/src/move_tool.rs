@@ -104,6 +104,22 @@ impl BenchUpApp {
         }
     }
 
+    /// Paste copies once, then only move them while the pointer moves. Loose
+    /// geometry and component contents keep using the complete operation.
+    pub(super) fn plan_move_copy(
+        base: &Model,
+        entities: &BTreeSet<u64>,
+    ) -> Option<(Model, benchup_core::modeling::MovePreview)> {
+        if !entities.iter().all(|id| base.objects.contains_key(id)) {
+            return None;
+        }
+        let source = base.copy_entities(entities);
+        let (model, copies) =
+            Self::move_copies(base, &source, DVec3::ZERO, CopyArray::default()).ok()?;
+        let plan = benchup_core::modeling::MovePreview::new(&model, &copies).ok()?;
+        Some((model, plan))
+    }
+
     pub(super) fn move_copies(
         base: &Model,
         source: &Model,

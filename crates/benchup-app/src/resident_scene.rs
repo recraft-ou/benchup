@@ -480,10 +480,8 @@ pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache
         && model.dimensions.values().all(|d| d.vertex.is_some())
         && model.texts.is_empty()
         && model.connections.is_empty()
-        && !matches!(
-            key.tool,
-            benchup_core::Tool::Move | benchup_core::Tool::Paint
-        )
+        && key.tool != benchup_core::Tool::Paint
+        && !(key.tool == benchup_core::Tool::Move && d.move_wireframe)
 }
 
 /// An immutable geometry snapshot with its own interaction state. Offscreen

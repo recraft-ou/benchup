@@ -1210,7 +1210,11 @@ pub struct MovePreview {
 }
 impl MovePreview {
     pub fn new(model: &Model, selected: &BTreeSet<u64>) -> Result<Self, &'static str> {
-        if model.edit_context.is_some() {
+        // Peers of an open component change with it. Contents of plain groups
+        // move exactly like geometry at the top level.
+        if model.edit_path().iter().any(|id| {
+            matches!(model.objects[id].kind, crate::ObjectKind::Component { .. })
+        }) {
             return Err(tr!("core.modeling.scoped_moves_require_component_synchronization"));
         }
         if model.selection_locked(selected) {
@@ -1375,6 +1379,9 @@ pub struct ScalePreview {
 }
 impl ScalePreview {
     pub fn new(model: &Model, selected: &BTreeSet<u64>) -> Result<Self, &'static str> {
+        if model.edit_context.is_some() {
+            return Err(tr!("core.modeling.scoped_moves_require_component_synchronization"));
+        }
         let affected = MovePreview::new(model, selected)?;
         let vertices: BTreeSet<_> = affected.vertices.iter().map(|(id, _)| *id).collect();
         let texts = affected

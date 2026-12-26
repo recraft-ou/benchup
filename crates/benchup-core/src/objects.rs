@@ -289,6 +289,17 @@ impl Model {
     pub fn is_hidden(&self, id: u64) -> bool {
         self.is_entity_hidden(id) || self.is_tag_hidden(id)
     }
+    /// Every hidden entity, including contents of hidden or invisibly tagged
+    /// objects. Resolve once before testing a whole model: `is_hidden` searches
+    /// all objects for each ancestor of each queried entity.
+    pub fn hidden_entities(&self) -> BTreeSet<u64> {
+        let tagged = self
+            .entity_tags
+            .iter()
+            .filter(|(_, tag)| self.tags.get(tag).is_some_and(|tag| !tag.visible))
+            .map(|(id, _)| id);
+        self.expand_entities(&self.hidden.iter().chain(tagged).copied().collect())
+    }
     pub fn is_entity_hidden(&self, id: u64) -> bool {
         !self.hidden.is_empty() && self.inherited(id, &self.hidden)
     }
@@ -317,8 +328,8 @@ impl Model {
             .and_then(|id| self.objects.get(&id))
             .map(|o| o.entities.clone())
             .unwrap_or_else(|| self.root_entities())
-            .into_iter()
-            .filter(|id| !self.is_hidden(*id))
+            .difference(&self.hidden_entities())
+            .copied()
             .collect()
     }
     pub fn expand_entities(&self, roots: &BTreeSet<u64>) -> BTreeSet<u64> {

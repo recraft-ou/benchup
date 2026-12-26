@@ -1116,6 +1116,60 @@ fn move_preview_reuses_source_positions_and_matches_validated_commits() {
 }
 
 #[test]
+fn move_preview_inside_a_group_matches_commits_and_components_refuse_it() {
+    use crate::modeling::MovePreview;
+    for component in [false, true] {
+        let mut model = Model::default();
+        rectangle(&mut model, DVec3::ZERO, DVec3::new(4., 3., 0.));
+        model.make_object(&model.root_entities(), false, "Part").unwrap();
+        rectangle(&mut model, DVec3::Z * 5., DVec3::new(4., 3., 5.));
+        let outer = model.make_object(&model.root_entities(), component, "Outer").unwrap();
+        model.edit_context = Some(outer);
+        // Grouping replaces the source IDs.
+        let part = model.objects.values().find(|o| o.name == "Part").unwrap().id;
+        let selected = BTreeSet::from([part]);
+        let plan = MovePreview::new(&model, &selected);
+        if component {
+            assert!(plan.is_err());
+            continue;
+        }
+        let plan = plan.unwrap();
+        let mut preview = model.clone();
+        for delta in [DVec3::X, DVec3::new(-2., 3., 5.), DVec3::ZERO] {
+            plan.update(&mut preview, delta).unwrap();
+            let mut committed = model.clone();
+            committed.move_selection(&selected, delta).unwrap();
+            assert_eq!(preview, committed);
+        }
+    }
+}
+
+#[test]
+fn hidden_entities_match_individual_visibility() {
+    let mut model = Model::default();
+    let mut groups = vec![];
+    for z in 0..4 {
+        rectangle(&mut model, DVec3::Z * z as f64, DVec3::new(4., 3., z as f64));
+        let loose = model.root_entities().into_iter().filter(|id| !model.objects.contains_key(id)).collect();
+        groups.push(model.make_object(&loose, false, &format!("Part {z}")).unwrap());
+    }
+    let outer = model.make_object(&BTreeSet::from([groups[0], groups[1]]), false, "Outer").unwrap();
+    // Grouping replaces the source IDs.
+    let groups: Vec<_> = (0..4)
+        .map(|z| model.objects.values().find(|o| o.name == format!("Part {z}")).unwrap().id)
+        .collect();
+    model.hidden.insert(outer);
+    model.next_id += 1;
+    let tag = model.next_id;
+    model.tags.insert(tag, crate::Tag { id: tag, name: "Off".into(), visible: false, color: [0; 3] });
+    model.entity_tags.insert(groups[2], tag);
+    let expected: BTreeSet<_> = model.edges.keys().chain(model.faces.keys()).chain(model.objects.keys())
+        .copied().filter(|id| model.is_hidden(*id)).collect();
+    assert!(expected.contains(&groups[0]) && expected.contains(&groups[2]) && !expected.contains(&groups[3]));
+    assert_eq!(model.hidden_entities(), expected);
+}
+
+#[test]
 fn move_preview_preserves_connected_face_constraints_and_locks() {
     use crate::modeling::MovePreview;
     let mut model = Model::default();
