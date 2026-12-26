@@ -382,12 +382,3 @@ jobs:
 
           gh release upload "$TAG_NAME" dist/* --clobber
           gh release edit "$TAG_NAME" --notes-file "$RUNNER_TEMP/release-notes.md" --draft=false --latest
-
-  pages:
-    name: Deploy GitHub Pages
-    needs: release
-    uses: ./.github/workflows/pages.yml
-    permissions:
-      contents: read
-      pages: write
-      id-token: write

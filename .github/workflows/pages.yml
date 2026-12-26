@@ -1,7 +1,11 @@
 name: Deploy GitHub Pages
 
 on:
-  workflow_call:
+  # The Pages environment accepts main. A reusable workflow would inherit
+  # the caller's tag and be rejected after the release was already published.
+  workflow_run:
+    workflows: ['Build releases']
+    types: [completed]
   workflow_dispatch:
     inputs:
       compare_wasm_opt:
@@ -24,12 +28,22 @@ env:
 jobs:
   build:
     name: Package website and browser app
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.path == '.github/workflows/build.yml' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
+          # workflow_run defaults to the default branch; use the release commit.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
       - name: Install Node.js for browser input tests
@@ -47,15 +61,17 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Download browser app built by this release run
-        if: github.event_name == 'push'
+      - name: Download browser app from the completed release run
+        if: github.event_name == 'workflow_run'
         uses: actions/download-artifact@v8
         with:
           name: benchup-wasm
           path: dist/release-wasm
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
 
       - name: Extract released browser app
-        if: github.event_name == 'push'
+        if: github.event_name == 'workflow_run'
         run: python3 -m zipfile -e dist/release-wasm/benchup-v*-wasm.zip dist/site/play
 
       - name: Install Rust and WebAssembly target
@@ -139,9 +155,9 @@ jobs:
   deploy:
     name: Publish GitHub Pages
     needs: build
-    if: >-
+    if: >
       ${{ !(github.event_name == 'workflow_dispatch' && inputs.compare_wasm_opt) &&
-          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+          github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
