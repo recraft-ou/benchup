@@ -744,35 +744,6 @@ fn drill_legacy_grid_requires_explicit_complete_match() {
 }
 
 #[test]
-fn drill_grid_component_peers_keep_separate_member_ids() {
-    use crate::drill::DrillSettings;
-    use crate::drill_grid::Grid;
-    let mut m = Model::default();
-    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
-    let point = DVec3::new(0.15, 0.1, 0.02);
-    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
-    let piece = m.objects.get_mut(&board).unwrap();
-    piece.kind = crate::ObjectKind::Component { definition: uuid::Uuid::new_v4() };
-    piece.definition_entities = piece.entities.iter().map(|&id| (id, id)).collect();
-    let copy = m.copy_entities(&BTreeSet::from([board]));
-    m.paste_entities(&copy, DVec3::X);
-    let grid = Grid { dynamic: true, ..Default::default() };
-    let mut settings = DrillSettings { diameter: 0.006, depth: None };
-    let leader = m.drill_grid(face, point, grid, settings).unwrap();
-    assert_eq!(m.drill_patterns.len(), 2);
-    let peer = *m.drill_patterns.keys().find(|&&key| key != leader).unwrap();
-    assert_ne!(m.parent(peer), m.parent(leader));
-    settings.depth = Some(0.005);
-    let resized = m.change_drill(peer, Some(settings)).unwrap().unwrap();
-    assert_eq!(m.drill_patterns.len(), 2);
-    assert_eq!(m.drills().len(), 8);
-    assert!(m.drills().values().all(|h| h.settings.depth.is_some()));
-    m.change_drill(resized, None).unwrap();
-    assert!(m.drill_patterns.is_empty());
-    assert!(m.drills().is_empty());
-}
-
-#[test]
 fn qa_peer_driver_survives_drill() {
     let mut m = Model::default();
     let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
@@ -837,4 +808,119 @@ fn drilling_an_instance_preserves_both_ends_of_a_rigid_peer_chain() {
     m.change_drill(id, None).unwrap();
     assert!(m.drills().is_empty());
     check(&m);
+}
+
+#[test]
+fn drill_grid_component_peers_keep_separate_member_ids() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let piece = m.objects.get_mut(&board).unwrap();
+    piece.kind = crate::ObjectKind::Component { definition: uuid::Uuid::new_v4() };
+    piece.definition_entities = piece.entities.iter().map(|&id| (id, id)).collect();
+    let copy = m.copy_entities(&BTreeSet::from([board]));
+    m.paste_entities(&copy, DVec3::X);
+    let grid = Grid { dynamic: true, ..Default::default() };
+    let mut settings = DrillSettings { diameter: 0.006, depth: None };
+    let leader = m.drill_grid(face, point, grid, settings).unwrap();
+    assert_eq!(m.drill_patterns.len(), 2);
+    let peer = *m.drill_patterns.keys().find(|&&key| key != leader).unwrap();
+    assert_ne!(m.parent(peer), m.parent(leader));
+    settings.depth = Some(0.005);
+    let resized = m.change_drill(peer, Some(settings)).unwrap().unwrap();
+    assert_eq!(m.drill_patterns.len(), 2);
+    assert_eq!(m.drills().len(), 8);
+    assert!(m.drills().values().all(|h| h.settings.depth.is_some()));
+    m.change_drill(resized, None).unwrap();
+    assert!(m.drill_patterns.is_empty());
+    assert!(m.drills().is_empty());
+}
+
+#[test]
+fn resize_grid_preserves_rim_ids_for_through_and_blind_drills() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    for depth in [Some(0.008), None] {
+        let mut m = Model::default();
+        let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+        let point = DVec3::new(0.15, 0.1, 0.02);
+        let face = m
+            .faces
+            .values()
+            .find(|f| m.face_contains(f, point, false))
+            .unwrap()
+            .id;
+        let grid = Grid {
+            dynamic: true,
+            ..Default::default()
+        };
+        let settings = DrillSettings {
+            diameter: 0.006,
+            depth,
+        };
+        let key = m.drill_grid(face, point, grid, settings).unwrap();
+        m.rotate_selection(&[board].into(), DVec3::ZERO, DVec3::new(3., 1., 2.), 37.)
+            .unwrap();
+        let before = m.drills();
+        let last = m.drill_patterns[&key].members[3];
+        let edited = DrillSettings {
+            diameter: 0.009,
+            depth: depth.map(|_| 0.01),
+        };
+        let new = m.change_drill(last, Some(edited)).unwrap().unwrap();
+        let after = m.drills();
+        assert_eq!(after.len(), 4);
+        for (a, b) in before.values().zip(after.values()) {
+            assert_eq!(a.top, b.top);
+            assert_eq!(a.bottom, b.bottom);
+            assert!(a.center.distance(b.center) < 1e-7);
+            assert!((b.settings.diameter - edited.diameter).abs() < 1e-7);
+        }
+        m.change_drill(new, None).unwrap();
+        assert!(m.drills().is_empty());
+        m.validate().unwrap();
+    }
+}
+
+#[test]
+fn resize_grid_preserves_an_oblique_exit_after_rotation() {
+    let mut m = box_model(DVec3::ZERO, DVec3::new(0.2, 0.1, 0.03));
+    let center = DVec3::new(0.1, 0.05, 0.03);
+    let face = m
+        .faces
+        .values()
+        .find(|f| m.face_contains(f, center, false))
+        .unwrap()
+        .id;
+    for v in m.vertices.values_mut().filter(|v| v.position.z < 0.001) {
+        v.position.z += v.position.x * 0.05;
+    }
+    let stock = m.solid_volume(face).unwrap();
+    m.drill(face, center, 0.006, None).unwrap();
+    let (id, hole) = m.drills().into_iter().next().unwrap();
+    let exit = hole.exit.unwrap();
+    m.rotate_selection(&m.root_entities(), center, DVec3::new(2., -4., 3.), 39.)
+        .unwrap();
+    let p = crate::faces::plane(&m, &m.faces[&exit].vertices).unwrap();
+    for diameter in [0.01, 0.004, 0.006] {
+        let edit = crate::drill::DrillSettings {
+            diameter,
+            depth: None,
+        };
+        assert_eq!(m.change_drill(id, Some(edit)).unwrap(), Some(id));
+        let actual = m.drills()[&id].clone();
+        assert_eq!(actual.bottom, hole.bottom);
+        assert_eq!(actual.edges, hole.edges);
+        for vertex in &actual.bottom {
+            let v = m.vertices[vertex].position;
+            assert!((v - p.origin).dot(p.normal).abs() < 1e-8);
+        }
+        // Area of a regular 32-gon times the thickness at its center.
+        let area = 16. * (std::f64::consts::TAU / 32.).sin() * (diameter / 2.).powi(2);
+        let removed = stock - m.solid_volume(face).unwrap();
+        assert!((removed - area * 0.025).abs() < 1e-10);
+    }
 }

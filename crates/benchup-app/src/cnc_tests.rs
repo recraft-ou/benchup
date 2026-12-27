@@ -297,3 +297,65 @@ fn cnc_drill_pattern_exports_every_bore_after_rotation() {
     assert_eq!(ids.len(), 4);
     assert_eq!(ids, m.drill_patterns[&key].members.iter().copied().collect());
 }
+
+#[test]
+fn birdhouse_diameter_edit_preserves_parametric_rim_references() {
+    use benchup_core::{Constraint, drill::DrillSettings};
+    let mut doc =
+        crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+            .unwrap();
+    let m = &mut doc.model;
+    let (key, before) = m.drills().into_iter().next().unwrap();
+    assert!((before.settings.diameter - 0.032).abs() < 1e-7);
+    // The facade lies in XZ. A diameter change must preserve the normal
+    // coordinate constraint and all 64 references on the two rims.
+    let vertex = before.top[0];
+    m.constrain(
+        vertex,
+        Constraint::Coordinate {
+            axis: 1,
+            value: m.vertices[&vertex].position.y,
+        },
+    )
+    .unwrap();
+    let original = m.clone();
+    let settings = DrillSettings {
+        diameter: 0.036,
+        depth: None,
+    };
+    let replacement = m.change_drill(key, Some(settings)).unwrap().unwrap();
+    let after = m.drills()[&replacement].clone();
+    assert_eq!(
+        m.constraints, original.constraints,
+        "resize lost a rim constraint"
+    );
+    assert_eq!(before.top, after.top);
+    assert_eq!(before.bottom, after.bottom);
+    assert!((after.settings.diameter - 0.036).abs() < 1e-7);
+    assert!(after.center.distance(before.center) < 1e-7);
+    assert_eq!(m.connections.len(), 8);
+    assert!(m.evaluate_joinery().errors.is_empty());
+    doc.history.record("Bore", original.clone(), m);
+    let bytes = crate::project_files::encode(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let mut saved = crate::project_files::decode(&bytes).unwrap();
+    assert!(saved.model == doc.model);
+    assert!(saved.history.undo(&mut saved.model));
+    assert!(saved.model == original);
+    assert!(saved.history.redo(&mut saved.model));
+    assert!(saved.model == doc.model);
+    let m = &mut saved.model;
+    m.constrain(vertex, m.fixed_constraint(vertex).unwrap())
+        .unwrap();
+    let fixed = m.clone();
+    assert!(
+        m.change_drill(
+            replacement,
+            Some(DrillSettings {
+                diameter: 0.04,
+                depth: None,
+            })
+        )
+        .is_err()
+    );
+    assert!(m == &fixed);
+}
