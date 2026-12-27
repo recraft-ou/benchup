@@ -34,6 +34,23 @@ fn volume(model: &Model, ids: &BTreeSet<u64>) -> f64 {
     ids.iter().map(|id| model.solid_volume(*id).unwrap()).sum()
 }
 #[test]
+fn intersect_keeps_submillimeter_faces_above_document_precision() {
+    // Two 10 mm blocks overlap by 0.25 mm along each axis. Each face
+    // of the result measures 0.0625 mm² and is well above EPS².
+    let mut model = Model::default();
+    let a = add_box(&mut model, DVec3::ZERO, DVec3::splat(0.010));
+    let b = add_box(&mut model, DVec3::splat(0.00975), DVec3::splat(0.01975));
+    let result = model.boolean_solids(a, b, SolidOperation::Intersect).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(model.faces.len(), 6);
+    assert!((volume(&model, &result) - 0.00025_f64.powi(3)).abs() < 1e-16);
+    for face in model.faces.values() {
+        assert!((model.face_area(face) - 0.00025_f64.powi(2)).abs() < 1e-13);
+    }
+    model.validate().unwrap();
+}
+
+#[test]
 fn overlapping_boxes_union_intersection_trim_and_split_have_correct_volumes() {
     for (operation, expected, pieces) in [
         (SolidOperation::Union, 12., 1),
@@ -773,18 +790,58 @@ fn drill_grid_component_peers_keep_separate_member_ids() {
 }
 
 #[test]
-fn intersect_keeps_submillimeter_faces_above_document_precision() {
-    // Two 10 mm blocks overlap by 0.25 mm along each axis. Each face
-    // of the result measures 0.0625 mm² and is well above EPS².
-    let mut model = Model::default();
-    let a = add_box(&mut model, DVec3::ZERO, DVec3::splat(0.010));
-    let b = add_box(&mut model, DVec3::splat(0.00975), DVec3::splat(0.01975));
-    let result = model.boolean_solids(a, b, SolidOperation::Intersect).unwrap();
-    assert_eq!(result.len(), 1);
-    assert_eq!(model.faces.len(), 6);
-    assert!((volume(&model, &result) - 0.00025_f64.powi(3)).abs() < 1e-16);
-    for face in model.faces.values() {
-        assert!((model.face_area(face) - 0.00025_f64.powi(2)).abs() < 1e-13);
+fn drill_grid_new_walls_avoid_global_face_scans() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    grid.rows.count = 3;
+    grid.columns.count = 3;
+    for depth in [Some(0.008), None] {
+        let mut copy = m.clone();
+        crate::faces::RING_CALLS.set(0);
+        let key = copy.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth }).unwrap();
+        let calls = crate::faces::RING_CALLS.get();
+        assert_eq!(copy.drill_patterns[&key].members.len(), 9);
+        assert_eq!(copy.drills().len(), 9);
+        assert_eq!(copy.edges.len(), m.edges.len() + 9 * 96);
+        assert_eq!(copy.hidden.len(), m.hidden.len() + 9 * 32);
+        assert!(copy.solid_volume(board).unwrap() < m.solid_volume(board).unwrap());
+        assert!(calls < 16 * copy.faces.len(), "{calls} ring canonicalizations for {} faces", copy.faces.len());
+        copy.change_drill(key, None).unwrap();
+        assert_eq!(copy.faces, m.faces);
+        assert_eq!(copy.edges, m.edges);
     }
-    model.validate().unwrap();
+}
+
+#[test]
+#[ignore = "Manual grid construction timing"]
+fn drill_grid_construction_timing() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    add_box(&mut m, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    for n in [1, 2, 4, 6] {
+        let mut grid = Grid { dynamic: true, ..Default::default() };
+        grid.rows.count = n;
+        grid.columns.count = n;
+        for rep in 0..3 {
+            let mut copy = m.clone();
+            crate::faces::RING_CALLS.set(0);
+            let start = std::time::Instant::now();
+            copy.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth: None }).unwrap();
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            let calls = crate::faces::RING_CALLS.get();
+            assert_eq!(copy.drills().len(), n * n);
+            let json = serde_json::to_vec(&copy).unwrap();
+            let mut digest = 0u64;
+            for b in json { digest = digest.wrapping_mul(31).wrapping_add(b as u64); }
+            eprintln!("GRID {n} {rep} {ms:.3} {calls} {digest}");
+        }
+    }
 }

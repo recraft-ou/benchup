@@ -483,6 +483,16 @@ impl Model {
                 self.insert_edge(ring[i], ring[(i + 1) % ring.len()]);
             }
         }
+        self.insert_new_face(vertices, holes, color)
+    }
+
+    /// The caller has created every boundary edge and established uniqueness.
+    pub(crate) fn insert_new_face(
+        &mut self,
+        vertices: Vec<u64>,
+        holes: Vec<Vec<u64>>,
+        color: Option<[u8; 3]>,
+    ) -> u64 {
         let id = self.id();
         self.faces.insert(
             id,

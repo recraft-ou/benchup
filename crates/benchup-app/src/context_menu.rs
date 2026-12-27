@@ -16,6 +16,7 @@ pub(super) enum ContextAction {
     Explode,
     Cut,
     Copy,
+    CopyDimensions,
     Duplicate,
     CleanAligned,
     Paste,
@@ -35,6 +36,42 @@ impl BenchUpApp {
         }
     }
 
+    fn copy_part_dimensions(&mut self, ctx: &egui::Context) {
+        // Use the same part-local axes and project units as the Parts tooltip.
+        // Measure only on activation, including when selecting a large assembly.
+        let revision = self.document_revision(ctx);
+        let model = &self.doc.model;
+        let mut parts = self.selected.iter().filter_map(|id| model.objects.get(id)).peekable();
+        let mut text = String::new();
+        while let Some(part) = parts.next() {
+            let id = part.id;
+            let Some(size) = self.outliner_cache.part_size(model, revision, id) else {
+                // Keep the clipboard unchanged instead of copying a partial list.
+                self.say(ctx, tr!("app.measurements_unavailable"));
+                return;
+            };
+            let multiple = !text.is_empty() || parts.peek().is_some();
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            if multiple {
+                let name = if part.name.trim().is_empty() {
+                    tr!("outliner.entity_number", id = id)
+                } else {
+                    part.name.replace(['\t', '\r', '\n'], " ")
+                };
+                text.push_str(&name);
+                text.push('\t');
+            }
+            text.push_str(&sidebar::format_part_size(size.lengths(), self.doc.display.units));
+        }
+        if text.is_empty() {
+            return;
+        }
+        clipboard::copy_text(ctx, &text);
+        self.say(ctx, tr!("system_info.copied"));
+    }
+
     pub(super) fn context_action(&mut self, ctx: &egui::Context, action: ContextAction) {
         use ContextAction::*;
         // Placement needs a laid-out modeling viewport for picking and projection.
@@ -48,7 +85,7 @@ impl BenchUpApp {
         }
         self.prune_design_machining_selection(ctx);
         let locked = self.doc.model.selection_protected(&self.selected);
-        if !matches!(action, ContextAction::Copy) {
+        if !matches!(action, Copy | CopyDimensions) {
             self.last_move_copy = None;
             self.length_input.clear();
             self.measurement = None;
@@ -79,6 +116,7 @@ impl BenchUpApp {
             }
             CloseContext => self.close_edit_context(ctx),
             Copy => self.copy_selection(ctx),
+            CopyDimensions => self.copy_part_dimensions(ctx),
             Duplicate if !locked && !self.selected.is_empty() => {
                 let copy = self.doc.model.copy_entities(&self.selected);
                 let before = self.doc.model.clone();
@@ -204,7 +242,14 @@ impl BenchUpApp {
         }
     }
     pub(super) fn context_menu(&mut self, response: &egui::Response) {
-        self.context_menu_with(response, |_, _| {});
+        self.context_menu_with(response, |app, ui| {
+            if app.main_section == MainSection::Design
+                && !app.selected.is_empty()
+                && app.selected.iter().all(|id| app.doc.model.objects.contains_key(id))
+            {
+                app.part_assignment_menus(ui);
+            }
+        });
     }
 
     pub(super) fn context_menu_with(
@@ -341,6 +386,7 @@ impl BenchUpApp {
                 ContextAction::WoodJoinery => Some("connections/wood_joinery"),
                 ContextAction::Cut => Some("cut"),
                 ContextAction::Copy => Some("copy"),
+                ContextAction::CopyDimensions => Some("dimension"),
                 ContextAction::Duplicate => Some("duplicate"),
                 ContextAction::Paste | ContextAction::PasteInPlace => Some("paste"),
                 ContextAction::Delete => Some("delete"),
@@ -421,6 +467,11 @@ impl BenchUpApp {
             }
             item(ui, tr!("context_menu.cut"), editable, ContextAction::Cut);
             item(ui, tr!("context_menu.copy"), selected, ContextAction::Copy);
+        }
+        if objects {
+            item(ui, tr!("context_menu.copy_dimensions"), true, ContextAction::CopyDimensions);
+        }
+        if !cut_list {
             item(ui, tr!("context_menu.duplicate"), editable, ContextAction::Duplicate);
             item(ui, tr!("context_menu.paste"), self.clipboard.is_some(), ContextAction::Paste);
             item(

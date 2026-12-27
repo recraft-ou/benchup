@@ -268,38 +268,6 @@ fn role_color(ui: &egui::Ui, role: Role) -> Color32 {
     }
 }
 
-// eframe uses navigator.clipboard, which is absent on HTTP previews.
-// Supply only the requested text during this user-initiated copy event.
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen(inline_js = "
-export function copyPartText(value) {
-    if (window.isSecureContext) return false;
-    const write = event => {
-        event.clipboardData.setData('text/plain', value);
-        event.preventDefault();
-        event.stopImmediatePropagation();
-    };
-    window.addEventListener('copy', write, true);
-    try {
-        return document.execCommand('copy');
-    } finally {
-        window.removeEventListener('copy', write, true);
-    }
-}
-")]
-extern "C" {
-    #[wasm_bindgen(catch, js_name = copyPartText)]
-    fn copy_part_text(value: &str) -> Result<bool, wasm_bindgen::JsValue>;
-}
-
-fn copy_value(ctx: &egui::Context, value: &str) {
-    #[cfg(target_arch = "wasm32")]
-    if copy_part_text(value).unwrap_or(false) {
-        return;
-    }
-    ctx.copy_text(value.to_owned());
-}
-
 fn matches_query(p: &Part, query: &str) -> bool {
     sidebar::matches_part(&p.name, p.object, query) || p.id.to_lowercase().contains(query)
 }
@@ -433,7 +401,7 @@ fn part_row(ui: &mut egui::Ui, p: &Part, i: usize, active: &mut usize, design: &
                 .add(BenchUpApp::menu_item_button(ui, label, Some("copy")))
                 .clicked()
             {
-                copy_value(ui.ctx(), text);
+                clipboard::copy_text(ui.ctx(), text);
                 ui.close();
             }
         }
