@@ -477,6 +477,7 @@ impl BenchUpApp {
 
     pub(super) fn open_template(&mut self, mut doc: Document, name: &str, ctx: &egui::Context) {
         doc.name = name.into();
+        doc.camera.projection = benchup_core::Projection::Perspective;
         doc.display = self.doc.display.clone();
         doc.display.units = self.general_settings.default_units;
         self.drawings.preferences.initialize_sheets(&mut doc.drawings.sheets);
@@ -839,7 +840,7 @@ mod tests {
 
         // The welcome thumbnail shows the open front and the right side from above.
         let camera = &app.doc.camera;
-        assert_eq!(camera.projection, Projection::Parallel);
+        assert_eq!(camera.projection, Projection::Perspective);
         assert!((camera.yaw - (-56_f64).to_radians()).abs() < 1e-10);
         assert!((camera.pitch - 24_f64.to_radians()).abs() < 1e-10);
         let mut drawing_camera = camera.clone();
@@ -913,6 +914,7 @@ mod tests {
             assert!(!app.project.start_open);
             assert!(app.project.modified && app.project.path.is_none());
             assert_eq!(app.doc.name, template.name);
+            assert_eq!(app.doc.camera.projection, benchup_core::Projection::Perspective);
             assert_eq!(app.doc.display.units.length, LengthUnit::Inches);
             assert_eq!(app.doc.model.objects.len(), template.parts);
             let model = &app.doc.model;

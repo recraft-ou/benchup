@@ -1482,7 +1482,6 @@ impl BenchUpApp {
             snap_to_axes: self.doc.snap_to_axes,
             display: self.doc.display.clone(),
             camera: Camera {
-                projection: self.doc.camera.projection,
                 fov,
                 distance: WORK_AREA_HEIGHT * 0.5 / (fov * 0.5).tan(),
                 ..Camera::default()

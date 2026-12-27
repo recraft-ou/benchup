@@ -6756,7 +6756,7 @@ mod preference_tests {
         app.doc.camera.target = DVec3::splat(100.);
         app.doc.camera.distance = 200.;
         let expected_camera = Camera {
-            projection: app.doc.camera.projection,
+            projection: Projection::Perspective,
             fov: app.doc.camera.fov,
             distance: 1.5 / 30_f64.to_radians().tan(),
             ..Camera::default()
@@ -6767,9 +6767,12 @@ mod preference_tests {
         assert_eq!(app.component_filter, "Cabinet");
         assert_eq!(app.doc.camera, expected_camera);
         assert!(!app.project.modified);
-        app.replace_project(Document::default(), Some("opened.bup".into()), &ctx);
+        let mut saved = Document::default();
+        saved.camera.projection = Projection::Parallel;
+        let saved_camera = saved.camera.clone();
+        app.replace_project(saved, Some("opened.bup".into()), &ctx);
         assert_eq!(app.doc.display, DisplaySettings::default());
-        assert_eq!(app.doc.camera, Camera::default());
+        assert_eq!(app.doc.camera, saved_camera);
         assert_eq!(app.component_filter, "Cabinet");
     }
 }
