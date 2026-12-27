@@ -823,3 +823,30 @@ pub fn extract_preview(path: &std::path::Path, output: &std::path::Path) -> Resu
     image.save_with_format(output, image::ImageFormat::Png).map_err(|e| e.to_string())
 }
 
+
+pub(crate) fn export_cnc(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
+    let file = exchange_name(name, "zip");
+    #[cfg(not(target_arch = "wasm32"))]
+    return run(ctx, move || {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title(tr!("cnc.export"))
+            .add_filter("ZIP", &["zip"])
+            .set_file_name(file)
+            .save_file()
+        else {
+            return Ok(Outcome::Cancelled);
+        };
+        write(&extension_path(path, "zip")?, &bytes)?;
+        Ok(Outcome::Exported)
+    });
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (tx, rx) = mpsc::channel();
+        let result = download_bytes(&file, &bytes, "application/zip")
+            .map(|_| Outcome::Exported)
+            .map_err(browser_save_error);
+        let _ = tx.send(result);
+        ctx.request_repaint();
+        rx
+    }
+}

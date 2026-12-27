@@ -1,0 +1,248 @@
+use super::*;
+use benchup_core::StockMaterial;
+use std::io::{Cursor, Read};
+
+fn job(model: &Model) -> Job {
+    Job::collect(model, "Test".into(), None, &Default::default())
+}
+
+#[test]
+fn cnc_examples() {
+    for (bytes, n) in [
+        (
+            include_bytes!("../../../assets/start/bookshelf.bup").as_slice(),
+            9,
+        ),
+        (
+            include_bytes!("../../../assets/start/birdhouse.bup").as_slice(),
+            6,
+        ),
+    ] {
+        let doc = crate::project_files::decode(bytes).unwrap();
+        assert_eq!(doc.model.objects.len(), n);
+        assert_eq!(doc.model.connections.len(), 8);
+        let j = job(&doc.model);
+        assert_eq!(j.joints.len(), 8);
+        assert!(j.errors.is_empty(), "{:?}", j.errors);
+        assert_eq!(j.parts.len(), n);
+        if n == 9 {
+            let back = j.parts.iter().find(|p| p.object == Some(186)).unwrap();
+            assert!((back.size.z - 6.).abs() < EPS);
+            assert_eq!(back.stock_lwt.unwrap()[2], 18.);
+            assert!(!back.ready());
+        } else {
+            let front = j.parts.iter().find(|p| p.object == Some(1213)).unwrap();
+            assert!(j.joints.values().all(|j| j.kind == "Dowel"));
+            assert!((front.source_planes[&987][0] - 204.).abs() < EPS);
+            assert!((front.source_planes[&1145][0] - 208.5).abs() < EPS);
+            assert!(!front.angled_faces.is_empty());
+            assert!(front.size.x < 204.);
+            assert_eq!(
+                front
+                    .operations
+                    .iter()
+                    .filter(|op| op.role == Role::DrillThrough && op.drill.is_some())
+                    .count(),
+                1
+            );
+            assert!(
+                front
+                    .operations
+                    .iter()
+                    .any(|op| op.circle.is_some_and(|(_, d)| (d - 32.).abs() < EPS))
+            );
+            assert!(!front.ready());
+            let one = Job::collect(
+                &doc.model,
+                doc.name,
+                Some(Ids::from([1213])),
+                &Default::default(),
+            );
+            assert_eq!(one.parts.len(), 1);
+            assert_eq!(one.parts[0].size, front.size);
+        }
+    }
+}
+
+fn blank() -> Model {
+    let x = DVec3::X * 0.3;
+    let y = DVec3::Y * 0.2;
+    Model::solid_from_rectangle([DVec3::ZERO, x, x + y, y], DVec3::Z * 0.018).unwrap()
+}
+fn group(m: &mut Model) -> u64 {
+    let id = m.make_object(&m.root_entities(), false, "Panel").unwrap();
+    m.objects.get_mut(&id).unwrap().stock_material = Some(StockMaterial {
+        name: "Ply".into(),
+        dimensions: [180, 12200, 24400],
+    });
+    id
+}
+fn bore(m: &mut Model, x: f64, depth: Option<f64>) {
+    let center = DVec3::new(x, 0.04, 0.018);
+    let face = m
+        .faces
+        .values()
+        .find(|f| {
+            m.face_contains(f, center, false)
+                && f.vertices.iter().all(|v| m.vertices[v].position.z > 0.017)
+        })
+        .unwrap()
+        .id;
+    m.drill(face, center, 0.005, depth).unwrap();
+}
+#[test]
+fn cnc_rotated_panel_and_roundtrip() {
+    let mut m = blank();
+    bore(&mut m, 0.035, None);
+    bore(&mut m, 0.07, Some(0.006));
+    let id = group(&mut m);
+    for angle in [0., 37.] {
+        if angle != 0. {
+            m.rotate_selection(&Ids::from([id]), DVec3::ZERO, DVec3::new(1., 2., 3.), angle)
+                .unwrap();
+        }
+        let j = job(&m);
+        let p = &j.parts[0];
+        assert!(p.ready(), "{:?}", p.warnings);
+        assert_eq!(p.operations.len(), 3);
+        let mut archive = zip::ZipArchive::new(Cursor::new(j.zip().unwrap())).unwrap();
+        assert_eq!(archive.len(), 5);
+        let mut read = |name: &str| {
+            let mut content = String::new();
+            archive
+                .by_name(name)
+                .unwrap()
+                .read_to_string(&mut content)
+                .unwrap();
+            content
+        };
+        let svg = read(&format!("parts/{}.svg", p.id));
+        assert!(svg.contains(r#"width="300mm" height="200mm" viewBox="0 0 300 200""#));
+        assert!(svg.contains(r#"cx="35" cy="160" r="2.5""#));
+        assert_eq!(svg.matches("<circle").count(), 2);
+        assert!(svg.contains("Z\"/>"));
+        let dxf = read(&format!("parts/{}.dxf", p.id));
+        assert!(dxf.contains("$INSUNITS\n70\n4\n"));
+        assert!(dxf.contains("10\n35\n20\n40\n30\n0\n40\n2.5\n"));
+        assert_eq!(dxf.matches("CIRCLE\n").count(), 2);
+        assert!(dxf.contains("90\n4\n70\n1\n"));
+        assert_eq!(read("operations.csv").lines().count(), 4);
+        let data: serde_json::Value = serde_json::from_str(&read("job.json")).unwrap();
+        assert_eq!(data["version"], 1);
+        assert_eq!(data["parts"][0]["exported"], true);
+        assert!(archive.by_name("setup.pdf").unwrap().size() > 500);
+    }
+}
+#[test]
+fn cnc_open_and_unassigned_are_visible() {
+    let mut m = blank();
+    assert!(!job(&m).parts[0].ready());
+    m.faces.pop_first();
+    group(&mut m);
+    assert!(job(&m).parts[0].vectors().is_none());
+}
+
+#[test]
+fn cnc_pocket_window_and_open_groove() {
+    let mut m = blank();
+    bore(&mut m, 0.035, None);
+    let mut part = group(&mut m);
+    let stock = m.objects[&part].stock_material.clone();
+    for (x, y, w, h, z) in [
+        (100., 60., 80., 40., 12.),
+        (200., 120., 40., 25., -1.),
+        (-1., 165., 302., 8., 14.),
+    ] {
+        let a = DVec3::new(x, y, z) / 1000.;
+        let u = DVec3::X * w / 1000.;
+        let v = DVec3::Y * h / 1000.;
+        let tool =
+            Model::solid_from_rectangle([a, a + u, a + u + v, a + v], DVec3::Z * 0.025).unwrap();
+        let ids = m.paste_entities(&tool, DVec3::ZERO);
+        let cutter = m.make_object(&ids, false, "Tool").unwrap();
+        part = *m
+            .boolean_solids(cutter, part, benchup_core::SolidOperation::Trim)
+            .unwrap()
+            .first()
+            .unwrap();
+        m.erase(&Ids::from([cutter]));
+    }
+    m.objects.get_mut(&part).unwrap().stock_material = stock;
+    let j = job(&m);
+    let p = &j.parts[0];
+    let ops: Vec<_> = p.operations.iter().map(|op| (op.role, op.depth)).collect();
+    for (role, depth) in [
+        (Role::Outer, 18.),
+        (Role::Inner, 18.),
+        (Role::Pocket, 6.),
+        (Role::Groove, 4.),
+        (Role::DrillThrough, 18.),
+    ] {
+        assert!(
+            ops.iter()
+                .any(|&(r, d)| r == role && (d - depth).abs() < EPS),
+            "{ops:?} {:?}",
+            p.warnings
+        );
+    }
+    let pocket = p
+        .operations
+        .iter()
+        .find(|op| op.role == Role::Pocket)
+        .unwrap();
+    let bounds = pocket
+        .ring
+        .iter()
+        .fold((DVec2::splat(f64::INFINITY), DVec2::ZERO), |(a, b), &v| {
+            (a.min(v), b.max(v))
+        });
+    assert!((bounds.1 - bounds.0).distance(DVec2::new(80., 40.)) < EPS);
+    assert!(!p.ready());
+    let keys: BTreeSet<_> = p.operations.iter().filter_map(|op| op.key(p)).collect();
+    assert_eq!(keys.len(), 1);
+    let polygons = keys.iter().map(|k| format!("polygon/{k}")).collect();
+    let preserved = Job::collect(&m, "Panel".into(), None, &polygons);
+    assert!(!preserved.parts[0].vectors().unwrap().0.contains("<circle"));
+    let document = benchup_core::Document {
+        model: m.clone(),
+        cnc_confirmations: keys.clone(),
+        cnc_focus: Some(p.id.clone()),
+        ..Default::default()
+    };
+    let restored =
+        crate::project_files::decode(&benchup_tools::files::encode_document(&document).unwrap())
+            .unwrap();
+    assert_eq!(restored.cnc_focus, document.cnc_focus);
+    assert_eq!(restored.cnc_confirmations, keys);
+    let approved = Job::collect(
+        &restored.model,
+        "Panel".into(),
+        None,
+        &restored.cnc_confirmations,
+    );
+    assert!(approved.parts[0].ready(), "{:?}", p.warnings);
+    if let Ok(path) = std::env::var("BENCHUP_CNC_TEST_ZIP") {
+        std::fs::write(path, approved.zip().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn cnc_scope_and_distinct_bodies() {
+    let mut m = blank();
+    m.paste_entities(&blank(), DVec3::X);
+    let id = group(&mut m);
+    let all = job(&m);
+    assert_eq!(all.parts.len(), 2);
+    assert_ne!(all.parts[0].id, all.parts[1].id);
+    assert!(
+        Job::collect(&m, "".into(), Some(Ids::new()), &Default::default())
+            .parts
+            .is_empty()
+    );
+    assert_eq!(
+        Job::collect(&m, "".into(), Some(Ids::from([id])), &Default::default())
+            .parts
+            .len(),
+        2
+    );
+}
