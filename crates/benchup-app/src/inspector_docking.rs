@@ -1418,6 +1418,10 @@ impl DockSection for InspectorSection {
         matches!(self, Self::EntityInfo | Self::Joints | Self::Materials | Self::MaterialEstimate)
     }
 
+    fn header_divider(self, count: Option<usize>) -> bool {
+        self != Self::Joints && self.compact() && count.is_some()
+    }
+
     fn flush_body(self) -> bool {
         self == Self::Outliner
     }
