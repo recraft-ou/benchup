@@ -95,6 +95,46 @@ fn booleans_are_undoable_and_invalid_or_locked_operands_do_not_mutate() {
     assert_eq!(model, before);
 }
 #[test]
+fn disjoint_lines_skip_face_search_but_still_close_and_split() {
+    let mut m = Model::default();
+    crate::faces::FACE_SEARCHES.set(0);
+    for i in 0..32 {
+        let a = DVec3::Y * i as f64;
+        m.add_edge(a, a + DVec3::X).unwrap();
+    }
+    let searches = crate::faces::FACE_SEARCHES.get();
+    assert_eq!(m.vertices.len(), 64);
+    assert_eq!(m.edges.len(), 32);
+    m.add_edge(DVec3::ZERO, DVec3::Y).unwrap();
+    m.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
+    assert_eq!(m.faces.len(), 1);
+    m.add_edge(0.5 * DVec3::X, 0.5 * DVec3::X - DVec3::Y).unwrap();
+    assert_eq!(m.faces.values().next().unwrap().vertices.len(), 5);
+    m.validate().unwrap();
+    assert_eq!(searches, 0, "isolated lines cannot close a face");
+}
+
+#[test]
+#[ignore = "Manual drawing throughput measurement"]
+fn disjoint_drawing_timing() {
+    for n in [128, 512, 1024] {
+        for trial in 0..3 {
+            let mut m = Model::default();
+            let start = std::time::Instant::now();
+            for i in 0..n {
+                let a = DVec3::Y * i as f64;
+                m.add_edge(a, a + DVec3::X).unwrap();
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            m.validate().unwrap();
+            assert_eq!(m.edges.len(), n);
+            assert_eq!(m.vertices.len(), 2 * n);
+            eprintln!("DISJOINT {n} {trial} {ms:.3}");
+        }
+    }
+}
+
+#[test]
 fn disjoint_touching_and_nested_solids() {
     for (min, max, union) in [
         (DVec3::new(3., 0., 0.), DVec3::new(4., 1., 1.), 9.),
@@ -773,41 +813,58 @@ fn drill_grid_component_peers_keep_separate_member_ids() {
 }
 
 #[test]
-fn disjoint_lines_skip_face_search_but_still_close_and_split() {
+fn drill_grid_new_walls_avoid_global_face_scans() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
     let mut m = Model::default();
-    crate::faces::FACE_SEARCHES.set(0);
-    for i in 0..32 {
-        let a = DVec3::Y * i as f64;
-        m.add_edge(a, a + DVec3::X).unwrap();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    grid.rows.count = 3;
+    grid.columns.count = 3;
+    for depth in [Some(0.008), None] {
+        let mut copy = m.clone();
+        crate::faces::RING_CALLS.set(0);
+        let key = copy.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth }).unwrap();
+        let calls = crate::faces::RING_CALLS.get();
+        assert_eq!(copy.drill_patterns[&key].members.len(), 9);
+        assert_eq!(copy.drills().len(), 9);
+        assert_eq!(copy.edges.len(), m.edges.len() + 9 * 96);
+        assert_eq!(copy.hidden.len(), m.hidden.len() + 9 * 32);
+        assert!(copy.solid_volume(board).unwrap() < m.solid_volume(board).unwrap());
+        assert!(calls < 16 * copy.faces.len(), "{calls} ring canonicalizations for {} faces", copy.faces.len());
+        copy.change_drill(key, None).unwrap();
+        assert_eq!(copy.faces, m.faces);
+        assert_eq!(copy.edges, m.edges);
     }
-    let searches = crate::faces::FACE_SEARCHES.get();
-    assert_eq!(m.vertices.len(), 64);
-    assert_eq!(m.edges.len(), 32);
-    m.add_edge(DVec3::ZERO, DVec3::Y).unwrap();
-    m.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
-    assert_eq!(m.faces.len(), 1);
-    m.add_edge(0.5 * DVec3::X, 0.5 * DVec3::X - DVec3::Y).unwrap();
-    assert_eq!(m.faces.values().next().unwrap().vertices.len(), 5);
-    m.validate().unwrap();
-    assert_eq!(searches, 0, "isolated lines cannot close a face");
 }
 
 #[test]
-#[ignore = "Manual drawing throughput measurement"]
-fn disjoint_drawing_timing() {
-    for n in [128, 512, 1024] {
-        for trial in 0..3 {
-            let mut m = Model::default();
+#[ignore = "Manual grid construction timing"]
+fn drill_grid_construction_timing() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    add_box(&mut m, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    for n in [1, 2, 4, 6] {
+        let mut grid = Grid { dynamic: true, ..Default::default() };
+        grid.rows.count = n;
+        grid.columns.count = n;
+        for rep in 0..3 {
+            let mut copy = m.clone();
+            crate::faces::RING_CALLS.set(0);
             let start = std::time::Instant::now();
-            for i in 0..n {
-                let a = DVec3::Y * i as f64;
-                m.add_edge(a, a + DVec3::X).unwrap();
-            }
+            copy.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth: None }).unwrap();
             let ms = start.elapsed().as_secs_f64() * 1000.;
-            m.validate().unwrap();
-            assert_eq!(m.edges.len(), n);
-            assert_eq!(m.vertices.len(), 2 * n);
-            eprintln!("DISJOINT {n} {trial} {ms:.3}");
+            let calls = crate::faces::RING_CALLS.get();
+            assert_eq!(copy.drills().len(), n * n);
+            let json = serde_json::to_vec(&copy).unwrap();
+            let mut digest = 0u64;
+            for b in json { digest = digest.wrapping_mul(31).wrapping_add(b as u64); }
+            eprintln!("GRID {n} {rep} {ms:.3} {calls} {digest}");
         }
     }
 }

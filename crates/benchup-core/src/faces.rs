@@ -63,7 +63,12 @@ pub(crate) fn min_altitude(a: DVec3, b: DVec3, c: DVec3) -> f64 {
         0.
     }
 }
+#[cfg(test)]
+thread_local! { pub(crate) static RING_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub fn canonical_ring(ring: &[u64]) -> Vec<u64> {
+    #[cfg(test)]
+    RING_CALLS.set(RING_CALLS.get() + 1);
     if ring.is_empty() {
         return vec![];
     }
