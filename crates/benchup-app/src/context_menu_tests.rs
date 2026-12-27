@@ -209,6 +209,7 @@ fn geometry_context_menu_selects_the_children_and_runs_shared_commands() {
     let menu = open_context_menu(&mut h, row);
     assert_eq!(h.app.doc.model.edit_context, None);
     assert_eq!(h.app.selected, BTreeSet::from(loose));
+    assert!(find_text_position(&menu, tr!("context_menu.copy_dimensions")).is_none());
     for command in ["Make Group…", "Copy", "Hide"] {
         text_position(&menu, command);
     }
@@ -474,4 +475,65 @@ fn clean_aligned_vertices_handles_multiple_groups_and_edges_in_one_undo_step() {
     assert_eq!(h.app.doc.model, before);
     h.app.undo(&h.ctx, true);
     assert_eq!(h.app.doc.model, cleaned);
+}
+
+fn copied_dimensions(output: &egui::FullOutput) -> &str {
+    output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| {
+            if let egui::OutputCommand::CopyText(text) = command {
+                Some(text.as_str())
+            } else {
+                None
+            }
+        })
+        .expect("plain text copied to the system clipboard")
+}
+
+#[test]
+fn copy_dimensions_uses_local_axes_fractional_units_and_preserves_locked_parts() {
+    let mut h = Harness::with_outliner();
+    let model = &mut h.app.doc.model;
+    let corner = DVec3::new(5.5, 1.5, 0.75) * 0.0254;
+    let edge = model.add_edge(DVec3::ZERO, corner).unwrap();
+    let part = model
+        .make_object(&BTreeSet::from([edge]), false, "Post")
+        .unwrap();
+    model
+        .rotate_selection(&BTreeSet::from([part]), DVec3::ZERO, DVec3::Z, 35.)
+        .unwrap();
+    model.locked.insert(part);
+    let before = model.clone();
+    h.app.doc.display.units.length = benchup_core::LengthUnit::Inches;
+    h.app.doc.display.units.length_format = benchup_core::LengthFormat::Fractional;
+    let row = outliner_row(&mut h, "Post · Locked");
+    let menu = open_context_menu(&mut h, row);
+    let output = h.click(text_position(&menu, tr!("context_menu.copy_dimensions")));
+    assert_eq!(copied_dimensions(&output), "5 1/2 in × 1 1/2 in × 3/4 in");
+    assert_eq!(h.app.doc.model, before);
+    assert_eq!(h.app.selected, BTreeSet::from([part]));
+    assert!(!h.app.project.modified);
+    assert!(h.app.clipboard.is_none());
+}
+
+#[test]
+fn copy_dimensions_from_viewport_lists_each_selected_part_once() {
+    let mut h = Harness::with_outliner();
+    let a = object(&mut h, "Beam", false, DVec3::ZERO);
+    let b = object(&mut h, "Rail", true, DVec3::Y * 2.);
+    h.app.doc.display.units.length = benchup_core::LengthUnit::Millimeters;
+    h.app.doc.display.units.precision.length = Some(1);
+    h.app.selected = BTreeSet::from([a, b]);
+    h.frame(vec![], egui::Modifiers::NONE);
+    let point = h.at(DVec3::X);
+    let menu = open_context_menu(&mut h, point);
+    let output = h.click(text_position(&menu, tr!("context_menu.copy_dimensions")));
+    assert_eq!(
+        copied_dimensions(&output),
+        "Beam\t2000.0 mm × 0.0 mm × 0.0 mm\nRail\t2000.0 mm × 0.0 mm × 0.0 mm",
+    );
+    assert_eq!(h.app.selected, BTreeSet::from([a, b]));
+    assert!(h.app.doc.history.undo_label().is_none());
 }

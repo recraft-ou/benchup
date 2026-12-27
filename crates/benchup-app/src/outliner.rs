@@ -448,7 +448,7 @@ impl OutlinerCache {
     }
 }
 
-fn format_part_size(
+pub(in crate::app) fn format_part_size(
     lengths: [f64; 3],
     units: benchup_core::UnitSettings,
 ) -> String {

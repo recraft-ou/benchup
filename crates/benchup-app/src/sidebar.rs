@@ -12,7 +12,7 @@ pub(super) use view_controls::DisplayMenuTab;
 
 #[path = "outliner.rs"]
 mod outliner;
-pub(super) use outliner::{OutlinerCache, PartSize, PartsGrouping, part_shape_label};
+pub(super) use outliner::{OutlinerCache, PartSize, PartsGrouping, format_part_size, part_shape_label};
 
 #[path = "sidebar_list.rs"]
 mod list_section;

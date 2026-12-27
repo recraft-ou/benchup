@@ -779,7 +779,7 @@ fn cut_list_parts_menu_only_offers_applicable_part_actions() {
         ]);
     }
     let output = stage.frame(vec![]);
-    for label in [tr!("context_menu.rename"), tr!("context_menu.hide"), tr!("context_menu.lock")] {
+    for label in [tr!("context_menu.rename"), tr!("context_menu.copy_dimensions"), tr!("context_menu.hide"), tr!("context_menu.lock")] {
         assert!(find_text(&output, label).is_some(), "missing {label}");
     }
     for label in [
@@ -904,4 +904,23 @@ fn the_selection_scope_is_disabled_without_a_selection() {
     stage.click(selection, egui::Modifiers::NONE);
     assert!(!stage.app.cut_report_selection());
     assert_eq!(stage.app.project.cutting_plan_selection_preference, None);
+}
+
+#[test]
+fn cut_list_copy_dimensions_formats_each_board_without_switching_to_design() {
+    let (mut app, bench) = app_with_bench();
+    app.main_section = MainSection::CutList;
+    app.doc.display.units.length = benchup_core::LengthUnit::Millimeters;
+    app.doc.display.units.precision.length = Some(0);
+    app.selected = BTreeSet::from([bench.top, bench.shelf]);
+    let output = egui::Context::default().run_test_ui(Default::default(), |ui| {
+        app.context_action(ui.ctx(), ContextAction::CopyDimensions);
+    });
+    let expected = "Top\t900 mm × 350 mm × 20 mm\nShelf\t700 mm × 250 mm × 20 mm";
+    assert!(output.platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text) if text == expected)
+    }));
+    assert_eq!(app.main_section, MainSection::CutList);
+    assert_eq!(app.selected, BTreeSet::from([bench.top, bench.shelf]));
+    assert!(!app.project.modified);
 }

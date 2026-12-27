@@ -716,6 +716,7 @@
   "context_menu.click_to_place_the_copy_escape_to_cancel": "Click to place the copy · Escape to cancel",
   "context_menu.close_editing_context": "Close Editing Context",
   "context_menu.copy": "Copy",
+  "context_menu.copy_dimensions": "Copy dimensions",
   "context_menu.create_component": "Create Component…",
   "context_menu.cut": "Cut",
   "context_menu.duplicate": "Duplicate",

@@ -73,6 +73,8 @@ mod app_updates;
 mod arc_tool;
 #[path = "construction_guides.rs"]
 mod construction_guides;
+#[path = "clipboard.rs"]
+mod clipboard;
 #[path = "context_menu.rs"]
 mod context_menu;
 #[path = "currency.rs"]
