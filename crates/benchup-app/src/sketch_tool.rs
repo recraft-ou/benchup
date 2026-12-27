@@ -444,12 +444,5 @@ impl BenchUpApp {
 }
 
 fn stock_option(stock: &Stock) -> egui::Atoms<'static> {
-    let label = tr!(
-        "stock_settings.mm",
-        stock.name,
-        stock.thickness_mm,
-        stock.width_mm,
-        stock.length_mm
-    );
-    egui::Atoms::new((wood_swatch(stock.color()), label))
+    egui::Atoms::new((wood_swatch(stock.color()), stock.dimension_label()))
 }
