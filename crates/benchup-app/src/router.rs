@@ -168,7 +168,7 @@ pub(super) fn size_field(ui: &mut egui::Ui, id: &str, label: &str, meters: &mut 
     crate::inspector_table::inspector_field(ui, id, label, |ui| ui.add(size_input(meters)));
 }
 
-fn size_input(meters: &mut f64) -> egui::DragValue<'_> {
+pub(super) fn size_input(meters: &mut f64) -> egui::DragValue<'_> {
     egui::DragValue::from_get_set(move |new| {
         if let Some(mm) = new {
             *meters = mm / 1000.;
@@ -838,6 +838,24 @@ fn brush_input(
             return;
         }
     };
+    number_cell(ui, builder, rect, label, input);
+}
+
+const FIELD_HEIGHT: f32 = 42.;
+
+pub(super) fn inspector_number(ui: &mut egui::Ui, key: &str, label: &str, input: egui::DragValue<'_>) {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), FIELD_HEIGHT));
+    number_cell(ui, egui::UiBuilder::new().id_salt(key), rect, label, input);
+}
+
+fn number_cell(
+    ui: &mut egui::Ui,
+    builder: egui::UiBuilder,
+    rect: Rect,
+    label: &str,
+    input: egui::DragValue<'_>,
+) {
+    let clip = ui.clip_rect().intersect(rect);
     let colors = ControlPalette::for_ui(ui);
     let background = ui.painter().add(egui::Shape::Noop);
     let mut cell = ui.new_child(
@@ -870,7 +888,6 @@ impl BenchUpApp {
         view_bar: Rect,
     ) -> Option<Rect> {
         use viewports::{TOOL_PANEL_GAP as GAP, TOOL_PANEL_INSET as INSET};
-        const FIELD_HEIGHT: f32 = 42.;
         const MIN_FIELD_WIDTH: f32 = 100.;
 
         let layer = shaping_options_layer_id();
@@ -1676,7 +1693,7 @@ impl BenchUpApp {
     }
     pub(super) fn router_contents(&mut self, ui: &mut egui::Ui) {
         if self.drilling() {
-            self.router.grid.controls(ui);
+            drill_grid::controls(&mut self.router.grid, ui, false);
             return;
         }
         if let Some(id) = self.selected_drill() {

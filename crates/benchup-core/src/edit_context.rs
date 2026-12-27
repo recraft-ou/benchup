@@ -279,6 +279,7 @@ impl Model {
         self.guides.retain(|id, _| !ids.contains(id));
         self.edges.retain(|id, _| !ids.contains(id));
         self.routes.retain(|id, _| !ids.contains(id));
+        self.drill_patterns.retain(|_, p| p.members.iter().all(|id| !ids.contains(id)));
         self.routing_appearance.remove(&ids);
         self.faces.retain(|id, _| !ids.contains(id));
         self.wood_glue.retain(|id, _| !ids.contains(id));
@@ -298,6 +299,7 @@ impl Model {
         self.vertices.extend(contents.vertices.clone());
         self.edges.extend(contents.edges.clone());
         self.routes.extend(contents.routes.clone());
+        self.drill_patterns.extend(contents.drill_patterns.clone());
         self.routing_appearance.extend(&contents.routing_appearance);
         self.faces.extend(contents.faces.clone());
         self.dimensions.extend(contents.dimensions.clone());

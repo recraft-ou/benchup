@@ -113,6 +113,8 @@ pub(crate) struct ModelChange {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     routes: Changes<u64, crate::router::Settings>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    drill_patterns: Changes<u64, crate::drill::Pattern>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     vertices: Changes<u64, crate::Vertex>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     edges: Changes<u64, crate::Edge>,
@@ -155,6 +157,7 @@ impl ModelChange {
             plan_progress: difference(&before.plan_progress, &after.plan_progress),
             connections: difference(&before.connections, &after.connections),
             routes: difference(&before.routes, &after.routes),
+            drill_patterns: difference(&before.drill_patterns, &after.drill_patterns),
             vertices: difference(&before.vertices, &after.vertices),
             edges: difference(&before.edges, &after.edges),
             faces: difference(&before.faces, &after.faces),
@@ -180,6 +183,7 @@ impl ModelChange {
         self.connections.is_empty()
             && self.plan_progress.is_empty()
             && self.routes.is_empty()
+            && self.drill_patterns.is_empty()
             && self.vertices.is_empty()
             && self.edges.is_empty()
             && self.faces.is_empty()
@@ -246,6 +250,7 @@ impl ModelChange {
         if !(matches(&self.connections, &model.connections, forward)
             && matches(&self.plan_progress, &model.plan_progress, forward)
             && matches(&self.routes, &model.routes, forward)
+            && matches(&self.drill_patterns, &model.drill_patterns, forward)
             && matches(&self.vertices, &model.vertices, forward)
             && matches(&self.edges, &model.edges, forward)
             && matches(&self.faces, &model.faces, forward)
@@ -271,6 +276,7 @@ impl ModelChange {
         apply(&self.connections, &mut model.connections, forward);
         apply(&self.plan_progress, &mut model.plan_progress, forward);
         apply(&self.routes, &mut model.routes, forward);
+        apply(&self.drill_patterns, &mut model.drill_patterns, forward);
         apply(&self.vertices, &mut model.vertices, forward);
         apply(&self.edges, &mut model.edges, forward);
         apply(&self.faces, &mut model.faces, forward);

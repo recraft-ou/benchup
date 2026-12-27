@@ -1705,6 +1705,48 @@ fn shaping_rail_applies_the_chosen_profile_to_successive_edges_without_selecting
 }
 
 #[test]
+fn shaping_drill_grid_control_layout_and_alignment_clicks() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1600., 1100.);
+    h.app.main_section = MainSection::Shaping;
+    h.app.arm_drill();
+    for _ in 0..24 { h.frame(vec![], egui::Modifiers::NONE); }
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let manual = text_position(&frame, tr!("drill.manual"));
+    let dynamic = text_position(&frame, tr!("drill.dynamic"));
+    assert!((manual.y - dynamic.y).abs() < 1.);
+    h.click(dynamic);
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let count = text_position(&frame, tr!("time_estimates.count"));
+    let spacing = text_position(&frame, tr!("grid_menu.spacing"));
+    let angle = text_position(&frame, tr!("app.angle"));
+    assert!((count.y - spacing.y).abs() < 1.);
+    assert!((manual.x - count.x).abs() < 4.);
+    assert!((dynamic.x - spacing.x).abs() < 4.);
+    assert!((angle.x - (count.x + spacing.x) * 0.5).abs() < 2.);
+    let axis = text_position(&frame, tr!("drill.axis"));
+    let step = (spacing.x - count.x) * 0.30;
+    for (offset, expected) in [
+        (-1., drill_grid::Axis::X),
+        (0., drill_grid::Axis::Y),
+        (1., drill_grid::Axis::Z),
+        (-2., drill_grid::Axis::Longest),
+    ] {
+        h.click(egui::pos2(spacing.x + offset * step, axis.y));
+        assert_eq!(h.app.router.grid.axis, expected);
+    }
+    let align = text_position(&frame, tr!("drill.align"));
+    h.click(egui::pos2(spacing.x, align.y));
+    assert_eq!(h.app.router.grid.columns.align, drill_grid::Align::End);
+    assert_eq!(h.app.router.grid.rows.align, drill_grid::Align::Center);
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&frame, tr!("drill.inset"));
+    h.click(manual);
+    assert!(!h.app.router.grid.dynamic);
+    assert_eq!(h.app.doc.history.position(), 0);
+}
+
+#[test]
 fn shaping_drill_grid_matches_preview_and_commits_atomically() {
     let mut h = Harness::new();
     h.size.x = 1600.;
@@ -1753,6 +1795,63 @@ fn shaping_drill_grid_matches_preview_and_commits_atomically() {
         h.app.undo(&h.ctx, false);
         assert_eq!(h.app.doc.model, before);
     }
+}
+
+#[test]
+fn shaping_drill_member_edits_one_pattern_and_manual_keeps_every_hole() {
+    use benchup_core::drill::DrillSettings;
+
+    let mut h = Harness::new();
+    h.size = egui::vec2(1600., 1280.);
+    h.app.main_section = MainSection::Shaping;
+    let m = &mut h.app.doc.model;
+    ui_solid_box(m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let center = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, center, false)).unwrap().id;
+    let grid = drill_grid::Grid { dynamic: true, ..Default::default() };
+    let settings = DrillSettings { diameter: 0.01, depth: None };
+    let leader = m.drill_grid(face, center, grid, settings).unwrap();
+    let last = m.drill_patterns[&leader].members[3];
+    let member_center = m.drills()[&last].center;
+    h.app.doc.camera.target = center;
+    h.app.doc.camera.distance = 0.65;
+    for _ in 0..3 { h.frame(vec![], egui::Modifiers::NONE); }
+    h.click(h.at(member_center));
+    assert_eq!(h.app.selected_drill(), Some(leader));
+    h.frame(vec![], egui::Modifiers::NONE);
+    let builds = h.app.drill_overlay.mesh_builds;
+    h.frame(vec![], egui::Modifiers::NONE);
+    assert_eq!(h.app.drill_overlay.mesh_builds, builds);
+    let draft = h.app.router_editor.drill.as_mut().unwrap();
+    assert_eq!(draft.grid, grid);
+    draft.grid.columns.count = 3;
+    draft.grid.rows.pitch = 0.04;
+    draft.grid.angle = 15.;
+    let changed = draft.grid;
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    assert!(h.app.draft_preview().is_some());
+    assert_eq!(h.app.doc.history.position(), 0);
+    h.click(text_position(&frame, tr!("common.apply")));
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let id = h.app.selected_drill().unwrap();
+    assert_eq!(h.app.doc.model.drill_patterns[&id].grid, changed);
+    assert_eq!(h.app.doc.model.drills().len(), 6);
+    let edited = h.app.doc.model.clone();
+    h.click(text_position(&frame, tr!("drill.manual")));
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(text_position(&frame, tr!("common.apply")));
+    assert!(h.app.doc.model.drill_patterns.is_empty());
+    assert_eq!(h.app.doc.model.faces, edited.faces);
+    assert_eq!(h.app.doc.history.position(), 2);
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, edited);
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.app.inspect_drill(id, &h.ctx);
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.key(Key::Delete);
+    assert!(h.app.doc.model.drills().is_empty());
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, edited);
 }
 
 #[test]

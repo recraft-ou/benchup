@@ -1,6 +1,6 @@
 use super::*;
 use benchup_core::{
-    drill::{DrillSettings, rim},
+    drill::{DrillEdit, DrillSettings, rim},
     faces, tr,
 };
 
@@ -97,16 +97,17 @@ impl BenchUpApp {
         if !self.shared_fastener_edit_allowed(ctx, &targets) {
             return;
         }
-        let Some(target) = self.router_editor.last_drill_target else { return };
-        let centers: Vec<_> = target.layout(self).centers().collect();
+        let Some(target) = self.router_editor.last_drill_target else {
+            return;
+        };
         let before = self.doc.model.clone();
         let settings = self.drill_settings();
         match self
             .doc
             .model
-            .drill_pattern(id, &centers, settings.diameter, settings.depth)
+            .drill_grid(id, target.center, self.router.grid, settings)
         {
-            Ok(()) => {
+            Ok(_) => {
                 self.hover = None;
                 self.snap = None;
                 self.finish_edit(tr!("drill.tool"), before, ctx);
@@ -138,7 +139,7 @@ impl BenchUpApp {
         let target = self.router_editor.last_drill_target?;
         (target.revision == self.document_model.revision()
             && (self.router_editor.adjusting_drill || self.hover.is_some() && self.snap.is_some()))
-            .then_some(target)
+        .then_some(target)
     }
 
     pub(super) fn draft_preview(&self) -> Option<(Placement, DrillSettings)> {
@@ -146,20 +147,32 @@ impl BenchUpApp {
         let id = self.selected_drill()?;
         let hole = self.shaping_lists.drills.get(&id)?;
         let settings = draft.settings();
-        if draft.id != id || draft.original != hole.settings || settings == hole.settings {
+        if draft.id != id
+            || draft.original != hole.settings
+            || draft.revision != self.document_model.revision()
+            || !draft.changed()
+            || draft.unlinking()
+        {
             return None;
         }
         let model = &self.doc.model;
-        let plane = faces::plane(model, &hole.top)?;
+        let plane = faces::plane(model, &model.faces.get(&hole.entry)?.vertices)?;
         let axis = (model.vertices.get(&hole.bottom[0])?.position
-            - model.vertices.get(&hole.top[0])?.position).try_normalize()?;
-        Some((Placement {
-            face: hole.entry,
-            revision: self.document_model.revision(),
-            plane,
-            center: hole.center,
-            axis,
-        }, settings))
+            - model.vertices.get(&hole.top[0])?.position)
+            .try_normalize()?;
+        Some((
+            Placement {
+                face: hole.entry,
+                revision: self.document_model.revision(),
+                plane,
+                center: model
+                    .drill_patterns
+                    .get(&id)
+                    .map_or(hole.center, |p| p.anchor(plane)),
+                axis,
+            },
+            settings,
+        ))
     }
 }
 
@@ -173,12 +186,16 @@ pub(super) struct Placement {
 }
 
 #[derive(PartialEq)]
+enum Overlay {
+    Layout(drill_grid::Layout, u64, DVec3, DrillSettings),
+    Resize(u64, DrillSettings),
+    Highlight(Option<u64>, Option<u64>, Color32),
+}
+
+#[derive(PartialEq)]
 pub(super) struct PreviewKey {
-    layout: drill_grid::Layout,
+    overlay: Overlay,
     revision: u64,
-    face: u64,
-    axis: DVec3,
-    settings: DrillSettings,
     camera: benchup_core::Camera,
     size: benchup_core::DVec2,
     scale: f32,
@@ -188,7 +205,9 @@ pub(super) struct PreviewKey {
 
 impl Placement {
     pub(super) fn layout(self, app: &BenchUpApp) -> drill_grid::Layout {
-        app.router.grid.layout(&app.doc.model, self.face, self.plane, self.center)
+        app.router
+            .grid
+            .layout(&app.doc.model, self.face, self.plane, self.center)
     }
 
     pub(super) fn offset(self, settings: DrillSettings) -> Option<DVec3> {
@@ -220,12 +239,25 @@ impl Placement {
 pub(super) struct Draft {
     id: u64,
     original: DrillSettings,
+    revision: u64,
+    pub(super) grid: drill_grid::Grid,
+    saved: drill_grid::Grid,
     diameter: f64,
     depth: f64,
     through: bool,
 }
 
 impl Draft {
+    fn unlinking(self) -> bool {
+        self.saved.dynamic && !self.grid.dynamic
+    }
+
+    fn changed(self) -> bool {
+        self.settings() != self.original
+            || self.grid.dynamic != self.saved.dynamic
+            || self.grid.dynamic && self.grid != self.saved
+    }
+
     fn settings(self) -> DrillSettings {
         DrillSettings {
             diameter: self.diameter,
@@ -319,7 +351,7 @@ impl BenchUpApp {
             }
         }
         if nearest.is_some() {
-            return nearest;
+            return nearest.map(|id| self.shaping_lists.drill_leader(id));
         }
         let (edge, _) = self.picking_cache.pick_edge(
             model,
@@ -330,10 +362,9 @@ impl BenchUpApp {
             pixel,
             6.,
         )?;
-        self.shaping_lists
-            .drills
-            .iter()
-            .find_map(|(&id, h)| (visible(id) && h.edges.contains(&edge)).then_some(id))
+        self.shaping_lists.drills.iter().find_map(|(&id, h)| {
+            (visible(id) && h.edges.contains(&edge)).then_some(self.shaping_lists.drill_leader(id))
+        })
     }
 
     pub(super) fn drill_action(&mut self, id: u64, remove: bool, ctx: &egui::Context) {
@@ -352,6 +383,7 @@ impl BenchUpApp {
         {
             return;
         }
+        let id = self.shaping_lists.drill_leader(id);
         self.navigate_context(self.doc.model.parent(id), ctx);
         self.selected.insert(id);
         self.router_editor = Default::default();
@@ -359,12 +391,7 @@ impl BenchUpApp {
         self.reveal_router_section(ctx);
     }
 
-    pub(super) fn modify_drill(
-        &mut self,
-        id: u64,
-        settings: Option<DrillSettings>,
-        ctx: &egui::Context,
-    ) {
+    pub(super) fn modify_drill(&mut self, id: u64, edit: Option<DrillEdit>, ctx: &egui::Context) {
         if self.project.blocked()
             || self.history_preview.is_some()
             || !self.shared_edit_allowed(ctx)
@@ -376,7 +403,12 @@ impl BenchUpApp {
             return;
         }
         let before = self.doc.model.clone();
-        match self.doc.model.change_drill(id, settings) {
+        let id = self.doc.model.drill_leader(id);
+        match self
+            .doc
+            .model
+            .edit_drill(id, edit.unwrap_or(DrillEdit::Remove))
+        {
             Ok(new) => {
                 self.hover = None;
                 self.snap = None;
@@ -385,7 +417,7 @@ impl BenchUpApp {
                     self.selected.extend(new);
                 }
                 self.finish_edit(
-                    if settings.is_some() {
+                    if edit.is_some() {
                         tr!("drill.edit")
                     } else {
                         tr!("drill.remove")
@@ -394,18 +426,36 @@ impl BenchUpApp {
                     ctx,
                 );
             }
+            Err(_) if matches!(edit, Some(DrillEdit::Link(_))) => {
+                self.say(ctx, tr!("drill.link_invalid"))
+            }
             Err(error) => self.say(ctx, error),
         }
     }
 
     pub(super) fn drill_inspector(&mut self, id: u64, ui: &mut egui::Ui) {
         let original = self.shaping_lists.drills[&id].settings;
+        let revision = self.document_model.revision();
         if self
             .router_editor
             .drill
-            .is_none_or(|d| d.id != id || d.original != original)
+            .is_none_or(|d| d.id != id || d.original != original || d.revision != revision)
         {
+            let saved = self.doc.model.drill_patterns.get(&id).map_or_else(
+                || {
+                    let mut grid = drill_grid::Grid::default();
+                    for line in [&mut grid.columns, &mut grid.rows] {
+                        line.count = 1;
+                        line.align = drill_grid::Align::Pointer;
+                    }
+                    grid
+                },
+                |p| p.grid,
+            );
             self.router_editor.drill = Some(Draft {
+                revision,
+                saved,
+                grid: saved,
                 id,
                 original,
                 diameter: original.diameter,
@@ -414,6 +464,14 @@ impl BenchUpApp {
             });
         }
         let draft = self.router_editor.drill.as_mut().unwrap();
+        drill_grid::controls(&mut draft.grid, ui, true);
+        if draft.unlinking() {
+            ui.text_weak(tr!("drill.unlink_hint"));
+            if ui.button(tr!("common.apply")).clicked() {
+                self.modify_drill(id, Some(DrillEdit::Unlink), ui.ctx());
+            }
+            return;
+        }
         router::size_field(
             ui,
             "drill_diameter",
@@ -424,13 +482,30 @@ impl BenchUpApp {
         if !draft.through {
             router::size_field(ui, "drill_depth", tr!("router.depth"), &mut draft.depth);
         }
+        let draft = *draft;
         let settings = draft.settings();
+        if !draft.saved.dynamic && draft.grid.dynamic {
+            ui.text_weak(tr!("drill.convert_hint"));
+            if draft.grid.columns.count * draft.grid.rows.count > 1
+                && ui
+                    .add_enabled(settings == original, egui::Button::new(tr!("drill.link")))
+                    .clicked()
+            {
+                self.modify_drill(id, Some(DrillEdit::Link(draft.grid)), ui.ctx());
+                return;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(settings != original, egui::Button::new(tr!("common.apply")))
+                .add_enabled(draft.changed(), egui::Button::new(tr!("common.apply")))
                 .clicked()
             {
-                self.modify_drill(id, Some(settings), ui.ctx());
+                let edit = if draft.grid.dynamic && draft.grid != draft.saved {
+                    DrillEdit::Layout(draft.grid, settings)
+                } else {
+                    DrillEdit::Resize(settings)
+                };
+                self.modify_drill(id, Some(edit), ui.ctx());
             }
             if ui.button(tr!("common.remove")).clicked() {
                 self.modify_drill(id, None, ui.ctx());
@@ -445,17 +520,34 @@ impl BenchUpApp {
         scale: f32,
         display: &benchup_core::DisplaySettings,
         color: Color32,
+        hover: Color32,
     ) -> Option<PreviewKey> {
-        if !self.drilling() || !self.router.grid.dynamic {
-            return None;
-        }
-        let target = self.drill_placement()?;
+        let overlay = if self.drilling() {
+            let target = self.drill_placement()?;
+            Overlay::Layout(
+                target.layout(self),
+                target.face,
+                target.axis,
+                self.drill_settings(),
+            )
+        } else if let Some((target, settings)) = self.draft_preview() {
+            let draft = self.router_editor.drill?;
+            if draft.grid == draft.saved {
+                // Keep actual centers on transformed stock for size-only edits.
+                Overlay::Resize(draft.id, settings)
+            } else {
+                let layout =
+                    draft
+                        .grid
+                        .layout(&self.doc.model, target.face, target.plane, target.center);
+                Overlay::Layout(layout, target.face, target.axis, settings)
+            }
+        } else {
+            Overlay::Highlight(self.selected_drill(), self.hover, hover)
+        };
         Some(PreviewKey {
-            layout: target.layout(self),
-            face: target.face,
-            revision: target.revision,
-            axis: target.axis,
-            settings: self.drill_settings(),
+            overlay,
+            revision: self.document_model.revision(),
             camera: camera.clone(),
             size,
             scale,
@@ -471,24 +563,48 @@ impl BenchUpApp {
         hover: Color32,
         preview: Option<&PreviewKey>,
     ) {
-        if self.drilling() {
-            if let Some(target) = self.drill_placement() {
-                if let Some(grid) = preview {
-                    for center in grid.layout.centers() {
-                        Placement { center, ..target }.paint(mesh, selected, grid.settings);
+        let Some(preview) = preview else { return };
+        match preview.overlay {
+            Overlay::Layout(layout, face, axis, settings) => {
+                let model = &self.doc.model;
+                let Some(plane) = faces::plane(model, &model.faces[&face].vertices) else {
+                    return;
+                };
+                for center in layout.centers() {
+                    Placement {
+                        center,
+                        face,
+                        axis,
+                        plane,
+                        revision: preview.revision,
                     }
-                } else {
-                    target.paint(mesh, selected, self.drill_settings());
+                    .paint(mesh, selected, settings);
                 }
+                return;
             }
-            return;
-        }
-        if let Some((target, settings)) = self.draft_preview() {
-            target.paint(mesh, selected, settings);
-            return;
+            Overlay::Resize(id, settings) => {
+                let Some((target, _)) = self.draft_preview() else {
+                    return;
+                };
+                for member in self.doc.model.drill_members(&id) {
+                    if let Some(hole) = self.shaping_lists.drills.get(member) {
+                        Placement {
+                            center: hole.center,
+                            ..target
+                        }
+                        .paint(mesh, selected, settings);
+                    }
+                }
+                return;
+            }
+            Overlay::Highlight(..) => {}
         }
         for (key, color) in [(self.hover, hover), (self.selected_drill(), selected)] {
-            if let Some(hole) = key.and_then(|id| self.shaping_lists.drills.get(&id)) {
+            let Some(id) = key else { continue };
+            for member in self.doc.model.drill_members(&id) {
+                let Some(hole) = self.shaping_lists.drills.get(member) else {
+                    continue;
+                };
                 // Highlight the near opening only. Showing the far opening
                 // through the stock makes a single bore look like two holes.
                 let vertices = &self.doc.model.vertices;

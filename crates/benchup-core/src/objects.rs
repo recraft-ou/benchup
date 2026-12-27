@@ -400,6 +400,7 @@ impl Model {
                 })
     }
     pub(crate) fn clean_entity_state(&mut self) {
+        self.drill_patterns.retain(|_, p| p.members.iter().all(|id| self.faces.contains_key(id)));
         self.routes.retain(|edge, _| self.edges.contains_key(edge));
         self.sync_dimensions();
         self.clean_wood_glue();
@@ -436,6 +437,9 @@ impl Model {
             connections: self.connections.iter()
                 .filter(|(_, c)| c.members.iter().all(|id| ids.contains(id)))
                 .map(|(id, c)| (*id, c.clone())).collect(),
+            drill_patterns: self.drill_patterns.iter()
+                .filter(|(_, p)| p.members.iter().all(|id| ids.contains(id)))
+                .map(|(&id, p)| (id, p.clone())).collect(),
             routes: self.routes.iter()
                 .filter(|(edge, _)| ids.contains(edge) && self.route_board(**edge).is_none_or(|board| {
                     self.objects[&board].entities.is_subset(&ids)
@@ -651,6 +655,12 @@ impl Model {
                 .map(|(key, id)| (*key, ids[id]))
                 .collect();
             self.objects.insert(o.id, o);
+        }
+        for pattern in source.drill_patterns.values() {
+            let Some(members) = pattern.members.iter().map(|id| ids.get(id).copied()).collect::<Option<Vec<_>>>() else { continue };
+            if let Some(&leader) = members.first() {
+                self.drill_patterns.insert(leader, crate::drill::Pattern { members, ..pattern.clone() });
+            }
         }
         for (&edge, &settings) in &source.routes {
             if let Some(&id) = ids.get(&edge) {

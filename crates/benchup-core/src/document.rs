@@ -87,6 +87,8 @@ pub struct Model {
     pub connections: BTreeMap<u64, crate::connections::Connection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
     pub routes: BTreeMap<u64, crate::router::Settings>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
+    pub drill_patterns: BTreeMap<u64, crate::drill::Pattern>,
     #[serde(skip)]
     pub routing_appearance: crate::router::Appearance,
     #[serde(deserialize_with = "deserialize_map_or_empty_sequence")]
@@ -144,6 +146,7 @@ impl Model {
         self.guides == other.guides
             && self.connections == other.connections
             && self.routes == other.routes
+            && self.drill_patterns == other.drill_patterns
             && self.routing_appearance == other.routing_appearance
             && self.vertices == other.vertices
             && self.edges == other.edges
@@ -439,6 +442,7 @@ impl Model {
         self.reference_images.retain(|id, _| self.faces.contains_key(id));
         self.edges.retain(|id, _| !ids.contains(id));
         self.routes.retain(|id, _| !ids.contains(id));
+        self.drill_patterns.retain(|_, p| p.members.iter().all(|id| !ids.contains(id)));
         let used: std::collections::HashSet<_> = self
             .edges
             .values()
@@ -531,6 +535,7 @@ impl Model {
             return Err(tr!("core.document.invalid_connection_parameters"));
         }
         self.validate_routes()?;
+        self.validate_drill_patterns()?;
         let max_id = self
             .vertices
             .keys()

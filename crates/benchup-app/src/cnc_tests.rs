@@ -275,3 +275,25 @@ fn cnc_pick_respects_holes_depth_and_connected_bodies() {
     assert_eq!(pick(0.070, top), Some(front));
     assert_eq!(pick(-0.01, top), None);
 }
+
+#[test]
+fn cnc_drill_pattern_exports_every_bore_after_rotation() {
+    use benchup_core::{drill::DrillSettings, drill_grid::Grid};
+    let mut m = blank();
+    let board = group(&mut m);
+    let point = DVec3::new(0.15, 0.1, 0.018);
+    let face = m.faces.values().find(|f| {
+        m.face_contains(f, point, false)
+            && f.vertices.iter().all(|v| m.vertices[v].position.z > 0.017)
+    }).unwrap().id;
+    let grid = Grid { dynamic: true, ..Default::default() };
+    let settings = DrillSettings { diameter: 0.005, depth: None };
+    let key = m.drill_grid(face, point, grid, settings).unwrap();
+    m.rotate_selection(&Ids::from([board]), DVec3::ZERO, DVec3::new(1., 2., 3.), 37.).unwrap();
+    let j = job(&m);
+    let p = &j.parts[0];
+    assert!(p.ready(), "{:?}", p.warnings);
+    let ids: Ids = p.operations.iter().filter_map(|op| op.drill).collect();
+    assert_eq!(ids.len(), 4);
+    assert_eq!(ids, m.drill_patterns[&key].members.iter().copied().collect());
+}

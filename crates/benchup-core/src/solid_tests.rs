@@ -659,3 +659,115 @@ fn drill_edit_and_clean_heal_only_the_selected_hole() {
     assert_eq!(m.vertices, before.vertices);
     assert_eq!(m.hidden, before.hidden);
 }
+
+#[test]
+fn drill_pattern_history_geometry_and_conversion() {
+    use crate::drill::{DrillEdit, DrillSettings};
+    use crate::drill_grid::{Align, Axis, Grid};
+    let mut doc = crate::Document::default();
+    let m = &mut doc.model;
+    let board = add_box(m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.13, 0.09, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    m.drill(face, DVec3::new(0.025, 0.025, 0.02), 0.008, None).unwrap();
+    let stock = m.clone();
+    m.drill(face, point, 0.008, None).unwrap();
+    let single = m.clone();
+    let id = *m.drills().keys().last().unwrap();
+    let mut grid = Grid { dynamic: true, axis: Axis::X, ..Default::default() };
+    grid.rows.align = Align::Pointer;
+    grid.columns.align = Align::Pointer;
+    let mut settings = DrillSettings { diameter: 0.008, depth: None };
+    let leader = m.edit_drill(id, DrillEdit::Layout(grid, settings)).unwrap().unwrap();
+    doc.history.record("Pattern", single.clone(), m);
+    let mut loaded = crate::Document::from_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let m = &mut loaded.model;
+    assert_eq!(m, &doc.model);
+    assert!(loaded.history.undo(m));
+    assert_eq!(m, &single);
+    assert!(loaded.history.redo(m));
+    let member = m.drill_patterns[&leader].members[3];
+    assert_eq!(m.drill_leader(member), leader);
+    grid.columns.count = 3;
+    grid.columns.pitch = 0.04;
+    grid.angle = 30.;
+    settings.depth = Some(0.007);
+    settings.diameter = 0.01;
+    let new = m.edit_drill(member, DrillEdit::Layout(grid, settings)).unwrap().unwrap();
+    assert_eq!(m.drills().len(), 7);
+    assert_eq!(m.drill_patterns[&new].grid, grid);
+    assert!(m.solid_volume(board).unwrap() < stock.solid_volume(board).unwrap());
+    let edited = m.clone();
+    let mut bad = grid;
+    bad.columns.pitch = 0.001;
+    assert!(m.edit_drill(new, DrillEdit::Layout(bad, settings)).is_err());
+    assert_eq!(m, &edited);
+    m.edit_drill(new, DrillEdit::Unlink).unwrap();
+    assert!(m.drill_patterns.is_empty());
+    assert_eq!(m.faces, edited.faces);
+    m.change_drill(new, None).unwrap();
+    assert_eq!(m.drills().len(), 6);
+    let mut restored = edited;
+    restored.change_drill(new, None).unwrap();
+    assert_eq!(restored.faces, stock.faces);
+    assert_eq!(restored.edges, stock.edges);
+    assert!(restored.drill_patterns.is_empty());
+}
+
+#[test]
+fn drill_legacy_grid_requires_explicit_complete_match() {
+    use crate::drill::DrillEdit;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    let plane = crate::faces::plane(&m, &m.faces[&face].vertices).unwrap();
+    let centers: Vec<_> = grid.layout(&m, face, plane, point).centers().collect();
+    m.drill_pattern(face, &centers, 0.008, None).unwrap();
+    let id = *m.drills().keys().last().unwrap();
+    let old = m.clone();
+    grid.rows.count = 3;
+    assert!(m.edit_drill(id, DrillEdit::Link(grid)).is_err());
+    assert_eq!(m, old);
+    grid.rows.count = 2;
+    let key = m.edit_drill(id, DrillEdit::Link(grid)).unwrap().unwrap();
+    assert_eq!(m.faces, old.faces);
+    assert_eq!(m.drill_leader(id), key);
+    let copy = m.copy_entities(&std::collections::BTreeSet::from([board]));
+    m.paste_entities(&copy, DVec3::X);
+    assert_eq!(m.drill_patterns.len(), 2);
+    m.change_drill(id, None).unwrap();
+    assert_eq!(m.drills().len(), 4);
+    assert_eq!(m.drill_patterns.len(), 1);
+}
+
+#[test]
+fn drill_grid_component_peers_keep_separate_member_ids() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let piece = m.objects.get_mut(&board).unwrap();
+    piece.kind = crate::ObjectKind::Component { definition: uuid::Uuid::new_v4() };
+    piece.definition_entities = piece.entities.iter().map(|&id| (id, id)).collect();
+    let copy = m.copy_entities(&BTreeSet::from([board]));
+    m.paste_entities(&copy, DVec3::X);
+    let grid = Grid { dynamic: true, ..Default::default() };
+    let mut settings = DrillSettings { diameter: 0.006, depth: None };
+    let leader = m.drill_grid(face, point, grid, settings).unwrap();
+    assert_eq!(m.drill_patterns.len(), 2);
+    let peer = *m.drill_patterns.keys().find(|&&key| key != leader).unwrap();
+    assert_ne!(m.parent(peer), m.parent(leader));
+    settings.depth = Some(0.005);
+    let resized = m.change_drill(peer, Some(settings)).unwrap().unwrap();
+    assert_eq!(m.drill_patterns.len(), 2);
+    assert_eq!(m.drills().len(), 8);
+    assert!(m.drills().values().all(|h| h.settings.depth.is_some()));
+    m.change_drill(resized, None).unwrap();
+    assert!(m.drill_patterns.is_empty());
+    assert!(m.drills().is_empty());
+}

@@ -8463,7 +8463,7 @@ impl BenchUpApp {
             // A face-aligned grid stays fixed even as the pointer moves. Reuse
             // its GPU callback until the layout, display or camera changes.
             let scale = ui.ctx().pixels_per_point();
-            let preview = self.drill_preview_key(camera, size, scale, display, model_colors.accent);
+            let preview = self.drill_preview_key(camera, size, scale, display, model_colors.accent, model_colors.green);
             if preview.is_none() || self.drill_preview_key.as_deref() != preview.as_ref()
                 || !self.drill_overlay.repaint_overlay(&p, rect, camera)
             {
