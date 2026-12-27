@@ -771,3 +771,84 @@ fn drill_grid_component_peers_keep_separate_member_ids() {
     assert!(m.drill_patterns.is_empty());
     assert!(m.drills().is_empty());
 }
+
+
+#[test]
+fn qa_scaled_grid_noop_layout_preserves_centers() {
+    use crate::drill::{DrillEdit, DrillSettings};
+    use crate::drill_grid::{Align, Grid};
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    grid.columns.align = Align::Pointer;
+    grid.rows.align = Align::Pointer;
+    let settings = DrillSettings { diameter: 0.006, depth: None };
+    let key = m.drill_grid(face, point, grid, settings).unwrap();
+    let selected = BTreeSet::from([board]);
+    let plan = crate::modeling::ScalePreview::new(&m, &selected).unwrap();
+    let mut preview = m.clone();
+    plan.update(&mut preview, DVec3::ZERO, 1.5, None).unwrap();
+    plan.update(&mut preview, DVec3::ZERO, 2., None).unwrap();
+    let original = m.clone();
+    assert!(m.scale_selection(&selected, DVec3::ZERO, 0.001).is_err());
+    assert_eq!(m, original);
+    assert!(plan.gpu_factors(DVec3::ZERO, 0.001, None).is_none());
+    m.scale_selection(&selected, DVec3::ZERO, 2.).unwrap();
+    assert_eq!(preview.drill_patterns, m.drill_patterns);
+    let mut history = History::default();
+    history.record("Scale", original.clone(), &m);
+    assert!(history.undo(&mut m));
+    assert_eq!(m, original);
+    assert!(history.redo(&mut m));
+    let before = m.drills();
+    assert_eq!(before.len(), 4);
+    let current = m.drill_patterns[&key].grid;
+    m.edit_drill(key, DrillEdit::Layout(current, before[&key].settings)).unwrap();
+    let after = m.drills();
+    for hole in before.values() {
+        assert!(after.values().any(|h| h.center.distance(hole.center) < 1e-7), "missing {:?}", hole.center);
+    }
+}
+
+#[test]
+fn plane_scaled_grid_keeps_in_plane_offsets_on_relayout() {
+    use crate::drill::{DrillEdit, DrillSettings};
+    use crate::drill_grid::{Align, Grid};
+    use crate::inference::{Axis, AxisConstraint};
+    let mut model = Model::default();
+    let board = add_box(&mut model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = model.faces.values().find(|f| model.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    grid.columns.align = Align::Pointer;
+    grid.rows.align = Align::Pointer;
+    let settings = DrillSettings { diameter: 0.006, depth: None };
+    let key = model.drill_grid(face, point, grid, settings).unwrap();
+    let selected = BTreeSet::from([board]);
+    let plan = crate::modeling::ScalePreview::new(&model, &selected).unwrap();
+    let mut preview = model.clone();
+    for (lock, pitch) in [
+        (AxisConstraint::Plane(Axis::Z), 0.064),
+        (AxisConstraint::Axis(Axis::Z), 0.032),
+    ] {
+        let mut m = model.clone();
+        plan.update(&mut preview, DVec3::ZERO, 2., Some(lock)).unwrap();
+        m.scale_selection_constrained(&selected, DVec3::ZERO, 2., Some(lock)).unwrap();
+        assert_eq!(preview.drill_patterns, m.drill_patterns);
+        let before = m.drills();
+        let current = m.drill_patterns[&key].grid;
+        assert!((current.columns.pitch - pitch).abs() < 1e-9, "grid pitch after {lock:?}");
+        m.edit_drill(key, DrillEdit::Layout(current, before[&key].settings)).unwrap();
+        let after = m.drills();
+        assert_eq!(after.len(), 4);
+        for hole in before.values() {
+            assert!(after.values().any(|h| h.center.distance(hole.center) < 1e-7));
+        }
+    }
+    model.rotate_selection(&selected, DVec3::ZERO, DVec3::X, 37.).unwrap();
+    let basis = glam::DMat3::from_rotation_x(37_f64.to_radians());
+    model.scale_selection_in_basis(&selected, DVec3::ZERO, basis, DVec3::new(2., 2., 0.75)).unwrap();
+    assert!((model.drill_patterns[&key].grid.columns.pitch - 0.064).abs() < 1e-9);
+}
