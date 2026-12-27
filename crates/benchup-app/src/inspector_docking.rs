@@ -54,6 +54,8 @@ pub(in super::super) trait DockSection:
     fn default_open(self) -> bool;
     /// Where the section starts, and where it is added to older saved layouts.
     fn default_side(self) -> InspectorSide;
+    /// A newly introduced companion may precede its list in the same pane.
+    fn initial_before(self) -> Option<Self> { None }
     /// The saved scroll position key of a sidebar's first area.
     fn scroll_key(side: InspectorSide) -> &'static str;
     fn visible(self, _visibility: Self::Visibility) -> bool {
@@ -250,7 +252,6 @@ impl<S: DockSection> DockLayout<S> {
         }
     }
 
-    #[cfg(test)]
     fn pane_for(&self, section: S) -> Option<u64> {
         match self {
             Self::Stack { id, sections } if sections.contains(&section) => Some(*id),
@@ -639,7 +640,17 @@ impl<S: DockSection> SidebarLayout<S> {
                 .copied()
                 .filter(|s| s.default_side() == side && !present.contains(s))
                 .collect();
-            dock.append(&missing);
+            for section in missing {
+                if let Some(anchor) = section.initial_before()
+                    && let Some(pane) = dock.pane_for(anchor)
+                    && let Some(DockLayout::Stack { sections, .. }) = dock.stack_mut(pane)
+                    && let Some(index) = sections.iter().position(|s| *s == anchor)
+                {
+                    sections.insert(index, section);
+                } else {
+                    dock.append(&[section]);
+                }
+            }
         }
         Self {
             dock: Some(right),

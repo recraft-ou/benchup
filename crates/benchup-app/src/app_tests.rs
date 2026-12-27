@@ -1071,9 +1071,17 @@ fn planning_tabs_ignore_loose_geometry_and_use_all_project_parts() {
     assert!(!h.app.section_available(MainSection::Drawings));
     h.app.undo(&h.ctx, false);
     assert_eq!(h.app.main_section, MainSection::Design);
+    // Drawings has its own undo stack. Replay the model deletion explicitly
+    // there, then exercise the normal model redo command from CNC.
     h.app.switch_main_section(MainSection::Drawings, &h.ctx);
     assert_eq!(h.app.main_section, MainSection::Drawings);
+    h.app.navigate_history(&h.ctx, h.app.doc.history.position() + 1);
+    assert_eq!(h.app.main_section, MainSection::Design);
+    h.app.undo(&h.ctx, false);
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    assert_eq!(h.app.main_section, MainSection::Cnc);
     h.app.undo(&h.ctx, true);
+    assert!(h.app.doc.model.objects.is_empty());
     assert_eq!(h.app.main_section, MainSection::Design);
 }
 
@@ -13176,4 +13184,126 @@ fn part_selection_count_and_action_share_the_row_in_long_languages() {
         assert!((count.center().y - action.center().y).abs() < 2.);
     }
     benchup_core::i18n::set_language("en_US");
+}
+
+#[test]
+fn cnc_from_cut_list_preserves_selection_and_refreshes_the_report() {
+    let mut h = Harness::new();
+    let part = crate::test_ui::add_part(&mut h.app.doc.model);
+    h.app.switch_main_section(MainSection::CutList, &h.ctx);
+    h.app.selected = BTreeSet::from([part]);
+    h.app.cnc_selection = true;
+    let _ = h.frame(vec![], egui::Modifiers::NONE);
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    let button = output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(t) if t.pos.y > 64. && t.galley.text() == tr!("cnc.title") =>
+            Some(t.pos + t.galley.size() * 0.5),
+        _ => None,
+    }).unwrap();
+    h.click(button);
+    assert_eq!(h.app.main_section, MainSection::Cnc);
+    assert_eq!(h.app.selected, BTreeSet::from([part]));
+    let report = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&report, tr!("cnc.export"));
+    let missing_material = |frame: &egui::FullOutput| {
+        frame.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(t) if t.galley.text().contains(tr!("cnc.material"))))
+    };
+    assert!(missing_material(&report));
+    assert!(!h.app.project.modified);
+    h.app.doc.model.objects.get_mut(&part).unwrap().stock_material = Some(benchup_core::StockMaterial {
+        name: "Ply".into(),
+        dimensions: [180, 12200, 24400],
+    });
+    let assigned = h.frame(vec![], egui::Modifiers::NONE);
+    assert!(!missing_material(&assigned));
+    h.app.selected.clear();
+    let empty = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&empty, tr!("cnc.empty"));
+}
+
+#[test]
+fn cnc_depth_values_align_in_the_operations_panel() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    for width in [1024., 1280., 1600.] {
+        h.size = egui::vec2(width, 960.);
+        for _ in 0..3 {
+            let _ = h.frame(vec![], egui::Modifiers::NONE);
+        }
+        let frame = h.frame(vec![], egui::Modifiers::NONE);
+        text_position(&frame, tr!("cnc.top"));
+        let header = text_position(&frame, tr!("router.depth"));
+        let ends: Vec<_> = frame.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.pos.x > header.x - 80. && t.pos.y > header.y
+                && t.galley.text().ends_with(" mm") => Some(t.visual_bounding_rect().right()),
+            _ => None,
+        }).collect();
+        assert!(ends.len() >= 2, "{width} {ends:?}");
+        assert!(ends.iter().all(|x| (x - ends[0]).abs() <= 1. && *x <= width), "{width} {ends:?}");
+    }
+}
+
+#[test]
+fn cnc_search_and_row_actions_preserve_batch_and_footer() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1280., 800.);
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
+    h.app.replace_project(doc, None, &h.ctx);
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    for _ in 0..3 {
+        h.frame(vec![], egui::Modifiers::NONE);
+    }
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&frame, "P79-1");
+    let footer = text_position(&frame, tr!("cnc.export"));
+    assert!(footer.x > 980. && footer.y > 740. && footer.y < 800., "{footer:?}");
+
+    h.app.request_outliner_search(&h.ctx);
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.frame(vec![egui::Event::Text("#186".into())], egui::Modifiers::NONE);
+    let filtered = h.frame(vec![], egui::Modifiers::NONE);
+    assert_eq!(h.app.outliner_filter, "#186");
+    assert!(find_text_position(&filtered, "P79-1").is_none());
+    let back = text_position(&filtered, "P186-1");
+    assert_eq!(footer, text_position(&filtered, tr!("cnc.export")));
+    assert!(!h.app.cnc_selection);
+    assert!(!h.app.project.modified);
+
+    let menu = open_context_menu(&mut h, back);
+    menu_text_position(&menu, tr!("cnc.copy_id"));
+    menu_text_position(&menu, tr!("cnc.copy_size"));
+    h.click(menu_text_position(&menu, tr!("cnc.design")));
+    assert_eq!(h.app.main_section, MainSection::Design);
+    assert_eq!(h.app.selected, BTreeSet::from([186]));
+    assert_eq!(h.app.outliner_filter, "#186");
+}
+
+#[test]
+fn cnc_view_orbits_without_editing_the_document_or_design_camera() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1280., 800.);
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
+    h.app.replace_project(doc, None, &h.ctx);
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    let camera = h.app.doc.camera.clone();
+    for _ in 0..3 {
+        h.frame(vec![], egui::Modifiers::NONE);
+    }
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let view = frame.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Callback(c) if c.rect.left() < 100. && c.rect.height() > 110. => Some(c.rect),
+        _ => None,
+    }).expect("CNC assembly viewport");
+    assert!(view.bottom() < text_position(&frame, "P79-1").y);
+    let start = view.center();
+    let end = start + egui::vec2(62., -12.);
+    h.pointer(start, egui::PointerButton::Primary, true, false);
+    h.frame(vec![egui::Event::PointerMoved(end)], egui::Modifiers::NONE);
+    h.pointer(end, egui::PointerButton::Primary, false, false);
+    assert!(h.app.cnc_angles.is_some());
+    assert_eq!(h.app.doc.camera, camera);
+    assert!(h.app.doc.cnc_focus.is_none());
+    assert!(!h.app.project.modified);
 }

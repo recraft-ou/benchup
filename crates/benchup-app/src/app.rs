@@ -77,6 +77,8 @@ mod construction_guides;
 mod context_menu;
 #[path = "currency.rs"]
 mod currency;
+#[path = "cnc_stage.rs"]
+mod cnc_stage;
 #[path = "cut_list_stage.rs"]
 mod cut_list_stage;
 #[path = "cutting_view.rs"]
@@ -226,6 +228,7 @@ enum MainSection {
     Joinery,
     Shaping,
     CutList,
+    Cnc,
     Estimate,
     Plan,
     Drawings,
@@ -240,7 +243,7 @@ pub(crate) enum JoineryScope {
 
 impl MainSection {
     const NUMBERED: [Self; 3] = [Self::Design, Self::Joinery, Self::Shaping];
-    const PLANNING: [Self; 3] = [Self::CutList, Self::Estimate, Self::Drawings];
+    const PLANNING: [Self; 4] = [Self::CutList, Self::Cnc, Self::Estimate, Self::Drawings];
     const BADGE_SIZE: f32 = 20.;
 
     fn label(self) -> &'static str {
@@ -249,6 +252,7 @@ impl MainSection {
             Self::Joinery => tr!("app.main_section.joinery"),
             Self::Shaping => tr!("app.main_section.shaping"),
             Self::CutList => tr!("app.main_section.cut_list"),
+            Self::Cnc => tr!("cnc.title"),
             Self::Estimate => tr!("time_estimates.estimate"),
             Self::Plan => tr!("app.main_section.plan"),
             Self::Drawings => tr!("app.main_section.drawings"),
@@ -261,6 +265,7 @@ impl MainSection {
             Self::Joinery => "joinery",
             Self::Shaping => "shaping",
             Self::CutList => "cut_list",
+            Self::Cnc => "cnc",
             Self::Estimate => "estimate",
             Self::Plan => "plan",
             Self::Drawings => "drawings",
@@ -283,6 +288,7 @@ impl MainSection {
     fn icon(self) -> Option<&'static str> {
         match self {
             Self::CutList => Some("cut_list"),
+            Self::Cnc => Some("router"),
             Self::Estimate => Some("receipt"),
             Self::Plan => Some("plan_list"),
             Self::Drawings => Some("printer"),
@@ -668,6 +674,10 @@ pub struct BenchUpApp {
     /// The Cut list stage's sidebars, docked like Design's but laid out separately.
     plan_sidebar: sidebar::SidebarLayout<plan_stage::Section>,
     plan_options: plan_stage::Preferences,
+    cnc_sidebar: sidebar::SidebarLayout<cnc_stage::Section>,
+    cnc_angles: Option<[f64; 2]>,
+    cnc_selection: bool,
+    cnc_cache: Option<cnc_stage::Cache>,
     cut_list_sidebar: sidebar::SidebarLayout<cut_list_stage::CutListSection>,
     estimate_sidebar: sidebar::SidebarLayout<estimate_stage::Section>,
     joinery_sidebar: sidebar::SidebarLayout<joinery_stage::JoinerySection>,
@@ -921,6 +931,10 @@ impl BenchUpApp {
             drawings_sidebar: Default::default(),
             plan_sidebar: Default::default(),
             plan_options: Default::default(),
+            cnc_sidebar: Default::default(),
+            cnc_angles: None,
+            cnc_selection: false,
+            cnc_cache: None,
             cut_list_sidebar: Default::default(),
             estimate_sidebar: Default::default(),
             joinery_sidebar: Default::default(),
@@ -9414,7 +9428,9 @@ impl BenchUpApp {
     }
 
     fn switch_main_section(&mut self, section: MainSection, ctx: &egui::Context) {
-        if !self.switch_section_selection(section, false, ctx) {
+        let carry = section == MainSection::Cnc
+            && matches!(self.main_section, MainSection::Design | MainSection::CutList);
+        if !self.switch_section_selection(section, carry, ctx) {
             return;
         }
         match section {
@@ -9882,6 +9898,7 @@ impl eframe::App for BenchUpApp {
                 self.connection_sidebar_selection(&ctx);
             }
             MainSection::CutList => self.cut_list_stage(ui),
+            MainSection::Cnc => self.cnc_stage(ui),
             MainSection::Drawings => self.drawings_stage(ui),
             MainSection::Plan => self.plan_stage(ui),
             MainSection::Estimate => self.estimate_stage(ui),

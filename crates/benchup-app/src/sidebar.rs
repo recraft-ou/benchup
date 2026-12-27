@@ -58,6 +58,9 @@ pub(super) struct InspectorPreferences {
     /// The Cut list stage's own sidebar layout, separate from Design's.
     plan_sidebar: SidebarDocking<plan_stage::Section>,
     plan_options: plan_stage::Preferences,
+    cnc_sidebar: SidebarDocking<cnc_stage::Section>,
+    cnc_angles: Option<[f64; 2]>,
+    cnc_selection: bool,
     cut_list_sidebar: SidebarDocking<cut_list_stage::CutListSection>,
     estimate_sidebar: SidebarDocking<estimate_stage::Section>,
     joinery_sidebar: SidebarDocking<joinery_stage::JoinerySection>,
@@ -171,6 +174,9 @@ impl Default for InspectorPreferences {
             drawings_sidebar_version: 1,
             plan_sidebar: Default::default(),
             plan_options: Default::default(),
+            cnc_sidebar: Default::default(),
+            cnc_angles: None,
+            cnc_selection: false,
             cut_list_sidebar: Default::default(),
             estimate_sidebar: Default::default(),
             joinery_sidebar: Default::default(),
@@ -464,6 +470,46 @@ mod guide_preference_tests {
             empty.replace_project(valid.clone(), None, &ctx);
             assert_eq!(empty.main_section, MainSection::Shaping);
         }
+    }
+
+    #[test]
+    fn cnc_view_precedes_parts_once_and_respects_later_docking() {
+        use cnc_stage::Section::{Batch, Frame, Operations, Parts, View};
+        let restore = |value| {
+            let saved: SidebarDocking<cnc_stage::Section> = serde_json::from_value(value).unwrap();
+            SidebarLayout::restore_stage(&saved)
+        };
+        let old = restore(serde_json::json!({
+            "left": {"Stack":{"id":0,"sections":["batch","parts"]}},
+            "right": {"Stack":{"id":0,"sections":["operations","frame"]}}
+        }));
+        assert_eq!(old.areas(InspectorSide::Left), vec![vec![Batch, View, Parts]]);
+        let moved = restore(serde_json::json!({
+            "left": {"Stack":{"id":0,"sections":["batch","parts"]}},
+            "right": {"Stack":{"id":0,"sections":["operations","view","frame"]}}
+        }));
+        assert_eq!(moved.areas(InspectorSide::Left), vec![vec![Batch, Parts]]);
+        assert_eq!(moved.areas(InspectorSide::Right), vec![vec![Operations, View, Frame]]);
+    }
+
+    #[test]
+    fn cnc_preferences_persist_without_a_model_edit() {
+        let ctx = egui::Context::default();
+        let mut storage = Storage::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
+        assert!(!old.cnc_selection);
+        assert_eq!(old.cnc_angles, None);
+        app.cnc_angles = Some([0.75, 0.4]);
+        app.cnc_selection = true;
+        app.main_section = MainSection::Cnc;
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(storage.flushed && !app.project.modified);
+        let mut reopened = BenchUpApp::with_document(Document::default(), None, true);
+        reopened.restore_inspector_preferences(&ctx, Some(&storage));
+        assert!(reopened.cnc_selection);
+        assert_eq!(reopened.cnc_angles, app.cnc_angles);
+        assert_eq!(reopened.cnc_sidebar.saved(),app.cnc_sidebar.saved());
     }
 
     #[test]
@@ -1572,6 +1618,11 @@ pub(super) fn set_section_open(ctx: &egui::Context, key: &str, open: bool) {
     });
 }
 
+pub(super) fn matches_part(name: &str, id: Option<u64>, query: &str) -> bool {
+    query.is_empty() || name.to_lowercase().contains(query)
+        || id.is_some_and(|id| format!("#{id}").contains(query))
+}
+
 impl BenchUpApp {
     pub(super) fn request_outliner_search(&mut self, ctx: &egui::Context) {
         let (key, search_id) = match self.main_section {
@@ -1581,6 +1632,7 @@ impl BenchUpApp {
                 shaping_stage::ROUTES_SEARCH_ID,
             ),
             MainSection::CutList => (cut_list_stage::CutListSection::Parts.key(), OUTLINER_SEARCH_ID),
+            MainSection::Cnc => (cnc_stage::Section::Parts.key(), OUTLINER_SEARCH_ID),
             MainSection::Plan => (plan_stage::Section::Steps.key(), plan_stage::SEARCH_ID),
             MainSection::Drawings => (drawings::Section::Sheets.key(), drawings::SEARCH_ID),
             MainSection::Estimate => return,
@@ -1653,6 +1705,9 @@ impl BenchUpApp {
         }
         self.plan_sidebar = SidebarLayout::restore_stage(&preferences.plan_sidebar);
         self.plan_options = preferences.plan_options.clone();
+        self.cnc_sidebar = SidebarLayout::restore_stage(&preferences.cnc_sidebar);
+        self.cnc_angles = preferences.cnc_angles;
+        self.cnc_selection = preferences.cnc_selection;
         self.cut_list_sidebar = SidebarLayout::restore_stage(&preferences.cut_list_sidebar);
         self.estimate_sidebar = SidebarLayout::restore_stage(&preferences.estimate_sidebar);
         self.joinery_sidebar = SidebarLayout::restore_stage(&preferences.joinery_sidebar);
@@ -1933,6 +1988,9 @@ impl BenchUpApp {
             drawings_sidebar_version: 1,
             plan_sidebar: self.plan_sidebar.saved(),
             plan_options: self.plan_options.clone(),
+            cnc_sidebar: self.cnc_sidebar.saved(),
+            cnc_angles: self.cnc_angles,
+            cnc_selection: self.cnc_selection,
             cut_list_sidebar: self.cut_list_sidebar.saved(),
             estimate_sidebar: self.estimate_sidebar.saved(),
             joinery_sidebar: self.joinery_sidebar.saved(),

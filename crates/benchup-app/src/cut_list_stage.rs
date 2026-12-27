@@ -249,6 +249,9 @@ impl BenchUpApp {
         let mut table_pick = None;
 
         workshop_controls::report_page(ui, TABLE_SCROLL, tr!("app.main_section.cut_list"), |ui| {
+            if ui.button(tr!("cnc.title")).clicked() {
+                self.switch_main_section(MainSection::Cnc, &ctx);
+            }
             ui.text_weak(tr!("cutting_view.lead"));
             match &view {
                 Ok(view) => {

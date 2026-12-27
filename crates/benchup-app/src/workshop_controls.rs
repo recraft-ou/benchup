@@ -168,6 +168,18 @@ pub(super) fn list_row_with_metadata(
     metadata: &str,
     selected: bool,
 ) -> egui::Response {
+    status_row(ui, badge, title, detail, metadata, selected, None)
+}
+
+pub(super) fn status_row(
+    ui: &mut egui::Ui,
+    badge: &str,
+    title: &str,
+    detail: &str,
+    metadata: &str,
+    selected: bool,
+    status: Option<Color32>,
+) -> egui::Response {
     let colors = ControlPalette::for_ui(ui);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(
@@ -201,15 +213,15 @@ pub(super) fn list_row_with_metadata(
     painter.circle(
         center,
         11.,
-        Palette::sidebar_fill(ui),
-        ui.visuals().widgets.noninteractive.bg_stroke,
+        status.map_or_else(|| Palette::sidebar_fill(ui), |c| c.gamma_multiply(0.12)),
+        status.map_or(ui.visuals().widgets.noninteractive.bg_stroke, |c| Stroke::new(1., c.gamma_multiply(0.3))),
     );
     painter.text(
         center,
         Align2::CENTER_CENTER,
         badge,
         FontId::proportional(text_size::SMALL),
-        colors.muted,
+        status.unwrap_or(colors.muted),
     );
     let x = rect.left() + 40.;
     let right = rect.right() - 8.;
@@ -281,7 +293,15 @@ pub(super) fn report_card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui
 pub(super) fn report_page(
     ui: &mut egui::Ui, scroll_key: &'static str, title: &str, contents: impl FnOnce(&mut egui::Ui),
 ) {
-    let colors = Palette::for_ui(ui);
+    report_body(ui, scroll_key, |ui| {
+        ui.text_label(semibold_text(title, text_size::TITLE).color(Palette::for_ui(ui).ink));
+        contents(ui);
+    });
+}
+
+pub(super) fn report_body(
+    ui: &mut egui::Ui, scroll_key: &'static str, contents: impl FnOnce(&mut egui::Ui),
+) {
     let background = Surfaces::for_ui(ui).report;
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(background))
@@ -299,12 +319,6 @@ pub(super) fn report_page(
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
-                        ui.text_label(
-                            egui::RichText::new(title)
-                                .size(text_size::TITLE)
-                                .semibold()
-                                .color(colors.ink),
-                        );
                         contents(ui);
                     });
             });

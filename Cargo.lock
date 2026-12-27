@@ -424,6 +424,7 @@ dependencies = [
  "benchup-tools",
  "bytemuck",
  "directories",
+ "earcutr",
  "eframe",
  "egui",
  "flate2",

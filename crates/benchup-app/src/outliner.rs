@@ -892,9 +892,7 @@ fn matching_outliner_objects(model: &Model, query: &str) -> Option<BTreeSet<u64>
     }
     let mut visible = BTreeSet::new();
     for object in model.objects.values() {
-        if !object.name.to_lowercase().contains(&query)
-            && !format!("#{}", object.id).contains(&query)
-        {
+        if !super::matches_part(&object.name, Some(object.id), &query) {
             continue;
         }
         let mut current = Some(object.id);
