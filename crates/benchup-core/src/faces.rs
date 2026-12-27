@@ -190,6 +190,9 @@ fn contains_ring(model: &Model, outer: &[u64], inner: &[u64]) -> bool {
     true
 }
 
+#[cfg(test)]
+thread_local! { pub(crate) static FACE_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Model {
     /// Area centroid of the actual face, excluding holes. A centroid in a
     /// hole or outside a concave boundary is not an on-face snap target.
@@ -286,6 +289,8 @@ impl Model {
         b: u64,
         drawing_edges: &BTreeSet<u64>,
     ) -> bool {
+        #[cfg(test)]
+        FACE_SEARCHES.set(FACE_SEARCHES.get() + 1);
         let origin = self.vertices[&a].position;
         let direction = (self.vertices[&b].position - origin).normalize();
         let mut adjacency: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
