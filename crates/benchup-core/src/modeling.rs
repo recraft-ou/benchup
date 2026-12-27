@@ -327,6 +327,28 @@ impl Model {
         self.scale_selection_in_basis(selected, center, glam::DMat3::IDENTITY, factors)
     }
 
+    /// A saved grid is editable only while its openings are circular and
+    /// the bore direction stays perpendicular to the entry plane.
+    fn preserves_grid_bores(&self, entities: &BTreeSet<u64>, scale: glam::DMat3) -> bool {
+        self.drill_patterns.keys().filter(|id| entities.contains(id)).all(|id| {
+            // The first wall is ordered [top_i, top_j, bottom_j, bottom_i].
+            let Some(wall) = self.faces.get(id) else { return false };
+            let [top, _, _, bottom] = wall.vertices.as_slice() else { return false };
+            let Some(axis) = (self.vertices[bottom].position - self.vertices[top].position)
+                .try_normalize() else { return false };
+            let tangent = axis.any_orthonormal_vector();
+            let u = scale * tangent;
+            let v = scale * axis.cross(tangent);
+            let n = scale * axis;
+            let r = u.length();
+            let tol = 1e-9;
+            (r - v.length()).abs() <= tol * r
+                && u.dot(v).abs() <= tol * r * r
+                && u.dot(n).abs() <= tol * r * n.length()
+                && v.dot(n).abs() <= tol * r * n.length()
+        })
+    }
+
     /// Resize along the given axes, preserving the instance frames of linked components.
     pub fn scale_selection_in_basis(
         &mut self,
@@ -343,6 +365,11 @@ impl Model {
             return self.edit_in_context(|model| {
                 model.scale_selection_in_basis(selected, center, basis, factors)
             });
+        }
+        if !self.drill_patterns.is_empty()
+            && !self.preserves_grid_bores(&self.expand_entities(selected), scaling)
+        {
+            return Err(tr!("drill.distorted_grid"));
         }
         if factors == DVec3::splat(factors.x) {
             return self.scale_selection(selected, center, factors.x);
@@ -1463,6 +1490,7 @@ impl MovePreview {
 /// Topology and lock dependencies are collected once; commit still performs
 /// the complete validated operation, including component synchronization.
 pub struct ScalePreview {
+    grid_axes: [bool; 3],
     patterns: Vec<(u64, crate::drill::Pattern, Option<DVec3>)>,
     pattern_scale_range: std::ops::RangeInclusive<f64>,
     affected: MovePreview,
@@ -1524,7 +1552,14 @@ impl ScalePreview {
                     .fold(0., f64::max)
             })
         }).fold(f64::INFINITY, f64::min);
+        // Axis and complementary plane locks have the same requirement:
+        // the bore must be parallel to the singled-out axis. Probe once
+        // per direction so GPU eligibility remains constant time.
+        let grid_axes = [DVec3::X, DVec3::Y, DVec3::Z].map(|axis| {
+            model.preserves_grid_bores(&entities, glam::DMat3::from_diagonal(DVec3::ONE + axis))
+        });
         Ok(Self {
+            grid_axes,
             pattern_scale_range: patterns.iter().fold(0.0_f64..=f64::INFINITY, |range, (_, p)| {
                 let mut lo = *range.start();
                 let mut hi = *range.end();
@@ -1548,12 +1583,21 @@ impl ScalePreview {
         })
     }
 
+    fn preserves_grids(&self, factor: f64, lock: Option<crate::inference::AxisConstraint>) -> bool {
+        use crate::inference::{Axis, AxisConstraint};
+        factor == 1. || lock.is_none_or(|lock| {
+            let (AxisConstraint::Axis(axis) | AxisConstraint::Plane(axis)) = lock;
+            self.grid_axes[match axis { Axis::X => 0, Axis::Y => 1, Axis::Z => 2 }]
+        })
+    }
+
     /// Conservative, constant-time eligibility for a GPU-only preview. A
     /// positive diagonal transform preserves complete faces; bounds and lower
     /// singular-value limits reject numeric collapse before touching buffers.
     pub fn gpu_factors(&self, center: DVec3, factor: f64,
         constraint: Option<crate::inference::AxisConstraint>) -> Option<DVec3> {
         let (lo, hi) = self.gpu_bounds?;
+        if !self.preserves_grids(factor, constraint) { return None; }
         if !factor.is_finite() || factor <= EPS || factor > 1e7 { return None; }
         let factors = constraint.map_or(DVec3::splat(factor), |lock|
             DVec3::ONE + lock.project(DVec3::ONE) * (factor - 1.));
@@ -1590,6 +1634,9 @@ impl ScalePreview {
         let factors = constraint.map_or(DVec3::splat(factor), |lock| {
             DVec3::ONE + lock.project(DVec3::ONE) * (factor - 1.)
         });
+        if !self.preserves_grids(factor, constraint) {
+            return Err(tr!("drill.distorted_grid"));
+        }
         for (id, source, axis) in &self.patterns {
             let local = if constraint.is_none() {
                 factor

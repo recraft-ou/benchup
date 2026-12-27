@@ -58,6 +58,7 @@
   "drill.link": "Liên kết các lỗ khớp",
   "drill.link_invalid": "Mỗi vị trí phải khớp với một lỗ thủ công riêng biệt có cùng đường kính và độ sâu trên mặt này, bao gồm cả lỗ đã chọn.",
   "drill.grid_hint": "Nhấp vào một mặt để khoan toàn bộ lưới. Giữ Ctrl và lăn chuột để chỉnh đường kính. Nhấn Esc để kết thúc.",
+  "drill.distorted_grid": "Thay đổi tỷ lệ như vậy sẽ làm biến dạng lưới khoan động. Hãy dùng tỷ lệ đồng đều hoặc hủy liên kết lưới trước.",
   "drill.grid_invalid": "Lưới phải nằm gọn trong mặt và các lỗ không được chồng lên nhau. Kiểm tra khoảng cách giữa các lỗ, khoảng cách tới mép và độ sâu.",
   "drill.hint": "Nhấp vào một mặt để khoan vuông góc. Giữ Ctrl và lăn chuột để chỉnh đường kính. Nhấn Esc để kết thúc.",
   "drill.invalid": "Chọn mặt của khối đặc có đủ chỗ cho đường kính và độ sâu.",

@@ -58,6 +58,7 @@
   "drill.link": "Vincular furos correspondentes",
   "drill.link_invalid": "Cada posição deve coincidir com um furo manual distinto de mesmo diâmetro e profundidade nesta face, incluindo o selecionado.",
   "drill.grid_hint": "Clique em uma face para furar toda a grade. Ctrl + roda do mouse para ajustar o diâmetro. Esc para terminar.",
+  "drill.distorted_grid": "Esta escala deformaria uma grade de furação dinâmica. Use uma escala uniforme ou desvincule a grade primeiro.",
   "drill.grid_invalid": "A grade deve caber na face sem sobrepor os furos. Confira o espaçamento, as distâncias até as bordas e a profundidade.",
   "drill.hint": "Clique em uma face para furar perpendicularmente. Ctrl + roda do mouse para ajustar o diâmetro. Esc para terminar.",
   "drill.invalid": "Escolha uma face de um sólido com espaço suficiente para o diâmetro e a profundidade.",
