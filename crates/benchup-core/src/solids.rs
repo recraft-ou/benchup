@@ -414,7 +414,38 @@ fn import_mesh(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'static str
         frame.epsilon,
         bores,
     )?;
-    let edge_map = edges(&mesh);
+    let mut edge_map = edges(&mesh);
+    if edge_map.values().any(|uses| uses.len() == 4) {
+        // Two adjacent clipped faces may triangulate the same sub-tolerance
+        // sliver in opposite directions. Cancel only exact reversed triangles
+        // on a four-use edge. Still require a closed, consistently oriented
+        // shell below. Do not weld unrelated vertices or fill open edges.
+        let mut remove = BTreeSet::new();
+        for uses in edge_map.values().filter(|uses| uses.len() == 4) {
+            for &(i, forward) in uses {
+                let [a, b, c] = mesh.polygons[i].0.as_slice() else { continue };
+                if remove.contains(&i) || faces::min_altitude(
+                    mesh.points[*a], mesh.points[*b], mesh.points[*c],
+                ) * frame.scale > crate::document::EPS {
+                    continue;
+                }
+                if let Some(&(j, _)) = uses.iter().find(|&&(j, direction)| {
+                    let other = &mesh.polygons[j].0;
+                    i < j && direction != forward && !remove.contains(&j)
+                        && other.len() == 3 && other.contains(a)
+                        && other.contains(b) && other.contains(c)
+                }) {
+                    remove.extend([i, j]);
+                }
+            }
+        }
+        if !remove.is_empty() {
+            mesh.polygons = mesh.polygons.into_iter().enumerate()
+                .filter_map(|(i, face)| (!remove.contains(&i)).then_some(face))
+                .collect();
+            edge_map = edges(&mesh);
+        }
+    }
     let groups = components(&mesh, &edge_map)?;
     let mut adjacency = vec![vec![]; mesh.polygons.len()];
     for pair in edge_map.values() {

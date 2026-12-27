@@ -715,6 +715,35 @@ fn drill_pattern_history_geometry_and_conversion() {
 }
 
 #[test]
+fn full_size_drill_grids_are_editable_solids() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::{Grid, MAX_COUNT};
+    let mut stock = Model::default();
+    let board = add_box(&mut stock, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = stock.faces.values().find(|f| stock.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    for (n, depth) in [(8, None), (MAX_COUNT, Some(0.01)), (MAX_COUNT, None)] {
+        let mut m = stock.clone();
+        grid.rows.count = n;
+        grid.columns.count = n;
+        let begin = std::time::Instant::now();
+        let key = m.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth }).unwrap();
+        eprintln!("LARGE {n} {depth:?} {:?}", begin.elapsed());
+        assert_eq!(m.drills().len(), n*n);
+        let bore_area = 16. * 0.003_f64.powi(2) * (std::f64::consts::TAU / 32.).sin();
+        let expected = 0.005 - bore_area * depth.unwrap_or(0.02) * (n*n) as f64;
+        assert!((m.solid_volume(board).unwrap() - expected).abs() < 1e-9);
+        let mut doc = crate::Document { model: m, ..Default::default() };
+        doc = crate::Document::from_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let member = doc.model.drill_patterns[&key].members[n*n-1];
+        doc.model.change_drill(member, None).unwrap();
+        assert_eq!(doc.model.faces, stock.faces);
+        assert_eq!(doc.model.edges, stock.edges);
+    }
+}
+
+#[test]
 fn drill_legacy_grid_requires_explicit_complete_match() {
     use crate::drill::DrillEdit;
     use crate::drill_grid::Grid;
@@ -773,30 +802,58 @@ fn drill_grid_component_peers_keep_separate_member_ids() {
 }
 
 #[test]
-fn full_size_drill_grids_are_editable_solids() {
+fn drill_grid_new_walls_avoid_global_face_scans() {
     use crate::drill::DrillSettings;
-    use crate::drill_grid::{Grid, MAX_COUNT};
-    let mut stock = Model::default();
-    let board = add_box(&mut stock, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
     let point = DVec3::new(0.25, 0.25, 0.02);
-    let face = stock.faces.values().find(|f| stock.face_contains(f, point, false)).unwrap().id;
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
     let mut grid = Grid { dynamic: true, ..Default::default() };
-    for (n, depth) in [(8, None), (MAX_COUNT, Some(0.01)), (MAX_COUNT, None)] {
-        let mut m = stock.clone();
+    grid.rows.count = 3;
+    grid.columns.count = 3;
+    for depth in [Some(0.008), None] {
+        let mut copy = m.clone();
+        crate::faces::RING_CALLS.set(0);
+        let key = copy.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth }).unwrap();
+        let calls = crate::faces::RING_CALLS.get();
+        assert_eq!(copy.drill_patterns[&key].members.len(), 9);
+        assert_eq!(copy.drills().len(), 9);
+        assert_eq!(copy.edges.len(), m.edges.len() + 9 * 96);
+        assert_eq!(copy.hidden.len(), m.hidden.len() + 9 * 32);
+        assert!(copy.solid_volume(board).unwrap() < m.solid_volume(board).unwrap());
+        assert!(calls < 16 * copy.faces.len(), "{calls} ring canonicalizations for {} faces", copy.faces.len());
+        copy.change_drill(key, None).unwrap();
+        assert_eq!(copy.faces, m.faces);
+        assert_eq!(copy.edges, m.edges);
+    }
+}
+
+#[test]
+#[ignore = "Manual grid construction timing"]
+fn drill_grid_construction_timing() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    add_box(&mut m, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    for n in [1, 2, 4, 6] {
+        let mut grid = Grid { dynamic: true, ..Default::default() };
         grid.rows.count = n;
         grid.columns.count = n;
-        let begin = std::time::Instant::now();
-        let key = m.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth }).unwrap();
-        eprintln!("LARGE {n} {depth:?} {:?}", begin.elapsed());
-        assert_eq!(m.drills().len(), n*n);
-        let bore_area = 16. * 0.003_f64.powi(2) * (std::f64::consts::TAU / 32.).sin();
-        let expected = 0.005 - bore_area * depth.unwrap_or(0.02) * (n*n) as f64;
-        assert!((m.solid_volume(board).unwrap() - expected).abs() < 1e-9);
-        let mut doc = crate::Document { model: m, ..Default::default() };
-        doc = crate::Document::from_json(&serde_json::to_string(&doc).unwrap()).unwrap();
-        let member = doc.model.drill_patterns[&key].members[n*n-1];
-        doc.model.change_drill(member, None).unwrap();
-        assert_eq!(doc.model.faces, stock.faces);
-        assert_eq!(doc.model.edges, stock.edges);
+        for rep in 0..3 {
+            let mut copy = m.clone();
+            crate::faces::RING_CALLS.set(0);
+            let start = std::time::Instant::now();
+            copy.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth: None }).unwrap();
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            let calls = crate::faces::RING_CALLS.get();
+            assert_eq!(copy.drills().len(), n * n);
+            let json = serde_json::to_vec(&copy).unwrap();
+            let mut digest = 0u64;
+            for b in json { digest = digest.wrapping_mul(31).wrapping_add(b as u64); }
+            eprintln!("GRID {n} {rep} {ms:.3} {calls} {digest}");
+        }
     }
 }

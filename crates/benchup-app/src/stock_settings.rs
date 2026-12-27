@@ -162,6 +162,7 @@ pub(super) struct Settings {
     pub currency_filter: String,
     pub units: LengthUnit,
     pub wood: Vec<Stock>,
+    pub wood_defaults_initialized: bool,
     pub projects: std::collections::BTreeMap<String, ProjectUsage>,
     pub finishes: Vec<finish_settings::Finish>,
 }
@@ -182,6 +183,7 @@ impl Default for Settings {
             currency_filter: String::new(),
             units: LengthUnit::Millimeters,
             wood: Vec::new(),
+            wood_defaults_initialized: false,
             projects: Default::default(),
             finishes: Vec::new(),
         }
@@ -189,6 +191,55 @@ impl Default for Settings {
 }
 
 impl Settings {
+    // Seed after restoring the language. An empty catalog can also be a saved user choice.
+    pub(super) fn initialize_wood_stock(&mut self) {
+        if self.wood_defaults_initialized {
+            return;
+        }
+        self.wood_defaults_initialized = true;
+        if !self.wood.is_empty() {
+            return;
+        }
+
+        const INCH: f64 = 25.4;
+        let board = |name: String, thickness: f64, width: f64| Stock {
+            name,
+            wood_type: WoodType::SolidWood,
+            thickness_mm: thickness * INCH,
+            width_mm: width * INCH,
+            length_mm: 96. * INCH,
+            ..Stock::default()
+        };
+        // Nominal labels, dressed cross-sections in inches.
+        for (nominal, size, thickness, width) in [
+            (4, 4, 3.5, 3.5),
+            (2, 4, 1.5, 3.5),
+            (2, 6, 1.5, 5.5),
+            (2, 10, 1.5, 9.25),
+        ] {
+            self.wood.push(Stock {
+                dimension_locks: DimensionLocks { width: true, ..Default::default() },
+                ..board(format!("{nominal}×{size}"), thickness, width)
+            });
+        }
+        self.wood.push(Stock {
+            wood_type: WoodType::Plywood,
+            ..board(tr!("stock_settings.plywood").into(), 0.75, 48.)
+        });
+        for (name, source) in [
+            (tr!("stock_settings.pine"), "Pine"),
+            (tr!("stock_settings.white_oak"), "White oak"),
+            (tr!("stock_settings.hard_maple"), "Hard maple"),
+            (tr!("stock_settings.black_walnut"), "Black walnut"),
+            (tr!("stock_settings.western_red_cedar"), "Western red cedar"),
+        ] {
+            self.wood.push(Stock {
+                appearance_color: Some(default_wood_color(source, WoodType::SolidWood)),
+                ..board(name.into(), 0.75, 5.5)
+            });
+        }
+    }
+
     pub(super) fn wood_definitions(
         &self,
     ) -> std::collections::BTreeMap<benchup_core::MaterialId, benchup_core::StockMaterial> {
@@ -414,6 +465,13 @@ impl Settings {
 }
 
 impl Stock {
+    pub(super) fn dimension_label(&self) -> String {
+        // Round only the displayed millimetres, including for previously saved stock.
+        let [thickness, width, length] = [self.thickness_mm, self.width_mm, self.length_mm]
+            .map(|mm| (mm * 100.).round() / 100.);
+        tr!("stock_settings.mm", self.name, thickness, width, length)
+    }
+
     pub(super) fn rgb(&self) -> [u8; 3] {
         self.appearance_color
             .unwrap_or_else(|| default_wood_color(&self.name, self.wood_type))
@@ -641,6 +699,54 @@ pub(super) fn wood_swatch(color: Color32) -> egui::Atom<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wood_stock_labels_round_to_hundredths_without_trailing_zeroes() {
+        let stock = Stock {
+            name: "4×4".into(),
+            thickness_mm: 3.5 * 25.4,
+            width_mm: 3.5 * 25.4,
+            length_mm: 96. * 25.4,
+            ..Stock::default()
+        };
+        assert_eq!(stock.dimension_label(), tr!("stock_settings.mm", "4×4", "88.9", "88.9", "2438.4"));
+        let custom = Stock {
+            thickness_mm: 19.05,
+            width_mm: 234.948,
+            length_mm: 2400.,
+            ..stock
+        };
+        assert_eq!(custom.dimension_label(), tr!("stock_settings.mm", "4×4", "19.05", "234.95", "2400"));
+        assert_eq!(custom.width_mm, 234.948);
+    }
+
+    #[test]
+    fn wood_stock_defaults_use_dressed_sizes_and_cuttable_lengths() {
+        let mut settings = Settings::default();
+        settings.initialize_wood_stock();
+        assert_eq!(settings.wood.len(), 10);
+        assert_eq!(settings.wood_definitions().len(), 10);
+        let sizes = [(88.9, 88.9), (38.1, 88.9), (38.1, 139.7), (38.1, 234.95), (19.05, 1219.2)];
+        for (i, stock) in settings.wood.iter().enumerate() {
+            let (thickness, width) = sizes.get(i).copied().unwrap_or((19.05, 139.7));
+            assert!((stock.thickness_mm - thickness).abs() < 0.001);
+            assert!((stock.width_mm - width).abs() < 0.001);
+            assert!((stock.length_mm - 2438.4).abs() < 0.001);
+            assert_eq!(stock.dimension_locks, DimensionLocks {
+                thickness: true, width: i < 4, length: false,
+            });
+            assert_eq!(stock.wood_type, if i == 4 { WoodType::Plywood } else { WoodType::SolidWood });
+        }
+    }
+
+    #[test]
+    fn wood_stock_preserves_existing_catalog() {
+        let mut settings = Settings::default();
+        let custom = Stock::default();
+        settings.wood.push(custom.clone());
+        settings.initialize_wood_stock();
+        assert_eq!(settings.wood, [custom]);
+    }
 
     #[test]
     fn legacy_stock_defaults_to_unspecified_and_all_types_round_trip() {

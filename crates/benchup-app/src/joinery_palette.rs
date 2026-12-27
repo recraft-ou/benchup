@@ -36,7 +36,7 @@ pub(super) fn eye(color: Color32) -> egui::Atom<'static> {
     })
 }
 
-pub(super) fn move_arrows(color: Color32) -> egui::Atom<'static> {
+pub(in crate::app) fn move_arrows(color: Color32) -> egui::Atom<'static> {
     egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
         icon(ui, 12, args.rect, color)
     })
