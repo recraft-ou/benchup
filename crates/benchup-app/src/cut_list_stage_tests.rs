@@ -379,10 +379,46 @@ fn cut_allowance_edit_from_the_stage_is_saved_and_undoable() {
 }
 
 #[test]
+fn empty_cut_list_warns_in_both_sections_for_the_current_scope() {
+    for selection in [false, true] {
+        let (mut app, bench) = app_with_bench();
+        if selection {
+            app.selected.insert(bench.top);
+        }
+        for object in app.doc.model.objects.values_mut() {
+            if !selection || object.id == bench.top {
+                object.stock_material = None;
+            }
+        }
+        let mut stage = Stage::new(app);
+        let output = stage.frame(vec![]);
+        let stock = find_text(&output, tr!("cutting_view.no_stock")).unwrap();
+        let summary = find_text(&output, if selection {
+            tr!("cutting_view.no_selection_summary")
+        } else {
+            tr!("cutting_view.no_summary")
+        }).unwrap();
+        let header = |label: &str| find_text(&output, &label.to_uppercase()).unwrap().y;
+        assert!(header(tr!("cutting_view.stock_to_buy")) < stock.y);
+        assert!(stock.y < header(tr!("cutting_view.summary")));
+        assert!(header(tr!("cutting_view.summary")) < summary.y);
+        assert!(summary.y < header(tr!("cutting_view.layout_options")));
+        assert!(!stage.app.project.modified);
+    }
+}
+
+#[test]
 fn the_stage_lists_parts_stock_and_summary_beside_the_cut_table() {
     let (app, _) = app_with_bench();
     let mut stage = Stage::new(app);
     let output = stage.frame(vec![]);
+    for warning in [
+        tr!("cutting_view.no_stock"),
+        tr!("cutting_view.no_selection_summary"),
+        tr!("cutting_view.no_summary"),
+    ] {
+        assert!(find_text(&output, warning).is_none());
+    }
     let lead = find_text(&output, tr!("cutting_view.lead")).expect("cut table lead");
     for label in [
         tr!("cutting_view.parts").to_uppercase().as_str(),

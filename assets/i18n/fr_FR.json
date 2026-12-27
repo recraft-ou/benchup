@@ -1185,6 +1185,9 @@
   "cutting_view.material": "Matériau",
   "cutting_view.material_heading": "Matériau : {} ({})",
   "cutting_view.material_cost": "Coût du matériau",
+  "cutting_view.no_stock": "Aucun matériau à acheter dans la liste. Vérifiez que les pièces visibles ont un matériau attribué.",
+  "cutting_view.no_selection_summary": "Aucune coupe à résumer pour cette sélection. Essayez le projet entier.",
+  "cutting_view.no_summary": "Aucune coupe à résumer. Vérifiez les pièces visibles et les paramètres de disposition.",
   "cutting_view.net_area": "Surface nette découpée",
   "cutting_view.net_area_total": "Surface nette découpée totale",
   "cutting_view.oversized_piece": {

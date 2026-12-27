@@ -1185,6 +1185,9 @@
   "cutting_view.material": "Vật liệu",
   "cutting_view.material_heading": "Vật liệu: {} ({})",
   "cutting_view.material_cost": "Chi phí vật liệu",
+  "cutting_view.no_stock": "Không có phôi để liệt kê. Kiểm tra xem các chi tiết đang hiển thị đã được gán vật liệu phôi chưa.",
+  "cutting_view.no_selection_summary": "Không có đường cắt nào để tổng hợp cho phần đã chọn. Hãy thử chọn toàn bộ dự án.",
+  "cutting_view.no_summary": "Không có đường cắt nào để tổng hợp. Kiểm tra các chi tiết đang hiển thị và cài đặt bố trí.",
   "cutting_view.net_area": "Diện tích cắt thực",
   "cutting_view.net_area_total": "Tổng diện tích cắt thực",
   "cutting_view.oversized_piece": {

@@ -1185,6 +1185,9 @@
   "cutting_view.material": "Material",
   "cutting_view.material_heading": "Material: {} ({})",
   "cutting_view.material_cost": "Material cost",
+  "cutting_view.no_stock": "No stock to list. Check that visible parts have stock material assigned.",
+  "cutting_view.no_selection_summary": "No cuts to summarize for this selection. Try Whole project.",
+  "cutting_view.no_summary": "No cuts to summarize. Check the visible parts and layout settings.",
   "cutting_view.net_area": "Net cut area",
   "cutting_view.net_area_total": "Total net cut area",
   "cutting_view.oversized_piece": {

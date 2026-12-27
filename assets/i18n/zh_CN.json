@@ -1185,6 +1185,9 @@
   "cutting_view.material": "材料",
   "cutting_view.material_heading": "材质：{}（{}）",
   "cutting_view.material_cost": "材料成本",
+  "cutting_view.no_stock": "没有可列出的原料。请检查是否已为可见零件指定原料。",
+  "cutting_view.no_selection_summary": "所选范围内没有可汇总的切割项。请尝试选择整个项目。",
+  "cutting_view.no_summary": "没有可汇总的切割项。请检查可见零件和布局设置。",
   "cutting_view.net_area": "净切割面积",
   "cutting_view.net_area_total": "总净切割面积",
   "cutting_view.oversized_piece": {

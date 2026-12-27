@@ -1185,6 +1185,9 @@
   "cutting_view.material": "Material",
   "cutting_view.material_heading": "Material: {} ({})",
   "cutting_view.material_cost": "Custo de material",
+  "cutting_view.no_stock": "Nenhum material para listar. Verifique se as peças visíveis têm material atribuído.",
+  "cutting_view.no_selection_summary": "Nenhum corte para resumir nesta seleção. Tente usar o projeto inteiro.",
+  "cutting_view.no_summary": "Nenhum corte para resumir. Verifique as peças visíveis e as configurações de layout.",
   "cutting_view.net_area": "Área líquida de corte",
   "cutting_view.net_area_total": "Área líquida de corte total",
   "cutting_view.oversized_piece": {

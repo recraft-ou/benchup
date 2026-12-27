@@ -1185,6 +1185,9 @@
   "cutting_view.material": "Materiale",
   "cutting_view.material_heading": "Materiale: {} ({})",
   "cutting_view.material_cost": "Costo del materiale",
+  "cutting_view.no_stock": "Nessun materiale da elencare. Verifica che alle parti visibili sia assegnato un materiale.",
+  "cutting_view.no_selection_summary": "Nessun taglio da riepilogare per questa selezione. Prova con tutto il progetto.",
+  "cutting_view.no_summary": "Nessun taglio da riepilogare. Verifica le parti visibili e le impostazioni di disposizione.",
   "cutting_view.net_area": "Area netta di taglio",
   "cutting_view.net_area_total": "Area netta di taglio totale",
   "cutting_view.oversized_piece": {
