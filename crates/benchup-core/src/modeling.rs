@@ -1578,7 +1578,10 @@ impl ScalePreview {
         // The shader transforms complete selected primitives. Shared vertices,
         // scoped definitions and attached annotations need the CPU edit path.
         let patterns = model.selected_patterns(selected);
-        let gpu_bounds = (model.dimensions.is_empty() && model.texts.is_empty()
+        // A shader-only transform cannot report a violated model constraint.
+        // Keep the fast path for every unrelated selection.
+        let gpu_bounds = (affected.constrained.is_empty()
+            && model.dimensions.is_empty() && model.texts.is_empty()
             && model.connections.is_empty() && model.reference_images.is_empty()
             && affected.guides.is_empty()
             && affected.edges.iter().all(|id| entities.contains(id))
@@ -1776,6 +1779,7 @@ impl ScalePreview {
                 return Err(invalid);
             }
         }
+        preview.validate_affected_constraints(&self.affected.constrained)?;
         preview.validate_dimensions().map_err(|_| invalid)?;
         preview.validate_texts().map_err(|_| invalid)?;
         Ok(())
