@@ -2379,6 +2379,11 @@
   "startup.benchup_3d_workspace": "BenchUp — Không gian làm việc 3D",
   "startup.benchup_could_not_start_its_gpu_renderer_enable": "BenchUp không thể khởi động trình kết xuất GPU của nó. Bật tăng tốc phần cứng hoặc thử trình duyệt có hỗ trợ WebGPU hoặc WebGL2.",
   "startup.the_bundled_benchup_icon_must_be_a_valid": "Biểu tượng BenchUp đi kèm phải là PNG",
+  "stock_settings.pine": "Gỗ thông",
+  "stock_settings.white_oak": "Gỗ sồi trắng",
+  "stock_settings.hard_maple": "Gỗ phong cứng",
+  "stock_settings.black_walnut": "Gỗ óc chó đen",
+  "stock_settings.western_red_cedar": "Gỗ tuyết tùng đỏ phương Tây",
   "stock_settings.add_wood_stock": "+ Thêm kho gỗ",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} đối tượng được giao",

@@ -474,18 +474,7 @@ impl BenchUpApp {
             .wood
             .iter()
             .filter(|stock| !self.doc.model.stock_materials.contains_key(&stock.id))
-            .map(|stock| {
-                Choice::new(
-                    Some(stock.id),
-                    tr!(
-                        "stock_settings.mm",
-                        stock.name,
-                        stock.thickness_mm,
-                        stock.width_mm,
-                        stock.length_mm
-                    ),
-                )
-            })
+            .map(|stock| Choice::new(Some(stock.id), stock.dimension_label()))
             .collect();
         let editable = !choices.is_empty()
             && self.shared_edit_allowed(ui.ctx())

@@ -2384,6 +2384,11 @@
   "startup.benchup_3d_workspace": "BenchUp — 3D 工作区",
   "startup.benchup_could_not_start_its_gpu_renderer_enable": "BenchUp 无法启动其 GPU 渲染器。请启用硬件加速，或尝试支持 WebGPU 或 WebGL2 的浏览器。",
   "startup.the_bundled_benchup_icon_must_be_a_valid": "内置的 BenchUp 图标必须是有效的 PNG",
+  "stock_settings.pine": "松木",
+  "stock_settings.white_oak": "白橡木",
+  "stock_settings.hard_maple": "硬枫木",
+  "stock_settings.black_walnut": "黑胡桃木",
+  "stock_settings.western_red_cedar": "西部红柏木",
   "stock_settings.add_wood_stock": "+ 添加木料",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} 个已指定对象",

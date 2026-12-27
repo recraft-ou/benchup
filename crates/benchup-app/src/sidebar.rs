@@ -1659,6 +1659,7 @@ impl BenchUpApp {
                 .and_then(|storage| crate::identity::preference_string(storage, PREFERENCE_KEY))
                 .is_none();
         self.restore_inspector_preferences(ctx, storage);
+        self.general_settings.stock.initialize_wood_stock();
         if first_launch {
             self.project.start_open = true;
             // The installed version is the baseline for future update notices.
@@ -2454,6 +2455,26 @@ mod preference_tests {
             assert!(!restored.project.modified);
             assert!(restored.doc.model.connections.is_empty());
         }
+    }
+
+    #[test]
+    fn wood_stock_defaults_persist_once_even_when_cleared() {
+        let mut storage = SavedPreferences::default();
+        let load = |storage: &SavedPreferences| {
+            let ctx = egui::Context::default();
+            let mut app = BenchUpApp::with_document(Document::default(), None, true);
+            app.restore_startup_preferences(&ctx, Some(storage), true);
+            (ctx, app)
+        };
+        let (ctx, mut app) = load(&storage);
+        assert_eq!(app.general_settings.stock.wood.len(), 10);
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(!app.project.modified);
+        let (ctx, mut restored) = load(&storage);
+        assert_eq!(restored.general_settings.stock.wood, app.general_settings.stock.wood);
+        restored.general_settings.stock.wood.clear();
+        restored.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(load(&storage).1.general_settings.stock.wood.is_empty());
     }
 
     #[test]
