@@ -1127,3 +1127,31 @@ mod tests {
         }
     }
 }
+
+/// Oriented boundary of a closed body, in world metres. Finish colours do not
+/// split machining surfaces. The winding of the outer loop faces outwards.
+pub struct SolidSurface {
+    pub outer: Vec<DVec3>,
+    pub holes: Vec<Vec<DVec3>>,
+}
+
+impl Model {
+    pub fn solid_surfaces(&self) -> Result<Vec<SolidSurface>, &'static str> {
+        let frame = Frame::new(&[self])?;
+        let mut polygons = import_mesh(self, frame)?;
+        for polygon in &mut polygons {
+            polygon.color = None;
+        }
+        let mesh = indexed(&polygons, [], frame.epsilon)?;
+        let world = |ring: Vec<usize>| {
+            ring.into_iter().map(|i| frame.world(mesh.points[i])).collect()
+        };
+        Ok(merged_surfaces(&mesh, frame.epsilon)?
+            .into_iter()
+            .map(|surface| SolidSurface {
+                outer: world(surface.vertices),
+                holes: surface.holes.into_iter().map(world).collect(),
+            })
+            .collect())
+    }
+}

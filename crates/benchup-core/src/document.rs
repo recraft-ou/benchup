@@ -1015,6 +1015,10 @@ impl QuoteDetails {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cnc_confirmations: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnc_focus: Option<String>,
     #[serde(default, skip_serializing_if = "QuoteDetails::is_empty")]
     pub quote: QuoteDetails,
     #[serde(default)]
@@ -1060,6 +1064,8 @@ impl Default for Document {
     fn default() -> Self {
         Self {
             quote: QuoteDetails::default(),
+            cnc_confirmations: BTreeSet::new(),
+            cnc_focus: None,
             drawings: DrawingSet::default(),
             project_id: None,
             shared_project: None,
@@ -1085,6 +1091,8 @@ impl Document {
     pub fn checkpoint(&self, base_model: &Model, base_history: &History) -> DocumentCheckpoint {
         let metadata = Self {
             quote: self.quote.clone(),
+            cnc_confirmations: self.cnc_confirmations.clone(),
+            cnc_focus: self.cnc_focus.clone(),
             drawings: self.drawings.clone(),
             shared_project: self.shared_project.clone(),
             project_author: self.project_author.clone(),
