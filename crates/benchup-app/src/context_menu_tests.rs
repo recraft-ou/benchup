@@ -20,6 +20,93 @@ fn outliner_row(h: &mut Harness, label: &str) -> Pos2 {
     outliner_drag::outliner_position(h, &output, label)
 }
 
+fn part_submenu(h: &mut Harness, name: &str, submenu: &str) -> egui::FullOutput {
+    let row = outliner_row(h, name);
+    assignment_at(h, row, submenu)
+}
+
+fn assignment_at(h: &mut Harness, point: Pos2, submenu: &str) -> egui::FullOutput {
+    let menu = open_context_menu(h, point);
+    let item = menu_text_position(&menu, submenu);
+    h.frame(vec![egui::Event::PointerMoved(item)], egui::Modifiers::NONE);
+    h.frame(vec![], egui::Modifiers::NONE)
+}
+
+#[test]
+fn outliner_tag_submenu_swaps_and_clears_the_selection_in_one_edit() {
+    let mut h = Harness::with_outliner();
+    let a = object(&mut h, "First", false, DVec3::ZERO);
+    let b = object(&mut h, "Second", true, DVec3::Y * 2.);
+    let other = object(&mut h, "Other", false, DVec3::Y * 4.);
+    let old = h.app.doc.model.add_tag("External").unwrap();
+    let new = h.app.doc.model.add_tag("Internal").unwrap();
+    h.app
+        .doc
+        .model
+        .assign_tag(&BTreeSet::from([a, other]), Some(old))
+        .unwrap();
+    h.app.selected = BTreeSet::from([a, b]);
+    let before = h.app.doc.model.clone();
+    let menu = part_submenu(&mut h, "First", tr!("sidebar.tags"));
+    h.click(menu_text_position(&menu, "Internal"));
+    assert_eq!(h.app.doc.model.entity_tags[&a], new);
+    assert_eq!(h.app.doc.model.entity_tags[&b], new);
+    assert_eq!(h.app.doc.model.entity_tags[&other], old);
+    assert_eq!(
+        h.app.doc.history.undo_label(),
+        Some(tr!("tag_menu.assign_tag"))
+    );
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
+    h.app.selected.clear();
+    let menu = part_submenu(&mut h, "First", tr!("sidebar.tags"));
+    h.click(menu_text_position(&menu, tr!("common.clear")));
+    assert!(!h.app.doc.model.entity_tags.contains_key(&a));
+    assert_eq!(h.app.doc.model.entity_tags[&other], old);
+}
+
+#[test]
+fn outliner_material_submenu_offers_project_and_catalog_stock_and_respects_locks() {
+    let mut h = Harness::with_outliner();
+    let a = object(&mut h, "Beam", false, DVec3::ZERO);
+    let other = object(&mut h, "Other", true, DVec3::Y * 2.);
+    let oak = stock_settings::Stock {
+        name: "Test oak".into(),
+        ..Default::default()
+    };
+    let pine = stock_settings::Stock {
+        name: "Test pine".into(),
+        ..Default::default()
+    };
+    h.app.general_settings.stock.wood.push(pine.clone());
+    h.app
+        .doc
+        .model
+        .stock_materials
+        .insert(oak.id, oak.definition());
+    h.app
+        .doc
+        .model
+        .objects
+        .get_mut(&a)
+        .unwrap()
+        .stock_material_id = Some(oak.id);
+    h.app.selected = BTreeSet::from([other]);
+    let before = h.app.doc.model.clone();
+    let choice = selection_toolbar::material_label(&pine.definition());
+    let menu = part_submenu(&mut h, "Beam", tr!("sidebar.materials"));
+    menu_text_position(&menu, &selection_toolbar::material_label(&oak.definition()));
+    h.click(menu_text_position(&menu, &choice));
+    assert_eq!(h.app.doc.model.objects[&a].stock_material_id, Some(pine.id));
+    assert_eq!(h.app.doc.model.objects[&other].stock_material_id, None);
+    assert_eq!(h.app.doc.model.stock_materials[&pine.id], pine.definition());
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
+    h.app.doc.model.locked.insert(a);
+    let menu = part_submenu(&mut h, "Beam · Locked", tr!("sidebar.materials"));
+    assert!(find_text_position(&menu, &choice).is_none());
+}
+
 #[test]
 fn outliner_shift_click_selects_and_adjusts_ranges_in_both_directions() {
     let mut h = Harness::with_outliner();
@@ -536,4 +623,41 @@ fn copy_dimensions_from_viewport_lists_each_selected_part_once() {
     );
     assert_eq!(h.app.selected, BTreeSet::from([a, b]));
     assert!(h.app.doc.history.undo_label().is_none());
+}
+
+#[test]
+fn design_viewport_assigns_tags_to_selected_parts_and_material_to_a_single_part() {
+    let mut h = Harness::new();
+    let a = object(&mut h, "Rail", false, DVec3::ZERO);
+    let b = object(&mut h, "Leg", true, DVec3::Y * 2.);
+    let tag = h.app.doc.model.add_tag("Interior").unwrap();
+    let stock = stock_settings::Stock {
+        name: "Maple board".into(),
+        ..Default::default()
+    };
+    h.app.general_settings.stock.wood.push(stock.clone());
+    h.app.selected = BTreeSet::from([a, b]);
+    let point = h.at(DVec3::X);
+    let menu = assignment_at(&mut h, point, tr!("sidebar.tags"));
+    h.click(menu_text_position(&menu, "Interior"));
+    assert_eq!(h.app.doc.model.entity_tags[&a], tag);
+    assert_eq!(h.app.doc.model.entity_tags[&b], tag);
+    h.app.selected = BTreeSet::from([b]);
+    let menu = assignment_at(&mut h, point, tr!("sidebar.materials"));
+    let choice = selection_toolbar::material_label(&stock.definition());
+    h.click(menu_text_position(&menu, &choice));
+    assert_eq!(h.app.doc.model.objects[&a].stock_material_id, Some(stock.id));
+    assert!(h.app.doc.model.objects[&b].stock_material_id.is_none());
+}
+
+#[test]
+fn design_viewport_omits_assignment_menus_for_loose_geometry() {
+    let mut h = Harness::new();
+    h.app.doc.model.add_edge(DVec3::ZERO, DVec3::X * 2.).unwrap();
+    let point = h.at(DVec3::X);
+    let menu = open_context_menu(&mut h, point);
+    menu_text_position(&menu, tr!("context_menu.copy"));
+    for label in [tr!("sidebar.tags"), tr!("sidebar.materials")] {
+        assert!(find_text_position(&menu, label).is_none(), "{label}");
+    }
 }
