@@ -575,6 +575,7 @@ fn shaping_drill_preview_reuses_large_scene_buffers() {
     app.viewport = rect;
     render(&mut app, &ctx, rect);
     app.router.through = false;
+    app.router.grid.dynamic = true;
     for offset in [0., 20., 40.] {
         app.router.drill_depth = 0.005 + f64::from(offset) * 0.0005;
         app.update_pointer(rect.center() + egui::vec2(offset, 0.));
@@ -584,4 +585,12 @@ fn shaping_drill_preview_reuses_large_scene_buffers() {
         assert_eq!(app.scene_cache.resident_builds(), 1);
         assert_eq!(app.scene_cache.mesh_builds, 0);
     }
+    let overlays = app.drill_overlay.mesh_builds;
+    app.update_pointer(rect.center());
+    render(&mut app, &ctx, rect);
+    assert_eq!(app.drill_overlay.mesh_builds, overlays);
+    app.router.grid.columns.count += 1;
+    render(&mut app, &ctx, rect);
+    assert!(app.drill_overlay.mesh_builds > overlays);
+    assert_eq!(app.scene_cache.resident_builds(), 1);
 }

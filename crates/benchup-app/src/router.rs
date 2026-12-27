@@ -15,6 +15,7 @@ pub(super) struct Preferences {
     pub shaping_orbit: bool,
     pub shaping_clean: bool,
     pub drill: bool,
+    pub grid: drill_grid::Grid,
     pub diameter: f64,
     pub drill_depth: f64,
     pub through: bool,
@@ -28,6 +29,7 @@ impl Default for Preferences {
             shaping_orbit: false,
             shaping_clean: false,
             drill: false,
+            grid: Default::default(),
             diameter: 0.008,
             drill_depth: 0.012,
             through: true,
@@ -42,6 +44,7 @@ impl Default for Preferences {
 
 impl Preferences {
     pub(super) fn sanitize(&mut self) {
+        self.grid.sanitize();
         if !Settings::SIZE.contains(&self.diameter) {
             self.diameter = Self::default().diameter;
         }
@@ -883,7 +886,14 @@ impl BenchUpApp {
         let inner_width = width - 2. * INSET;
         let colors = Palette::for_ui(ui);
         let title = ui.painter().layout(
-            if drill { tr!("drill.tool") } else { profile.label() }.into(),
+            if drill && self.router.grid.dynamic {
+                let grid = self.router.grid;
+                format!("{} · {} × {}", tr!("drill.tool"), grid.columns.count, grid.rows.count)
+            } else if drill {
+                tr!("drill.tool").into()
+            } else {
+                profile.label().into()
+            },
             semibold(text_size::BODY),
             colors.ink,
             inner_width - 22.,
@@ -1666,7 +1676,7 @@ impl BenchUpApp {
     }
     pub(super) fn router_contents(&mut self, ui: &mut egui::Ui) {
         if self.drilling() {
-            ui.text_weak(tr!("drill.hint"));
+            self.router.grid.controls(ui);
             return;
         }
         if let Some(id) = self.selected_drill() {

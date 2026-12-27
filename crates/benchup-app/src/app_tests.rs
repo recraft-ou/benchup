@@ -1697,6 +1697,85 @@ fn shaping_rail_applies_the_chosen_profile_to_successive_edges_without_selecting
 }
 
 #[test]
+fn shaping_drill_grid_matches_preview_and_commits_atomically() {
+    let mut h = Harness::new();
+    h.size.x = 1600.;
+    h.app.main_section = MainSection::Shaping;
+    ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let center = DVec3::new(0.15, 0.1, 0.02);
+    h.app.doc.camera.target = center;
+    h.app.doc.camera.distance = 0.65;
+    h.app.arm_drill();
+    assert!(!h.app.router.grid.dynamic);
+    for _ in 0..24 { h.frame(vec![], egui::Modifiers::NONE); }
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(text_position(&frame, tr!("drill.dynamic")));
+    assert!(h.app.router.grid.dynamic);
+    let point = h.at(center);
+    let grid = &mut h.app.router.grid;
+    grid.columns.count = 3;
+    grid.columns.pitch = 0.05;
+    grid.rows.pitch = 0.04;
+    let frame = h.frame(vec![egui::Event::PointerMoved(point)], egui::Modifiers::NONE);
+    let field = text_position(&frame, tr!("drill.axis"));
+    h.frame(vec![egui::Event::PointerMoved(field)], egui::Modifiers::NONE);
+    let layout = h.app.drill_placement().unwrap().layout(&h.app);
+    let centers: Vec<_> = layout.centers().collect();
+    assert_eq!(centers.len(), 6);
+    assert!(centers[0].distance(DVec3::new(0.1, 0.08, 0.02)) < 1e-8);
+    assert!(centers[5].distance(DVec3::new(0.2, 0.12, 0.02)) < 1e-8);
+    let before = h.app.doc.model.clone();
+    for bad in [0.002, 0.149] {
+        h.app.router.grid.columns.pitch = bad;
+        h.click(point);
+        assert_eq!(h.app.doc.history.position(), 0);
+        assert_eq!(h.app.doc.model, before);
+    }
+    h.app.router.grid.columns.pitch = 0.05;
+    for through in [true, false] {
+        h.app.router.through = through;
+        h.click(point);
+        let holes = h.app.doc.model.drills();
+        assert_eq!(holes.len(), centers.len());
+        for expected in &centers {
+            assert!(holes.values().any(|hole| hole.center.distance(*expected) < 1e-7
+                && hole.settings.depth.is_none() == through));
+        }
+        assert_eq!(h.app.doc.history.position(), 1);
+        h.app.undo(&h.ctx, false);
+        assert_eq!(h.app.doc.model, before);
+    }
+}
+
+#[test]
+fn drill_grid_aligns_to_edges_and_rotates_in_a_vertical_face() {
+    use drill_grid::{Align, Axis, Grid};
+    let mut model = Model::default();
+    ui_solid_box(&mut model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.1));
+    let point = DVec3::new(0.07, 0., 0.03);
+    let face = model.faces.values().find(|f| model.face_contains(f, point, false)).unwrap();
+    let plane = benchup_core::faces::plane(&model, &face.vertices).unwrap();
+    let mut grid = Grid { dynamic: true, axis: Axis::X, ..Default::default() };
+    grid.columns.align = Align::Start;
+    grid.columns.inset = 0.02;
+    grid.rows.align = Align::End;
+    grid.rows.count = 1;
+    grid.rows.inset = 0.01;
+    let centers = |g: Grid| g.layout(&model, face.id, plane, point).centers().collect::<Vec<_>>();
+    let points = centers(grid);
+    assert_eq!(points.len(), 2);
+    assert!(points[0].distance(DVec3::new(0.02, 0., 0.01)) < 1e-8);
+    grid.columns.align = Align::Pointer;
+    grid.rows.align = Align::Pointer;
+    grid.angle = 90.;
+    let rotated = centers(grid);
+    assert!(((rotated[0] + rotated[1]) * 0.5).distance(point) < 1e-8);
+    assert!((rotated[0] - rotated[1]).distance(DVec3::Z * 0.032) < 1e-8);
+    grid.axis = Axis::Y;
+    assert_eq!(centers(grid), rotated);
+}
+
+#[test]
 fn shaping_drill_ctrl_wheel_is_limited_to_the_canvas_and_plain_wheel_zooms() {
     let mut h = Harness::new();
     h.app.main_section = MainSection::Shaping;

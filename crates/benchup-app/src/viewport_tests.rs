@@ -164,6 +164,16 @@ fn check_navigation_rail(section: MainSection) {
             harness.app.router.diameter = 0.015;
             harness.app.router.through = false;
             harness.app.router.drill_depth = 0.024;
+            let grid = &mut harness.app.router.grid;
+            grid.dynamic = true;
+            grid.axis = drill_grid::Axis::Z;
+            grid.angle = 35.;
+            grid.columns = drill_grid::Line {
+                count: 4, pitch: 0.019, align: drill_grid::Align::Start, inset: 0.01,
+            };
+            grid.rows = drill_grid::Line {
+                count: 3, pitch: 0.05, align: drill_grid::Align::End, inset: 0.03,
+            };
         }
         assert_eq!(harness.app.tool, tool);
         assert_eq!(harness.app.shaping_brush_profile(), profile);

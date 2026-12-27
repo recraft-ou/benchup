@@ -562,7 +562,7 @@ impl BenchUpApp {
             match item {
                 RailItem::Drill => {
                     if self.doc.display.tool_tooltips {
-                        response.clone().on_hover_text(tr!("drill.hint"));
+                        response.clone().on_hover_text(self.router.grid.hint());
                     }
                     if response.clicked() {
                         self.arm_drill();

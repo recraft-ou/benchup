@@ -293,11 +293,10 @@ impl BenchUpApp {
         let shaping_bar = (self.main_section == MainSection::Shaping)
             .then(|| self.shaping_options_bar(ui, rect, rail, view_bar))
             .flatten();
-        self.router_editor.adjusting_drill = self.drilling() && shaping_bar.is_some_and(|bar| {
-            ctx.input(|i| {
-                i.pointer.hover_pos().is_some_and(|pos| bar.contains(pos))
-                    || i.pointer.press_origin().is_some_and(|pos| bar.contains(pos))
-            })
+        self.router_editor.adjusting_drill = self.drilling() && ctx.input(|i| {
+            let controls = |pos| shaping_bar.is_some_and(|bar| bar.contains(pos))
+                || self.router.grid.dynamic && !rect.contains(pos);
+            i.pointer.hover_pos().is_some_and(controls) || i.pointer.press_origin().is_some_and(controls)
         });
         let axis_lock_bar = shaping_bar
             .is_none()

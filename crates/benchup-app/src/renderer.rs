@@ -397,6 +397,16 @@ impl SceneCache {
     pub(crate) fn image_projection(&self) -> (glam::DMat4, [f32; 4]) {
         (self.image_matrix.unwrap_or(glam::DMat4::IDENTITY), self.image_depth.unwrap_or([0.; 4]))
     }
+    /// Replay an overlay whose caller has matched its own geometry and view key.
+    pub(crate) fn repaint_overlay(&self, painter: &egui::Painter, rect: Rect, camera: &Camera) -> bool {
+        let Some(callback) = &self.retained else { return false };
+        let effects = agent_effects::Projected::new(&self.agent_effects, camera, rect, None, self.image_projection());
+        painter.add(egui_wgpu::Callback::new_paint_callback(
+            rect, SharedScene(Arc::clone(callback), effects),
+        ));
+        true
+    }
+
     pub fn repaint(&mut self, key: &SceneKey, painter: &egui::Painter, rect: Rect) -> bool {
         let annotations_match = |annotations: &Option<CachedAnnotations>| {
             annotations.as_ref().is_none_or(|(saved, atlas, shapes)| {

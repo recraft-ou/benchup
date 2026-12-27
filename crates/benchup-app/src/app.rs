@@ -131,6 +131,8 @@ mod rotate_tool;
 mod router;
 #[path = "drill.rs"]
 mod drill;
+#[path = "drill_grid.rs"]
+mod drill_grid;
 #[path = "scale_tool.rs"]
 mod scale_tool;
 #[path = "section_gizmo.rs"]
@@ -689,6 +691,7 @@ pub struct BenchUpApp {
     face_cache: renderer::FaceCache,
     scene_cache: renderer::SceneCache,
     drill_overlay: Box<renderer::SceneCache>,
+    drill_preview_key: Option<Box<drill::PreviewKey>>,
     document_model: renderer::ModelSnapshot,
     document_model_frame: Option<u64>,
     document_model_dirty: bool,
@@ -945,6 +948,7 @@ impl BenchUpApp {
             face_cache: renderer::FaceCache::default(),
             scene_cache: renderer::SceneCache::default(),
             drill_overlay: Default::default(),
+            drill_preview_key: None,
             document_model: renderer::ModelSnapshot::default(),
             document_model_frame: None,
             document_model_dirty: true,
@@ -4788,7 +4792,7 @@ impl BenchUpApp {
         } else if self.tool == Tool::PushPull && self.push_pull_new_faces {
             tr!("app.push_pull_new_faces_status")
         } else if self.drilling() {
-            tr!("drill.hint")
+            self.router.grid.hint()
         } else if self.shaping_is_duplicating() {
             tr!("shaping.place_duplicate")
         } else if self.shaping_brush_profile().is_some() {
@@ -8442,11 +8446,20 @@ impl BenchUpApp {
                 || self.hover.is_some_and(|id| self.shaping_lists.drills.contains_key(&id))
                 || self.selected_drill().is_some())
         {
-            let mut overlay = renderer::Mesh::cached(camera, size, &mut self.drill_overlay);
-            overlay.set_pixels_per_point(ui.ctx().pixels_per_point());
-            overlay.set_display(display);
-            self.drill_overlay_lines(&mut overlay, model_colors.accent, model_colors.green);
-            overlay.paint_cached(&p, rect, &mut self.drill_overlay);
+            // A face-aligned grid stays fixed even as the pointer moves. Reuse
+            // its GPU callback until the layout, display or camera changes.
+            let scale = ui.ctx().pixels_per_point();
+            let preview = self.drill_preview_key(camera, size, scale, display, model_colors.accent);
+            if preview.is_none() || self.drill_preview_key.as_deref() != preview.as_ref()
+                || !self.drill_overlay.repaint_overlay(&p, rect, camera)
+            {
+                let mut overlay = renderer::Mesh::cached(camera, size, &mut self.drill_overlay);
+                overlay.set_pixels_per_point(scale);
+                overlay.set_display(display);
+                self.drill_overlay_lines(&mut overlay, model_colors.accent, model_colors.green, preview.as_ref());
+                overlay.paint_cached(&p, rect, &mut self.drill_overlay);
+                self.drill_preview_key = preview.map(Box::new);
+            }
         }
         self.scene_cache.last_edit_context = model.edit_context;
         #[cfg(target_arch = "wasm32")]

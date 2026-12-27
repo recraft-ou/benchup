@@ -26,6 +26,17 @@ impl Model {
         diameter: f64,
         depth: Option<f64>,
     ) -> Result<(), &'static str> {
+        self.drill_pattern(face, &[center], diameter, depth)
+    }
+
+    /// Cut parallel bores on one face as a single edit, including component sync.
+    pub fn drill_pattern(
+        &mut self,
+        face: u64,
+        centers: &[DVec3],
+        diameter: f64,
+        depth: Option<f64>,
+    ) -> Result<(), &'static str> {
         let invalid = tr!("drill.invalid");
         if self.is_hidden(face) || self.is_locked(face) || self.entity_in_context(face).is_none() {
             return Err(invalid);
@@ -34,9 +45,9 @@ impl Model {
         let context = next.edit_context;
         next.edit_context = next.parent(face);
         if next.edit_context.is_some() {
-            next.edit_in_context(|m| m.bore(face, center, diameter, depth))?;
+            next.edit_in_context(|m| m.bore(face, centers, diameter, depth))?;
         } else {
-            next.bore(face, center, diameter, depth)?;
+            next.bore(face, centers, diameter, depth)?;
         }
         next.edit_context = context;
         next.validate()?;
@@ -47,12 +58,12 @@ impl Model {
     fn bore(
         &mut self,
         id: u64,
-        center: DVec3,
+        centers: &[DVec3],
         diameter: f64,
         depth: Option<f64>,
     ) -> Result<u64, &'static str> {
         let invalid = tr!("drill.invalid");
-        if !center.is_finite()
+        if centers.is_empty()
             || !diameter.is_finite()
             || diameter <= TOL
             || depth.is_some_and(|d| !d.is_finite() || d <= TOL)
@@ -63,10 +74,6 @@ impl Model {
         self.editable_surface(id)?;
         let face = self.faces.get(&id).ok_or(invalid)?;
         let p = faces::plane(self, &face.vertices).ok_or(invalid)?;
-        if !self.face_contains(face, center, false) {
-            return Err(invalid);
-        }
-        let center = center - p.normal * (center - p.origin).dot(p.normal);
         let ids = self.solid_entities(id)?;
         if self.selection_protected(&ids) {
             return Err(invalid);
@@ -74,85 +81,101 @@ impl Model {
         let body = self.copy_entities(&ids);
         let frame = solids::Frame::new(&[&body])?;
         let shell = solids::import(&body, frame)?;
-        // Winding of a drawn face need not be outward.
-        let axis = if solids::inside(frame.local(center + p.normal * 2. * TOL), &shell) {
-            p.normal
-        } else {
-            -p.normal
-        };
-        let (exit, thickness, normal) = ids
-            .iter()
-            .filter_map(|other| {
-                if *other == id {
-                    return None;
-                }
-                let f = self.faces.get(other)?;
-                let q = faces::plane(self, &f.vertices)?;
-                let t = (q.origin - center).dot(q.normal) / axis.dot(q.normal);
-                (t.is_finite() && t > TOL && self.face_contains(f, center + axis * t, true))
-                    .then_some((*other, t, q.normal))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .ok_or(invalid)?;
-        // An oblique exit cuts the cylinder in an ellipse. Reserve clearance
-        // over the entire diameter, including the shallowest point.
-        let gradient = normal / axis.dot(normal);
-        let variation = (gradient - axis).length() * diameter * 0.5;
-        if thickness - variation <= depth.unwrap_or_default() + TOL {
-            return Err(invalid);
-        }
-        let length = depth.unwrap_or(thickness + variation);
-        // Clip each boundary segment to the bore's axial interval, then
-        // check radial clearance, including existing holes and recesses.
-        for edge in body.edges.values() {
-            let (a, b) = body.points(edge);
-            let (mut a, mut b) = (a - center, b - center);
-            if a.dot(axis) > b.dot(axis) {
-                std::mem::swap(&mut a, &mut b)
-            }
-            let (lo, hi) = (a.dot(axis), b.dot(axis));
-            if hi < -TOL || lo > length + TOL {
-                continue;
-            }
-            let delta = b - a;
-            if lo < -TOL {
-                a += delta * ((-TOL - lo) / (hi - lo))
-            }
-            if hi > length + TOL {
-                b -= delta * ((hi - length - TOL) / (hi - lo))
-            }
-            let a = a - axis * a.dot(axis);
-            let d = b - axis * b.dot(axis) - a;
-            let t = (-a.dot(d) / d.length_squared().max(1e-24)).clamp(0., 1.);
-            if (a + d * t).length() <= diameter * 0.5 + TOL {
+        // Check every bore against the same unmodified shell. Pairwise center
+        // distances suffice for the new bores because all axes are parallel.
+        let mut cuts = Vec::with_capacity(centers.len());
+        for &center in centers {
+            if !center.is_finite() || !self.face_contains(face, center, false) {
                 return Err(invalid);
             }
+            let center = center - p.normal * (center - p.origin).dot(p.normal);
+            if cuts.iter().any(|&(other, _, _, _, _)| center.distance(other) <= diameter + TOL) {
+                return Err(invalid);
+            }
+            // Winding of a drawn face need not be outward.
+            let axis = if solids::inside(frame.local(center + p.normal * 2. * TOL), &shell) {
+                p.normal
+            } else {
+                -p.normal
+            };
+            let (exit, thickness, normal) = ids
+                .iter()
+                .filter_map(|other| {
+                    if *other == id {
+                        return None;
+                    }
+                    let f = self.faces.get(other)?;
+                    let q = faces::plane(self, &f.vertices)?;
+                    let t = (q.origin - center).dot(q.normal) / axis.dot(q.normal);
+                    (t.is_finite() && t > TOL && self.face_contains(f, center + axis * t, true))
+                        .then_some((*other, t, q.normal))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .ok_or(invalid)?;
+            // An oblique exit cuts the cylinder in an ellipse. Reserve clearance
+            // over the entire diameter, including the shallowest point.
+            let gradient = normal / axis.dot(normal);
+            let variation = (gradient - axis).length() * diameter * 0.5;
+            if thickness - variation <= depth.unwrap_or_default() + TOL {
+                return Err(invalid);
+            }
+            let length = depth.unwrap_or(thickness + variation);
+            // Clip each boundary segment to the bore's axial interval, then
+            // check radial clearance, including existing holes and recesses.
+            for edge in body.edges.values() {
+                let (a, b) = body.points(edge);
+                let (mut a, mut b) = (a - center, b - center);
+                if a.dot(axis) > b.dot(axis) {
+                    std::mem::swap(&mut a, &mut b)
+                }
+                let (lo, hi) = (a.dot(axis), b.dot(axis));
+                if hi < -TOL || lo > length + TOL {
+                    continue;
+                }
+                let delta = b - a;
+                if lo < -TOL {
+                    a += delta * ((-TOL - lo) / (hi - lo))
+                }
+                if hi > length + TOL {
+                    b -= delta * ((hi - length - TOL) / (hi - lo))
+                }
+                let a = a - axis * a.dot(axis);
+                let d = b - axis * b.dot(axis) - a;
+                let t = (-a.dot(d) / d.length_squared().max(1e-24)).clamp(0., 1.);
+                if (a + d * t).length() <= diameter * 0.5 + TOL {
+                    return Err(invalid);
+                }
+            }
+            cuts.push((center, axis, thickness, gradient, exit));
         }
-        let points = rim(p, center, diameter);
-        let top = points.map(|v| self.raw_vertex(v));
-        let bottom = points.map(|v| {
-            let distance = depth.unwrap_or(thickness - (v - center).dot(gradient));
-            self.raw_vertex(v + axis * distance)
-        });
-        self.faces.get_mut(&id).unwrap().holes.push(top.to_vec());
-        let color = self.face_colors.get(&id).copied();
+
         let mut first_wall = None;
-        for i in 0..top.len() {
-            // Keep the wall seams in the solid without stroking every facet.
-            let seam = self.insert_edge(top[i], bottom[i]);
-            self.hidden.insert(seam);
-            let j = (i + 1) % top.len();
-            let wall = self.raw_face(vec![top[i], top[j], bottom[j], bottom[i]], vec![], color);
-            first_wall.get_or_insert(wall);
-        }
-        if depth.is_none() {
-            self.faces
-                .get_mut(&exit)
-                .unwrap()
-                .holes
-                .push(bottom.to_vec());
-        } else {
-            self.raw_face(bottom.to_vec(), vec![], color);
+        for (center, axis, thickness, gradient, exit) in cuts {
+            let points = rim(p, center, diameter);
+            let top = points.map(|v| self.raw_vertex(v));
+            let bottom = points.map(|v| {
+                let distance = depth.unwrap_or(thickness - (v - center).dot(gradient));
+                self.raw_vertex(v + axis * distance)
+            });
+            self.faces.get_mut(&id).unwrap().holes.push(top.to_vec());
+            let color = self.face_colors.get(&id).copied();
+            for i in 0..top.len() {
+                // Keep the wall seams in the solid without stroking every facet.
+                let seam = self.insert_edge(top[i], bottom[i]);
+                self.hidden.insert(seam);
+                let j = (i + 1) % top.len();
+                let wall = self.raw_face(vec![top[i], top[j], bottom[j], bottom[i]], vec![], color);
+                first_wall.get_or_insert(wall);
+            }
+            if depth.is_none() {
+                self.faces
+                    .get_mut(&exit)
+                    .unwrap()
+                    .holes
+                    .push(bottom.to_vec());
+            } else {
+                self.raw_face(bottom.to_vec(), vec![], color);
+            }
         }
         self.solid_volume(id)?;
         first_wall.ok_or(invalid)
@@ -377,7 +400,7 @@ impl Model {
             m.erase(&remove);
             if let Some(s) = settings {
                 return m
-                    .bore(hole.entry, hole.center, s.diameter, s.depth)
+                    .bore(hole.entry, &[hole.center], s.diameter, s.depth)
                     .map(Some);
             }
             m.solid_volume(hole.entry)?;

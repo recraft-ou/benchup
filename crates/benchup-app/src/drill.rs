@@ -71,7 +71,7 @@ impl BenchUpApp {
         }
         let inferred = self.infer_snap(pos, None, None, self.doc.snap_to_axes);
         let (id, snap) = self.snap_on_face(id, point, inferred)?;
-        self.remember_drill_target(id, snap.point, ray.direction);
+        self.router_editor.last_drill_target = self.drill_surface(id, snap.point, ray.direction);
         Some((id, snap))
     }
 
@@ -89,7 +89,7 @@ impl BenchUpApp {
         {
             return;
         }
-        let Some((id, snap)) = self.drill_target(pos) else {
+        let Some((id, _)) = self.drill_target(pos) else {
             self.say(ctx, tr!("drill.invalid"));
             return;
         };
@@ -97,17 +97,22 @@ impl BenchUpApp {
         if !self.shared_fastener_edit_allowed(ctx, &targets) {
             return;
         }
+        let Some(target) = self.router_editor.last_drill_target else { return };
+        let centers: Vec<_> = target.layout(self).centers().collect();
         let before = self.doc.model.clone();
         let settings = self.drill_settings();
         match self
             .doc
             .model
-            .drill(id, snap.point, settings.diameter, settings.depth)
+            .drill_pattern(id, &centers, settings.diameter, settings.depth)
         {
             Ok(()) => {
                 self.hover = None;
                 self.snap = None;
                 self.finish_edit(tr!("drill.tool"), before, ctx);
+            }
+            Err(error) if self.router.grid.dynamic && error == tr!("drill.invalid") => {
+                self.say(ctx, tr!("drill.grid_invalid"))
             }
             Err(error) => self.say(ctx, error),
         }
@@ -115,17 +120,18 @@ impl BenchUpApp {
 
     // Keep the last valid target while the pointer travels across empty canvas
     // to the depth control. Never reuse it across document edits.
-    fn remember_drill_target(&mut self, id: u64, center: DVec3, direction: DVec3) {
+    fn drill_surface(&self, id: u64, center: DVec3, direction: DVec3) -> Option<Placement> {
         let model = &self.doc.model;
-        let Some(plane) = faces::plane(model, &model.faces[&id].vertices) else { return };
+        let plane = faces::plane(model, &model.faces.get(&id)?.vertices)?;
         // Face winding is arbitrary. The picking ray enters the visible surface.
         let axis = plane.normal * plane.normal.dot(direction).signum();
-        self.router_editor.last_drill_target = Some(Placement {
+        Some(Placement {
+            face: id,
             revision: self.document_model.revision(),
             plane,
             center,
             axis,
-        });
+        })
     }
 
     pub(super) fn drill_placement(&self) -> Option<Placement> {
@@ -148,6 +154,7 @@ impl BenchUpApp {
         let axis = (model.vertices.get(&hole.bottom[0])?.position
             - model.vertices.get(&hole.top[0])?.position).try_normalize()?;
         Some((Placement {
+            face: hole.entry,
             revision: self.document_model.revision(),
             plane,
             center: hole.center,
@@ -158,13 +165,32 @@ impl BenchUpApp {
 
 #[derive(Clone, Copy)]
 pub(super) struct Placement {
+    face: u64,
     revision: u64,
     plane: faces::Plane,
     center: DVec3,
     axis: DVec3,
 }
 
+#[derive(PartialEq)]
+pub(super) struct PreviewKey {
+    layout: drill_grid::Layout,
+    revision: u64,
+    face: u64,
+    axis: DVec3,
+    settings: DrillSettings,
+    camera: benchup_core::Camera,
+    size: benchup_core::DVec2,
+    scale: f32,
+    display: benchup_core::DisplaySettings,
+    color: Color32,
+}
+
 impl Placement {
+    pub(super) fn layout(self, app: &BenchUpApp) -> drill_grid::Layout {
+        app.router.grid.layout(&app.doc.model, self.face, self.plane, self.center)
+    }
+
     pub(super) fn offset(self, settings: DrillSettings) -> Option<DVec3> {
         settings.depth.map(|depth| self.axis * depth)
     }
@@ -412,15 +438,48 @@ impl BenchUpApp {
         });
     }
 
+    pub(super) fn drill_preview_key(
+        &self,
+        camera: &benchup_core::Camera,
+        size: benchup_core::DVec2,
+        scale: f32,
+        display: &benchup_core::DisplaySettings,
+        color: Color32,
+    ) -> Option<PreviewKey> {
+        if !self.drilling() || !self.router.grid.dynamic {
+            return None;
+        }
+        let target = self.drill_placement()?;
+        Some(PreviewKey {
+            layout: target.layout(self),
+            face: target.face,
+            revision: target.revision,
+            axis: target.axis,
+            settings: self.drill_settings(),
+            camera: camera.clone(),
+            size,
+            scale,
+            display: display.clone(),
+            color,
+        })
+    }
+
     pub(super) fn drill_overlay_lines(
         &self,
         mesh: &mut renderer::Mesh,
         selected: Color32,
         hover: Color32,
+        preview: Option<&PreviewKey>,
     ) {
         if self.drilling() {
             if let Some(target) = self.drill_placement() {
-                target.paint(mesh, selected, self.drill_settings());
+                if let Some(grid) = preview {
+                    for center in grid.layout.centers() {
+                        Placement { center, ..target }.paint(mesh, selected, grid.settings);
+                    }
+                } else {
+                    target.paint(mesh, selected, self.drill_settings());
+                }
             }
             return;
         }
