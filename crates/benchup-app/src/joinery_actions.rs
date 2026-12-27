@@ -213,47 +213,66 @@ impl BenchUpApp {
             && self.active_defect(members).is_none();
         let dirty = self.joint_draft_dirty();
         let colors = ControlPalette::for_ui(ui);
-        let delete = ui.horizontal(|ui| {
+        let delete = ui.vertical(|ui| {
             ui.visuals_mut().disabled_alpha = 0.42;
             ui.spacing_mut().button_padding.x = 4.;
-            let delete = saved.is_some_and(|id| {
-                let members = self.doc.model.connections[&id].members;
-                let eligible = self.fastener_pair_eligible(&ctx, members);
+            // Measure the translated labels with the same weights as the buttons.
+            let width = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            let measure = |text: RichText| {
+                egui::WidgetText::from(text)
+                    .into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button)
+                    .size().x.ceil() + 2. * ui.spacing().button_padding.x + 2.
+            };
+            let remove = measure(RichText::new(tr!("common.delete")));
+            // labeled_button reserves 16 points for the icon and a 6 point gap.
+            let edit = 22. + measure(RichText::new(tr!("joinery.revert")))
+                .max(measure(RichText::new(tr!("common.apply")).semibold()));
+            let split = show_edit_actions && saved.is_some() && width < remove + 2. * (gap + edit);
+            let delete = |app: &mut Self, ui: &mut egui::Ui| saved.is_some_and(|id| {
+                let members = app.doc.model.connections[&id].members;
+                let eligible = app.fastener_pair_eligible(&ctx, members);
                 let button = egui::Button::new(tr!("common.delete"));
                 let response = ui.add_enabled_ui(eligible, |ui| {
-                    let width = if show_edit_actions { ui.available_width() * 0.4 } else { 0. };
+                    let width = if split { width } else if show_edit_actions { remove } else { 0. };
                     ui.add_sized([width, 30.], button.wrap())
                 }).inner;
                 if eligible {
                     response.clicked()
                 } else {
-                    response.on_disabled_hover_text(self.fastener_pair_block_reason(&ctx, members));
+                    response.on_disabled_hover_text(app.fastener_pair_block_reason(&ctx, members));
                     false
                 }
             });
             if !show_edit_actions {
-                return delete;
+                return delete(self, ui);
             }
-            let size = egui::vec2(
-                ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).max(1.), 30.,
-            );
-            let revert = crate::icons::labeled_button("undo", tr!("joinery.revert"), colors.ink);
-            if ui.add_enabled_ui(dirty, |ui| ui.add_sized(size, revert.wrap())).inner.clicked() {
-                self.revert_joint_draft(&ctx);
-            }
-            let apply = crate::icons::labeled_button(
-                "apply",
-                RichText::new(tr!("common.apply"))
-                    .color(colors.surface)
-                    .semibold(),
-                colors.surface,
-            )
-            .fill(colors.ink)
-            .stroke(Stroke::NONE);
-            if ui.add_enabled_ui(valid, |ui| ui.add_sized(size, apply.wrap())).inner.clicked() {
-                self.apply_joint_preview(&ctx);
-            }
-            delete
+            let separate = split && delete(self, ui);
+            let stack = width < 2. * edit + gap;
+            let actions = |ui: &mut egui::Ui| {
+                let delete = separate || (!split && delete(self, ui));
+                let size = egui::vec2(if stack { width } else {
+                    ((ui.available_width() - gap) * 0.5).max(1.)
+                }, 30.);
+                let revert = crate::icons::labeled_button("undo", tr!("joinery.revert"), colors.ink);
+                if ui.add_enabled_ui(dirty, |ui| ui.add_sized(size, revert.wrap())).inner.clicked() {
+                    self.revert_joint_draft(&ctx);
+                }
+                let apply = crate::icons::labeled_button(
+                    "apply",
+                    RichText::new(tr!("common.apply"))
+                        .color(colors.surface)
+                        .semibold(),
+                    colors.surface,
+                )
+                .fill(colors.ink)
+                .stroke(Stroke::NONE);
+                if ui.add_enabled_ui(valid, |ui| ui.add_sized(size, apply.wrap())).inner.clicked() {
+                    self.apply_joint_preview(&ctx);
+                }
+                delete
+            };
+            if stack { ui.vertical(actions).inner } else { ui.horizontal(actions).inner }
         }).inner;
         if delete && let Some(id) = saved {
             self.delete_saved_joint(id, &ctx);
@@ -312,4 +331,39 @@ fn scope_card(ui: &mut egui::Ui, checked: bool, title: &str, detail: &str, compa
         response.on_hover_text(format!("{title}\n{detail}"));
     }
     clicked
+}
+
+#[cfg(test)]
+#[test]
+fn saved_joint_action_labels_fit_localized_sidebars() {
+    use crate::test_ui::ContextExt;
+    use benchup_core::i18n::set_language;
+    let (mut app, ctx, _) = super::tests::fixture();
+    app.main_section = MainSection::Joinery;
+    app.connection_sidebar_selection(&ctx);
+    app.refresh_joint_preview();
+    assert!(app.apply_joint_preview(&ctx));
+    let id = *app.doc.model.connections.keys().next().unwrap();
+    let mut issues = Vec::new();
+    for locale in ["fr_FR", "en_US", "es_419", "it_IT", "pt_BR", "vi_VN", "zh_CN"] {
+        set_language(locale);
+        for width in [264., 210., 400.] {
+            let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                app.joint_actions(ui, true, Some(id));
+            });
+            for label in [tr!("common.delete"), tr!("joinery.revert"), tr!("common.apply")] {
+                let fits = output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text)
+                        if text.galley.text() == label && text.galley.rows.len() == 1
+                        && text.pos.x + text.galley.size().x <= width + 1.)
+                });
+                if !fits {
+                    issues.push((locale, width, label));
+                }
+            }
+        }
+    }
+    set_language("en_US");
+    assert!(issues.is_empty(), "{issues:?}");
 }
