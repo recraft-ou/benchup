@@ -277,6 +277,50 @@ fn cnc_pick_respects_holes_depth_and_connected_bodies() {
 }
 
 #[test]
+fn quarter_turn_keeps_assembly_cuts_in_the_board_frame() {
+    for file in [
+        include_bytes!("../../../assets/start/bookshelf.bup").as_slice(),
+        include_bytes!("../../../assets/start/workbench.bup").as_slice(),
+        include_bytes!("../../../assets/start/side-table.bup").as_slice(),
+    ] {
+        let mut doc = crate::project_files::decode(file).unwrap();
+        let roots = doc.model.root_entities();
+        let original = doc.model.clone();
+        let signature = |model: &Model| {
+            let cnc = job(model);
+            let mut pieces = vec![];
+            for part in &cnc.parts {
+                let mut size = part.size.to_array().map(|d| (d * 1000.).round() as i64);
+                size.sort();
+                pieces.push((part.object, size, part.operations.len(), part.ready()));
+            }
+            pieces.sort();
+            (pieces, cnc.errors)
+        };
+        let baseline = signature(&original);
+        assert!(baseline.1.is_empty());
+        for axis in [DVec3::Z, DVec3::Y, DVec3::X] {
+            doc.model = original.clone();
+            doc.model.rotate_selection(&roots, DVec3::ZERO, axis, 90.).unwrap();
+            doc.model.validate().unwrap();
+            let after = signature(&doc.model);
+            eprintln!("TURN {:?} {axis:?} {} -> {} errors={:?}", doc.name, baseline.0.len(), after.0.len(), after.1);
+            assert!(after.1.is_empty(), "quarter turn broke a joint");
+            assert_eq!(after.0, baseline.0, "quarter turn changed the cuts");
+            doc.history = Default::default();
+            doc.history.record("Rotate", original.clone(), &doc.model);
+            let bytes = crate::project_files::encode(&serde_json::to_string(&doc).unwrap()).unwrap();
+            let mut saved = crate::project_files::decode(&bytes).unwrap();
+            assert_eq!(signature(&saved.model), baseline);
+            assert!(saved.history.undo(&mut saved.model));
+            assert!(saved.model == original);
+            assert!(saved.history.redo(&mut saved.model));
+            assert!(saved.model == doc.model);
+        }
+    }
+}
+
+#[test]
 fn cnc_drill_pattern_exports_every_bore_after_rotation() {
     use benchup_core::{drill::DrillSettings, drill_grid::Grid};
     let mut m = blank();
