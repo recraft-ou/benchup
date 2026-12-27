@@ -103,7 +103,9 @@ jobs:
         run: |
           sudo python3 scripts/install_linux_dependencies.py \
             build-essential pkg-config libx11-dev libxcb1-dev \
-            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libudev-dev
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libudev-dev \
+            libxkbcommon-x11-0 libxcb-xkb1 patchelf \
+            xvfb xauth xdotool libx11-xcb1 libvulkan1 mesa-vulkan-drivers
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.97.1
@@ -168,8 +170,28 @@ jobs:
           # The staged tool must start on this platform before it is packaged.
           "package/${{ matrix.tool }}" tools --names > /dev/null
 
+      # winit loads the keyboard libraries with dlopen, so inspecting the
+      # executable's linked dependencies alone misses them.
+      - name: Bundle X11 keyboard libraries
+        if: runner.os == 'Linux'
+        run: |
+          # Keep xkbcommon and its X11 extension at the same version.
+          install -Dm644 -t package/lib \
+            /usr/lib/x86_64-linux-gnu/{libxkbcommon.so.0,libxkbcommon-x11.so.0,libxcb-xkb.so.1}
+          for pkg in libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1; do
+            cp "/usr/share/doc/$pkg/copyright" "package/licenses/$pkg.txt"
+          done
+          # Each object needs its own search path for its direct dependencies.
+          patchelf --set-rpath '$ORIGIN/lib' package/benchup-app
+          patchelf --set-rpath '$ORIGIN' package/lib/libxkbcommon-x11.so.0
+
       - name: Create installer and update feed
         run: python scripts/desktop_release.py package --tag "$TAG_NAME" --platform "${{ matrix.platform }}"
+
+      - name: Check the packaged AppImage on X11
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: xvfb-run -a -s '-screen 0 800x600x24' bash scripts/check_appimage_x11.sh dist/*.AppImage
 
       - name: Remove temporary macOS keychain
         if: always() && runner.os == 'macOS'
