@@ -339,6 +339,7 @@ fn treatment_areas(
         .values()
         .flat_map(|object| object.entities.iter().map(move |id| (*id, object.id)))
         .collect();
+    let covered = benchup_tools::finish_sides::covered_by_object(model);
     let mut areas = std::collections::BTreeMap::new();
     for face in model.faces.values().filter(|face| {
         !model.is_hidden(face.id) && (selected.is_empty() || expanded.contains(&face.id))
@@ -346,7 +347,7 @@ fn treatment_areas(
         let Some(owner) = parents.get(&face.id).copied() else {
             continue;
         };
-        if !include(owner, &parents) {
+        if !include(owner, &parents) || covered.get(&owner).is_some_and(|faces| !faces.contains(&face.id)) {
             continue;
         }
         let area = model.face_area(face);

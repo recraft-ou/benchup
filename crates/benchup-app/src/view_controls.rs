@@ -882,12 +882,14 @@ fn display_style(ui: &mut egui::Ui, display: &mut DisplaySettings) {
             (&mut display.depth_cue, tr!("sidebar.depth_cue")),
             (&mut display.endpoints, tr!("sidebar.endpoints")),
             (&mut display.extensions, tr!("sidebar.extensions")),
+            (&mut display.smooth_curves, tr!("sidebar.smooth_curves")),
         ];
         let mut table = InspectorTable::new(ui.available_width(), [Column::flex(1.); 2]);
         for (index, row) in options.chunks_mut(2).enumerate() {
             table.row(ui, ("edge_options", index), |column, ui| {
-                let (value, label) = &mut row[column];
-                ui.control_checkbox(&mut **value, *label);
+                if let Some((value, label)) = row.get_mut(column) {
+                    ui.control_checkbox(&mut **value, *label);
+                }
             });
         }
         ui.add_enabled_ui(display.profiles, |ui| {

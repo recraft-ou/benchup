@@ -7,6 +7,7 @@ use benchup_core::{
     connections::ConnectionOperation,
     surface_treatment::{Appearance, Settings, Sheen, Step},
 };
+use benchup_tools::finish_sides::covered_faces;
 use eframe::egui;
 use finish_settings::{FinishType, Formula};
 use glam::{DMat3, Vec3};
@@ -233,6 +234,7 @@ pub(crate) fn appearance_changed(
     before.stock_material_id != after.stock_material_id
         || before.stock_material != after.stock_material
         || before.grain_axis() != after.grain_axis()
+        || before.surface_treatment.sides != after.surface_treatment.sides
         || (before.surface_treatment != after.surface_treatment
             || before.surface_treatment_customized != after.surface_treatment_customized)
             && before
@@ -451,7 +453,9 @@ pub(crate) struct Materials<'a> {
     model: &'a Model,
     entities: &'a EntityCache,
     catalog: Option<&'a Catalog>,
-    objects: HashMap<u64, Option<FaceMaterial>>,
+    /// Per part: the look of its finished faces, and when only some sides are
+    /// finished, the look of the rest and the faces the finish covers.
+    objects: HashMap<u64, Option<(FaceMaterial, Option<(FaceMaterial, BTreeSet<u64>)>)>>,
 }
 
 /// The part's grain frame: world to grain (grain axis first), and grain to world.
@@ -556,7 +560,7 @@ impl<'a> Materials<'a> {
         let tint = catalog.stock_tints.as_ref()
             .and_then(|colors| colors.get(&owner));
         if tint.is_none() && self.paint(face).is_some() { return None; }
-        *self.objects.entry(owner).or_insert_with(|| {
+        let looks = self.objects.entry(owner).or_insert_with(|| {
             let object = self.model.objects.get(&owner)?;
             let mut stock_owner = object;
             let mut wood = loop {
@@ -592,12 +596,21 @@ impl<'a> Materials<'a> {
                     || grain_origin(self.model, object, stock_owner.id),
                     |anchor| object.transform.unwrap_or_default().translation + *anchor,
                 );
-            local.is_finite().then_some(FaceMaterial {
+            let look = |surface: Surface| FaceMaterial {
                 color: surface.color,
                 params: surface.params,
                 local,
                 origin,
-            })
+            };
+            let bare = covered_faces(self.model, object).map(|covered| {
+                let recipe = Recipe::from_settings(&Settings::default());
+                (look(Surface::from_recipe(wood, &recipe, &catalog.products)), covered)
+            });
+            local.is_finite().then(|| (look(surface), bare))
+        });
+        looks.as_ref().map(|(finished, bare)| match bare {
+            Some((bare, covered)) if !covered.contains(&face) => *bare,
+            _ => *finished,
         })
     }
 }

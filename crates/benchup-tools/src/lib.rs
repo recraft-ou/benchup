@@ -17,6 +17,7 @@
 //! The crate has no network or UI dependencies and builds for `wasm32`.
 pub mod batch;
 pub mod files;
+pub mod finish_sides;
 pub mod ops;
 pub mod pairing;
 pub mod render;

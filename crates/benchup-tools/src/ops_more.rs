@@ -128,10 +128,13 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "set_finish",
-            "Set the sanding and finishing of objects (boards; a group sets every board in it), used by get_estimate and BenchUp's Time & Cost Estimates. sanding_grits lists the grits to sand with (e.g. [120, 180, 240]); pre_stain, stain and varnish switch a stage on with its coats, minutes_per_m2, drying hours and look (tint_rgb, strength 0-100, sheen). Omitted values keep their current or default values; the defaults are sanding 16 min/m² per grit; pre_stain 5 min/m², 1 coat, 0.25 h drying; stain 5 min/m², 1 coat, 8 h; varnish 6 min/m² per coat, 3 coats, 6 h between coats and 24 h after the last (final_drying_hours). The area is every face of each board. clear: true goes back to the project defaults.",
+            "Set the sanding and finishing of objects (boards; a group sets every board in it), used by get_estimate and BenchUp's Time & Cost Estimates. sanding_grits lists the grits to sand with (e.g. [120, 180, 240]); pre_stain, stain and varnish switch a stage on with its coats, minutes_per_m2, drying hours and look (tint_rgb, strength 0-100, sheen). Omitted values keep their current or default values; the defaults are sanding 16 min/m² per grit; pre_stain 5 min/m², 1 coat, 0.25 h drying; stain 5 min/m², 1 coat, 8 h; varnish 6 min/m² per coat, 3 coats, 6 h between coats and 24 h after the last (final_drying_hours). sides limits the finish to the faces looking that way, e.g. -y for the front only; the other faces stay bare wood and the choice follows the board when it moves (an empty list = every side again). The area is every finished face of each board. clear: true goes back to the project defaults.",
             json!({"ids": ids(), "clear": {"type": "boolean"},
                 "sanding_grits": {"type": "array", "items": {"type": "integer", "minimum": 24, "maximum": 3000}},
-                "pre_stain": step_schema(), "stain": step_schema(), "varnish": step_schema()}),
+                "pre_stain": step_schema(), "stain": step_schema(), "varnish": step_schema(),
+                "sides": {"type": "array", "items": {"anyOf": [
+                    {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z"]},
+                    {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}]}}}),
             &["ids"],
         ),
         def(
@@ -1884,6 +1887,34 @@ pub(super) struct FinishArgs {
     pre_stain: Option<StepArgs>,
     stain: Option<StepArgs>,
     varnish: Option<StepArgs>,
+    sides: Option<Vec<SideArg>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SideArg {
+    Name(String),
+    Vector([f64; 3]),
+}
+
+impl SideArg {
+    fn direction(&self) -> Result<DVec3, crate::ops::Fail> {
+        let direction = match self {
+            Self::Name(name) => match name.as_str() {
+                "+x" => DVec3::X,
+                "-x" => -DVec3::X,
+                "+y" => DVec3::Y,
+                "-y" => -DVec3::Y,
+                "+z" => DVec3::Z,
+                "-z" => -DVec3::Z,
+                _ => DVec3::ZERO,
+            },
+            Self::Vector(v) => DVec3::from_array(*v),
+        };
+        direction.try_normalize().ok_or_else(|| {
+            fail("unknown side", "Use +x, -x, +y, -y, +z, -z or an [x, y, z] direction.")
+        })
+    }
 }
 
 fn finish_product_link<'de, D: serde::Deserializer<'de>>(
@@ -1955,10 +1986,11 @@ pub(super) fn set_finish(model: &mut Model, a: FinishArgs) -> Res {
         && a.pre_stain.is_none()
         && a.stain.is_none()
         && a.varnish.is_none()
+        && a.sides.is_none()
     {
         return Err(fail(
             "nothing to set",
-            "Pass sanding_grits, pre_stain, stain or varnish, or clear: true.",
+            "Pass sanding_grits, pre_stain, stain, varnish or sides, or clear: true.",
         ));
     }
     if let Some(grits) = &a.sanding_grits
@@ -1969,6 +2001,9 @@ pub(super) fn set_finish(model: &mut Model, a: FinishArgs) -> Res {
             "List up to 20 grits between 24 and 3000.",
         ));
     }
+    let sides = a.sides.as_ref()
+        .map(|sides| sides.iter().map(SideArg::direction).collect::<Result<Vec<_>, _>>())
+        .transpose()?;
     // A group sets every object inside it; finishing is counted per board.
     let mut targets: BTreeSet<u64> = model
         .expand_entities(&set)
@@ -2026,6 +2061,11 @@ pub(super) fn set_finish(model: &mut Model, a: FinishArgs) -> Res {
             if let Some(args) = args {
                 apply_step(step, args, what)?;
             }
+        }
+        if let Some(sides) = &sides {
+            settings.sides = sides.iter()
+                .filter_map(|side| crate::finish_sides::to_part(object, *side))
+                .collect();
         }
         settings.sanitize();
         object.surface_treatment = settings;
@@ -2136,6 +2176,8 @@ pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
     let in_scope = |id: u64| scope.as_ref().is_none_or(|s| s.contains(&id));
     // Each face counts once, for the object that holds it.
     let mut areas: BTreeMap<u64, f64> = BTreeMap::new();
+    let covered = crate::finish_sides::covered_by_object(model);
+    let mut covered_areas: BTreeMap<u64, f64> = BTreeMap::new();
     for object in model.objects.values() {
         if model.is_hidden(object.id) {
             continue;
@@ -2149,13 +2191,16 @@ pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
             let area = model.face_area(face);
             if area.is_finite() && area > 0. && !model.is_hidden(face.id) {
                 *areas.entry(object.id).or_default() += area;
+                if covered.get(&object.id).is_none_or(|faces| faces.contains(&face.id)) {
+                    *covered_areas.entry(object.id).or_default() += area;
+                }
             }
         }
     }
     let defaults = surface_treatment::Settings::default();
     let mut tasks: BTreeMap<String, (f64, f64, usize)> = BTreeMap::new();
     let mut finished = 0;
-    for (id, area) in &areas {
+    for id in areas.keys() {
         let mut settings = model.objects[id]
             .surface_treatment_override()
             .unwrap_or(&defaults)
@@ -2164,7 +2209,7 @@ pub(super) fn get_estimate(model: &Model, a: EstimateArgs) -> Res {
         if settings.any_enabled() {
             finished += 1;
         }
-        for (task, duration) in settings.tasks(*area) {
+        for (task, duration) in settings.tasks(covered_areas.get(id).copied().unwrap_or(0.)) {
             let entry = tasks.entry(task.label()).or_default();
             entry.0 += duration.work;
             // Boards dry together after each coat; wait for the slowest one.

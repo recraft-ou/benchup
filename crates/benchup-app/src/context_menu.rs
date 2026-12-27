@@ -26,6 +26,8 @@ pub(super) enum ContextAction {
     Unhide,
     Lock,
     Unlock,
+    FinishSide,
+    FinishAllSides,
 }
 
 impl BenchUpApp {
@@ -186,6 +188,9 @@ impl BenchUpApp {
                     keep_hidden,
                 );
             }
+            FinishSide | FinishAllSides if !locked => {
+                self.set_finish_sides(matches!(action, FinishSide), ctx);
+            }
             Unlock => {
                 let before = self.doc.model.clone();
                 let ids = self.doc.model.expand_entities(&self.selected);
@@ -203,6 +208,47 @@ impl BenchUpApp {
             _ => {}
         }
     }
+    /// Selected objects with everything in them, and the parts of selected faces.
+    fn finish_side_parts(&self) -> BTreeSet<u64> {
+        let model = &self.doc.model;
+        let faces = self.selected.iter().filter(|id| model.faces.contains_key(id));
+        model
+            .expand_entities(&self.selected)
+            .into_iter()
+            .filter(|id| model.objects.contains_key(id))
+            .chain(faces.filter_map(|id| model.parent(*id)))
+            .collect()
+    }
+
+    /// Limit the finish of the selected faces' parts to the sides they look to,
+    /// or finish the selected parts all round again.
+    fn set_finish_sides(&mut self, limit: bool, ctx: &egui::Context) {
+        use benchup_tools::{finish_sides, scene};
+        let before = self.doc.model.clone();
+        let mut sides: std::collections::BTreeMap<u64, Vec<DVec3>> = Default::default();
+        if limit {
+            for &face in self.selected.iter().filter(|id| before.faces.contains_key(id)) {
+                let Some(owner) = before.parent(face) else { continue };
+                let side = scene::outward_normal(&before, face)
+                    .and_then(|normal| finish_sides::to_part(&before.objects[&owner], normal));
+                let chosen = sides.entry(owner).or_default();
+                chosen.extend(side.filter(|side| chosen.iter().all(|other| other.dot(*side) < 0.999)));
+            }
+        } else {
+            sides.extend(self.finish_side_parts().into_iter()
+                .filter(|id| !before.objects[id].surface_treatment.sides.is_empty())
+                .map(|id| (id, Vec::new())));
+        }
+        for (id, sides) in sides {
+            let object = self.doc.model.objects.get_mut(&id).unwrap();
+            let mut settings = object.surface_treatment_override().unwrap_or(&self.time_estimates).clone();
+            settings.sides = sides;
+            object.surface_treatment = settings;
+            object.surface_treatment_customized = true;
+        }
+        self.finish_edit(tr!("time_estimates.change_sanding_and_finishing"), before, ctx);
+    }
+
     pub(super) fn context_menu(&mut self, response: &egui::Response) {
         self.context_menu_with(response, |_, _| {});
     }
@@ -354,7 +400,8 @@ impl BenchUpApp {
                 ContextAction::Lock => Some("lock"),
                 ContextAction::Unlock => Some("unlock"),
                 ContextAction::CleanAligned => Some("clean_aligned"),
-                ContextAction::Ungroup | ContextAction::Explode => None,
+                ContextAction::Ungroup | ContextAction::Explode
+                | ContextAction::FinishSide | ContextAction::FinishAllSides => None,
             };
             let mut button = Self::menu_item_button(ui, label, icon);
             if let Some((modifiers, key)) = shortcut {
@@ -445,6 +492,22 @@ impl BenchUpApp {
             ContextAction::CleanAligned,
         );
         ui.separator();
+        let model = &self.doc.model;
+        let faces = self.selected.iter().any(|id| {
+            model.faces.contains_key(id) && model.parent(*id).is_some()
+        });
+        let one_sided = self.finish_side_parts().iter().any(|id| {
+            !model.objects[id].surface_treatment.sides.is_empty()
+        });
+        if faces {
+            item(ui, tr!("context_menu.finish_side"), editable, ContextAction::FinishSide);
+        }
+        if one_sided {
+            item(ui, tr!("context_menu.finish_all_sides"), editable, ContextAction::FinishAllSides);
+        }
+        if faces || one_sided {
+            ui.separator();
+        }
         if self
             .selected
             .iter()

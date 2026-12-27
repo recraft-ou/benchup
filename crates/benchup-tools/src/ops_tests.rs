@@ -1451,3 +1451,40 @@ fn a_stable_stock_id_works_together_with_a_species() {
     assert_eq!(model.stock_materials[&id].species.as_deref(), Some("pine"), "leaving species out keeps it");
     err(&mut model, &mut env, "create_stock_material", stock(json!("oak")));
 }
+
+#[test]
+fn a_finish_on_one_side_follows_the_board_and_counts_only_that_side() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let board = ok(&mut model, &mut env, "create_board", json!({"name": "Leaf", "origin_mm": [0, 0, 0], "size_mm": [1000, 50, 2000]}));
+    let id = board.created[0];
+    let stain = json!({"coats": 1, "minutes_per_m2": 10});
+    let area = |model: &Model| -> f64 {
+        crate::finish_sides::covered_faces(model, &model.objects[&id]).unwrap()
+            .iter().map(|face| model.face_area(&model.faces[face])).sum()
+    };
+    let out = ok(&mut model, &mut env, "set_finish", json!({"ids": [id], "stain": stain, "sides": ["-y"]}));
+    assert_eq!(out.result["finish"]["sides"], json!(["-y"]));
+    assert!((area(&model) - 2.).abs() < 1e-9);
+    let estimate = ok(&mut model, &mut env, "get_estimate", json!({}));
+    assert_eq!(estimate.result["finishing"][0]["work_minutes"], json!(20.0));
+
+    // Turned a quarter, the front looks to +x; mirrored, to -x.
+    model.rotate_selection(&BTreeSet::from([id]), DVec3::ZERO, DVec3::Z, 90.).unwrap();
+    assert_eq!(scene::finish_json(&model, id).unwrap()["sides"], json!(["+x"]));
+    assert!((area(&model) - 2.).abs() < 1e-9);
+    model.flip_selection(&BTreeSet::from([id]), benchup_core::Axis::X).unwrap();
+    assert_eq!(scene::finish_json(&model, id).unwrap()["sides"], json!(["-x"]));
+    assert!((area(&model) - 2.).abs() < 1e-9);
+
+    // The way the faces wind does not matter, together or one by one.
+    for face in model.faces.values_mut() { face.vertices.reverse(); }
+    assert!((area(&model) - 2.).abs() < 1e-9);
+    model.faces.values_mut().next().unwrap().vertices.reverse();
+    assert!((area(&model) - 2.).abs() < 1e-9);
+
+    let bad = err(&mut model, &mut env, "set_finish", json!({"ids": [id], "sides": ["front"]}));
+    assert!(bad.to_string().contains("side"));
+    let out = ok(&mut model, &mut env, "set_finish", json!({"ids": [id], "sides": []}));
+    assert!(out.result["finish"].get("sides").is_none() && out.result["finish"]["stain"]["coats"] == 1);
+    assert!(crate::finish_sides::covered_faces(&model, &model.objects[&id]).is_none());
+}

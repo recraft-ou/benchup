@@ -341,12 +341,17 @@ pub fn finish_json(model: &Model, id: u64) -> Option<Value> {
         }
         out
     };
-    Some(json!({
+    let mut out = json!({
         "sanding_grits": grits,
         "pre_stain": step(&settings.pre_stain),
         "stain": step(&settings.stain),
         "varnish": step(&settings.varnish),
-    }))
+    });
+    let sides = crate::finish_sides::world_sides(&model.objects[&id]);
+    if !sides.is_empty() {
+        out["sides"] = sides.iter().map(|side| facing_name(*side).map_or_else(|| unit(*side), Value::from)).collect();
+    }
+    Some(out)
 }
 
 pub fn stock_list(model: &Model, catalog: &BTreeMap<MaterialId, StockMaterial>) -> Vec<Value> {

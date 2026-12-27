@@ -148,6 +148,10 @@ pub struct Settings {
     pub pre_stain: Step,
     pub stain: Step,
     pub varnish: Step,
+    /// Sides the recipe is used on, as outward unit directions in the part's own
+    /// frame, so they follow the part when it moves. Empty means every side.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sides: Vec<crate::DVec3>,
 }
 
 impl Default for Settings {
@@ -173,6 +177,7 @@ impl Default for Settings {
                 final_drying_hours: Some(24.),
                 ..Step::default()
             },
+            sides: Vec::new(),
         }
     }
 }
@@ -260,6 +265,7 @@ impl Settings {
         self.pre_stain.sanitize(&defaults.pre_stain, false);
         self.stain.sanitize(&defaults.stain, false);
         self.varnish.sanitize(&defaults.varnish, false);
+        self.sides.retain(|side| side.is_finite() && side.length_squared() > 0.);
     }
 
     pub fn any_enabled(&self) -> bool {

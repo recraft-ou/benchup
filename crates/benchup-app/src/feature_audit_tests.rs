@@ -51,6 +51,7 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
                 "x_ray" => "x_ray",
                 "edges" => "edges",
                 "back_edges" => "back_edges",
+                "smooth_curves" => "smooth_curves",
                 "profiles" => "profiles",
                 "depth_cue" => "depth_cue",
                 "endpoints" => "endpoints",
@@ -417,6 +418,7 @@ option!(option_profiles, "profiles", "Profiles");
 option!(option_depth_cue, "depth_cue", "Depth cue");
 option!(option_endpoints, "endpoints", "Endpoints");
 option!(option_extensions, "extensions", "Extensions");
+option!(option_smooth_curves, "smooth_curves", "Smooth curves");
 #[test]
 fn section_axes_control_plane_visibility() {
     fn has_plane_control(shape: &egui::Shape) -> bool {

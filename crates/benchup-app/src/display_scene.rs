@@ -107,12 +107,18 @@ pub(super) fn edge_is_profile(
     entities: &renderer::EntityCache,
     display: &DisplaySettings,
 ) -> bool {
-    let smooth = model.routing_appearance.smooth_edges.contains(&edge.id);
+    let routed = model.routing_appearance.smooth_edges.contains(&edge.id);
+    let smooth = routed || display.smooth_curves && cache.is_smooth(edge.a, edge.b);
+    let mut reference = None;
     let mut neighbors = cache.adjacent_faces(edge.a, edge.b).iter()
         .filter(|&&id| entities.get(id).displayed(display))
         .map(|&id| {
             let face = cache.get(id);
-            let normal = if smooth { face.winding_normal } else { face.normal };
+            let mut normal = if smooth { face.winding_normal } else { face.normal };
+            // The facets of a drawn curve may wind either way.
+            if smooth && !routed && normal.dot(*reference.get_or_insert(normal)) < 0. {
+                normal = -normal;
+            }
             normal.dot(toward_eye) > 0.
         });
     let Some(first) = neighbors.next() else { return !smooth };

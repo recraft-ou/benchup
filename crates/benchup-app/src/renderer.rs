@@ -3,7 +3,7 @@ use egui::{Color32, Rect};
 use crate::app::JoineryScope;
 use crate::app::surface_appearance::{Catalog, FaceMaterial};
 use benchup_core::{Camera, CameraView, DVec2, DVec3, Face, Model};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[path = "resident_scene.rs"]
@@ -22,6 +22,15 @@ use scene_buffers::GpuBuffers;
 pub(crate) use scale_handles::{Cache as ScaleHandleCache, paint as paint_scale_handles};
 pub(crate) use resident::{CaptureScene, edited_geometry as geometry_changes, supported as resident_supported, supported_capture as resident_capture_supported};
 
+/// The normal to shade a point of a face with: Router profiles bring their own,
+/// other curves take the blend between their facets. `cached.normal` when flat.
+pub(crate) fn shading_normal(model: &Model, id: u64, cached: &CachedFace, point: DVec3) -> DVec3 {
+    if cached.is_curved() {
+        return cached.curve_normal(point);
+    }
+    model.routing_appearance.normal_at(model, id, point, cached.normal)
+}
+
 /// Stock and cut creases can receive ordinary strokes. Smooth seams are
 /// candidates for silhouettes, which the renderer resolves against the view.
 pub(crate) fn stroke_edges(model: &Model) -> impl Iterator<Item = &benchup_core::Edge> {
@@ -31,6 +40,12 @@ pub(crate) fn stroke_edges(model: &Model) -> impl Iterator<Item = &benchup_core:
             || cuts.sharp_edges.contains(&edge.id)
             || cuts.smooth_edges.contains(&edge.id)
     })
+}
+
+/// Faces that turn less than this across an edge are drawn as one curve, as
+/// between the facets of a Router profile.
+fn smooth_curve_cos() -> f64 {
+    20_f64.to_radians().cos()
 }
 
 /// Shared reference geometry fade, measured along the camera's forward axis.
@@ -1193,7 +1208,7 @@ impl Mesh {
         for vertex in &mut self.vertices[start..] {
             let world = inverse * DVec3::from_array(vertex.position.map(f64::from)).extend(1.);
             let point = world.truncate() / world.w;
-            let normal = model.routing_appearance.normal_at(model, face.face.id, point, face.cached.normal);
+            let normal = shading_normal(model, face.face.id, face.cached, point);
             let flat = lighting.shade(Color32::WHITE, face.cached.normal, point).r() as f32;
             let smooth = lighting.shade(Color32::WHITE, normal, point).r() as f32;
             let factor = smooth / flat.max(1.);
@@ -4103,6 +4118,7 @@ pub struct FaceCache {
     glue_frames: BTreeMap<u64, benchup_core::InstanceTransform>,
     adjacent_faces: BTreeMap<(u64, u64), Vec<u64>>,
     vertex_faces: std::collections::HashMap<u64, Vec<u64>>,
+    smooth_edges: std::collections::HashSet<(u64, u64)>,
     max_edge_faces: usize,
     revision: u64,
     #[cfg(test)]
@@ -4123,6 +4139,26 @@ pub struct CachedFace {
     plane: Option<benchup_core::faces::Plane>,
     rings: Vec<Vec<DVec2>>,
     pub(crate) glue: Option<GlueMesh>,
+    /// Shading normals at the corners of a face that is a facet of a curve.
+    smooth: Vec<(DVec3, DVec3)>,
+}
+
+impl CachedFace {
+    pub(crate) fn is_curved(&self) -> bool {
+        !self.smooth.is_empty()
+    }
+    /// The shading normal at a point of the face, blended between its corners.
+    pub(crate) fn curve_normal(&self, point: DVec3) -> DVec3 {
+        let mut normal = DVec3::ZERO;
+        for &(corner, value) in &self.smooth {
+            let distance = corner.distance_squared(point);
+            if distance < 1e-18 {
+                return value;
+            }
+            normal += value / distance;
+        }
+        normal.try_normalize().unwrap_or(self.normal)
+    }
 }
 
 #[derive(Clone)]
@@ -4152,6 +4188,84 @@ impl FaceCache {
         self.adjacent_faces
             .get(&(a.min(b), a.max(b)))
             .map_or(&[], Vec::as_slice)
+    }
+    pub(crate) fn faces_at(&self, vertex: u64) -> &[u64] {
+        self.vertex_faces.get(&vertex).map_or(&[], Vec::as_slice)
+    }
+    /// An edge between two facets of a curve: they carry on across it, turning
+    /// less than 20 degrees. Coplanar neighbours keep their line, as it was drawn.
+    pub(crate) fn is_smooth(&self, a: u64, b: u64) -> bool {
+        self.smooth_edges.contains(&(a.min(b), a.max(b)))
+    }
+    fn find_smooth(&self, model: &Model, a: u64, b: u64) -> bool {
+        let &[first, second] = self.adjacent_faces(a, b) else { return false };
+        // The Router has its own smooth seams and corners.
+        if [first, second].iter().any(|id| model.routing_appearance.faces.contains(id)) {
+            return false;
+        }
+        let (first, second) = (&self.faces[&first], &self.faces[&second]);
+        let turn = first.normal.dot(second.normal).abs();
+        if turn <= smooth_curve_cos() || turn >= 1. - 1e-8 || first.reference_image || second.reference_image {
+            return false;
+        }
+        // Tell a facet from the thin end of a wedge, whatever way the faces wind.
+        let inward = |face: &CachedFace| {
+            let ring = &face.boundary.vertices;
+            (0..ring.len()).find_map(|i| {
+                let pair = (ring[i], ring[(i + 1) % ring.len()]);
+                (pair == (a, b) || pair == (b, a)).then(|| {
+                    let along = face.positions[(i + 1) % ring.len()] - face.positions[i];
+                    face.winding_normal.cross(along).normalize_or_zero()
+                })
+            })
+        };
+        matches!((inward(first), inward(second)), (Some(a), Some(b)) if a.dot(b) < 0.)
+    }
+    /// Refresh the smooth edges and corner normals around the changed corners.
+    fn update_smooth(&mut self, model: &Model, corners: &BTreeSet<u64>) {
+        let near: BTreeSet<u64> = corners.iter().flat_map(|id| self.faces_at(*id)).copied().collect();
+        let sides = |ring: &[u64]| -> Vec<(u64, u64)> {
+            (0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()])).collect()
+        };
+        let pairs: BTreeSet<_> = near.iter()
+            .flat_map(|id| sides(&self.faces[id].boundary.vertices))
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .collect();
+        for (a, b) in pairs {
+            if self.find_smooth(model, a, b) {
+                self.smooth_edges.insert((a, b));
+            } else {
+                self.smooth_edges.remove(&(a, b));
+            }
+        }
+        for id in near {
+            let face = &self.faces[&id];
+            let mut touched = BTreeSet::new();
+            for (a, b) in sides(&face.boundary.vertices) {
+                if self.is_smooth(a, b) {
+                    touched.extend([a, b]);
+                }
+            }
+            let smooth = if touched.is_empty() { Vec::new() } else {
+                face.boundary.vertices.iter().chain(face.boundary.holes.iter().flatten())
+                    .zip(&face.positions)
+                    .map(|(vertex, &position)| {
+                        if !touched.contains(vertex) { return (position, face.normal); }
+                        // Weigh by area, so a flat side next to a rounded edge stays flat.
+                        let normal: DVec3 = self.faces_at(*vertex).iter()
+                            .map(|id| &self.faces[id])
+                            .filter_map(|other| {
+                                let turn = face.normal.dot(other.normal);
+                                (turn.abs() > smooth_curve_cos())
+                                    .then(|| other.normal * other.area * turn.signum())
+                            })
+                            .sum();
+                        (position, normal.try_normalize().unwrap_or(face.normal))
+                    })
+                    .collect()
+            };
+            self.faces.get_mut(&id).unwrap().smooth = smooth;
+        }
     }
     pub fn update(&mut self, model: &Model) {
         self.source_revision = None;
@@ -4194,8 +4308,10 @@ impl FaceCache {
         if dirty.is_empty() && vertices.is_empty() && glue_dirty.is_empty() {
             return;
         }
+        let mut corners = BTreeSet::new();
         for id in &dirty {
             if let Some(cached) = self.faces.remove(id) {
+                corners.extend(cached.boundary.vertices.iter().copied());
                 for ring in
                     std::iter::once(&cached.boundary.vertices).chain(cached.boundary.holes.iter())
                 {
@@ -4206,6 +4322,7 @@ impl FaceCache {
                             faces.retain(|face| face != id);
                             if faces.is_empty() {
                                 self.adjacent_faces.remove(&pair);
+                                self.smooth_edges.remove(&pair);
                             }
                         }
                         if let Some(faces) = self.vertex_faces.get_mut(&a) {
@@ -4230,6 +4347,7 @@ impl FaceCache {
                     self.vertex_faces.entry(a).or_default().push(*id);
                 }
             }
+            corners.extend(face.vertices.iter().copied());
             let positions = || {
                 face.vertices
                     .iter()
@@ -4289,9 +4407,11 @@ impl FaceCache {
                     plane,
                     rings,
                     glue: None,
+                    smooth: Vec::new(),
                 },
             );
         }
+        self.update_smooth(model, &corners);
         for id in glue_dirty {
             if let Some(cached) = self.faces.get_mut(&id) {
                 cached.glue = cached.plane.filter(|_| model.wood_glue.contains_key(&id)).map(|mut plane| {

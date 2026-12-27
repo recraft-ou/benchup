@@ -8090,10 +8090,8 @@ impl BenchUpApp {
                     face,
                     cached,
                     color,
-                    smooth: model
-                        .routing_appearance
-                        .faces
-                        .contains(&face.id)
+                    smooth: (model.routing_appearance.faces.contains(&face.id)
+                        || display.smooth_curves && cached.is_curved())
                         .then_some((model, &lighting)),
                     surface: surface.map(|mut surface| {
                         surface.params[3] = lighting.finish_highlight(
@@ -8163,7 +8161,9 @@ impl BenchUpApp {
                 let mut wireframe_draws = Vec::new();
                 for e in renderer::stroke_edges(model) {
                     let entity = entities.get(e.id);
-                    let smooth = model.routing_appearance.smooth_edges.contains(&e.id);
+                    let curve = display.smooth_curves && self.face_cache.is_smooth(e.a, e.b);
+                    let smooth = model.routing_appearance.smooth_edges.contains(&e.id)
+                        || curve && !self.selected.contains(&e.id) && hover != Some(e.id);
                     if !entity.displayed(display) {
                         if !smooth
                             && selected_pass

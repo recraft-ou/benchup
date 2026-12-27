@@ -288,7 +288,8 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     if width>=0.0 && camera.interaction.z==0u && camera.interaction.y==0u && !stroke_active {return output;}
     let factors=preview_factors(state);
     let transformed_a=preview_point(world_a,state,interaction.x);
-    if silhouette_only != 0u {
+    // 2 marks a line between facets of a curve, which can be picked by itself.
+    if silhouette_only == 1u || (silhouette_only == 2u && (slot_state(interaction.y)&1u)==0u && camera.interaction.x!=interaction.y) {
         if faces.x == 0u { return output; }
         if faces.y != 0u {
             let toward_eye = view_toward_eye(transformed_a);

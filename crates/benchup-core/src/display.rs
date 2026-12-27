@@ -75,6 +75,8 @@ pub struct DisplaySettings {
     pub move_wireframe: bool,
     pub edges: bool,
     pub back_edges: bool,
+    /// Leave out the lines between the facets of a curve and shade across them.
+    pub smooth_curves: bool,
     pub profiles: bool,
     pub profile_width: f64,
     pub depth_cue: bool,
@@ -142,6 +144,7 @@ impl Default for DisplaySettings {
             move_wireframe: false,
             edges: true,
             back_edges: false,
+            smooth_curves: true,
             profiles: false,
             profile_width: 3.,
             depth_cue: false,

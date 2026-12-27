@@ -590,6 +590,16 @@ impl SceneCache {
                         dirty.extend(model.expand_entities(&touched).into_iter().filter(|id| model.faces.contains_key(id)));
                     }
                 }
+                if key.display.smooth_curves {
+                    // A changed facet bends the shading of its neighbours too.
+                    let source = self.resident.source.as_ref().unwrap();
+                    let corners: std::collections::BTreeSet<u64> = dirty.iter()
+                        .flat_map(|id| [source.faces.get(id), model.faces.get(id)])
+                        .flatten()
+                        .flat_map(|face| face.vertices.iter().copied())
+                        .collect();
+                    dirty.extend(corners.iter().flat_map(|id| faces.faces_at(*id)));
+                }
                 (dirty.len() < 4096).then_some(dirty)
             });
             if let Some(dirty) = dirty {
@@ -884,7 +894,11 @@ impl Geometry {
                     }
                     vertices.push(FaceVertex {
                         position: point(p),
-                        normal: model.routing_appearance.normal_at(model, face.id, p, cached.normal).as_vec3().to_array(),
+                        normal: if key.display.smooth_curves {
+                            super::shading_normal(model, face.id, cached, p)
+                        } else {
+                            model.routing_appearance.normal_at(model, face.id, p, cached.normal)
+                        }.as_vec3().to_array(),
                         anchor: point(anchor),
                         color: color.to_array(),
                         face_id,
@@ -944,7 +958,9 @@ impl Geometry {
         let mut endpoints: std::collections::BTreeMap<u64, Vec<u32>> = Default::default();
         for edge in stroke_edges(model).filter(|e| dirty.is_none_or(|dirty| dirty.contains(&e.id))) {
             let state = entities.get(edge.id);
-            let silhouette_only = model.routing_appearance.smooth_edges.contains(&edge.id);
+            let routed = model.routing_appearance.smooth_edges.contains(&edge.id);
+            let curve = !routed && key.display.smooth_curves && faces.is_smooth(edge.a, edge.b);
+            let silhouette_only = routed || curve;
             if !state.displayed(&key.display) {
                 if !silhouette_only && let Some(owner) = state.hidden_wireframe_owner() {
                     let (a, b) = model.points(edge);
@@ -978,7 +994,9 @@ impl Geometry {
                     .unwrap_or_default()
             };
             let (n0, i0, f0) = surface(0);
-            let (n1, i1, f1) = surface(1);
+            let (mut n1, i1, f1) = surface(1);
+            // Drawn faces may wind either way; the outline test needs one side.
+            if curve && n0.dot(n1) < 0. { n1 = -n1; }
             let (n2, i2, f2) = surface(2);
             let (n3, i3, f3) = surface(3);
             let (a, b) = model.points(edge);
@@ -998,7 +1016,7 @@ impl Geometry {
                 width,
                 faces: [f0, f1, f2, f3],
                 interaction: hierarchy.pair(edge.id),
-                silhouette_only: u32::from(silhouette_only),
+                silhouette_only: if curve { 2 } else { u32::from(silhouette_only) },
             });
         }
         // Original routed paths are interaction-only instances. The shader

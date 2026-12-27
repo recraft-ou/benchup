@@ -17,6 +17,17 @@ pub(super) struct PartGroups {
     quantities: BTreeMap<u64, usize>,
 }
 
+/// Sides are kept in each part's own frame, so a front and a back wall log can
+/// name them differently while being the same piece to cut.
+fn same_treatment(
+    a: Option<&benchup_core::surface_treatment::Settings>,
+    b: Option<&benchup_core::surface_treatment::Settings>,
+) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a == b };
+    a.sides.len() == b.sides.len()
+        && benchup_core::surface_treatment::Settings { sides: b.sides.clone(), ..a.clone() } == *b
+}
+
 impl PartGroups {
     pub(super) fn new(model: &Model, evaluated: Option<&GeometryEvaluation>) -> Self {
         let parents: BTreeMap<_, _> = model
@@ -90,7 +101,7 @@ impl PartGroups {
                 let other_treatment =
                     std::iter::successors(Some(*other), |id| parents.get(id).copied())
                         .find_map(|id| model.objects[&id].surface_treatment_override());
-                treatment == other_treatment && part.matches(candidate)
+                same_treatment(treatment, other_treatment) && part.matches(candidate)
             });
             let representative = if let Some((representative, _)) = equivalent {
                 *representative

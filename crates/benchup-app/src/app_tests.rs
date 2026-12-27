@@ -12430,3 +12430,91 @@ fn plan_stage_scrolls_from_the_toolbar_while_the_right_footer_stays_fixed() {
     assert!(find_text_position(&frame, tr!("plan.plan_with")).is_none_or(|p| p.y < toolbar.y - 1.));
     assert_eq!(text_position(&frame, tr!("common.export_pdf")), footer);
 }
+
+/// A prism on an outline in XY, 1 m high, as one part.
+fn prism(points: &[DVec3]) -> (Model, u64) {
+    let mut model = Model::default();
+    let face = properties_outline(&mut model, points);
+    let normal = benchup_core::faces::plane(&model, &model.faces[&face].vertices).unwrap().normal;
+    model.push_pull(face, normal.z).unwrap();
+    let ids = model.faces.keys().chain(model.edges.keys()).copied().collect();
+    let part = model.make_object(&ids, false, "Prism").unwrap();
+    (model, part)
+}
+
+fn circle(sides: usize) -> Vec<DVec3> {
+    (0..sides).map(|i| {
+        let angle = i as f64 / sides as f64 * std::f64::consts::TAU;
+        DVec3::new(angle.cos(), angle.sin(), 0.)
+    }).collect()
+}
+
+#[test]
+fn smooth_curves_hide_facet_lines_and_blend_shading_but_keep_corners() {
+    let smooth = |model: &Model| {
+        let mut cache = renderer::FaceCache::default();
+        cache.update(model);
+        let count = model.edges.values().filter(|e| cache.is_smooth(e.a, e.b)).count();
+        (cache, count)
+    };
+    let (mut model, _) = prism(&circle(24));
+    let (mut cache, count) = smooth(&model);
+    assert_eq!(count, 24, "only the lines along the cylinder");
+    for (id, face) in &model.faces {
+        let cached = cache.get(*id);
+        assert_eq!(cached.is_curved(), cached.normal.z.abs() < 0.5, "caps stay flat");
+        if cached.is_curved() {
+            for vertex in &face.vertices {
+                let p = model.vertices[vertex].position;
+                let round = DVec3::new(p.x, p.y, 0.).normalize();
+                assert!(renderer::shading_normal(&model, *id, cached, p).dot(round).abs() > 1. - 1e-9);
+            }
+        }
+    }
+    // An edit refreshes the retained result as a fresh cache would.
+    let side = *model.faces.iter().find(|(id, _)| cache.get(**id).is_curved()).unwrap().0;
+    model.faces.remove(&side);
+    cache.update(&model);
+    assert_eq!(model.edges.values().filter(|e| cache.is_smooth(e.a, e.b)).count(), 22);
+    assert_eq!(smooth(&model).1, 22);
+
+    assert_eq!(smooth(&prism(&circle(12)).0).1, 0, "30 degree corners keep their lines");
+    // Two faces that nearly fold back on each other are a sharp edge, not a curve.
+    let (wedge, _) = prism(&[DVec3::ZERO, DVec3::new(1., -0.05, 0.), DVec3::new(1., 0.05, 0.)]);
+    assert_eq!(smooth(&wedge).1, 0);
+}
+
+#[test]
+fn menu_limits_the_finish_to_the_selected_side_and_back() {
+    use benchup_core::surface_treatment::Settings;
+    let ctx = egui::Context::default();
+    let (mut model, part) = prism(&[DVec3::ZERO, DVec3::X, DVec3::new(1., 0.1, 0.), DVec3::new(0., 0.1, 0.)]);
+    let mut settings = Settings::default();
+    settings.stain.enabled = true;
+    settings.stain.appearance.tint = Some([124, 40, 30]);
+    settings.stain.appearance.strength = Some(100);
+    model.objects.get_mut(&part).unwrap().surface_treatment = settings;
+    model.objects.get_mut(&part).unwrap().stock_material_id = Some(benchup_core::MaterialId::new_v4());
+    let front = *model.faces.keys()
+        .find(|id| benchup_tools::scene::outward_normal(&model, **id).unwrap().y < -0.9).unwrap();
+    let colors = |model: &Model| {
+        let mut entities = renderer::EntityCache::default();
+        entities.update(model);
+        let catalog = surface_appearance::Catalog::from_defaults_for_test(&Settings::default());
+        let mut materials = surface_appearance::Materials::new(model, &entities, Some(&catalog));
+        model.faces.keys().map(|id| (*id, materials.for_face(*id).unwrap().color)).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let all_round = colors(&model);
+    let doc = Document { model, ..Default::default() };
+    let mut app = BenchUpApp::with_document(doc, None, true);
+    app.selected = BTreeSet::from([front]);
+    app.context_action(&ctx, ContextAction::FinishSide);
+    let one_side = colors(&app.doc.model);
+    assert_eq!(one_side[&front], all_round[&front]);
+    assert!(one_side.iter().all(|(id, color)| *id == front || *color != all_round[id]));
+    let saved = serde_json::to_string(&app.doc).unwrap();
+    assert_eq!(colors(&Document::from_json(&saved).unwrap().model), one_side);
+    app.selected = BTreeSet::from([part]);
+    app.context_action(&ctx, ContextAction::FinishAllSides);
+    assert_eq!(colors(&app.doc.model), all_round);
+}
