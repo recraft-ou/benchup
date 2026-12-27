@@ -19,6 +19,23 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    /// Pointer coordinates and offsets are lengths in the entry face frame.
+    /// Scale from the source each time, including when reusing a preview.
+    pub(crate) fn scaled(&self, factor: f64) -> Result<Self, &'static str> {
+        let mut scaled = self.clone();
+        scaled.pointer *= factor;
+        for line in [&mut scaled.grid.columns, &mut scaled.grid.rows] {
+            line.pitch *= factor;
+            line.inset *= factor;
+        }
+        let mut checked = scaled.grid;
+        checked.sanitize();
+        if checked != scaled.grid || !scaled.pointer.is_finite() {
+            return Err(tr!("drill.grid_invalid"));
+        }
+        Ok(scaled)
+    }
+
     pub fn anchor(&self, plane: Plane) -> DVec3 {
         plane.origin + plane.u * self.pointer.x + plane.v * self.pointer.y
     }

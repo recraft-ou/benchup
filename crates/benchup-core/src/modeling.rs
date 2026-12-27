@@ -246,6 +246,42 @@ impl Model {
         Ok(())
     }
 
+    // The seam of the first wall runs from the entry to the bottom.
+    // Only the two in-plane directions determine the pattern spacing.
+    fn pattern_axis(&self, id: u64) -> Option<DVec3> {
+        let [top, _, _, bottom] = self.faces.get(&id)?.vertices.as_slice() else { return None; };
+        (self.vertices[bottom].position - self.vertices[top].position).try_normalize()
+    }
+
+    fn pattern_factor(axis: Option<DVec3>, scaling: glam::DMat3) -> f64 {
+        let Some(axis) = axis else { return 1.; };
+        let tangent = axis.any_orthonormal_vector();
+        let u = scaling * tangent;
+        let v = scaling * axis.cross(tangent);
+        let factor = u.length();
+        if (v.length() - factor).abs() > 1e-9 * factor
+            || u.dot(v).abs() > 1e-9 * factor * factor
+            || (factor - 1.).abs() < 1e-12
+        {
+            return 1.;
+        }
+        factor
+    }
+
+    fn selected_patterns(
+        &self,
+        selected: &BTreeSet<u64>,
+    ) -> Vec<(u64, crate::drill::Pattern)> {
+        if self.drill_patterns.is_empty() {
+            return Vec::new();
+        }
+        let entities = self.expand_entities(selected);
+        self.drill_patterns.iter()
+            .filter(|(_, p)| p.members.iter().all(|id| entities.contains(id)))
+            .map(|(&id, p)| (id, p.clone()))
+            .collect()
+    }
+
     pub fn scale_selection(
         &mut self,
         selected: &BTreeSet<u64>,
@@ -258,7 +294,12 @@ impl Model {
         if self.edit_context.is_some() {
             return self.edit_in_context(|model| model.scale_selection(selected, center, factor));
         }
+        let patterns = self.selected_patterns(selected)
+            .into_iter()
+            .map(|(id, pattern)| Ok((id, pattern.scaled(factor)?)))
+            .collect::<Result<Vec<_>, &'static str>>()?;
         self.transform_selection(selected, |p| center + (p - center) * factor)?;
+        self.drill_patterns.extend(patterns);
         for id in self.expand_entities(selected) {
             if let Some(object) = self.objects.get_mut(&id) {
                 object.transform =
@@ -330,8 +371,19 @@ impl Model {
         {
             return Err(tr!("drill.distorted_grid"));
         }
+        if factors == DVec3::splat(factors.x) {
+            return self.scale_selection(selected, center, factors.x);
+        }
+        let patterns = self.selected_patterns(selected)
+            .into_iter()
+            .map(|(id, pattern)| {
+                let factor = Self::pattern_factor(self.pattern_axis(id), scaling);
+                Ok((id, pattern.scaled(factor)?))
+            })
+            .collect::<Result<Vec<_>, &'static str>>()?;
         let transform = |point: DVec3| center + scaling * (point - center);
         self.transform_selection(selected, transform)?;
+        self.drill_patterns.extend(patterns);
         for id in self.expand_entities(selected) {
             if let Some(object) = self.objects.get_mut(&id) {
                 let mut frame = object.transform.unwrap_or_default();
@@ -1439,6 +1491,8 @@ impl MovePreview {
 /// the complete validated operation, including component synchronization.
 pub struct ScalePreview {
     grid_axes: [bool; 3],
+    patterns: Vec<(u64, crate::drill::Pattern, Option<DVec3>)>,
+    pattern_scale_range: std::ops::RangeInclusive<f64>,
     affected: MovePreview,
     texts: Vec<([DVec3; 2], bool)>,
     areas: BTreeMap<u64, DVec3>,
@@ -1480,6 +1534,7 @@ impl ScalePreview {
         let entities = model.expand_entities(selected);
         // The shader transforms complete selected primitives. Shared vertices,
         // scoped definitions and attached annotations need the CPU edit path.
+        let patterns = model.selected_patterns(selected);
         let gpu_bounds = (model.dimensions.is_empty() && model.texts.is_empty()
             && model.connections.is_empty() && model.reference_images.is_empty()
             && affected.guides.is_empty()
@@ -1505,6 +1560,19 @@ impl ScalePreview {
         });
         Ok(Self {
             grid_axes,
+            pattern_scale_range: patterns.iter().fold(0.0_f64..=f64::INFINITY, |range, (_, p)| {
+                let mut lo = *range.start();
+                let mut hi = *range.end();
+                let sizes = crate::router::Settings::SIZE;
+                for line in [p.grid.rows, p.grid.columns] {
+                    lo = lo.max(sizes.start() / line.pitch.min(line.inset));
+                    hi = hi.min(sizes.end() / line.pitch.max(line.inset));
+                }
+                lo..=hi
+            }),
+            patterns: patterns.into_iter()
+                .map(|(id, pattern)| (id, pattern, model.pattern_axis(id)))
+                .collect(),
             affected,
             texts,
             areas,
@@ -1533,6 +1601,11 @@ impl ScalePreview {
         if !factor.is_finite() || factor <= EPS || factor > 1e7 { return None; }
         let factors = constraint.map_or(DVec3::splat(factor), |lock|
             DVec3::ONE + lock.project(DVec3::ONE) * (factor - 1.));
+        if !matches!(constraint, Some(crate::inference::AxisConstraint::Axis(_)))
+            && !self.pattern_scale_range.contains(&factor)
+        {
+            return None;
+        }
         let min = factors.min_element();
         if self.min_edge * min < EPS * 2.
             || self.min_area * min * min <= EPS * EPS * 2.
@@ -1563,6 +1636,14 @@ impl ScalePreview {
         });
         if !self.preserves_grids(factor, constraint) {
             return Err(tr!("drill.distorted_grid"));
+        }
+        for (id, source, axis) in &self.patterns {
+            let local = if constraint.is_none() {
+                factor
+            } else {
+                Model::pattern_factor(*axis, glam::DMat3::from_diagonal(factors))
+            };
+            preview.drill_patterns.insert(*id, source.scaled(local)?);
         }
         let scale = |point: DVec3| center + (point - center) * factors;
         for &(id, point) in &self.affected.vertices {
