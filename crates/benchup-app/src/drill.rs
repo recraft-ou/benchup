@@ -626,3 +626,13 @@ impl BenchUpApp {
         }
     }
 }
+
+#[cfg(test)]
+impl PreviewKey {
+    pub(super) fn layout_centers(&self) -> Vec<DVec3> {
+        match &self.overlay {
+            Overlay::Layout(layout, ..) => layout.centers().collect(),
+            _ => panic!("expected a drill layout preview"),
+        }
+    }
+}

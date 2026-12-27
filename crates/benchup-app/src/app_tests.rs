@@ -1816,6 +1816,57 @@ fn shaping_drill_grid_matches_preview_and_commits_atomically() {
 }
 
 #[test]
+fn shaping_respaces_scaled_pointer_grid_around_original_center() {
+    use benchup_core::drill::DrillSettings;
+    use drill_grid::{Align, Grid};
+    let mut h = Harness::new();
+    h.size = egui::vec2(1600., 1280.);
+    h.app.main_section = MainSection::Shaping;
+    let m = &mut h.app.doc.model;
+    let board = ui_solid_box(m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let center = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, center, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    grid.columns.align = Align::Pointer;
+    grid.rows.align = Align::Pointer;
+    let settings = DrillSettings { diameter: 0.006, depth: None };
+    let leader = m.drill_grid(face, center, grid, settings).unwrap();
+    m.scale_selection(&[board].into(), DVec3::ZERO, 2.).unwrap();
+    let last = m.drill_patterns[&leader].members[3];
+    let member_center = m.drills()[&last].center;
+    let center = center * 2.;
+    h.app.doc.camera.target = center;
+    h.app.doc.camera.distance = 1.3;
+    for _ in 0..4 { h.frame(vec![], egui::Modifiers::NONE); }
+    h.click(h.at(member_center));
+    assert_eq!(h.app.selected_drill(), Some(leader));
+    h.frame(vec![], egui::Modifiers::NONE);
+    // Selecting a member opens the board for editing. Undo restores this scope.
+    let original = h.app.doc.model.clone();
+    assert_eq!(original.edit_context, Some(board));
+    let draft = h.app.router_editor.drill.as_mut().unwrap();
+    draft.grid.columns.count = 3;
+    draft.grid.rows.pitch = 0.05;
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let points = h.app.drill_preview_key.as_ref().unwrap().layout_centers();
+    assert_eq!(points.len(), 6);
+    assert!((points.iter().copied().sum::<DVec3>() / 6.).distance(center) < 1e-7);
+    assert!((points[0].distance(points[1]) - 0.064).abs() < 1e-7);
+    h.click(text_position(&frame, tr!("common.apply")));
+    h.frame(vec![], egui::Modifiers::NONE);
+    let holes = h.app.doc.model.drills();
+    assert_eq!(holes.len(), 6);
+    for point in points {
+        assert!(holes.values().any(|hole| hole.center.distance(point) < 1e-7));
+    }
+    let edited = h.app.doc.model.clone();
+    h.app.undo(&h.ctx, false);
+    assert!(h.app.doc.model == original);
+    h.app.undo(&h.ctx, true);
+    assert!(h.app.doc.model == edited);
+}
+
+#[test]
 fn shaping_drill_member_edits_one_pattern_and_manual_keeps_every_hole() {
     use benchup_core::drill::DrillSettings;
 
