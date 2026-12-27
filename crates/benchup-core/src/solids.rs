@@ -771,6 +771,7 @@ pub(crate) fn output(
             kind: ObjectKind::Group,
             transform: Some(Default::default()),
             grain_axis: None,
+            joinery_axes: None,
             definition_entities: BTreeMap::new(),
             entities,
         },
