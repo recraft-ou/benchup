@@ -3765,6 +3765,52 @@ fn middle_mouse_pan_switches_to_orbit_during_a_drag_and_updates_status() {
 }
 
 #[test]
+fn leaving_hover_replays_static_scene_and_invalidates_on_camera_change() {
+    use std::time::Instant;
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/examples/Example.bup")).unwrap();
+    let copy = h.app.doc.model.copy_entities(&h.app.doc.model.root_entities());
+    for i in 1..4 {
+        h.app.doc.model.paste_entities(&copy, DVec3::X * (20. * i as f64));
+    }
+    h.app.doc.display.endpoints = true;
+    h.app.fit(&h.ctx);
+    h.app.set_tool(Tool::Select);
+    for _ in 0..5 {
+        h.frame(vec![], egui::Modifiers::NONE);
+    }
+    let vacant = h.app.viewport.min + h.app.viewport.size() * egui::vec2(0.25, 0.27);
+    let candidates: Vec<_> = h.app.doc.model.vertices.values().map(|v| v.position).collect();
+    let over = candidates.into_iter().find_map(|point| {
+        let pos = h.at(point);
+        h.app.update_pointer(pos);
+        h.app.hover.map(|_| pos)
+    }).expect("visible part in the example");
+    let frame = |h: &mut Harness, p| {
+        h.frame(vec![egui::Event::PointerMoved(p)], egui::Modifiers::NONE);
+    };
+    frame(&mut h, vacant);
+    assert!(h.app.hover.is_none());
+    let mut rebuilds = 0;
+    for _ in 0..3 {
+        frame(&mut h, over);
+        assert!(h.app.hover.is_some());
+        let builds = h.app.scene_cache.mesh_builds;
+        let now = Instant::now();
+        let (_, timings) = viewport_benchmark::profile_worker(true, || frame(&mut h, vacant));
+        eprintln!("UNHOVER {:?} {timings:?}", now.elapsed());
+        assert!(h.app.hover.is_none());
+        rebuilds += h.app.scene_cache.mesh_builds - builds;
+    }
+    frame(&mut h, over);
+    let builds = h.app.scene_cache.mesh_builds;
+    h.app.doc.camera.distance *= 1.15;
+    frame(&mut h, vacant);
+    assert!(h.app.scene_cache.mesh_builds > builds);
+    assert_eq!(rebuilds, 0, "unmodified scene already has a retained callback");
+}
+
+#[test]
 fn navigation_clears_hover_and_freezes_tool_inference_until_release() {
     for tool in [
         Tool::Select,
