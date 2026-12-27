@@ -1,5 +1,33 @@
 [
   {
+    "version": "0.8.3",
+    "date": "2026-12-27",
+    "title": "CNC preparation and drill grids",
+    "sections": [
+      {
+        "title": "CNC preparation",
+        "changes": [
+          "Open CNC from Cut List or the top bar to review the whole project or selected boards. Search by name, object number, or CNC mark, then pick a part in 3D to inspect its operations.",
+          "Export a ZIP for external CAM with full-scale DXF and SVG files for ready parts, a setup PDF, an operations table, and a job manifest. Parts that need attention stay in the report."
+        ]
+      },
+      {
+        "title": "Shaping",
+        "changes": [
+          "Choose Dynamic in the Drill tool to preview a grid of holes. Set the axis, angle, spacing, and alignment, then drill the entire pattern in one undoable edit. Manual mode still places one hole at a time.",
+          "Find all edge profiles in the Profiles submenu beside Drill."
+        ]
+      },
+      {
+        "title": "Cut List and Design",
+        "changes": [
+          "Stock to Buy and Summary now explain what to check when the cut list is empty.",
+          "Light mode uses thinner slider tracks, and the Design sidebar has a cleaner layout above Joints."
+        ]
+      }
+    ]
+  },
+  {
     "version": "0.8.2",
     "date": "2026-12-26",
     "title": "Editable drawing sheets and precision dimensions",
