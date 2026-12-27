@@ -588,6 +588,65 @@ fn surface_intersections_preserve_holes_and_follow_component_edit_contexts() {
 }
 
 #[test]
+fn qa_shrink_past_bore_is_atomic() {
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    m.drill(face, point, 0.01, None).unwrap();
+    let edge = *m.objects[&board].entities.iter().find(|id| {
+        m.edges.get(id).is_some_and(|e| (m.edge_length(e) - 0.3).abs() < 1e-7)
+    }).unwrap();
+    m.define_length(None, "Width", 0.3).unwrap();
+    m.constrain(edge, crate::Constraint::Variable("Width".into())).unwrap();
+    let before = m.clone();
+    let result = m.define_length(Some("Width"), "Width", 0.09);
+    eprintln!("SHRINK {result:?} validation={:?} volume={:?}", m.validate(), m.solid_volume(board));
+    if result.is_ok() {
+        let entry = &m.faces[&face];
+        let plane = crate::faces::plane(&m, &entry.vertices).unwrap();
+        let ring: Vec<_> = entry.vertices.iter().map(|v| plane.project(m.vertices[v].position)).collect();
+        for id in entry.holes.iter().flatten() {
+            assert!(crate::faces::in_polygon(plane.project(m.vertices[id].position), &ring, false));
+        }
+        assert!(m.solid_volume(board).is_ok());
+    } else {
+        assert_eq!(m, before);
+    }
+}
+
+#[test]
+fn resizing_stock_checks_the_bore_plane_and_keeps_safe_width_edits() {
+    for depth in [None, Some(0.008)] {
+        for (start, end) in [(0.3, 0.28), (0.3, 0.1), (0.02, 0.012)] {
+            let mut m = Model::default();
+            let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+            let point = DVec3::new(0.15, 0.1, 0.02);
+            let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+            m.drill(face, point, 0.01, depth).unwrap();
+            let edge = *m.objects[&board].entities.iter().find(|id| {
+                m.edges.get(id).is_some_and(|e| (m.edge_length(e) - start).abs() < 1e-7)
+            }).unwrap();
+            m.define_length(None, "Panel", start).unwrap();
+            m.constrain(edge, crate::Constraint::Variable("Panel".into())).unwrap();
+            let original = m.clone();
+            let result = m.define_length(Some("Panel"), "Panel", end);
+            eprintln!("STOCK {depth:?} {start} -> {end} {result:?}");
+            if result.is_ok() {
+                assert_ne!(end, 0.1);
+                assert_eq!(m.drills().len(), 1);
+                assert!((m.edge_length(&m.edges[&edge]) - end).abs() < 1e-7);
+            } else {
+                assert_ne!(end, 0.28);
+                assert!(m == original);
+            }
+            m.validate().unwrap();
+            assert!(m.solid_volume(board).unwrap() > 0.);
+        }
+    }
+}
+
+#[test]
 fn drill_is_local_to_group_and_rejects_invalid_cuts_atomically() {
     let mut m = Model::default();
     let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
@@ -773,60 +832,87 @@ fn drill_grid_component_peers_keep_separate_member_ids() {
 }
 
 #[test]
-fn qa_shrink_past_bore_is_atomic() {
-    let mut m = Model::default();
-    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
-    let point = DVec3::new(0.15, 0.1, 0.02);
-    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
-    m.drill(face, point, 0.01, None).unwrap();
-    let edge = *m.objects[&board].entities.iter().find(|id| {
-        m.edges.get(id).is_some_and(|e| (m.edge_length(e) - 0.3).abs() < 1e-7)
-    }).unwrap();
-    m.define_length(None, "Width", 0.3).unwrap();
-    m.constrain(edge, crate::Constraint::Variable("Width".into())).unwrap();
-    let before = m.clone();
-    let result = m.define_length(Some("Width"), "Width", 0.09);
-    eprintln!("SHRINK {result:?} validation={:?} volume={:?}", m.validate(), m.solid_volume(board));
-    if result.is_ok() {
-        let entry = &m.faces[&face];
-        let plane = crate::faces::plane(&m, &entry.vertices).unwrap();
-        let ring: Vec<_> = entry.vertices.iter().map(|v| plane.project(m.vertices[v].position)).collect();
-        for id in entry.holes.iter().flatten() {
-            assert!(crate::faces::in_polygon(plane.project(m.vertices[id].position), &ring, false));
+fn resize_grid_preserves_rim_ids_for_through_and_blind_drills() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    for depth in [Some(0.008), None] {
+        let mut m = Model::default();
+        let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+        let point = DVec3::new(0.15, 0.1, 0.02);
+        let face = m
+            .faces
+            .values()
+            .find(|f| m.face_contains(f, point, false))
+            .unwrap()
+            .id;
+        let grid = Grid {
+            dynamic: true,
+            ..Default::default()
+        };
+        let settings = DrillSettings {
+            diameter: 0.006,
+            depth,
+        };
+        let key = m.drill_grid(face, point, grid, settings).unwrap();
+        m.rotate_selection(&[board].into(), DVec3::ZERO, DVec3::new(3., 1., 2.), 37.)
+            .unwrap();
+        let before = m.drills();
+        let last = m.drill_patterns[&key].members[3];
+        let edited = DrillSettings {
+            diameter: 0.009,
+            depth: depth.map(|_| 0.01),
+        };
+        let new = m.change_drill(last, Some(edited)).unwrap().unwrap();
+        let after = m.drills();
+        assert_eq!(after.len(), 4);
+        for (a, b) in before.values().zip(after.values()) {
+            assert_eq!(a.top, b.top);
+            assert_eq!(a.bottom, b.bottom);
+            assert!(a.center.distance(b.center) < 1e-7);
+            assert!((b.settings.diameter - edited.diameter).abs() < 1e-7);
         }
-        assert!(m.solid_volume(board).is_ok());
-    } else {
-        assert_eq!(m, before);
+        m.change_drill(new, None).unwrap();
+        assert!(m.drills().is_empty());
+        m.validate().unwrap();
     }
 }
 
 #[test]
-fn resizing_stock_checks_the_bore_plane_and_keeps_safe_width_edits() {
-    for depth in [None, Some(0.008)] {
-        for (start, end) in [(0.3, 0.28), (0.3, 0.1), (0.02, 0.012)] {
-            let mut m = Model::default();
-            let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
-            let point = DVec3::new(0.15, 0.1, 0.02);
-            let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
-            m.drill(face, point, 0.01, depth).unwrap();
-            let edge = *m.objects[&board].entities.iter().find(|id| {
-                m.edges.get(id).is_some_and(|e| (m.edge_length(e) - start).abs() < 1e-7)
-            }).unwrap();
-            m.define_length(None, "Panel", start).unwrap();
-            m.constrain(edge, crate::Constraint::Variable("Panel".into())).unwrap();
-            let original = m.clone();
-            let result = m.define_length(Some("Panel"), "Panel", end);
-            eprintln!("STOCK {depth:?} {start} -> {end} {result:?}");
-            if result.is_ok() {
-                assert_ne!(end, 0.1);
-                assert_eq!(m.drills().len(), 1);
-                assert!((m.edge_length(&m.edges[&edge]) - end).abs() < 1e-7);
-            } else {
-                assert_ne!(end, 0.28);
-                assert!(m == original);
-            }
-            m.validate().unwrap();
-            assert!(m.solid_volume(board).unwrap() > 0.);
+fn resize_grid_preserves_an_oblique_exit_after_rotation() {
+    let mut m = box_model(DVec3::ZERO, DVec3::new(0.2, 0.1, 0.03));
+    let center = DVec3::new(0.1, 0.05, 0.03);
+    let face = m
+        .faces
+        .values()
+        .find(|f| m.face_contains(f, center, false))
+        .unwrap()
+        .id;
+    for v in m.vertices.values_mut().filter(|v| v.position.z < 0.001) {
+        v.position.z += v.position.x * 0.05;
+    }
+    let stock = m.solid_volume(face).unwrap();
+    m.drill(face, center, 0.006, None).unwrap();
+    let (id, hole) = m.drills().into_iter().next().unwrap();
+    let exit = hole.exit.unwrap();
+    m.rotate_selection(&m.root_entities(), center, DVec3::new(2., -4., 3.), 39.)
+        .unwrap();
+    let p = crate::faces::plane(&m, &m.faces[&exit].vertices).unwrap();
+    for diameter in [0.01, 0.004, 0.006] {
+        let edit = crate::drill::DrillSettings {
+            diameter,
+            depth: None,
+        };
+        assert_eq!(m.change_drill(id, Some(edit)).unwrap(), Some(id));
+        let actual = m.drills()[&id].clone();
+        assert_eq!(actual.bottom, hole.bottom);
+        assert_eq!(actual.edges, hole.edges);
+        for vertex in &actual.bottom {
+            let v = m.vertices[vertex].position;
+            assert!((v - p.origin).dot(p.normal).abs() < 1e-8);
         }
+        // Area of a regular 32-gon times the thickness at its center.
+        let area = 16. * (std::f64::consts::TAU / 32.).sin() * (diameter / 2.).powi(2);
+        let removed = stock - m.solid_volume(face).unwrap();
+        assert!((removed - area * 0.025).abs() < 1e-10);
     }
 }

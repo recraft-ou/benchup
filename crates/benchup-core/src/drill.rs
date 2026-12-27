@@ -545,6 +545,14 @@ impl Model {
                 );
                 return Ok(Some(key));
             }
+            // A size-only change preserves topology. Validate the replacement
+            // against healed stock as usual, then transfer only the positions.
+            // Constraints and dimensions can refer to any vertex of either rim.
+            let original = match edit {
+                DrillEdit::Resize(settings)
+                    if settings.depth.is_some() == first.settings.depth.is_some() => Some(m.clone()),
+                _ => None,
+            };
             m.drill_patterns.remove(&leader);
             if let DrillEdit::Unlink = edit {
                 return pattern.is_some().then_some(Some(leader)).ok_or(invalid);
@@ -582,6 +590,24 @@ impl Model {
                 DrillEdit::Resize(settings) => {
                     let centers: Vec<_> = members.iter().map(|key| holes[key].center).collect();
                     let replacement = m.bore(face, &centers, settings.diameter, settings.depth)?;
+                    if let Some(mut original) = original {
+                        let recut = m.drills();
+                        for (old, new) in members.iter().zip(&replacement) {
+                            let source = &holes[old];
+                            let target = recut.get(new).ok_or(invalid)?;
+                            if source.entry != target.entry || source.exit != target.exit {
+                                return Err(invalid);
+                            }
+                            let from = source.top.iter().chain(&source.bottom);
+                            let to = target.top.iter().chain(&target.bottom);
+                            for (id, replacement) in from.zip(to) {
+                                original.vertices.get_mut(id).ok_or(invalid)?.position =
+                                    m.vertices[replacement].position;
+                            }
+                        }
+                        *m = original;
+                        return Ok(Some(leader));
+                    }
                     let key = replacement[0];
                     if let Some(mut p) = pattern {
                         p.members = replacement;
