@@ -95,6 +95,46 @@ fn booleans_are_undoable_and_invalid_or_locked_operands_do_not_mutate() {
     assert_eq!(model, before);
 }
 #[test]
+fn disjoint_lines_skip_face_search_but_still_close_and_split() {
+    let mut m = Model::default();
+    crate::faces::FACE_SEARCHES.set(0);
+    for i in 0..32 {
+        let a = DVec3::Y * i as f64;
+        m.add_edge(a, a + DVec3::X).unwrap();
+    }
+    let searches = crate::faces::FACE_SEARCHES.get();
+    assert_eq!(m.vertices.len(), 64);
+    assert_eq!(m.edges.len(), 32);
+    m.add_edge(DVec3::ZERO, DVec3::Y).unwrap();
+    m.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
+    assert_eq!(m.faces.len(), 1);
+    m.add_edge(0.5 * DVec3::X, 0.5 * DVec3::X - DVec3::Y).unwrap();
+    assert_eq!(m.faces.values().next().unwrap().vertices.len(), 5);
+    m.validate().unwrap();
+    assert_eq!(searches, 0, "isolated lines cannot close a face");
+}
+
+#[test]
+#[ignore = "Manual drawing throughput measurement"]
+fn disjoint_drawing_timing() {
+    for n in [128, 512, 1024] {
+        for trial in 0..3 {
+            let mut m = Model::default();
+            let start = std::time::Instant::now();
+            for i in 0..n {
+                let a = DVec3::Y * i as f64;
+                m.add_edge(a, a + DVec3::X).unwrap();
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            m.validate().unwrap();
+            assert_eq!(m.edges.len(), n);
+            assert_eq!(m.vertices.len(), 2 * n);
+            eprintln!("DISJOINT {n} {trial} {ms:.3}");
+        }
+    }
+}
+
+#[test]
 fn disjoint_touching_and_nested_solids() {
     for (min, max, union) in [
         (DVec3::new(3., 0., 0.), DVec3::new(4., 1., 1.), 9.),
