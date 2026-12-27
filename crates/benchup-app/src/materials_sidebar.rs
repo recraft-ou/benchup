@@ -474,18 +474,7 @@ impl BenchUpApp {
             .wood
             .iter()
             .filter(|stock| !self.doc.model.stock_materials.contains_key(&stock.id))
-            .map(|stock| {
-                Choice::new(
-                    Some(stock.id),
-                    tr!(
-                        "stock_settings.mm",
-                        stock.name,
-                        stock.thickness_mm,
-                        stock.width_mm,
-                        stock.length_mm
-                    ),
-                )
-            })
+            .map(|stock| Choice::new(Some(stock.id), stock.dimension_label()))
             .collect();
         let editable = !choices.is_empty()
             && self.shared_edit_allowed(ui.ctx())
@@ -562,6 +551,15 @@ impl BenchUpApp {
         )
     }
 
+    /// Project-only definitions stay available even if missing from Settings.
+    pub(super) fn available_stock_materials(&self) -> BTreeMap<MaterialId, StockMaterial> {
+        let mut definitions = self.doc.model.stock_materials.clone();
+        for stock in &self.general_settings.stock.wood {
+            definitions.entry(stock.id).or_insert_with(|| stock.definition());
+        }
+        definitions
+    }
+
     fn material_replacement_menu(
         &self,
         ui: &mut egui::Ui,
@@ -592,12 +590,7 @@ impl BenchUpApp {
             || self
                 .shared_lease()
                 .is_some_and(|lease| !targets.is_subset(&model.expand_entities(&lease)));
-        let mut definitions = model.stock_materials.clone();
-        for stock in &catalog.wood {
-            definitions
-                .entry(stock.id)
-                .or_insert_with(|| stock.definition());
-        }
+        let definitions = self.available_stock_materials();
         let mut choices: Vec<_> = definitions
             .iter()
             .filter(|&(id, _)| !sources.contains(id))

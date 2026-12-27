@@ -330,6 +330,7 @@ impl JointPose {
 
 #[derive(Default)]
 pub struct SceneCache {
+    pub(crate) explosion: Option<(Arc<BTreeMap<u64, DVec3>>, f32)>,
     pub(crate) joint_pose: Option<JointPose>,
     pub(crate) detail_pose: Option<(benchup_core::joinery::JoineryOptions, JointPose)>,
     pub(crate) scale_transform: Option<ScaleTransform>,

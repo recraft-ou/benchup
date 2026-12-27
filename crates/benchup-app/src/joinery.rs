@@ -17,6 +17,7 @@ pub(super) use contacts::adjoining_boards;
 mod inspection;
 #[path = "joinery_palette.rs"]
 mod palette;
+pub(super) use palette::move_arrows;
 #[path = "joinery_stage_editor.rs"]
 mod stage_editor;
 #[path = "joinery_location.rs"]
@@ -531,7 +532,7 @@ impl GeometryCache {
         self.update_in_scope(source, JoineryScope::EditContext);
     }
 
-    fn update_in_scope(&mut self, source: &Model, scope: JoineryScope) {
+    pub(super) fn update_in_scope(&mut self, source: &Model, scope: JoineryScope) {
         #[cfg(not(target_arch = "wasm32"))]
         self.finish_pending();
         if self.source.as_ref() != Some(source) || self.scope != scope {

@@ -965,14 +965,18 @@ fn choosing_a_theme_in_settings_recolors_only_its_mode_from_the_next_frame() {
         h.app.settings_open = true;
         h.frame(vec![], egui::Modifiers::NONE);
         let output = h.frame(vec![], egui::Modifiers::NONE);
-        // The label and its picker share a row of two equal columns.
         let row = text_position(&output, label);
-        let picker = text_position_in(&output, BenchUp.label(), Rect::everything_right_of(row.x)
-            .intersect(Rect::from_x_y_ranges(egui::Rangef::EVERYTHING, row.y - 12. ..=row.y + 12.)));
-        h.click(picker);
-        let output = h.frame(vec![], egui::Modifiers::NONE);
-        h.click(text_position(&output, Workshop.label()));
+        let area = Rect::from_x_y_ranges(egui::Rangef::EVERYTHING, row.y..=row.y + 105.);
+        for choice in ColorTheme::ALL {
+            text_position_in(&output, choice.label(), area);
+        }
+        // The preview and its caption share a single click target.
+        let caption = text_position_in(&output, Workshop.label(), area);
+        h.click(caption - egui::vec2(0., 30.));
         assert_eq!(h.app.general_settings.color_themes(), ColorThemes { light, dark });
+        // Close the gallery before checking for stale colors, since it intentionally
+        // displays the other palettes too.
+        h.app.settings_open = false;
 
         for (mode, dark, theme) in
             [(egui::Theme::Light, false, light), (egui::Theme::Dark, true, dark)]
@@ -3693,6 +3697,52 @@ fn middle_mouse_pan_switches_to_orbit_during_a_drag_and_updates_status() {
     assert_eq!(h.app.tool, Tool::Line);
     assert_eq!(h.app.line_start, Some(DVec3::ZERO));
     assert!(h.app.doc.model.edges.is_empty());
+}
+
+#[test]
+fn leaving_hover_replays_static_scene_and_invalidates_on_camera_change() {
+    use std::time::Instant;
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/examples/Example.bup")).unwrap();
+    let copy = h.app.doc.model.copy_entities(&h.app.doc.model.root_entities());
+    for i in 1..4 {
+        h.app.doc.model.paste_entities(&copy, DVec3::X * (20. * i as f64));
+    }
+    h.app.doc.display.endpoints = true;
+    h.app.fit(&h.ctx);
+    h.app.set_tool(Tool::Select);
+    for _ in 0..5 {
+        h.frame(vec![], egui::Modifiers::NONE);
+    }
+    let vacant = h.app.viewport.min + h.app.viewport.size() * egui::vec2(0.25, 0.27);
+    let candidates: Vec<_> = h.app.doc.model.vertices.values().map(|v| v.position).collect();
+    let over = candidates.into_iter().find_map(|point| {
+        let pos = h.at(point);
+        h.app.update_pointer(pos);
+        h.app.hover.map(|_| pos)
+    }).expect("visible part in the example");
+    let frame = |h: &mut Harness, p| {
+        h.frame(vec![egui::Event::PointerMoved(p)], egui::Modifiers::NONE);
+    };
+    frame(&mut h, vacant);
+    assert!(h.app.hover.is_none());
+    let mut rebuilds = 0;
+    for _ in 0..3 {
+        frame(&mut h, over);
+        assert!(h.app.hover.is_some());
+        let builds = h.app.scene_cache.mesh_builds;
+        let now = Instant::now();
+        let (_, timings) = viewport_benchmark::profile_worker(true, || frame(&mut h, vacant));
+        eprintln!("UNHOVER {:?} {timings:?}", now.elapsed());
+        assert!(h.app.hover.is_none());
+        rebuilds += h.app.scene_cache.mesh_builds - builds;
+    }
+    frame(&mut h, over);
+    let builds = h.app.scene_cache.mesh_builds;
+    h.app.doc.camera.distance *= 1.15;
+    frame(&mut h, vacant);
+    assert!(h.app.scene_cache.mesh_builds > builds);
+    assert_eq!(rebuilds, 0, "unmodified scene already has a retained callback");
 }
 
 #[test]
@@ -13408,47 +13458,19 @@ fn cnc_view_orbits_without_editing_the_document_or_design_camera() {
 }
 
 #[test]
-fn leaving_hover_replays_static_scene_and_invalidates_on_camera_change() {
-    use std::time::Instant;
+fn exploded_design_keeps_main_menu_and_navigation_shortcuts_available() {
     let mut h = Harness::new();
-    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/examples/Example.bup")).unwrap();
-    let copy = h.app.doc.model.copy_entities(&h.app.doc.model.root_entities());
-    for i in 1..4 {
-        h.app.doc.model.paste_entities(&copy, DVec3::X * (20. * i as f64));
-    }
-    h.app.doc.display.endpoints = true;
-    h.app.fit(&h.ctx);
-    h.app.set_tool(Tool::Select);
-    for _ in 0..5 {
-        h.frame(vec![], egui::Modifiers::NONE);
-    }
-    let vacant = h.app.viewport.min + h.app.viewport.size() * egui::vec2(0.25, 0.27);
-    let candidates: Vec<_> = h.app.doc.model.vertices.values().map(|v| v.position).collect();
-    let over = candidates.into_iter().find_map(|point| {
-        let pos = h.at(point);
-        h.app.update_pointer(pos);
-        h.app.hover.map(|_| pos)
-    }).expect("visible part in the example");
-    let frame = |h: &mut Harness, p| {
-        h.frame(vec![egui::Event::PointerMoved(p)], egui::Modifiers::NONE);
-    };
-    frame(&mut h, vacant);
-    assert!(h.app.hover.is_none());
-    let mut rebuilds = 0;
-    for _ in 0..3 {
-        frame(&mut h, over);
-        assert!(h.app.hover.is_some());
-        let builds = h.app.scene_cache.mesh_builds;
-        let now = Instant::now();
-        let (_, timings) = viewport_benchmark::profile_worker(true, || frame(&mut h, vacant));
-        eprintln!("UNHOVER {:?} {timings:?}", now.elapsed());
-        assert!(h.app.hover.is_none());
-        rebuilds += h.app.scene_cache.mesh_builds - builds;
-    }
-    frame(&mut h, over);
-    let builds = h.app.scene_cache.mesh_builds;
-    h.app.doc.camera.distance *= 1.15;
-    frame(&mut h, vacant);
-    assert!(h.app.scene_cache.mesh_builds > builds);
-    assert_eq!(rebuilds, 0, "unmodified scene already has a retained callback");
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+        .unwrap();
+    h.app.doc.display.design_exploded = true;
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.key(Key::O);
+    assert_eq!(h.app.tool, Tool::Orbit);
+    h.key(Key::R);
+    assert_eq!(h.app.tool, Tool::Orbit);
+    h.key(Key::Space);
+    assert_eq!(h.app.tool, Tool::Select);
+    let menu = h.open_main_menu();
+    menu_text_position(&menu, tr!("app.file"));
+    assert!(h.app.design_exploded());
 }
