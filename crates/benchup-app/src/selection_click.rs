@@ -32,6 +32,7 @@ impl BenchUpApp {
             self.inspect_drill(id, ctx);
             return true;
         }
+        self.constraint_point = None;
         let Some(hit) = hit else {
             self.selection_click = None;
             if !additive {
@@ -88,6 +89,19 @@ impl BenchUpApp {
         } else {
             hits
         };
+        // Resolve only the endpoints of the geometry that won the normal
+        // visibility-aware hit test. Never scan the scene for a nearby point.
+        if count == 1 && !additive && self.main_section == MainSection::Design {
+            let view = self.doc.camera.view(dv(self.viewport.size()));
+            self.constraint_point = entity_vertices(&self.doc.model, hit)
+                .filter_map(|id| {
+                    let point = view.project(self.doc.model.vertices[&id].position)?;
+                    let distance = (self.viewport.min + pv(point)).distance(position);
+                    (distance <= 7.).then_some((id, distance))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(id, _)| (hit, id));
+        }
         self.router_selection_click(position, hit);
         self.selection_click = Some(Click {
             hit,

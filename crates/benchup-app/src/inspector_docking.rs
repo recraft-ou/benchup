@@ -1457,6 +1457,7 @@ impl SectionContents<InspectorSection> for BenchUpApp {
             InspectorSection::TimeCostEstimates => self.time_estimates_contents(ui),
             InspectorSection::Materials => self.materials_contents(ui),
             InspectorSection::MaterialEstimate => self.material_estimate_contents(ui),
+            InspectorSection::ParametricEdges => self.parametric_rows(ui),
             InspectorSection::History => self.history_contents(ui),
             InspectorSection::Router => self.router_contents(ui),
             InspectorSection::Joints => {

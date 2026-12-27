@@ -22,6 +22,7 @@ pub(super) fn layer_id() -> egui::LayerId {
 
 #[derive(Default)]
 pub(super) struct SelectionToolbar {
+    constraint_height: Option<f32>,
     revision: Option<u64>,
     context: Option<u64>,
     language: Option<benchup_core::i18n::Language>,
@@ -289,14 +290,13 @@ fn overlap(a: Rect, b: Rect) -> f32 {
 fn card_position(
     selection: Rect,
     available: Rect,
-    width: f32,
+    size: Vec2,
     compass: Option<Rect>,
     obstacles: &[Rect],
 ) -> Option<Placement> {
-    if selection.is_negative() || !selection.is_finite() || available.height() < HEIGHT {
+    if selection.is_negative() || !selection.is_finite() || available.height() < size.y {
         return None;
     }
-    let size = egui::vec2(width, HEIGHT);
     let mut best = None;
     let mut blocked_depths = Vec::new();
     for side in [Side::Bottom, Side::Top, Side::Left, Side::Right] {
@@ -391,11 +391,8 @@ impl BenchUpApp {
         rail: Option<Rect>,
     ) -> Option<Action> {
         if self.tool != Tool::Select
+            || self.pending_relation.is_some()
             || self.selected.is_empty()
-            || !self
-                .selected
-                .iter()
-                .all(|id| self.doc.model.objects.contains_key(id))
             || self.gesture.is_some()
             || self.section_drag.is_some()
             || self.paste_preview.is_some()
@@ -432,6 +429,55 @@ impl BenchUpApp {
             .map(|center| Rect::from_center_size(center, Vec2::splat(2. * (COMPASS_RADIUS + GAP))));
 
         let ctx = ui.ctx();
+        if let Some(id) = self.constraint_target() {
+            let model = &self.doc.model;
+            let view = self.doc.camera.view(dv(viewport.size()));
+            let selection = if let Some(vertex) = model.vertices.get(&id) {
+                let p = viewport.min + pv(view.project(vertex.position)?);
+                if !viewport.contains(p) { return None; }
+                // A single selection handle identifies the active endpoint.
+                ui.painter().circle(p, 5., Color32::from_rgb(32, 115, 240), Stroke::new(1.5, Color32::WHITE));
+                Rect::from_center_size(p, Vec2::splat(10.))
+            } else {
+                if !model.constraints.contains_key(&id) && !self.has_relation(id) {
+                    return None;
+                }
+                let bounds = model.selection_bounds(&self.selected)?;
+                projected_bounds(bounds, DMat3::IDENTITY, &view, viewport)
+            };
+            if self.viewport_menu_open(ctx) {
+                return None;
+            }
+            // The constraint editor has one to three rows, with localized
+            // hints that can wrap. Keep the pointer aligned as its height changes.
+            let height = self.selection_toolbar.constraint_height.unwrap_or(HEIGHT);
+            let size = egui::vec2(width, height.min(available.height()));
+            let placement = card_position(selection, available, size, compass, &[])?;
+            let layer = layer_id();
+            egui::Area::new(layer.id)
+                .order(layer.order)
+                .fixed_pos(placement.position)
+                .default_size(size)
+                .movable(false)
+                .fade_in(false)
+                .show(ctx, |ui| {
+                    let (card, _) = ui.allocate_exact_size(size, Sense::hover());
+                    paint_card(ui, card, placement, Palette::for_ui(ui), ui.visuals().dark_mode);
+                    let editor = ui.scope_builder(
+                        egui::UiBuilder::new().max_rect(card.shrink(INSET)),
+                        |ui| self.constraint_card(ui, id),
+                    );
+                    let measured = editor.response.rect.height().ceil() + 2. * INSET;
+                    if (height - measured).abs() >= 1. {
+                        self.selection_toolbar.constraint_height = Some(measured);
+                        ctx.request_discard("Fit constraint card to its controls");
+                    }
+                });
+            return None;
+        }
+        if !self.selected.iter().all(|id| self.doc.model.objects.contains_key(id)) {
+            return None;
+        }
         let revision = self.document_revision(ctx);
         let model = &self.doc.model;
         let display = &self.doc.display;
@@ -490,7 +536,7 @@ impl BenchUpApp {
                     (!rect.is_negative() && rect.is_finite()).then(|| rect.expand(3.))
                 })
                 .collect();
-            let placement = card_position(selection, available, width, compass, &obstacles);
+            let placement = card_position(selection, available, egui::vec2(width, HEIGHT), compass, &obstacles);
             toolbar.placement = Some((frame, placement));
         }
         let placement = toolbar.placement.as_ref()?.1?;
@@ -1229,14 +1275,14 @@ mod tests {
     fn selection_toolbar_places_the_card_above_or_below_within_the_viewport() {
         let available = Rect::from_min_max(egui::pos2(8., 45.), egui::pos2(318., 435.));
         let bottom_right = Rect::from_min_size(egui::pos2(286., 300.), egui::vec2(30., 50.));
-        let above = card_position(bottom_right, available, WIDTH, None, &[]).unwrap();
+        let above = card_position(bottom_right, available, egui::vec2(WIDTH, HEIGHT), None, &[]).unwrap();
         assert_eq!(above.position.x + WIDTH, available.right());
         assert!(above.position.y + HEIGHT < bottom_right.top());
         assert_eq!(above.side, Side::Bottom);
         let card = Rect::from_min_size(above.position, egui::vec2(WIDTH, HEIGHT));
         assert_eq!(above.pointer(card, 1.).unwrap()[1].x, card.center().x);
         let top_left = Rect::from_min_size(egui::pos2(5., 60.), egui::vec2(30., 50.));
-        let below = card_position(top_left, available, WIDTH, None, &[]).unwrap();
+        let below = card_position(top_left, available, egui::vec2(WIDTH, HEIGHT), None, &[]).unwrap();
         assert_eq!(below.position.x, available.left());
         assert!(below.position.y > top_left.bottom());
         assert_eq!(below.side, Side::Top);
@@ -1266,7 +1312,7 @@ mod tests {
             ),
         ] {
             let obstacles = [above, below, blocking_side];
-            let placement = card_position(selection, available, WIDTH, None, &obstacles).unwrap();
+            let placement = card_position(selection, available, egui::vec2(WIDTH, HEIGHT), None, &obstacles).unwrap();
             let card = Rect::from_min_size(placement.position, egui::vec2(WIDTH, HEIGHT));
             assert_eq!(placement.side, pointer_side);
             assert!(available.contains_rect(card));
@@ -1290,7 +1336,7 @@ mod tests {
             Rect::from_min_max(egui::pos2(150., 170.), egui::pos2(205., 310.)),
             Rect::from_min_max(egui::pos2(300., 140.), egui::pos2(380., 180.)),
         ];
-        let placement = card_position(selection, available, WIDTH, None, &obstacles).unwrap();
+        let placement = card_position(selection, available, egui::vec2(WIDTH, HEIGHT), None, &obstacles).unwrap();
         let card = Rect::from_min_size(placement.position, egui::vec2(WIDTH, HEIGHT));
         assert_eq!(placement.side, Side::Bottom);
         assert_eq!(card.bottom(), obstacles[1].top());
@@ -1304,7 +1350,7 @@ mod tests {
         let available = Rect::from_min_size(Pos2::ZERO, egui::vec2(650., 440.));
         let selection = Rect::from_min_max(egui::pos2(280., 320.), egui::pos2(370., 410.));
         let obstacle = Rect::from_min_max(egui::pos2(150., 0.), egui::pos2(205., 310.));
-        let placement = card_position(selection, available, WIDTH, None, &[obstacle]).unwrap();
+        let placement = card_position(selection, available, egui::vec2(WIDTH, HEIGHT), None, &[obstacle]).unwrap();
         let card = Rect::from_min_size(placement.position, egui::vec2(WIDTH, HEIGHT));
         assert_eq!(placement.side, Side::Bottom);
         assert_eq!(card.bottom(), selection.top() - ANCHOR_GAP);

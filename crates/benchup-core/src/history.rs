@@ -107,6 +107,13 @@ impl SetChange {
 #[serde(default)]
 pub(crate) struct ModelChange {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    length_variables: Changes<String, f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(alias = "edge_variables")]
+    constraints: Changes<u64, crate::Constraint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    relations: Changes<u64, crate::EdgeRelation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     plan_progress: Changes<crate::document::PlanStep, bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     connections: Changes<u64, crate::connections::Connection>,
@@ -154,6 +161,9 @@ pub(crate) struct ModelChange {
 impl ModelChange {
     pub(crate) fn between(before: &Model, after: &Model) -> Self {
         Self {
+            length_variables: difference(&before.length_variables, &after.length_variables),
+            constraints: difference(&before.constraints, &after.constraints),
+            relations: difference(&before.relations, &after.relations),
             plan_progress: difference(&before.plan_progress, &after.plan_progress),
             connections: difference(&before.connections, &after.connections),
             routes: difference(&before.routes, &after.routes),
@@ -181,6 +191,9 @@ impl ModelChange {
     }
     fn is_empty(&self) -> bool {
         self.connections.is_empty()
+            && self.length_variables.is_empty()
+            && self.constraints.is_empty()
+            && self.relations.is_empty()
             && self.plan_progress.is_empty()
             && self.routes.is_empty()
             && self.drill_patterns.is_empty()
@@ -248,6 +261,9 @@ impl ModelChange {
 
     pub(crate) fn apply_checked(&self, model: &mut Model, forward: bool) -> bool {
         if !(matches(&self.connections, &model.connections, forward)
+            && matches(&self.length_variables, &model.length_variables, forward)
+            && matches(&self.constraints, &model.constraints, forward)
+            && matches(&self.relations, &model.relations, forward)
             && matches(&self.plan_progress, &model.plan_progress, forward)
             && matches(&self.routes, &model.routes, forward)
             && matches(&self.drill_patterns, &model.drill_patterns, forward)
@@ -274,6 +290,9 @@ impl ModelChange {
             return false;
         }
         apply(&self.connections, &mut model.connections, forward);
+        apply(&self.length_variables, &mut model.length_variables, forward);
+        apply(&self.constraints, &mut model.constraints, forward);
+        apply(&self.relations, &mut model.relations, forward);
         apply(&self.plan_progress, &mut model.plan_progress, forward);
         apply(&self.routes, &mut model.routes, forward);
         apply(&self.drill_patterns, &mut model.drill_patterns, forward);

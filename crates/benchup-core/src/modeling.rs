@@ -74,6 +74,26 @@ impl Model {
         &mut self,
         selected: &BTreeSet<u64>,
         f: impl Fn(DVec3) -> DVec3,
+        update: impl Fn(crate::InstanceTransform) -> crate::InstanceTransform,
+    ) -> Result<(), &'static str> {
+        let mut next = self.clone();
+        next.apply_selection_transform(selected, f, update)?;
+        next.resolve_relations(self)?;
+        next.validate_constraints()?;
+        next.validate().map_err(
+            |_| tr!("core.modeling.this_change_would_collapse_an_edge_or_bend"),
+        )?;
+        *self = next;
+        Ok(())
+    }
+
+    // Mutate only the candidate. The initiating transform and all its
+    // followers share a single snapshot and are validated together.
+    pub(crate) fn apply_selection_transform(
+        &mut self,
+        selected: &BTreeSet<u64>,
+        f: impl Fn(DVec3) -> DVec3,
+        update: impl Fn(crate::InstanceTransform) -> crate::InstanceTransform,
     ) -> Result<(), &'static str> {
         if self.selection_locked(selected) {
             return Err(tr!("core.modeling.unlock_the_selection_before_editing_it"));
@@ -107,7 +127,6 @@ impl Model {
         if !vertices.is_disjoint(&self.selection_vertices(&protected)) {
             return Err(tr!("core.modeling.unlock_the_connected_geometry_before_editing_it"));
         }
-        let mut next = self.clone();
         for id in guides {
             let source = &self.guides[&id];
             let origin = f(source.origin);
@@ -119,17 +138,20 @@ impl Model {
                         .ok_or(tr!("core.modeling.this_change_would_collapse_a_guide"))
                 })
                 .transpose()?;
-            next.guides
+            self.guides
                 .insert(id, crate::ConstructionGuide { origin, direction });
         }
         for id in dimensions {
             let d = &self.dimensions[&id];
             let (a, b) = d.points(self);
-            let changed = next.dimensions.get_mut(&id).unwrap();
+            let pivot = d.vertex.as_ref().map(|v| f(v.position(self)));
+            let changed = self.dimensions.get_mut(&id).unwrap();
             changed.start.point = f(a);
             changed.end.point = f(b);
-            if let Some(vertex) = &mut changed.vertex { vertex.point = f(d.vertex.as_ref().unwrap().position(self)); }
-            changed.offset = f(a + d.offset) - f(a);
+            if let (Some(vertex), Some(point)) = (&mut changed.vertex, pivot) {
+                vertex.point = point;
+            }
+            changed.offset = f(a + changed.offset) - f(a);
             for anchor in changed.anchors_mut() {
                 if anchor.weights.iter().any(|(id, _)| !vertices.contains(id)) {
                     anchor.weights.clear();
@@ -139,7 +161,6 @@ impl Model {
         for id in texts {
             let source = &self.texts[&id];
             let [a, b] = source.layout(self);
-            let changed = next.texts.get_mut(&id).unwrap();
             let attached_geometry_moves = !source.anchor.weights.is_empty()
                 && source
                     .anchor
@@ -152,17 +173,20 @@ impl Model {
             } else {
                 a
             };
+            let changed = self.texts.get_mut(&id).unwrap();
             changed.anchor.point = anchor;
             changed.offset = f(b) - anchor;
         }
         for id in vertices {
-            next.vertices.get_mut(&id).unwrap().position = f(self.vertices[&id].position);
+            let vertex = self.vertices.get_mut(&id).unwrap();
+            vertex.position = f(vertex.position);
         }
-        next.sync_dimensions();
-        next.validate().map_err(
-            |_| tr!("core.modeling.this_change_would_collapse_an_edge_or_bend"),
-        )?;
-        *self = next;
+        for id in self.expand_entities(selected) {
+            if let Some(object) = self.objects.get_mut(&id) {
+                object.transform = Some(update(object.transform.unwrap_or_default()));
+            }
+        }
+        self.sync_dimensions();
         Ok(())
     }
 
@@ -177,13 +201,7 @@ impl Model {
         if self.edit_context.is_some() {
             return self.edit_in_context(|model| model.move_selection(selected, delta));
         }
-        self.transform_selection(selected, |p| p + delta)?;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                object.transform = Some(object.transform.unwrap_or_default().translated(delta));
-            }
-        }
-        Ok(())
+        self.transform_selection(selected, |p| p + delta, |frame| frame.translated(delta))
     }
 
     /// Rotate atomically about any world-space pivot, retaining component frames.
@@ -204,16 +222,11 @@ impl Model {
         }
         let rotation = glam::DMat3::from_axis_angle(axis, degrees.to_radians());
         let rotate = |p: DVec3| pivot + rotation * (p - pivot);
-        self.transform_selection(selected, rotate)?;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                let mut frame = object.transform.unwrap_or_default();
-                frame.translation = rotate(frame.translation);
-                frame.basis = rotation * frame.basis;
-                object.transform = Some(frame);
-            }
-        }
-        Ok(())
+        self.transform_selection(selected, rotate, |mut frame| {
+            frame.translation = rotate(frame.translation);
+            frame.basis = rotation * frame.basis;
+            frame
+        })
     }
 
     /// Mirror the selection about its bounds center without detaching component instances.
@@ -230,20 +243,15 @@ impl Model {
             .ok_or(tr!("core.modeling.select_geometry_to_flip_first"))?;
         let normal = axis.vector();
         let mirror = |p: DVec3| p - normal * 2. * (p - center).dot(normal);
-        self.transform_selection(selected, mirror)?;
         let signs = DVec3::ONE - normal * 2.;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                let mut frame = object.transform.unwrap_or_default();
-                frame.translation = mirror(frame.translation);
-                frame.basis = glam::DMat3::from_diagonal(signs)
-                    * frame.basis
-                    * glam::DMat3::from_diagonal(signs);
-                frame.axes *= signs;
-                object.transform = Some(frame);
-            }
-        }
-        Ok(())
+        self.transform_selection(selected, mirror, |mut frame| {
+            frame.translation = mirror(frame.translation);
+            frame.basis = glam::DMat3::from_diagonal(signs)
+                * frame.basis
+                * glam::DMat3::from_diagonal(signs);
+            frame.axes *= signs;
+            frame
+        })
     }
 
     pub fn scale_selection(
@@ -258,14 +266,7 @@ impl Model {
         if self.edit_context.is_some() {
             return self.edit_in_context(|model| model.scale_selection(selected, center, factor));
         }
-        self.transform_selection(selected, |p| center + (p - center) * factor)?;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                object.transform =
-                    Some(object.transform.unwrap_or_default().scaled(center, factor));
-            }
-        }
-        Ok(())
+        self.transform_selection(selected, |p| center + (p - center) * factor, |frame| frame.scaled(center, factor))
     }
 
     /// Scale only the world axes selected by an explicit axis or plane lock.
@@ -304,18 +305,13 @@ impl Model {
             });
         }
         let transform = |point: DVec3| center + scaling * (point - center);
-        self.transform_selection(selected, transform)?;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                let mut frame = object.transform.unwrap_or_default();
-                frame.translation = transform(frame.translation);
-                frame.basis = scaling * frame.basis
-                    * glam::DMat3::from_diagonal(DVec3::ONE / factors);
-                frame.axes *= factors;
-                object.transform = Some(frame);
-            }
-        }
-        Ok(())
+        self.transform_selection(selected, transform, |mut frame| {
+            frame.translation = transform(frame.translation);
+            frame.basis = scaling * frame.basis
+                * glam::DMat3::from_diagonal(DVec3::ONE / factors);
+            frame.axes *= factors;
+            frame
+        })
     }
 
     pub fn paint_face(&mut self, face: u64, color: [u8; 3]) -> Result<(), &'static str> {
@@ -869,6 +865,7 @@ impl Model {
                 cap
             })
             .unwrap_or(face_id);
+        next.resolve_relations(self)?;
         next.validate()?;
         *self = next;
         Ok(Some(cap))
@@ -1069,6 +1066,7 @@ impl Model {
                 next.transfer_glue(cap, &polygons);
             }
         }
+        next.resolve_relations(self)?;
         next.validate()?;
         *self = next;
         Ok(cap)
@@ -1140,6 +1138,7 @@ impl Model {
                 next.face_colors.insert(*id, color);
             }
         }
+        next.resolve_relations(self)?;
         next.validate()?;
         *self = next;
         Ok(())
@@ -1249,6 +1248,13 @@ impl MovePreview {
         if model.edit_context.is_some() {
             return Err(tr!("core.modeling.scoped_moves_require_component_synchronization"));
         }
+        let linked;
+        let selected = if model.relations.is_empty() {
+            selected
+        } else {
+            linked = model.relation_preview_selection(selected, false)?;
+            &linked
+        };
         if model.selection_locked(selected) {
             return Err(tr!("core.modeling.unlock_the_selection_before_editing_it"));
         }
@@ -1411,6 +1417,9 @@ pub struct ScalePreview {
 }
 impl ScalePreview {
     pub fn new(model: &Model, selected: &BTreeSet<u64>) -> Result<Self, &'static str> {
+        if !model.relations.is_empty() {
+            model.relation_preview_selection(selected, true)?;
+        }
         let affected = MovePreview::new(model, selected)?;
         let vertices: BTreeSet<_> = affected.vertices.iter().map(|(id, _)| *id).collect();
         let texts = affected

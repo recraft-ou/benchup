@@ -204,7 +204,7 @@ impl BenchUpApp {
         }
     }
     pub(super) fn context_menu(&mut self, response: &egui::Response) {
-        self.context_menu_with(response, |_, _| {});
+        self.context_menu_with(response, Self::relation_context_menu);
     }
 
     pub(super) fn context_menu_with(

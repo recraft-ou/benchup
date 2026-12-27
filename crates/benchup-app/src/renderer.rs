@@ -554,6 +554,7 @@ pub struct Mesh {
 }
 
 pub(crate) struct EdgeDraw {
+    pub constrained: bool,
     pub id: u64,
     pub key: (u64, u64),
     pub points: [DVec3; 2],
@@ -1367,6 +1368,7 @@ impl Mesh {
                 mesh.overlay_line(a, b, 1., edge.color.gamma_multiply(0.4), true);
             }
             if edge.visible {
+                let ink = mesh.vertices.len();
                 if edge.overlay {
                     mesh.overlay_line(a, b, edge.width, edge.color, false);
                 } else {
@@ -1382,6 +1384,19 @@ impl Mesh {
                             .map(Vec::as_slice)
                             .unwrap_or_default(),
                     );
+                }
+                // The projected path already clips the stroke into visible
+                // polygons. Store a continuous phase on these vertices so the
+                // fragment shader paints dots without extra primitives.
+                if edge.constrained
+                    && let Some((a,b)) = mesh.section_line(a,b).and_then(|(a,b)|mesh.view.segment(a,b))
+                {
+                    let axis = (b-a).normalize_or_zero();
+                    let offset = 16. - (a.distance(b) * 0.5) % 16.;
+                    for v in &mut mesh.vertices[ink..] {
+                        let p = DVec2::new(1. + v.position[0] as f64, 1. - v.position[1] as f64) * mesh.size * 0.5;
+                        v.dash_phase = -2. - (((p-a).dot(axis) + offset) / 16.) as f32;
+                    }
                 }
             }
             let stamp = mesh.agent_effects.stamp(edge.id);
@@ -4733,6 +4748,7 @@ mod tests {
         let inverse = camera.matrix(size).inverse();
         let world = |x, y| inverse.project_point3(DVec3::new(x / 256. - 1., 1. - y / 256., 0.4));
         let edges: Vec<_> = (0..256).map(|i| EdgeDraw {
+            constrained: false,
             id: i, key: (0, 1), points: [world(10., i as f64 * 1.8), world(500., i as f64 * 1.8)],
             color: Color32::BLACK, width: 1.8, visible: true, back: false, overlay: false, decorate: true,
         }).collect();
@@ -4928,7 +4944,7 @@ mod tests {
                     if selected { mesh.begin_selected_edges(); }
                     let edges: Vec<_> = (0..288).map(|i| {
                         let y = 20. + f64::from(i) * 1.5;
-                        EdgeDraw { id: i as u64 + u64::from(selected) * 1000,
+                        EdgeDraw { constrained: false, id: i as u64 + u64::from(selected) * 1000,
                             key: (0, 1), points: [world(10., y, 0.4), world(490., 500. - y, 0.4)],
                             color: if selected { Color32::RED } else { Color32::BLACK },
                             width: if selected { 3. } else { 1.8 },

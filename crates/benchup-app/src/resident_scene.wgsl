@@ -86,7 +86,7 @@ struct Output {
     @location(1) lateral: f32,
     @location(2) center: vec3<f32>,
     @location(3) @interpolate(flat) faces: vec4<u32>,
-    @location(4) shadow: vec3<f32>,
+    @location(4) pattern: vec3<f32>,
     @location(7) @interpolate(flat) stamp: f32,
     @location(8) clip: vec3<f32>,
 }
@@ -322,7 +322,7 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     let normal = normalize(vec2<f32>(-screen_delta.y,screen_delta.x));
     let fringe = (abs(normal.x) + abs(normal.y)) / camera.viewport.z;
     let normal_width = select(abs(width), 1.1, role.a > 0.0 && width >= 0.0);
-    let stroke_width=select(select(normal_width,3.0,stroke_active),1.0,outside && !wireframe);
+    let stroke_width=select(select(normal_width,select(3.0,6.0,width == 5.0),stroke_active),1.0,outside && !wireframe);
     let radius = (stroke_width + fringe) * 0.5;
     let offsets = array<vec2<f32>,12>(
         vec2<f32>(0.0,1.0),vec2<f32>(0.0,0.0),vec2<f32>(1.0,1.0),
@@ -346,6 +346,12 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     let depth = clamp(clip.z/clip.w + depth_offset,0.0,1.0);
     let biased = bitcast<f32>(bitcast<u32>(depth) - min(1u,bitcast<u32>(depth)));
     output.position = vec4<f32>(clip.xy + offset * clip.w,biased * clip.w,clip.w);
+    // Carry screen distances times clip w for perspective-correct dot spacing
+    // on both WebGL and WebGPU. The midpoint always gets a dot.
+    if width == 5.0 && !outside {
+        output.pattern = vec3<f32>((selector.x - 0.5) * length(screen_delta),
+            selector.y * radius, 1.0) * clip.w;
+    }
     output.lateral = selector.y;
     output.clip = output.position.xyw;
     return output;
@@ -411,7 +417,14 @@ fn paper_visibility(@builtin(position) position: vec4<f32>,
 fn edge_color(input: Output) -> @location(0) vec4<f32> {
     let amount = coverage(input);
     if amount < 0.001 || hidden_center(input, camera.flags.z != 0.0) { discard; }
-    return agent_color(input.color, input.stamp, input.clip) * amount;
+    var ink = input.color;
+    if input.pattern.z > 0.0 {
+        let p = input.pattern.xy * input.position.w;
+        let d = length(vec2<f32>((fract(p.x / 16.0 + 0.5) - 0.5) * 16.0, p.y));
+        let dot_color = mix(vec3<f32>(0.035,0.39,1.0),vec3<f32>(1.0),smoothstep(1.6,2.2,d));
+        ink = mix(ink,target_color(vec4<f32>(dot_color,1.0)),1.0-smoothstep(2.15,2.75,d));
+    }
+    return agent_color(ink, input.stamp, input.clip) * amount;
 }
 @fragment
 fn edge_depth(input: Output) -> @location(0) vec4<f32> {

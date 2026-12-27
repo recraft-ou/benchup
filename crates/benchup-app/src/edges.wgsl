@@ -31,7 +31,7 @@ fn edge_vertex_srgb(position: vec3<f32>, color: vec4<f32>, lateral: f32,
     let linear = finish_srgb_to_linear(color.rgb);
     let shadow_linear = finish_srgb_to_linear(shadow_color.rgb);
     return edge_vertex(position, vec4<f32>(linear, color.a), lateral,
-        vec4<f32>(shadow_linear, shadow_color.a), dash_phase, vec4<f32>(0.0), vec4<f32>(0.0), 0u, effect);
+        vec4<f32>(shadow_linear, shadow_color.a), dash_phase, vec4<f32>(0.0), vec4<f32>(0.0), 1u, effect);
 }
 
 @vertex
@@ -87,11 +87,22 @@ fn fragment_edge_depth(input: EdgeVertex) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
 }
 
+// Solid strokes use -1 and dashed strokes use positive phases. More
+// negative phases encode the position along a constrained edge in 16 pt units.
+fn stroke_ink(input: EdgeVertex) -> vec4<f32> {
+    if input.dash_phase > -1.5 { return input.color; }
+    let d = length(vec2<f32>((fract(input.dash_phase + 0.5)-0.5)*16.0, input.lateral*3.2));
+    let blue = vec3<f32>(0.035,0.39,1.0);
+    let rgb = select(blue,finish_srgb_to_linear(blue),input.srgb != 0u);
+    let dot_color = mix(rgb,vec3<f32>(1.0),smoothstep(1.6,2.2,d));
+    return mix(input.color,vec4<f32>(dot_color,1.0),1.0-smoothstep(2.15,2.75,d));
+}
+
 @fragment
 fn fragment_main(input: EdgeVertex) -> @location(0) vec4<f32> {
     let coverage = stroke_coverage(input);
     if coverage < 0.001 { discard; }
-    return input.color * coverage;
+    return stroke_ink(input) * coverage;
 }
 
 fn shade_finish(input: EdgeVertex, color: vec4<f32>, shadow: f32) -> vec4<f32> {
@@ -188,7 +199,7 @@ fn projected_face_color(input: EdgeVertex, color: vec4<f32>) -> vec4<f32> {
 @fragment fn fragment_main_effect(input: EdgeVertex) -> @location(0) vec4<f32> {
     let coverage = stroke_coverage(input);
     if coverage < 0.001 { discard; }
-    return animated_color(input, input.color) * coverage;
+    return animated_color(input, stroke_ink(input)) * coverage;
 }
 @fragment fn fragment_edge_depth_effect(input: EdgeVertex) -> @location(0) vec4<f32> {
     let coverage = stroke_coverage(input);

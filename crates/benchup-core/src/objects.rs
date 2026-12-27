@@ -401,6 +401,7 @@ impl Model {
     }
     pub(crate) fn clean_entity_state(&mut self) {
         self.drill_patterns.retain(|_, p| p.members.iter().all(|id| self.faces.contains_key(id)));
+        self.prune_constraints();
         self.routes.retain(|edge, _| self.edges.contains_key(edge));
         self.sync_dimensions();
         self.clean_wood_glue();
@@ -753,6 +754,10 @@ impl Model {
         self.edges
             .retain(|id, _| !ids.contains(id) || outside_edges.contains(id));
         self.objects.retain(|id, _| !ids.contains(id));
+        // The paste below allocates fresh primitive IDs. Preserve the
+        // attachments before cleaning state for the old primitives.
+        let constraints = self.constraints.clone();
+        let relations = self.relations.clone();
         self.clean_entity_state();
         let prepared = self.prepare_clipboard(&copy).ok()?;
         let (entities, remap) = self.paste_mapped(&prepared, DVec3::ZERO, true);
@@ -807,6 +812,19 @@ impl Model {
         let used: BTreeSet<_> = self.edges.values().flat_map(|e| [e.a, e.b]).collect();
         self.vertices.retain(|id, _| used.contains(id));
         self.sync_dimensions();
+        for (old, constraint) in constraints {
+            if let Some(&new) = remap.get(&old) {
+                self.constraints.remove(&old);
+                if matches!(constraint, crate::Constraint::Fixed(_)) {
+                    if let Some(fixed) = self.fixed_constraint(new) {
+                        self.constraints.insert(new, fixed);
+                    }
+                } else {
+                    self.constraints.insert(new, constraint);
+                }
+            }
+        }
+        self.remap_relations(relations, &remap);
         Some(id)
     }
     /// Release one level, preserving nested groups and component instances.

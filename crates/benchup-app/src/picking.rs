@@ -711,30 +711,42 @@ impl PickingCache {
         pixel: DVec2,
         radius: f64,
     ) -> Option<(u64, DVec3)> {
+        self.visible_edges_near(model, faces, entities, camera, size, pixel, radius, true)
+            .next()
+    }
+
+    /// Nearest first. Links can cross an open group's boundary, so their
+    /// candidates and occluders must both use the whole visible scene.
+    /// Only test occlusion as far as the caller needs (normally one hit).
+    pub(crate) fn visible_edges_near<'a>(
+        &'a mut self,
+        model: &'a Model,
+        faces: &'a FaceCache,
+        entities: &'a EntityCache,
+        camera: &Camera,
+        size: DVec2,
+        pixel: DVec2,
+        radius: f64,
+        scoped: bool,
+    ) -> impl Iterator<Item = (u64, DVec3)> + 'a {
         let view = camera.view(size);
         let ray = view.ray(pixel);
-        self.edges.update_for_revision(model, camera, size,faces.source_revision());
-        let candidates = self.edges.candidates(pixel, radius, entities);
-        for (id, _) in candidates {
-            let edge = &model.edges[&id];
-            let (a, b) = model.points(edge);
-            let Some((a, b)) = self.display.section_segment(a, b) else {
-                continue;
-            };
+        self.edges.update_for_revision(model, camera, size, faces.source_revision());
+        let candidates = self.edges.candidates_in_scope(pixel, radius, entities, scoped);
+        candidates.into_iter().filter_map(move |(id, _)| {
+            let (a, b) = model.points(&model.edges[&id]);
+            let (a, b) = self.display.section_segment(a, b)?;
             let point = ray.segment_point(a, b);
-            let Some(projected) = view.project(point) else {
-                continue;
-            };
+            let projected = view.project(point)?;
             if self.display.section_cuts && projected.distance(pixel) > radius {
-                continue;
+                return None;
             }
             let point_ray = view.ray(projected);
-            let obstruction = self.nearest(faces, entities, point_ray, false);
-            if obstruction.is_none_or(|(_, t, _)| t + 1e-5 >= point.distance(point_ray.origin)) {
-                return Some((id, point));
-            }
-        }
-        None
+            let obstruction = self.nearest_in_scope(faces, entities, point_ray, false, scoped, &mut 0);
+            obstruction
+                .is_none_or(|(_, t, _)| t + 1e-5 >= point.distance(point_ray.origin))
+                .then_some((id, point))
+        })
     }
 
     /// Reuse the projected-edge hierarchy for the whole eraser stroke, then
@@ -951,10 +963,17 @@ impl EdgePickingCache {
     }
 
     fn candidates(&mut self, pixel: DVec2, radius: f64, entities: &EntityCache) -> Vec<(u64, f64)> {
+        self.candidates_in_scope(pixel, radius, entities, true)
+    }
+
+    fn candidates_in_scope(
+        &mut self, pixel: DVec2, radius: f64, entities: &EntityCache, scoped: bool,
+    ) -> Vec<(u64, f64)> {
         self.candidates_in_bounds(
             pixel - DVec2::splat(radius),
             pixel + DVec2::splat(radius),
             entities,
+            scoped,
             |edge| {
                 let distance = selection::distance_to_segment(pixel, edge.a, edge.b);
                 (distance <= radius).then_some(distance)
@@ -973,6 +992,7 @@ impl EdgePickingCache {
             from.min(to) - DVec2::splat(radius),
             from.max(to) + DVec2::splat(radius),
             entities,
+            true,
             |edge| {
                 let distance = selection::segment_distance(from, to, edge.a, edge.b);
                 (distance < radius).then_some(distance)
@@ -985,6 +1005,7 @@ impl EdgePickingCache {
         lo: DVec2,
         hi: DVec2,
         entities: &EntityCache,
+        scoped: bool,
         distance: impl Fn(&ScreenEdge) -> Option<f64>,
     ) -> Vec<(u64, f64)> {
         #[cfg(test)]
@@ -1010,7 +1031,7 @@ impl EdgePickingCache {
                     continue;
                 }
                 let state = entities.get(edge.id);
-                if state.hidden || state.context.is_none() {
+                if state.hidden || (scoped && state.context.is_none()) {
                     continue;
                 }
                 #[cfg(test)]
@@ -1024,7 +1045,7 @@ impl EdgePickingCache {
         }
         for edge in &self.extra {
             let state = entities.get(edge.id);
-            if !state.hidden && state.context.is_some() {
+            if !state.hidden && (!scoped || state.context.is_some()) {
                 if let Some(distance) = distance(edge) {
                     candidates.push((edge.id, distance));
                 }
