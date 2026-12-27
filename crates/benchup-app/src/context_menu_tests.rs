@@ -331,7 +331,8 @@ fn outliner_context_menu_preserves_multiselection_and_runs_shared_commands() {
     let row = outliner_row(&mut h, "First");
     let menu = open_context_menu(&mut h, row);
     assert_eq!(h.app.selected, BTreeSet::from([a, b]));
-    h.click(text_position(&menu, "Hide"));
+    // The sidebar can also show these labels behind the popup.
+    h.click(menu_text_position(&menu, "Hide"));
     assert_eq!(h.app.doc.model.hidden, BTreeSet::from([a, b]));
     assert!(h.app.selected.is_empty());
     assert_eq!(h.app.doc.history.undo_label(), Some("Hide"));
@@ -339,7 +340,7 @@ fn outliner_context_menu_preserves_multiselection_and_runs_shared_commands() {
     let row = outliner_row(&mut h, "First");
     let menu = open_context_menu(&mut h, row);
     assert_eq!(h.app.selected, BTreeSet::from([a]));
-    h.click(text_position(&menu, "Unhide"));
+    h.click(menu_text_position(&menu, "Unhide"));
     assert_eq!(h.app.doc.model.hidden, BTreeSet::from([b]));
     assert_eq!(h.app.doc.history.undo_label(), Some("Unhide"));
     h.app.undo(&h.ctx, false);
