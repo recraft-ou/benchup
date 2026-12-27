@@ -257,12 +257,26 @@ impl Model {
             });
             self.faces.get_mut(&id).unwrap().holes.push(top.to_vec());
             let color = self.face_colors.get(&id).copied();
+            // Both rings consist entirely of fresh vertices. Only neighbouring
+            // walls of this bore can share edges. Keep the original allocation
+            // order because the first wall identifies the editable operation.
+            let mut edges = HashMap::with_capacity(3 * SIDES);
+            let mut edge = |model: &mut Model, a: u64, b: u64| {
+                *edges.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    let id = model.id();
+                    model.edges.insert(id, crate::Edge { id, a, b });
+                    id
+                })
+            };
             for i in 0..top.len() {
                 // Keep the wall seams in the solid without stroking every facet.
-                let seam = self.insert_edge(top[i], bottom[i]);
+                let seam = edge(self, top[i], bottom[i]);
                 self.hidden.insert(seam);
                 let j = (i + 1) % top.len();
-                let wall = self.raw_face(vec![top[i], top[j], bottom[j], bottom[i]], vec![], color);
+                edge(self, top[i], top[j]);
+                edge(self, top[j], bottom[j]);
+                edge(self, bottom[j], bottom[i]);
+                let wall = self.insert_new_face(vec![top[i], top[j], bottom[j], bottom[i]], vec![], color);
                 if i == 0 {
                     members.push(wall);
                 }
@@ -274,7 +288,7 @@ impl Model {
                     .holes
                     .push(bottom.to_vec());
             } else {
-                self.raw_face(bottom.to_vec(), vec![], color);
+                self.insert_new_face(bottom.to_vec(), vec![], color);
             }
         }
         self.solid_volume(id)?;

@@ -965,14 +965,18 @@ fn choosing_a_theme_in_settings_recolors_only_its_mode_from_the_next_frame() {
         h.app.settings_open = true;
         h.frame(vec![], egui::Modifiers::NONE);
         let output = h.frame(vec![], egui::Modifiers::NONE);
-        // The label and its picker share a row of two equal columns.
         let row = text_position(&output, label);
-        let picker = text_position_in(&output, BenchUp.label(), Rect::everything_right_of(row.x)
-            .intersect(Rect::from_x_y_ranges(egui::Rangef::EVERYTHING, row.y - 12. ..=row.y + 12.)));
-        h.click(picker);
-        let output = h.frame(vec![], egui::Modifiers::NONE);
-        h.click(text_position(&output, Workshop.label()));
+        let area = Rect::from_x_y_ranges(egui::Rangef::EVERYTHING, row.y..=row.y + 105.);
+        for choice in ColorTheme::ALL {
+            text_position_in(&output, choice.label(), area);
+        }
+        // The preview and its caption share a single click target.
+        let caption = text_position_in(&output, Workshop.label(), area);
+        h.click(caption - egui::vec2(0., 30.));
         assert_eq!(h.app.general_settings.color_themes(), ColorThemes { light, dark });
+        // Close the gallery before checking for stale colors, since it intentionally
+        // displays the other palettes too.
+        h.app.settings_open = false;
 
         for (mode, dark, theme) in
             [(egui::Theme::Light, false, light), (egui::Theme::Dark, true, dark)]
@@ -1795,6 +1799,57 @@ fn shaping_drill_grid_matches_preview_and_commits_atomically() {
         h.app.undo(&h.ctx, false);
         assert_eq!(h.app.doc.model, before);
     }
+}
+
+#[test]
+fn shaping_respaces_scaled_pointer_grid_around_original_center() {
+    use benchup_core::drill::DrillSettings;
+    use drill_grid::{Align, Grid};
+    let mut h = Harness::new();
+    h.size = egui::vec2(1600., 1280.);
+    h.app.main_section = MainSection::Shaping;
+    let m = &mut h.app.doc.model;
+    let board = ui_solid_box(m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let center = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, center, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    grid.columns.align = Align::Pointer;
+    grid.rows.align = Align::Pointer;
+    let settings = DrillSettings { diameter: 0.006, depth: None };
+    let leader = m.drill_grid(face, center, grid, settings).unwrap();
+    m.scale_selection(&[board].into(), DVec3::ZERO, 2.).unwrap();
+    let last = m.drill_patterns[&leader].members[3];
+    let member_center = m.drills()[&last].center;
+    let center = center * 2.;
+    h.app.doc.camera.target = center;
+    h.app.doc.camera.distance = 1.3;
+    for _ in 0..4 { h.frame(vec![], egui::Modifiers::NONE); }
+    h.click(h.at(member_center));
+    assert_eq!(h.app.selected_drill(), Some(leader));
+    h.frame(vec![], egui::Modifiers::NONE);
+    // Selecting a member opens the board for editing. Undo restores this scope.
+    let original = h.app.doc.model.clone();
+    assert_eq!(original.edit_context, Some(board));
+    let draft = h.app.router_editor.drill.as_mut().unwrap();
+    draft.grid.columns.count = 3;
+    draft.grid.rows.pitch = 0.05;
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let points = h.app.drill_preview_key.as_ref().unwrap().layout_centers();
+    assert_eq!(points.len(), 6);
+    assert!((points.iter().copied().sum::<DVec3>() / 6.).distance(center) < 1e-7);
+    assert!((points[0].distance(points[1]) - 0.064).abs() < 1e-7);
+    h.click(text_position(&frame, tr!("common.apply")));
+    h.frame(vec![], egui::Modifiers::NONE);
+    let holes = h.app.doc.model.drills();
+    assert_eq!(holes.len(), 6);
+    for point in points {
+        assert!(holes.values().any(|hole| hole.center.distance(point) < 1e-7));
+    }
+    let edited = h.app.doc.model.clone();
+    h.app.undo(&h.ctx, false);
+    assert!(h.app.doc.model == original);
+    h.app.undo(&h.ctx, true);
+    assert!(h.app.doc.model == edited);
 }
 
 #[test]
@@ -13408,52 +13463,19 @@ fn cnc_view_orbits_without_editing_the_document_or_design_camera() {
 }
 
 #[test]
-fn shaping_respaces_scaled_pointer_grid_around_original_center() {
-    use benchup_core::drill::DrillSettings;
-    use drill_grid::{Align, Grid};
+fn exploded_design_keeps_main_menu_and_navigation_shortcuts_available() {
     let mut h = Harness::new();
-    h.size = egui::vec2(1600., 1280.);
-    h.app.main_section = MainSection::Shaping;
-    let m = &mut h.app.doc.model;
-    let board = ui_solid_box(m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
-    let center = DVec3::new(0.15, 0.1, 0.02);
-    let face = m.faces.values().find(|f| m.face_contains(f, center, false)).unwrap().id;
-    let mut grid = Grid { dynamic: true, ..Default::default() };
-    grid.columns.align = Align::Pointer;
-    grid.rows.align = Align::Pointer;
-    let settings = DrillSettings { diameter: 0.006, depth: None };
-    let leader = m.drill_grid(face, center, grid, settings).unwrap();
-    m.scale_selection(&[board].into(), DVec3::ZERO, 2.).unwrap();
-    let last = m.drill_patterns[&leader].members[3];
-    let member_center = m.drills()[&last].center;
-    let center = center * 2.;
-    h.app.doc.camera.target = center;
-    h.app.doc.camera.distance = 1.3;
-    for _ in 0..4 { h.frame(vec![], egui::Modifiers::NONE); }
-    h.click(h.at(member_center));
-    assert_eq!(h.app.selected_drill(), Some(leader));
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+        .unwrap();
+    h.app.doc.display.design_exploded = true;
     h.frame(vec![], egui::Modifiers::NONE);
-    // Selecting a member opens the board for editing. Undo restores this scope.
-    let original = h.app.doc.model.clone();
-    assert_eq!(original.edit_context, Some(board));
-    let draft = h.app.router_editor.drill.as_mut().unwrap();
-    draft.grid.columns.count = 3;
-    draft.grid.rows.pitch = 0.05;
-    let frame = h.frame(vec![], egui::Modifiers::NONE);
-    let points = h.app.drill_preview_key.as_ref().unwrap().layout_centers();
-    assert_eq!(points.len(), 6);
-    assert!((points.iter().copied().sum::<DVec3>() / 6.).distance(center) < 1e-7);
-    assert!((points[0].distance(points[1]) - 0.064).abs() < 1e-7);
-    h.click(text_position(&frame, tr!("common.apply")));
-    h.frame(vec![], egui::Modifiers::NONE);
-    let holes = h.app.doc.model.drills();
-    assert_eq!(holes.len(), 6);
-    for point in points {
-        assert!(holes.values().any(|hole| hole.center.distance(point) < 1e-7));
-    }
-    let edited = h.app.doc.model.clone();
-    h.app.undo(&h.ctx, false);
-    assert!(h.app.doc.model == original);
-    h.app.undo(&h.ctx, true);
-    assert!(h.app.doc.model == edited);
+    h.key(Key::O);
+    assert_eq!(h.app.tool, Tool::Orbit);
+    h.key(Key::R);
+    assert_eq!(h.app.tool, Tool::Orbit);
+    h.key(Key::Space);
+    assert_eq!(h.app.tool, Tool::Select);
+    let menu = h.open_main_menu();
+    menu_text_position(&menu, tr!("app.file"));
+    assert!(h.app.design_exploded());
 }

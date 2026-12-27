@@ -193,33 +193,7 @@ impl Palette {
 
     pub(crate) fn new(appearance: impl Into<Appearance>) -> Self {
         let Appearance { theme, dark } = appearance.into();
-        if theme == ColorTheme::Workshop {
-            color_theme::workshop_palette(dark)
-        } else if dark {
-            Self {
-                ink: Color32::from_rgb(229, 234, 226),
-                accent: Color32::from_rgb(246, 142, 125),
-                muted: Color32::from_rgb(174, 181, 191),
-                border: Color32::from_rgb(65, 77, 67),
-                paper: Color32::from_rgb(30, 37, 32),
-                canvas: Color32::from_rgb(39, 47, 41),
-                surface: Color32::from_rgb(35, 43, 37),
-                green: Color32::from_rgb(143, 187, 151),
-                hovered: Color32::from_rgb(51, 64, 53),
-            }
-        } else {
-            Self {
-                ink: INK,
-                accent: ACCENT,
-                muted: MUTED,
-                border: BORDER,
-                paper: PAPER,
-                canvas: CANVAS,
-                surface: Color32::WHITE,
-                green: GREEN,
-                hovered: Color32::from_rgb(235, 239, 229),
-            }
-        }
+        color_theme::interface_palette(theme, dark)
     }
 }
 
@@ -273,13 +247,15 @@ impl ControlPalette {
         // Workshop marks a selection in pale red, like the design it comes from.
         let selected = if appearance.theme == ColorTheme::Workshop {
             color_theme::workshop_selected(dark)
+        } else if appearance.theme == ColorTheme::BenchUp {
+            colors.surface.lerp_to_gamma(colors.green, if dark { 0.26 } else { 0.18 })
         } else {
-            colors
-                .surface
-                .lerp_to_gamma(colors.green, if dark { 0.26 } else { 0.18 })
+            colors.surface.lerp_to_gamma(colors.accent, if dark { 0.14 } else { 0.12 })
         };
         let [border, subtle, hover] = if appearance.theme == ColorTheme::Workshop {
             color_theme::workshop_controls(dark)
+        } else if appearance.theme != ColorTheme::BenchUp {
+            [colors.border, colors.canvas, colors.hovered]
         } else if dark {
             [
                 Color32::from_rgb(82, 91, 88),
@@ -302,7 +278,7 @@ impl ControlPalette {
             subtle,
             hover,
             selected,
-            selected_tool: if appearance.theme == ColorTheme::Workshop {
+            selected_tool: if appearance.theme != ColorTheme::BenchUp {
                 colors.accent
             } else {
                 colors.ink
@@ -490,7 +466,12 @@ impl ControlUi for egui::Ui {
             } else {
                 let colors = Palette::for_ui(ui);
                 ui.spacing_mut().slider_rail_height = 4.;
-                colors.muted.lerp_to_gamma(colors.surface, 0.18)
+                // Tinted palettes need a lighter track to separate it from the ink outline.
+                let mix = match Appearance::for_ui(ui).theme {
+                    ColorTheme::BenchUp | ColorTheme::Workshop => 0.18,
+                    ColorTheme::Blueprint | ColorTheme::Forest | ColorTheme::Plum => 0.24,
+                };
+                colors.muted.lerp_to_gamma(colors.surface, mix)
             };
             let widgets = &mut ui.visuals_mut().widgets;
             widgets.inactive.bg_fill = fill;
@@ -676,6 +657,12 @@ impl GridPalette {
         if theme == ColorTheme::Workshop {
             let [major, minor] = color_theme::workshop_grid(dark);
             Self { major, minor }
+        } else if theme != ColorTheme::BenchUp {
+            let p = Palette::new(Appearance { theme, dark });
+            Self {
+                major: p.canvas.lerp_to_gamma(p.muted, 0.48),
+                minor: p.canvas.lerp_to_gamma(p.muted, 0.28),
+            }
         } else if dark {
             Self {
                 major: Color32::from_rgb(83, 96, 83),
@@ -965,8 +952,8 @@ fn style(appearance: Appearance) -> egui::Style {
         state.corner_radius = egui::CornerRadius::same(8);
         state.expansion = 0.;
     }
-    if appearance.theme == ColorTheme::Workshop {
-        color_theme::workshop_visuals(&mut visuals);
+    if appearance.theme != ColorTheme::BenchUp {
+        color_theme::interface_visuals(&mut visuals, appearance.theme, colors, controls.border);
     }
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8., 8.);
@@ -1391,7 +1378,7 @@ mod tests {
             let dark_fill = Color32::from_rgb(121, 133, 127);
             assert_eq!(rail.fill == dark_fill, dark);
             for background in [colors.paper, colors.surface, colors.canvas] {
-                assert!(contrast(rail.fill, background) >= 3., "track on {theme:?}");
+                assert!(contrast(rail.fill, background) >= 3., "track on {palette:?} {theme:?}");
             }
             let handle = rects
                 .iter()
@@ -1403,7 +1390,7 @@ mod tests {
                 .expect("slider handle");
             assert!(
                 contrast(handle.stroke.color, rail.fill) >= 3.,
-                "handle on {theme:?}"
+                "handle on {palette:?} {theme:?}"
             );
             assert!(handle.stroke.width >= 2.);
         }
