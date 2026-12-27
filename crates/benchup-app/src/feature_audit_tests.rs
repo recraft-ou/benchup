@@ -29,6 +29,7 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
                 "tool_tooltips" => "tool_tooltips",
                 "grain_direction" => "grain_direction",
                 "move_wireframe" => "move_wireframe",
+                "design_exploded" => "design_exploded",
                 "joinery_exploded" => "joinery_exploded",
                 "wood_joinery" => "wood_joinery",
                 "fasteners" => "fasteners",
