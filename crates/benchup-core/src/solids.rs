@@ -198,30 +198,10 @@ fn indexed_with_bores(
             }
             let splits = index.splits(a, b, epsilon);
             for id in std::iter::once(a).chain(splits.into_iter().map(|(_, id)| id)) {
-                // A point within tolerance of two edges can make the stitched
-                // ring walk out and back along the same segment.
-                if ring.len() >= 2 && ring[ring.len() - 2] == id {
-                    ring.pop();
-                } else if ring.last() != Some(&id) {
-                    ring.push(id);
-                }
+                push_ring_vertex(ring, id);
             }
         }
-        // Remove the same retracing when it straddles the ring's start.
-        let (mut start, mut end) = (0, ring.len());
-        while end - start >= 2 {
-            if ring[start] == ring[end - 1] {
-                end -= 1;
-            } else if end - start >= 3 && ring[start] == ring[end - 2] {
-                end -= 2;
-            } else if end - start >= 3 && ring[start + 1] == ring[end - 1] {
-                start += 2;
-            } else {
-                break;
-            }
-        }
-        ring.truncate(end);
-        ring.drain(..start);
+        close_ring(ring);
     }
     rings.retain(|(r, _)| r.len() >= 3);
     Ok(Indexed {
@@ -229,6 +209,63 @@ fn indexed_with_bores(
         polygons: rings,
     })
 }
+
+fn push_ring_vertex(ring: &mut Vec<usize>, id: usize) {
+    // A point within tolerance of two edges can make the stitched
+    // ring walk out and back along the same segment.
+    if ring.len() >= 2 && ring[ring.len() - 2] == id {
+        ring.pop();
+    } else if ring.last() != Some(&id) {
+        ring.push(id);
+    }
+}
+
+fn close_ring(ring: &mut Vec<usize>) {
+    // Remove the same retracing when it straddles the ring's start.
+    let (mut start, mut end) = (0, ring.len());
+    while end - start >= 2 {
+        if ring[start] == ring[end - 1] {
+            end -= 1;
+        } else if end - start >= 3 && ring[start] == ring[end - 2] {
+            end -= 2;
+        } else if end - start >= 3 && ring[start + 1] == ring[end - 1] {
+            start += 2;
+        } else {
+            break;
+        }
+    }
+    ring.truncate(end);
+    ring.drain(..start);
+}
+
+/// At document precision a narrow clipping fragment can cover two nearby
+/// seams. Welding first may split just one side and leave an open triangle.
+/// Stitch at clipping precision, then collapse each shared vertex identically
+/// on all incident faces. Never fill a gap or relax the closure requirement.
+fn stitch_before_welding(
+    surfaces: &[Polygon],
+    epsilon: f64,
+    weld: f64,
+) -> Result<Indexed, &'static str> {
+    let fine = indexed(surfaces, [], epsilon)?;
+    components(&fine, &edges(&fine))?;
+    let mut pool = Pool { points: vec![], bins: BTreeMap::new(), epsilon: weld };
+    let ids: Vec<_> = fine.points.into_iter().map(|p| pool.add(p)).collect();
+    let mut polygons = Vec::with_capacity(fine.polygons.len());
+    for (vertices, color) in fine.polygons {
+        let mut ring = Vec::with_capacity(vertices.len());
+        for index in vertices {
+            let id = ids[index];
+            push_ring_vertex(&mut ring, id);
+        }
+        close_ring(&mut ring);
+        if ring.len() >= 3 {
+            polygons.push((ring, color));
+        }
+    }
+    Ok(Indexed { points: pool.points, polygons })
+}
+
 fn polygons(mesh: &Indexed, epsilon: f64) -> Result<Vec<Polygon>, &'static str> {
     mesh.polygons
         .iter()
@@ -730,7 +767,14 @@ pub(crate) fn output(
     let weld = frame.epsilon.max(crate::document::EPS / frame.scale);
     let mut mesh = indexed(&surfaces, [], weld)?;
     let groups = if closed {
-        components(&mesh, &edges(&mesh)).map_err(|_| tr!("core.solids.the_result_cannot_form_a_closed_solid_at"))?
+        let groups = components(&mesh, &edges(&mesh)).or_else(|error| {
+            if weld <= frame.epsilon {
+                return Err(error);
+            }
+            mesh = stitch_before_welding(&surfaces, frame.epsilon, weld)?;
+            components(&mesh, &edges(&mesh))
+        });
+        groups.map_err(|_| tr!("core.solids.the_result_cannot_form_a_closed_solid_at"))?
     } else {
         vec![]
     };

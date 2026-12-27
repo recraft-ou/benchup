@@ -7,6 +7,59 @@ fn job(model: &Model) -> Job {
 }
 
 #[test]
+fn birdhouse_dowel_cuts_stay_closed_after_rigid_transforms() {
+    let original = crate::project_files::decode(include_bytes!(
+        "../../../assets/start/birdhouse.bup"
+    )).unwrap().model;
+    let roots = original.root_entities();
+    let delta = DVec3::new(0.143, 0.342, -0.232);
+    let pivot = DVec3::new(1.75, 2., -3.52);
+    let scene = |model: &Model| Job::collect_scene(model, "Birdhouse".into(), None, &Default::default());
+    let (baseline, solid) = scene(&original);
+    assert_eq!(baseline.joints.len(), 8);
+    assert_eq!(baseline.parts.len(), 6);
+    assert!(baseline.errors.is_empty());
+    let mut largest_volume_error = 0.0_f64;
+    for (p, angle, t) in [
+        (pivot, 90., 4.), (pivot, 90., 0.), (DVec3::ZERO, 90., 0.), (DVec3::ZERO, 90., 4.),
+        (pivot, 0., 4.), (pivot, 89.99, 4.), (pivot, 90.01, 4.), (pivot, 180., 4.),
+        (pivot, 270., 4.), (pivot, 30., 4.), (pivot, 15., 4.), (pivot, 60., 4.),
+        (pivot, 90., 3.), (pivot, 90., 2.), (pivot, 90., 1.), (pivot, 90., 5.),
+        (pivot, 90., 10.), (pivot, 90., -4.),
+    ] {
+        let mut model = original.clone();
+        if angle != 0. {
+            model.rotate_selection(&roots, p, DVec3::X, angle).unwrap();
+        }
+        if t != 0. {
+            model.move_selection(&roots, delta * t).unwrap();
+        }
+        let (cnc, machined) = scene(&model);
+        assert!(cnc.errors.is_empty(), "{angle}° at {p:?}, offset {t}: {:?}", cnc.errors);
+        assert_eq!(cnc.parts.len(), baseline.parts.len());
+        assert_eq!(cnc.joints.len(), baseline.joints.len());
+        machined.validate().unwrap();
+        for part in &cnc.parts {
+            let id = part.object.unwrap();
+            let source = baseline.parts.iter().find(|s| s.object == Some(id)).unwrap();
+            assert_eq!(part.operations.len(), source.operations.len());
+            assert_eq!(part.ready(), source.ready());
+            let mut sizes = [part.size.to_array(), source.size.to_array()];
+            for dims in &mut sizes {
+                dims.sort_by(f64::total_cmp);
+            }
+            for (a, b) in sizes[0].iter().zip(sizes[1]) {
+                assert!((a - b).abs() < 0.001, "{id} at {angle}°: {sizes:?}");
+            }
+            let error = (solid.solid_volume(id).unwrap() - machined.solid_volume(id).unwrap()).abs();
+            largest_volume_error = largest_volume_error.max(error);
+            assert!(error < 1e-9, "{id} at {angle}°: {error}");
+        }
+    }
+    eprintln!("VOLUME_ERROR {largest_volume_error:e}");
+}
+
+#[test]
 fn cnc_examples() {
     for (bytes, n) in [
         (
