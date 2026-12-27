@@ -34,6 +34,33 @@ pub(super) struct Hierarchy {
     objects: Vec<(u64, Vec<u64>)>,
     base: Vec<u32>,
 }
+pub(super) struct ExplosionStates {
+    base: Arc<Vec<u32>>,
+    offsets: Arc<BTreeMap<u64, DVec3>>,
+    pub packed: Arc<Vec<u32>>,
+}
+
+impl ExplosionStates {
+    pub fn matches(&self, base: &Arc<Vec<u32>>, offsets: &Arc<BTreeMap<u64, DVec3>>) -> bool {
+        Arc::ptr_eq(&self.base, base) && Arc::ptr_eq(&self.offsets, offsets)
+    }
+
+    pub fn new(hierarchy: &Hierarchy, base: Arc<Vec<u32>>, offsets: &Arc<BTreeMap<u64, DVec3>>) -> Self {
+        let mut packed = (*base).clone();
+        let max_slot = hierarchy.objects.iter().map(|(id, _)| hierarchy.slot(*id)).max().unwrap_or(0);
+        let length = base.len() + 3 * (1 + max_slot as usize);
+        packed.resize(length.div_ceil(WIDTH) * WIDTH, 0);
+        for (&id, delta) in offsets.iter() {
+            let slot = hierarchy.slot(id);
+            if slot != 0 {
+                let start = base.len() + 3 * slot as usize;
+                packed[start..start + 3].copy_from_slice(&delta.as_vec3().to_array().map(f32::to_bits));
+            }
+        }
+        Self { base, offsets: offsets.clone(), packed: Arc::new(packed) }
+    }
+}
+
 impl Hierarchy {
     pub fn new(model: &Model, entities: &EntityCache, _faces: &FaceCache) -> Self {
         let mut parents: BTreeMap<_, _> = model
