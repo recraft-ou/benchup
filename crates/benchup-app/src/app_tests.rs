@@ -965,14 +965,18 @@ fn choosing_a_theme_in_settings_recolors_only_its_mode_from_the_next_frame() {
         h.app.settings_open = true;
         h.frame(vec![], egui::Modifiers::NONE);
         let output = h.frame(vec![], egui::Modifiers::NONE);
-        // The label and its picker share a row of two equal columns.
         let row = text_position(&output, label);
-        let picker = text_position_in(&output, BenchUp.label(), Rect::everything_right_of(row.x)
-            .intersect(Rect::from_x_y_ranges(egui::Rangef::EVERYTHING, row.y - 12. ..=row.y + 12.)));
-        h.click(picker);
-        let output = h.frame(vec![], egui::Modifiers::NONE);
-        h.click(text_position(&output, Workshop.label()));
+        let area = Rect::from_x_y_ranges(egui::Rangef::EVERYTHING, row.y..=row.y + 105.);
+        for choice in ColorTheme::ALL {
+            text_position_in(&output, choice.label(), area);
+        }
+        // The preview and its caption share a single click target.
+        let caption = text_position_in(&output, Workshop.label(), area);
+        h.click(caption - egui::vec2(0., 30.));
         assert_eq!(h.app.general_settings.color_themes(), ColorThemes { light, dark });
+        // Close the gallery before checking for stale colors, since it intentionally
+        // displays the other palettes too.
+        h.app.settings_open = false;
 
         for (mode, dark, theme) in
             [(egui::Theme::Light, false, light), (egui::Theme::Dark, true, dark)]
@@ -13419,4 +13423,22 @@ fn cnc_view_orbits_without_editing_the_document_or_design_camera() {
     assert_eq!(h.app.doc.camera, camera);
     assert!(h.app.doc.cnc_focus.is_none());
     assert!(!h.app.project.modified);
+}
+
+#[test]
+fn exploded_design_keeps_main_menu_and_navigation_shortcuts_available() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+        .unwrap();
+    h.app.doc.display.design_exploded = true;
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.key(Key::O);
+    assert_eq!(h.app.tool, Tool::Orbit);
+    h.key(Key::R);
+    assert_eq!(h.app.tool, Tool::Orbit);
+    h.key(Key::Space);
+    assert_eq!(h.app.tool, Tool::Select);
+    let menu = h.open_main_menu();
+    menu_text_position(&menu, tr!("app.file"));
+    assert!(h.app.design_exploded());
 }

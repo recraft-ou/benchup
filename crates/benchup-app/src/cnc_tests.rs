@@ -297,3 +297,37 @@ fn cnc_drill_pattern_exports_every_bore_after_rotation() {
     assert_eq!(ids.len(), 4);
     assert_eq!(ids, m.drill_patterns[&key].members.iter().copied().collect());
 }
+
+#[test]
+fn birdhouse_front_stays_closed_after_resize() {
+    let mut m = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+        .unwrap()
+        .model;
+    // Reproduce the 209 mm wide birdhouse with a 27 mm opening.
+    // The right edges move 5 mm. The opening stays on the midline.
+    let hole = m.drills().into_values().next().unwrap();
+    for (id, vertex) in &mut m.vertices {
+        let p = &mut vertex.position;
+        if hole.top.contains(id) || hole.bottom.contains(id) {
+            p.x = 0.0825 + (p.x - 0.08) * (27. / 32.);
+            p.z = 0.157 + (p.z - 0.157) * (27. / 32.);
+        } else if p.x > 0.1 {
+            p.x += 0.005;
+        }
+    }
+    // Isolate the side-to-front cut from the later roof dowels.
+    m.connections.retain(|&id, _| id < 1220);
+    m.validate().unwrap();
+    let j = job(&m);
+    assert!(j.errors.is_empty(), "{:?}", j.errors);
+    assert_eq!(j.joints.len(), 6);
+    assert_eq!(j.parts.len(), 6);
+    let front = j.parts.iter().find(|p| p.object == Some(1213)).unwrap();
+    assert!(
+        front
+            .operations
+            .iter()
+            .any(|op| op.role == Role::DrillThrough
+                && op.circle.is_some_and(|(_, d)| (d - 27.).abs() < 1e-6))
+    );
+}

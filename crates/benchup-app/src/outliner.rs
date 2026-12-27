@@ -448,7 +448,7 @@ impl OutlinerCache {
     }
 }
 
-fn format_part_size(
+pub(in crate::app) fn format_part_size(
     lengths: [f64; 3],
     units: benchup_core::UnitSettings,
 ) -> String {
@@ -3100,6 +3100,48 @@ fn component_library_row(
     }
 }
 
+// The outer option records a click. Clearing removes only direct assignments,
+// so a nested part resumes inheriting its parent's tag or stock.
+fn assignment_choices<T: Copy + Ord>(
+    ui: &mut egui::Ui,
+    key: &'static str,
+    mut choices: Vec<(T, String, Color32)>,
+    current: Option<T>,
+    can_clear: bool,
+) -> Option<Option<T>> {
+    ui.set_min_width(230.);
+    ui.set_max_width(360.);
+    let mut action = None;
+    if ui
+        .add_enabled(can_clear, egui::Button::new(tr!("common.clear")))
+        .menu_activated()
+    {
+        action = Some(None);
+        ui.close();
+    }
+    ui.separator();
+    choices.sort_unstable_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
+    let height = (ui.ctx().content_rect().height() * 0.5).min(320.);
+    let list = restored_scroll_area(
+        ui,
+        key,
+        egui::ScrollArea::vertical().id_salt(key).max_height(height),
+    )
+    .show(ui, |ui| {
+        for (id, label, color) in choices {
+            let button = egui::Button::new((stock_settings::wood_swatch(color), label))
+                .selected(current == Some(id))
+                .wrap();
+            if ui.add(button).menu_activated() {
+                action = Some(Some(id));
+                ui.close();
+            }
+        }
+    });
+    remember_scroll(ui.ctx(), key, list.state.clamped_offset());
+    action
+}
+
 impl BenchUpApp {
     pub(super) fn parts_header_controls(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let mut toggle = Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 30.));
@@ -3546,8 +3588,16 @@ impl BenchUpApp {
             }
             self.context_menu_with(&response, |app, ui| {
                 let cut_list = app.main_section == MainSection::CutList;
-                if !cut_list && let OutlinerMenuTarget::Entity(id) = target {
-                    app.outliner_joint_delete_items(ui, id);
+                if let OutlinerMenuTarget::Entity(id) = target {
+                    if matches!(app.main_section, MainSection::Design | MainSection::CutList)
+                        && app.doc.model.objects.contains_key(&id)
+                        && app.selected.contains(&id)
+                    {
+                        app.part_assignment_menus(ui);
+                    }
+                    if !cut_list {
+                        app.outliner_joint_delete_items(ui, id);
+                    }
                 }
                 let geometry = matches!(target, OutlinerMenuTarget::RootGeometry);
                 let has_children = geometry
@@ -3574,6 +3624,111 @@ impl BenchUpApp {
                     }
                 }
             });
+        }
+    }
+
+    fn assignment_submenu(
+        ui: &mut egui::Ui,
+        label: &str,
+        icon: &'static str,
+        editable: bool,
+        empty_hint: Option<&str>,
+        contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        if editable && empty_hint.is_none() {
+            Self::menu_submenu(ui, label, Some(icon), contents);
+        } else {
+            let button = Self::menu_item_button(ui, label, Some(icon))
+                .right_text(crate::menu::submenu_arrow());
+            let response = ui.add_enabled(false, button);
+            if let Some(hint) = empty_hint {
+                response.on_disabled_hover_text(hint);
+            }
+        }
+    }
+
+    pub(in crate::app) fn part_assignment_menus(&mut self, ui: &mut egui::Ui) {
+        let model = &self.doc.model;
+        let editable = self.selected_part_edit_allowed(ui.ctx())
+            && self.selected.iter().all(|&id| {
+                model.objects.contains_key(&id) && model.entity_in_context(id) == Some(id)
+            });
+        ui.separator();
+        let mut tag = None;
+        let mut material = None;
+        let catalog = &self.general_settings.stock;
+        Self::assignment_submenu(
+            ui,
+            tr!("sidebar.tags"),
+            "tags",
+            editable,
+            model.tags.is_empty().then(|| tr!("tag_menu.no_tags_yet")),
+            |ui| {
+                let current = materials_sidebar::common(
+                    self.selected
+                        .iter()
+                        .map(|&id| model.inherited_tag(id).map(|tag| tag.id)),
+                )
+                .flatten();
+                let clear = self
+                    .selected
+                    .iter()
+                    .any(|id| model.entity_tags.contains_key(id));
+                let choices = model
+                    .tags
+                    .values()
+                    .map(|tag| {
+                        let [r, g, b] = tag.color;
+                        (tag.id, tag.name.clone(), Color32::from_rgb(r, g, b))
+                    })
+                    .collect();
+                tag = assignment_choices(ui, "outliner/assign_tag", choices, current, clear);
+            },
+        );
+        let available = !model.stock_materials.is_empty() || !catalog.wood.is_empty();
+        Self::assignment_submenu(
+            ui,
+            tr!("sidebar.materials"),
+            "materials",
+            editable,
+            (!available).then(|| tr!("design.no_project_materials")),
+            |ui| {
+                let current = materials_sidebar::common(
+                    self.selected
+                        .iter()
+                        .map(|&id| materials_sidebar::inherited_material(model, id).0),
+                )
+                .flatten();
+                let clear = self.selected.iter().any(|id| {
+                    let object = &model.objects[id];
+                    object.stock_material_id.is_some() || object.stock_material.is_some()
+                });
+                let choices = self
+                    .available_stock_materials()
+                    .into_iter()
+                    .map(|(id, stock)| {
+                        (
+                            id,
+                            selection_toolbar::material_label(&stock),
+                            catalog.wood_color(Some(id), &stock),
+                        )
+                    })
+                    .collect();
+                material =
+                    assignment_choices(ui, "outliner/assign_material", choices, current, clear);
+            },
+        );
+        if let Some(tag) = tag {
+            self.apply_outliner_drop(
+                OutlinerDrop {
+                    ids: self.selected.clone(),
+                    target: OutlinerDropTarget::Tag(tag),
+                },
+                ui.ctx(),
+            );
+        } else if let Some(material) = material {
+            let parts: Vec<_> = self.selected.iter().copied().collect();
+            self.assign_design_material(&parts, material, ui.ctx());
         }
     }
 

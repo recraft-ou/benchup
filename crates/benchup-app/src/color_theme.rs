@@ -1,7 +1,7 @@
 //! Color themes for the interface. Light and dark mode stay a separate
 //! preference, and each mode has its own theme setting. Every theme therefore
 //! provides a light and a dark variant.
-use crate::theme::Palette;
+use crate::theme::{ACCENT, BORDER, CANVAS, GREEN, INK, MUTED, PAPER, Palette};
 use eframe::egui::{self, Color32};
 
 /// The theme of both modes until the user chooses another one. This is the only
@@ -14,6 +14,9 @@ pub(crate) const DEFAULT_THEME: ColorTheme = ColorTheme::Workshop;
 pub(crate) enum ColorTheme {
     BenchUp,
     Workshop,
+    Blueprint,
+    Forest,
+    Plum,
 }
 
 impl Default for ColorTheme {
@@ -23,12 +26,17 @@ impl Default for ColorTheme {
 }
 
 impl ColorTheme {
-    pub(crate) const ALL: [Self; 2] = [Self::BenchUp, Self::Workshop];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::BenchUp, Self::Workshop, Self::Blueprint, Self::Forest, Self::Plum,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::BenchUp => "benchup",
             Self::Workshop => "workshop",
+            Self::Blueprint => "blueprint",
+            Self::Forest => "forest",
+            Self::Plum => "plum",
         }
     }
 
@@ -36,6 +44,9 @@ impl ColorTheme {
         match self {
             Self::BenchUp => benchup_core::tr!("start.brand"),
             Self::Workshop => benchup_core::tr!("settings.theme_workshop"),
+            Self::Blueprint => benchup_core::tr!("settings.theme_blueprint"),
+            Self::Forest => benchup_core::tr!("settings.theme_forest"),
+            Self::Plum => benchup_core::tr!("settings.theme_plum"),
         }
     }
 }
@@ -186,6 +197,16 @@ impl Surfaces {
                 plan_preview: colors.paper,
                 desk: colors.canvas,
             },
+            (ColorTheme::Blueprint | ColorTheme::Forest | ColorTheme::Plum, dark) => Self {
+                header: colors.paper,
+                report: colors.canvas,
+                start: colors.canvas,
+                estimate: colors.canvas,
+                estimate_card: colors.surface,
+                plan: colors.canvas,
+                plan_preview: colors.hovered,
+                desk: colors.canvas.lerp_to_gamma(Color32::BLACK, if dark { 0.18 } else { 0.04 }),
+            },
             (ColorTheme::Workshop, dark) => {
                 let page = workshop_background(dark);
                 let card = if dark { colors.paper } else { colors.surface };
@@ -228,6 +249,10 @@ pub(crate) fn viewport_background(appearance: Appearance) -> Option<[u8; 3]> {
         (ColorTheme::Workshop, false) => Some([245, 244, 241]),
         // One step above the page, so the model stays separate from the panels.
         (ColorTheme::Workshop, true) => Some([31, 30, 26]),
+        _ => {
+            let canvas = Palette::new(appearance).canvas;
+            Some([canvas.r(), canvas.g(), canvas.b()])
+        }
     }
 }
 
@@ -241,10 +266,109 @@ pub(crate) fn viewport_glow(appearance: Appearance) -> Option<[Color32; 2]> {
         (ColorTheme::Workshop, true) => {
             Some([Color32::from_rgb(42, 40, 35), Color32::from_rgb(20, 19, 16)])
         }
+        _ => {
+            let colors = Palette::new(appearance);
+            let shade = if appearance.dark { 0.23 } else { 0.04 };
+            Some([colors.surface, colors.canvas.lerp_to_gamma(Color32::BLACK, shade)])
+        }
     }
 }
 
-pub(crate) fn workshop_palette(dark: bool) -> Palette {
+pub(crate) fn interface_palette(theme: ColorTheme, dark: bool) -> Palette {
+    match (theme, dark) {
+        (ColorTheme::Workshop, _) => workshop_palette(dark),
+        (ColorTheme::BenchUp, true) => Palette {
+            ink: Color32::from_rgb(229, 234, 226),
+            accent: Color32::from_rgb(246, 142, 125),
+            muted: Color32::from_rgb(174, 181, 191),
+            border: Color32::from_rgb(65, 77, 67),
+            paper: Color32::from_rgb(30, 37, 32),
+            canvas: Color32::from_rgb(39, 47, 41),
+            surface: Color32::from_rgb(35, 43, 37),
+            green: Color32::from_rgb(143, 187, 151),
+            hovered: Color32::from_rgb(51, 64, 53),
+        },
+        (ColorTheme::BenchUp, false) => Palette {
+            ink: INK,
+            accent: ACCENT,
+            muted: MUTED,
+            border: BORDER,
+            paper: PAPER,
+            canvas: CANVAS,
+            surface: Color32::WHITE,
+            green: GREEN,
+            hovered: Color32::from_rgb(235, 239, 229),
+        },
+        (ColorTheme::Blueprint, false) => Palette {
+            ink: Color32::from_rgb(19, 46, 73),
+            accent: Color32::from_rgb(20, 93, 166),
+            muted: Color32::from_rgb(72, 94, 116),
+            border: Color32::from_rgb(198, 215, 230),
+            paper: Color32::from_rgb(245, 249, 254),
+            canvas: Color32::from_rgb(232, 241, 250),
+            surface: Color32::from_rgb(252, 253, 255),
+            green: Color32::from_rgb(35, 112, 80),
+            hovered: Color32::from_rgb(223, 237, 251),
+        },
+        (ColorTheme::Blueprint, true) => Palette {
+            ink: Color32::from_rgb(226, 241, 255),
+            accent: Color32::from_rgb(129, 201, 255),
+            muted: Color32::from_rgb(171, 197, 222),
+            border: Color32::from_rgb(51, 79, 108),
+            paper: Color32::from_rgb(19, 38, 60),
+            canvas: Color32::from_rgb(14, 27, 43),
+            surface: Color32::from_rgb(28, 50, 75),
+            green: Color32::from_rgb(137, 213, 181),
+            hovered: Color32::from_rgb(35, 61, 88),
+        },
+        (ColorTheme::Forest, false) => Palette {
+            ink: Color32::from_rgb(22, 58, 49),
+            accent: Color32::from_rgb(0, 105, 88),
+            muted: Color32::from_rgb(64, 95, 86),
+            border: Color32::from_rgb(191, 216, 205),
+            paper: Color32::from_rgb(242, 249, 244),
+            canvas: Color32::from_rgb(229, 242, 235),
+            surface: Color32::from_rgb(249, 255, 251),
+            green: Color32::from_rgb(50, 112, 66),
+            hovered: Color32::from_rgb(220, 239, 229),
+        },
+        (ColorTheme::Forest, true) => Palette {
+            ink: Color32::from_rgb(226, 247, 233),
+            accent: Color32::from_rgb(112, 225, 183),
+            muted: Color32::from_rgb(165, 205, 189),
+            border: Color32::from_rgb(51, 86, 74),
+            paper: Color32::from_rgb(18, 44, 37),
+            canvas: Color32::from_rgb(13, 32, 27),
+            surface: Color32::from_rgb(27, 56, 47),
+            green: Color32::from_rgb(159, 213, 143),
+            hovered: Color32::from_rgb(34, 67, 56),
+        },
+        (ColorTheme::Plum, false) => Palette {
+            ink: Color32::from_rgb(64, 36, 63),
+            accent: Color32::from_rgb(132, 51, 105),
+            muted: Color32::from_rgb(105, 77, 104),
+            border: Color32::from_rgb(223, 203, 223),
+            paper: Color32::from_rgb(252, 246, 251),
+            canvas: Color32::from_rgb(245, 235, 245),
+            surface: Color32::from_rgb(255, 251, 255),
+            green: Color32::from_rgb(59, 112, 76),
+            hovered: Color32::from_rgb(241, 225, 240),
+        },
+        (ColorTheme::Plum, true) => Palette {
+            ink: Color32::from_rgb(249, 233, 250),
+            accent: Color32::from_rgb(251, 167, 219),
+            muted: Color32::from_rgb(213, 181, 214),
+            border: Color32::from_rgb(90, 61, 89),
+            paper: Color32::from_rgb(48, 30, 48),
+            canvas: Color32::from_rgb(33, 21, 35),
+            surface: Color32::from_rgb(64, 41, 64),
+            green: Color32::from_rgb(168, 214, 174),
+            hovered: Color32::from_rgb(75, 50, 75),
+        },
+    }
+}
+
+fn workshop_palette(dark: bool) -> Palette {
     if dark {
         Palette {
             ink: Color32::from_rgb(236, 231, 220),
@@ -327,13 +451,23 @@ pub(crate) fn workshop_grid(dark: bool) -> [Color32; 2] {
 }
 
 /// Visuals that the BenchUp theme leaves at egui's neutral values.
-pub(crate) fn workshop_visuals(visuals: &mut egui::Visuals) {
+pub(crate) fn interface_visuals(
+    visuals: &mut egui::Visuals,
+    theme: ColorTheme,
+    colors: Palette,
+    border: Color32,
+) {
     let dark = visuals.dark_mode;
     let (link, warning, error) = if dark {
         (
             Color32::from_rgb(157, 187, 227),
             Color32::from_rgb(240, 191, 99),
-            Color32::from_rgb(255, 143, 133),
+            if theme == ColorTheme::Workshop {
+                Color32::from_rgb(255, 143, 133)
+            } else {
+                // The tinted selection fills need a brighter error label.
+                Color32::from_rgb(255, 165, 154)
+            },
         )
     } else {
         (
@@ -342,26 +476,25 @@ pub(crate) fn workshop_visuals(visuals: &mut egui::Visuals) {
             Color32::from_rgb(179, 38, 30),
         )
     };
-    visuals.hyperlink_color = link;
+    visuals.hyperlink_color = if theme == ColorTheme::Workshop { link } else { colors.accent };
     visuals.warn_fg_color = warning;
     visuals.error_fg_color = error;
-    visuals.code_bg_color = workshop_palette(dark).canvas;
-    visuals.window_stroke.color = workshop_controls(dark)[0];
+    visuals.code_bg_color = colors.canvas;
+    visuals.window_stroke.color = border;
 }
 
-/// Some messages use a fixed color in the BenchUp theme. On the warm surfaces
-/// of Workshop those colors are hard to read, so it uses its own.
+/// Preserve original message colors in BenchUp and use themed foregrounds elsewhere.
 pub(crate) fn error_text(ui: &egui::Ui, default: Color32) -> Color32 {
     match Appearance::for_ui(ui).theme {
         ColorTheme::BenchUp => default,
-        ColorTheme::Workshop => ui.visuals().error_fg_color,
+        _ => ui.visuals().error_fg_color,
     }
 }
 
 pub(crate) fn warning_text(ui: &egui::Ui, default: Color32) -> Color32 {
     match Appearance::for_ui(ui).theme {
         ColorTheme::BenchUp => default,
-        ColorTheme::Workshop => ui.visuals().warn_fg_color,
+        _ => ui.visuals().warn_fg_color,
     }
 }
 
@@ -512,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn workshop_text_is_readable_on_every_surface() {
+    fn themed_text_is_readable_on_every_surface() {
         // WCAG relative luminance.
         fn luminance(color: Color32) -> f32 {
             let [r, g, b, _] = egui::Rgba::from(color).to_array();
@@ -522,8 +655,11 @@ mod tests {
             let (a, b) = (luminance(a), luminance(b));
             (a.max(b) + 0.05) / (a.min(b) + 0.05)
         }
-        for dark in [false, true] {
-            with_ui(ColorTheme::Workshop, dark, |ui| {
+        for (theme, dark) in ColorTheme::ALL.into_iter()
+            .filter(|theme| *theme != ColorTheme::BenchUp)
+            .flat_map(|theme| [false, true].map(|dark| (theme, dark)))
+        {
+            with_ui(theme, dark, |ui| {
                 let p = Palette::for_ui(ui);
                 let c = ControlPalette::for_ui(ui);
                 let s = Surfaces::for_ui(ui);
@@ -546,13 +682,31 @@ mod tests {
                 for (name, text) in texts {
                     for background in backgrounds {
                         let ratio = contrast(text, background);
-                        assert!(ratio >= 4.5, "{name} on {background:?}, dark {dark}: {ratio}");
+                        assert!(ratio >= 4.5, "{theme:?} {name} on {background:?}, dark {dark}: {ratio}");
                     }
                 }
                 let (text, background) = crate::theme::warning_colors(dark);
                 let background = p.paper.blend(background);
                 assert!(contrast(text, background) >= 4.5);
             });
+        }
+    }
+
+    #[test]
+    fn themes_have_distinct_panels_and_preserve_custom_viewport_colors() {
+        let custom = benchup_core::DisplaySettings {
+            background: [97, 111, 105],
+            ..Default::default()
+        };
+        let mut panels = std::collections::BTreeSet::new();
+        for theme in ColorTheme::ALL {
+            for dark in [false, true] {
+                let appearance = appearance(theme, dark);
+                assert!(panels.insert(rgb(Palette::new(appearance).paper)));
+                let display = crate::environment::for_theme(&custom, appearance);
+                assert_eq!(display.background, custom.background);
+                assert_eq!(appearance.for_model(), Appearance::original(dark));
+            }
         }
     }
 
@@ -574,7 +728,7 @@ mod tests {
         crate::theme::apply(&ctx);
         ctx.all_styles_mut(|style| style.animation_time = 0.5);
         let original = [egui::Theme::Light, egui::Theme::Dark].map(|mode| ctx.style_of(mode));
-        for theme in [ColorTheme::Workshop, ColorTheme::BenchUp] {
+        for theme in ColorTheme::ALL {
             crate::theme::set_color_themes(&ctx, ColorThemes::both(theme));
             for (dark, original) in [false, true].into_iter().zip(&original) {
                 let style = ctx.style_of(mode(dark));
@@ -619,9 +773,9 @@ mod tests {
                     assert_eq!(menu.visuals.window_stroke.color, colors.border);
                     assert_eq!(menu.visuals.widgets.hovered.weak_bg_fill, controls.hover);
                     assert_eq!(ui.visuals().selection.bg_fill, controls.selected);
-                    // Workshop selects in pale red and BenchUp in green.
+                    // Warm red and plum selections have more red than green.
                     let red = controls.selected.r() > controls.selected.g();
-                    assert_eq!(red, theme == ColorTheme::Workshop);
+                    assert_eq!(red, matches!(theme, ColorTheme::Workshop | ColorTheme::Plum));
                 });
             }
         }
