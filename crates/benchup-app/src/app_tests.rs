@@ -1299,6 +1299,20 @@ fn drawings_annotation_tools_are_directly_available_without_sheet_edits() {
     for removed in [tr!("drawings.drag_grid"), tr!("drawings.part_indicators"), tr!("sidebar.dimensions")] {
         assert!(find_text_position(&frame, removed).is_none());
     }
+    // A line group has no face for a part indicator. A solid adds a
+    // real Dimensions column to the parts table on the drawing itself.
+    let unavailable = accessible_control_position(&mut h, tr!("drawings.part_indicator"));
+    h.click(unavailable);
+    assert_eq!(serde_json::to_value(&h.app.drawings.preferences).unwrap()["drawing_tool"], "select");
+    assert_eq!(original, h.app.doc.drawings);
+    assert!(!h.app.project.modified);
+
+    let mut h = Harness::new();
+    ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    h.app.main_section = MainSection::Drawings;
+    let original = h.app.doc.drawings.clone();
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.frame(vec![], egui::Modifiers::NONE);
     let select = accessible_control_position(&mut h, tr!("tools.select"));
     let indicator = accessible_control_position(&mut h, tr!("drawings.part_indicator"));
     assert!(select.x < indicator.x);
