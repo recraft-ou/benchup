@@ -762,7 +762,8 @@ fn cut_list_parts_drop_onto_material_and_tag_headings() {
 
 #[test]
 fn cut_list_parts_menu_only_offers_applicable_part_actions() {
-    let (app, _) = app_with_bench();
+    let (mut app, bench) = app_with_bench();
+    let tag = app.doc.model.add_tag("Shelf label").unwrap();
     let mut stage = Stage::new(app);
     let output = stage.frame(vec![]);
     let pos = texts(&output, "Shelf").into_iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
@@ -792,6 +793,13 @@ fn cut_list_parts_menu_only_offers_applicable_part_actions() {
     ] {
         assert!(find_text(&output, label).is_none(), "unexpected {label}");
     }
+    assert!(find_text(&output, tr!("sidebar.materials")).is_some());
+    let tags = find_text(&output, tr!("sidebar.tags")).unwrap();
+    stage.frame(vec![egui::Event::PointerMoved(tags)]);
+    let choices = stage.frame(vec![]);
+    stage.click(find_text(&choices, "Shelf label").unwrap(), egui::Modifiers::NONE);
+    assert_eq!(stage.app.doc.model.entity_tags.get(&bench.shelf), Some(&tag));
+    assert_eq!(stage.app.main_section, MainSection::CutList);
 }
 
 #[test]
