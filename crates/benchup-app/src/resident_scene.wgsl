@@ -27,6 +27,7 @@ struct Camera {
     volume_low: vec4<f32>,
     volume_high: vec4<f32>,
     joint_colors: array<vec4<f32>, 2>,
+    explosion: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var interaction_states: texture_2d<u32>;
@@ -61,6 +62,11 @@ fn preview_factors(state: u32) -> vec3<f32> {
         camera.scale_pivot.w > 0.0 && (state&1u)!=0u);
 }
 fn preview_point(point: vec3<f32>, state: u32, owner: u32) -> vec3<f32> {
+    if camera.explosion.x != 0.0 && owner != 0u {
+        let start = u32(camera.explosion.y) + owner * 3u;
+        let bits = vec3<u32>(slot_state(start), slot_state(start + 1u), slot_state(start + 2u));
+        return point + bitcast<vec3<f32>>(bits) * camera.explosion.x;
+    }
     let sign = select(0.0, 1.0, owner == camera.joint_first) - select(0.0, 1.0, owner == camera.joint_second);
     let offset = camera.joint_offset * select(0.0, sign, owner != 0u);
     return offset + select(point, camera.scale_pivot.xyz + (point-camera.scale_pivot.xyz)*camera.scale_factors.xyz,

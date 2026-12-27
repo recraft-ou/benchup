@@ -1,4 +1,6 @@
 use benchup_core::tr;
+#[path = "theme_picker.rs"]
+mod theme_picker;
 use super::shortcut_input::{shortcut_input, valid_tool_key};
 use super::*;
 use crate::inspector_table::{Column, InspectorTable, inspector_field};
@@ -716,21 +718,12 @@ impl BenchUpApp {
                 ui.text_weak(tr!("settings.autosave_off_hint"));
                 ui.separator();
                 ui.text_label(RichText::new(tr!("app.appearance")).strong());
-                for (key, label, theme) in [
-                    ("light", tr!("settings.light_theme"), &mut self.general_settings.light_theme),
-                    ("dark", tr!("settings.dark_theme"), &mut self.general_settings.dark_theme),
+                for (dark, label, theme) in [
+                    (false, tr!("settings.light_theme"), &mut self.general_settings.light_theme),
+                    (true, tr!("settings.dark_theme"), &mut self.general_settings.dark_theme),
                 ] {
-                    inspector_field(ui, ("settings/theme", key), label, |ui| {
-                        crate::theme::select_box(("settings_theme", key))
-                            .width(ui.available_width())
-                            .selected_text(theme.label())
-                            .show_ui(ui, |ui| {
-                                for choice in ColorTheme::ALL {
-                                    ui.selectable_value(theme, choice, choice.label());
-                                }
-                            })
-                            .response
-                    });
+                    ui.text_label(label);
+                    ui.push_id(("settings/theme", dark), |ui| theme_picker::show(ui, dark, theme));
                 }
                 ui.text_weak(tr!("settings.theme_hint"));
             }
