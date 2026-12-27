@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 mod resident;
 #[path = "scale_handles.rs"]
 mod scale_handles;
+#[path = "cnc_view.rs"]
+pub(crate) mod cnc_view;
 #[path = "drawing_lines.rs"]
 pub(crate) mod drawing_lines;
 #[path = "agent_effects.rs"]
@@ -3699,6 +3701,7 @@ pub(crate) fn install_resources(
     crate::reference_image_gpu::install(device, format, renderer);
     scale_handles::install(device, format, renderer);
     drawing_lines::install(device, format, renderer);
+    cnc_view::install(device, format, renderer);
     agent_effects::install(device, format, renderer);
     agent_effects::install_projected(device, format, renderer);
 }

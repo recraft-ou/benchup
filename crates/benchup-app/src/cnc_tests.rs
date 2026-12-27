@@ -246,3 +246,32 @@ fn cnc_scope_and_distinct_bodies() {
         2
     );
 }
+
+#[test]
+fn cnc_pick_respects_holes_depth_and_connected_bodies() {
+    use crate::renderer::cnc_view;
+    let mut model = blank();
+    bore(&mut model, 0.035, None);
+    bore(&mut model, 0.070, Some(0.006));
+    model.paste_entities(&blank(), -DVec3::Z * 0.1);
+    group(&mut model);
+    let (job, evaluated) = Job::collect_scene(&model, "Panels".into(), None, &Default::default());
+    assert_eq!(job.parts.len(), 2);
+    let mesh = cnc_view::Assembly::new(&evaluated, &job.parts);
+    let size = DVec2::new(260., 190.);
+    let center = DVec3::new(0.15, 0.1, -0.041);
+    let radius = center.distance(DVec3::new(0., 0., -0.1));
+    let pick = |x, pitch| {
+        let camera = cnc_view::camera(Some([0., pitch]), size);
+        let view = camera.view_with_clip_planes(size, 0.01, camera.distance + 2.);
+        let point = (DVec3::new(x, 0.04, 0.) - center) / radius;
+        mesh.pick(view.ray(view.project(point).unwrap()))
+    };
+    let top = std::f64::consts::FRAC_PI_2;
+    let front = pick(0.15, top).unwrap();
+    let back = pick(0.15, -top).unwrap();
+    assert_ne!(front, back);
+    assert_eq!(pick(0.035, top), Some(back));
+    assert_eq!(pick(0.070, top), Some(front));
+    assert_eq!(pick(-0.01, top), None);
+}
