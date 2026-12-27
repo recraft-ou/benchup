@@ -857,3 +857,159 @@ fn quick_view_motion_retargets_from_the_visible_camera_and_yields_to_canvas_inpu
     assert!(harness.app.view_transition.is_none());
     assert_eq!(harness.app.doc.camera, destination);
 }
+
+#[test]
+fn exploded_design_inspection_is_read_only_and_restores_camera_and_selection() {
+    let mut h = UiHarness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+        .unwrap();
+    let model = h.app.doc.model.clone();
+    let camera = h.app.doc.camera.clone();
+    let button = h.label_in(tr!("design.exploded_view"), h.app.viewport);
+    h.click(button);
+    for _ in 0..36 { h.frame(vec![]); }
+    assert!(h.app.design_exploded());
+    let mut storage = MemoryStorage::default();
+    h.app
+        .persist_inspector_changes(&h.ctx, Some(&mut storage), false);
+    let mut restored = BenchUpApp::with_document(h.app.doc.clone(), None, true);
+    restored.doc.display.design_exploded = false;
+    restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+    assert!(restored.design_exploded());
+    let viewport = h.app.viewport;
+    let pose = h.app.exploded_model().unwrap();
+    let part = *pose.objects.keys().next().unwrap();
+    let (lo, hi) = pose.selection_bounds(&BTreeSet::from([part])).unwrap();
+    let view = &h.app.inspection_camera.as_ref().unwrap().1;
+    let pixel = view.project((lo + hi) * 0.5, dv(viewport.size())).unwrap();
+    h.click(viewport.min + pv(pixel));
+    assert!(!h.app.selected.is_empty());
+    let selection = h.app.selected.clone();
+    for key in [Key::Delete, Key::R, Key::Escape] {
+        let _ = h.ctx.run_test_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| h.app.keyboard(ui.ctx()),
+        );
+        assert_eq!(h.app.doc.display.design_exploded, key != Key::Escape);
+        assert_eq!(h.app.tool, Tool::Select);
+        assert_eq!(h.app.doc.model, model);
+        assert_eq!(h.app.selected, selection);
+        assert_eq!(h.app.doc.camera, camera);
+        assert!(!h.app.project.modified);
+    }
+}
+
+#[test]
+fn exploded_design_needs_separate_parts() {
+    let mut h = UiHarness::new();
+    let button = h.label_in(tr!("design.exploded_view"), h.app.viewport);
+    h.click(button);
+    assert!(!h.app.design_exploded());
+    assert!(h.app.notice.is_some());
+}
+
+#[test]
+fn exploded_design_navigation_and_reassembly_use_the_inspection_camera_only() {
+    let mut h = UiHarness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+        .unwrap();
+    let original = h.app.doc.camera.clone();
+    let button = h.label_in(tr!("design.exploded_view"), h.app.viewport);
+    h.click(button);
+    for _ in 0..36 { h.frame(vec![]); }
+    let from = h.app.viewport.center();
+    let to = from + egui::vec2(60., 20.);
+    let initial = h.app.inspection_camera.as_ref().unwrap().1.clone();
+    h.pointer(from, egui::PointerButton::Primary, true);
+    h.frame(vec![egui::Event::PointerMoved(to)]);
+    h.pointer(to, egui::PointerButton::Primary, false);
+    assert_ne!(h.app.inspection_camera.as_ref().unwrap().1, initial);
+    assert_eq!(h.app.doc.camera, original);
+    let exit = h.label_in(tr!("design.reassemble"), h.app.viewport);
+    h.click(exit);
+    assert!(h.app.design_exploded());
+    for _ in 0..36 { h.frame(vec![]); }
+    assert!(!h.app.design_exploded());
+    assert!(h.app.inspection_camera.is_none());
+    assert_eq!(h.app.doc.camera, original);
+    assert!(!h.app.project.modified);
+}
+
+#[test]
+fn exploded_design_animation_reverses_and_keeps_layout() {
+    let mut h = UiHarness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup")).unwrap();
+    let original = h.app.viewport;
+    let button = h.label_in(tr!("design.exploded_view"), original);
+    h.click(button);
+    for _ in 0..12 { h.frame(vec![]); }
+    let amount = h.app.inspection_separation;
+    assert!((0.1..0.9).contains(&amount));
+    assert_eq!(h.app.viewport, original);
+    let model = h.app.inspection_render_model().unwrap();
+    let exit = h.label_in(tr!("design.reassemble"), original);
+    h.click(exit);
+    for _ in 0..6 { h.frame(vec![]); }
+    assert!(h.app.inspection_separation < amount);
+    assert_eq!(h.app.viewport, original);
+    assert_eq!(model.objects.len(), h.app.doc.model.objects.len());
+    for _ in 0..36 { h.frame(vec![]); }
+    assert!(!h.app.design_exploded());
+    assert_eq!(h.app.viewport, original);
+}
+
+#[test]
+fn exploded_design_retains_navigation_tools_and_blocks_editing() {
+    let mut h = UiHarness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup")).unwrap();
+    h.app.set_tool(Tool::Orbit);
+    let rect = h.app.viewport;
+    let button = h.label_in(tr!("design.exploded_view"), rect);
+    h.click(button);
+    for _ in 0..36 { h.frame(vec![]); }
+    assert_eq!(h.app.tool, Tool::Orbit);
+    for (tool, expected) in [
+        (Tool::Select, Tool::Select),
+        (Tool::Move, Tool::Select),
+        (Tool::Orbit, Tool::Orbit),
+        (Tool::PushPull, Tool::Orbit),
+    ] {
+        let pos = h.label_in(tool.label(), rect);
+        h.click(pos);
+        assert_eq!(h.app.tool, expected);
+    }
+    let rail = h.label_in(Tool::Orbit.label(), rect);
+    for (y, expected) in [(60., Tool::Select), (-60., Tool::Orbit), (-60., Tool::Orbit)] {
+        h.frame(vec![egui::Event::PointerMoved(rail), egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(0., y),
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(h.app.tool, expected);
+    }
+    let exit = h.label_in(tr!("design.reassemble"), rect);
+    h.click(exit);
+    for _ in 0..36 { h.frame(vec![]); }
+    assert_eq!(h.app.tool, Tool::Orbit);
+    h.app.set_tool(Tool::Move);
+    let button = h.label_in(tr!("design.exploded_view"), rect);
+    h.click(button);
+    assert_eq!(h.app.tool, Tool::Select);
+    assert!(h.app.design_exploded());
+    h.app.switch_main_section(MainSection::Joinery, &h.ctx);
+    assert!(!h.app.design_exploded());
+    assert!(h.app.inspection_camera.is_none());
+    h.app.switch_main_section(MainSection::Design, &h.ctx);
+    assert!(h.app.design_exploded());
+}

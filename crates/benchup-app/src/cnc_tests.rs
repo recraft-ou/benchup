@@ -7,6 +7,59 @@ fn job(model: &Model) -> Job {
 }
 
 #[test]
+fn birdhouse_dowel_cuts_stay_closed_after_rigid_transforms() {
+    let original = crate::project_files::decode(include_bytes!(
+        "../../../assets/start/birdhouse.bup"
+    )).unwrap().model;
+    let roots = original.root_entities();
+    let delta = DVec3::new(0.143, 0.342, -0.232);
+    let pivot = DVec3::new(1.75, 2., -3.52);
+    let scene = |model: &Model| Job::collect_scene(model, "Birdhouse".into(), None, &Default::default());
+    let (baseline, solid) = scene(&original);
+    assert_eq!(baseline.joints.len(), 8);
+    assert_eq!(baseline.parts.len(), 6);
+    assert!(baseline.errors.is_empty());
+    let mut largest_volume_error = 0.0_f64;
+    for (p, angle, t) in [
+        (pivot, 90., 4.), (pivot, 90., 0.), (DVec3::ZERO, 90., 0.), (DVec3::ZERO, 90., 4.),
+        (pivot, 0., 4.), (pivot, 89.99, 4.), (pivot, 90.01, 4.), (pivot, 180., 4.),
+        (pivot, 270., 4.), (pivot, 30., 4.), (pivot, 15., 4.), (pivot, 60., 4.),
+        (pivot, 90., 3.), (pivot, 90., 2.), (pivot, 90., 1.), (pivot, 90., 5.),
+        (pivot, 90., 10.), (pivot, 90., -4.),
+    ] {
+        let mut model = original.clone();
+        if angle != 0. {
+            model.rotate_selection(&roots, p, DVec3::X, angle).unwrap();
+        }
+        if t != 0. {
+            model.move_selection(&roots, delta * t).unwrap();
+        }
+        let (cnc, machined) = scene(&model);
+        assert!(cnc.errors.is_empty(), "{angle}° at {p:?}, offset {t}: {:?}", cnc.errors);
+        assert_eq!(cnc.parts.len(), baseline.parts.len());
+        assert_eq!(cnc.joints.len(), baseline.joints.len());
+        machined.validate().unwrap();
+        for part in &cnc.parts {
+            let id = part.object.unwrap();
+            let source = baseline.parts.iter().find(|s| s.object == Some(id)).unwrap();
+            assert_eq!(part.operations.len(), source.operations.len());
+            assert_eq!(part.ready(), source.ready());
+            let mut sizes = [part.size.to_array(), source.size.to_array()];
+            for dims in &mut sizes {
+                dims.sort_by(f64::total_cmp);
+            }
+            for (a, b) in sizes[0].iter().zip(sizes[1]) {
+                assert!((a - b).abs() < 0.001, "{id} at {angle}°: {sizes:?}");
+            }
+            let error = (solid.solid_volume(id).unwrap() - machined.solid_volume(id).unwrap()).abs();
+            largest_volume_error = largest_volume_error.max(error);
+            assert!(error < 1e-9, "{id} at {angle}°: {error}");
+        }
+    }
+    eprintln!("VOLUME_ERROR {largest_volume_error:e}");
+}
+
+#[test]
 fn cnc_examples() {
     for (bytes, n) in [
         (
@@ -299,54 +352,35 @@ fn cnc_drill_pattern_exports_every_bore_after_rotation() {
 }
 
 #[test]
-fn birdhouse_dowel_cuts_stay_closed_after_rigid_transforms() {
-    let original = crate::project_files::decode(include_bytes!(
-        "../../../assets/start/birdhouse.bup"
-    )).unwrap().model;
-    let roots = original.root_entities();
-    let delta = DVec3::new(0.143, 0.342, -0.232);
-    let pivot = DVec3::new(1.75, 2., -3.52);
-    let scene = |model: &Model| Job::collect_scene(model, "Birdhouse".into(), None, &Default::default());
-    let (baseline, solid) = scene(&original);
-    assert_eq!(baseline.joints.len(), 8);
-    assert_eq!(baseline.parts.len(), 6);
-    assert!(baseline.errors.is_empty());
-    let mut largest_volume_error = 0.0_f64;
-    for (p, angle, t) in [
-        (pivot, 90., 4.), (pivot, 90., 0.), (DVec3::ZERO, 90., 0.), (DVec3::ZERO, 90., 4.),
-        (pivot, 0., 4.), (pivot, 89.99, 4.), (pivot, 90.01, 4.), (pivot, 180., 4.),
-        (pivot, 270., 4.), (pivot, 30., 4.), (pivot, 15., 4.), (pivot, 60., 4.),
-        (pivot, 90., 3.), (pivot, 90., 2.), (pivot, 90., 1.), (pivot, 90., 5.),
-        (pivot, 90., 10.), (pivot, 90., -4.),
-    ] {
-        let mut model = original.clone();
-        if angle != 0. {
-            model.rotate_selection(&roots, p, DVec3::X, angle).unwrap();
-        }
-        if t != 0. {
-            model.move_selection(&roots, delta * t).unwrap();
-        }
-        let (cnc, machined) = scene(&model);
-        assert!(cnc.errors.is_empty(), "{angle}° at {p:?}, offset {t}: {:?}", cnc.errors);
-        assert_eq!(cnc.parts.len(), baseline.parts.len());
-        assert_eq!(cnc.joints.len(), baseline.joints.len());
-        machined.validate().unwrap();
-        for part in &cnc.parts {
-            let id = part.object.unwrap();
-            let source = baseline.parts.iter().find(|s| s.object == Some(id)).unwrap();
-            assert_eq!(part.operations.len(), source.operations.len());
-            assert_eq!(part.ready(), source.ready());
-            let mut sizes = [part.size.to_array(), source.size.to_array()];
-            for dims in &mut sizes {
-                dims.sort_by(f64::total_cmp);
-            }
-            for (a, b) in sizes[0].iter().zip(sizes[1]) {
-                assert!((a - b).abs() < 0.001, "{id} at {angle}°: {sizes:?}");
-            }
-            let error = (solid.solid_volume(id).unwrap() - machined.solid_volume(id).unwrap()).abs();
-            largest_volume_error = largest_volume_error.max(error);
-            assert!(error < 1e-9, "{id} at {angle}°: {error}");
+fn birdhouse_front_stays_closed_after_resize() {
+    let mut m = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+        .unwrap()
+        .model;
+    // Reproduce the 209 mm wide birdhouse with a 27 mm opening.
+    // The right edges move 5 mm. The opening stays on the midline.
+    let hole = m.drills().into_values().next().unwrap();
+    for (id, vertex) in &mut m.vertices {
+        let p = &mut vertex.position;
+        if hole.top.contains(id) || hole.bottom.contains(id) {
+            p.x = 0.0825 + (p.x - 0.08) * (27. / 32.);
+            p.z = 0.157 + (p.z - 0.157) * (27. / 32.);
+        } else if p.x > 0.1 {
+            p.x += 0.005;
         }
     }
-    eprintln!("VOLUME_ERROR {largest_volume_error:e}");
+    // Isolate the side-to-front cut from the later roof dowels.
+    m.connections.retain(|&id, _| id < 1220);
+    m.validate().unwrap();
+    let j = job(&m);
+    assert!(j.errors.is_empty(), "{:?}", j.errors);
+    assert_eq!(j.joints.len(), 6);
+    assert_eq!(j.parts.len(), 6);
+    let front = j.parts.iter().find(|p| p.object == Some(1213)).unwrap();
+    assert!(
+        front
+            .operations
+            .iter()
+            .any(|op| op.role == Role::DrillThrough
+                && op.circle.is_some_and(|(_, d)| (d - 27.).abs() < 1e-6))
+    );
 }

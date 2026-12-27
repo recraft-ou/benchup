@@ -3,6 +3,8 @@ use super::*;
 use benchup_core::tr;
 use std::collections::BTreeMap;
 
+#[path = "inspection.rs"]
+mod inspection;
 #[path = "quick_views.rs"]
 pub(super) mod quick_views;
 pub(super) use quick_views::ViewTransition;
@@ -273,6 +275,10 @@ impl BenchUpApp {
         if rect.width() <= 1. || rect.height() <= 1. {
             return;
         }
+        if self.design_exploded() {
+            self.inspection_viewport(ui, &response);
+            return;
+        }
         let views = self.quick_view_bar(ui, rect);
         let (view_bar, rail) = if self.main_section == MainSection::Joinery {
             let overlays = self.stage_view_controls(ui, rect, views);
@@ -286,6 +292,11 @@ impl BenchUpApp {
                 .map_or(views, |bar| views.union(bar));
             (view_bar, rail)
         };
+        if self.design_exploded() {
+            // The activation click belongs to the button, never to a modeling tool.
+            ui.ctx().request_discard("Switch to inspection controls");
+            return;
+        }
         if self.main_section == MainSection::Shaping {
             // On narrow panes the orbit and surface controls wrap below the views.
             self.shaping_section_card(ui, rect, view_bar);
