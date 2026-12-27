@@ -90,6 +90,31 @@ pub(super) fn tile(
     size: Vec2,
     paint_icon: impl FnOnce(&egui::Ui, Rect, Color32),
 ) -> egui::Response {
+    tile_with_preview(ui, label, selected, size, Vec2::splat(TILE_ICON_SIZE), paint_icon)
+}
+
+/// Keep the shared tile label, focus and selection treatment for wider previews.
+pub(super) fn thumbnail(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    mut size: Vec2,
+    height: f32,
+    paint: impl FnOnce(&egui::Ui, Rect),
+) -> egui::Response {
+    size.y += height - TILE_ICON_SIZE;
+    let preview = egui::vec2((size.x - 12.).max(1.), height);
+    tile_with_preview(ui, label, selected, size, preview, |ui, rect, _| paint(ui, rect))
+}
+
+fn tile_with_preview(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    size: Vec2,
+    preview: Vec2,
+    paint_icon: impl FnOnce(&egui::Ui, Rect, Color32),
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, label)
@@ -124,13 +149,13 @@ pub(super) fn tile(
         .rect(rect.shrink(0.5), 8, fill, stroke, egui::StrokeKind::Inside);
     colors.paint_focus(ui, &response, 8);
     let galley = tile_label(ui, label, ink, size.x);
-    let label_offset = TILE_ICON_SIZE + TILE_ICON_GAP;
+    let label_offset = preview.y + TILE_ICON_GAP;
     let top = rect.center().y - (label_offset + galley.size().y) * 0.5;
     paint_icon(
         ui,
         Rect::from_center_size(
-            egui::pos2(rect.center().x, top + TILE_ICON_SIZE * 0.5),
-            Vec2::splat(TILE_ICON_SIZE),
+            egui::pos2(rect.center().x, top + preview.y * 0.5),
+            preview,
         ),
         ink,
     );
