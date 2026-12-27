@@ -1084,6 +1084,9 @@ mod guide_preference_tests {
         for (light, dark) in [
             (ColorTheme::Workshop, ColorTheme::BenchUp),
             (ColorTheme::BenchUp, ColorTheme::Workshop),
+            (ColorTheme::Blueprint, ColorTheme::Plum),
+            (ColorTheme::Forest, ColorTheme::Blueprint),
+            (ColorTheme::Plum, ColorTheme::Forest),
         ] {
             app.general_settings.light_theme = light;
             app.general_settings.dark_theme = dark;
