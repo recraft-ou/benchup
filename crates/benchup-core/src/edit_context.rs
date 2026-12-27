@@ -585,6 +585,28 @@ impl Model {
                     .iter()
                     .map(|(key, id)| (*key, remap[id]))
                     .collect();
+                // A peer receives new edge/face IDs, but its constraints and
+                // relation frames belong to that instance. Surviving vertices
+                // already use their original IDs, including fixed point lists.
+                if !self.constraints.is_empty() || !self.relations.is_empty() {
+                    let replacements: BTreeMap<_, _> = object.definition_entities.iter()
+                        .filter_map(|(key, &new)| {
+                            Some((*peer_instance.definition_entities.get(key)?, new))
+                        })
+                        .collect();
+                    for (&old, &new) in &replacements {
+                        if let Some(constraint) = self.constraints.remove(&old) {
+                            self.constraints.insert(new, constraint);
+                        }
+                    }
+                    for (id, mut link) in std::mem::take(&mut self.relations) {
+                        let source = replacements.get(&id).copied().unwrap_or(id);
+                        if let Some(&new) = replacements.get(&link.reference) {
+                            link.reference = new;
+                        }
+                        self.relations.insert(source, link);
+                    }
+                }
             }
         }
         self.clean_unused_vertices();
