@@ -628,6 +628,7 @@ impl Harness {
             Router,
             Joints,
             MaterialEstimate,
+            ParametricEdges,
         ];
         harness.app.inspector_order = order;
         harness.app.inspector_layout = sidebar::InspectorLayout::right_only(&order);
@@ -10054,6 +10055,7 @@ fn sidebar_headers_dock_and_rejoin_in_memory_and_keep_their_disclosure_state() {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
+            InspectorSection::ParametricEdges,
         ]
     );
     let order = h.app.inspector_order;
@@ -13538,4 +13540,55 @@ fn exploded_design_keeps_main_menu_and_navigation_shortcuts_available() {
     let menu = h.open_main_menu();
     menu_text_position(&menu, tr!("app.file"));
     assert!(h.app.design_exploded());
+}
+
+#[test]
+fn birdhouse_diameter_edit_through_shaping_keeps_selected_rim_and_history() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1600., 1280.);
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+        .unwrap();
+    h.app.main_section = MainSection::Shaping;
+    let (id, hole) = h.app.doc.model.drills().into_iter().next().unwrap();
+    let vertex = hole.top[0];
+    let value = h.app.doc.model.vertices[&vertex].position.y;
+    h.app
+        .doc
+        .model
+        .constrain(
+            vertex,
+            benchup_core::Constraint::Coordinate { axis: 1, value },
+        )
+        .unwrap();
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.app.inspect_drill(id, &h.ctx);
+    for _ in 0..3 {
+        h.frame(vec![], egui::Modifiers::NONE);
+    }
+    let start = h.app.doc.history.position();
+    let before = h.app.doc.model.clone();
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let label = menu_text_position(&frame, tr!("joinery.diameter"));
+    h.click(label + egui::vec2(140., 0.));
+    h.frame(vec![], egui::Modifiers::NONE);
+    modeling_number(&mut h, "36");
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let (target, settings) = h.app.draft_preview().unwrap();
+    assert!((settings.diameter - 0.036).abs() < 1e-7);
+    assert!(target.offset(settings).is_none());
+    assert!(before == h.app.doc.model);
+    h.click(text_position(&frame, tr!("common.apply")));
+    h.frame(vec![], egui::Modifiers::NONE);
+    assert_eq!(h.app.doc.history.position(), start + 1);
+    assert_eq!(h.app.selected_drill(), Some(id));
+    let edited = h.app.doc.model.clone();
+    assert_eq!(edited.constraints, before.constraints);
+    let holes = edited.drills();
+    assert_eq!(holes[&id].top, hole.top);
+    assert!(holes[&id].center.distance(hole.center) < 1e-7);
+    assert!((holes[&id].settings.diameter - settings.diameter).abs() < 1e-7);
+    h.app.undo(&h.ctx, false);
+    assert!(h.app.doc.model == before);
+    h.app.undo(&h.ctx, true);
+    assert!(h.app.doc.model == edited);
 }

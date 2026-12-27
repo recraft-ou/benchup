@@ -285,6 +285,9 @@ impl BenchUpApp {
         egui::DragAndDrop::clear_payload(ctx);
         storage::invalidate_selection_source();
         self.drawings.reset_document();
+        self.constraint_point = None;
+        self.pending_relation = None;
+        self.picked_part_edge = None;
         self.doc = doc;
         self.doc_epoch += 1;
         self.view_transition = None;

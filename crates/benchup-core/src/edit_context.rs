@@ -265,7 +265,7 @@ impl Model {
             let mut next = self.clone();
             next.replace_contents(context, &contents)?;
             before_sync(&mut next, &result);
-            next.synchronize_edit_context()?;
+            next.synchronize_after_edit(next.edit_context, Some(self))?;
             *self = next;
         }
         Ok(result)
@@ -424,6 +424,14 @@ impl Model {
         &mut self,
         contexts: impl IntoIterator<Item = u64>,
     ) -> Result<(), &'static str> {
+        self.synchronize_after_edit(contexts, None)
+    }
+
+    pub(crate) fn synchronize_after_edit(
+        &mut self,
+        contexts: impl IntoIterator<Item = u64>,
+        before: Option<&Self>,
+    ) -> Result<(), &'static str> {
         let mut sources = BTreeMap::new();
         for context in contexts {
             let mut current = Some(context);
@@ -581,6 +589,7 @@ impl Model {
         }
         self.clean_unused_vertices();
         self.clean_entity_state();
+        if let Some(before) = before { self.resolve_relations(before)?; }
         self.validate()
     }
     /// Pasting a peer's new contents gives its boards new ids. Returns the

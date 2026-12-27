@@ -79,6 +79,13 @@ pub enum PlanStep {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
+    pub length_variables: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
+    #[serde(alias = "edge_variables")]
+    pub constraints: BTreeMap<u64, crate::Constraint>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
+    pub relations: BTreeMap<u64, crate::EdgeRelation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
     pub plan_progress: BTreeMap<PlanStep, bool>,
     #[serde(default, deserialize_with = "deserialize_map_or_empty_sequence")]
     pub guides: BTreeMap<u64, crate::ConstructionGuide>,
@@ -143,7 +150,9 @@ impl Model {
     /// rendering reads current settings directly from the document, while
     /// geometry/measurement snapshots may retain earlier settings.
     pub fn same_scene_geometry(&self, other: &Self) -> bool {
-        self.guides == other.guides
+        self.constraints == other.constraints
+            && self.relations == other.relations
+            && self.guides == other.guides
             && self.connections == other.connections
             && self.routes == other.routes
             && self.drill_patterns == other.drill_patterns
@@ -238,6 +247,8 @@ impl Model {
                 }
             }
             self.edges.remove(&edge.id);
+            self.constraints.remove(&edge.id);
+            self.relations.retain(|id, link| *id != edge.id && link.reference != edge.id);
             drawing_edges.remove(&edge.id);
             let first = self.insert_edge(edge.a, vertex);
             let second = self.insert_edge(vertex, edge.b);
@@ -472,6 +483,7 @@ impl Model {
         for id in vertices.difference(&used) {
             self.vertices.remove(id);
         }
+        self.prune_constraints();
         self.sync_dimensions();
         self.objects.retain(|id, _| !ids.contains(id));
         let removed: BTreeSet<_> = ids.union(&removed_faces).copied().collect();
@@ -593,6 +605,7 @@ impl Model {
                 return Err(tr!("core.document.invalid_edge"));
             }
         }
+        self.validate_constraints()?;
         let mut boundaries = BTreeSet::new();
         for (id, face) in &self.faces {
             if *id != face.id
