@@ -771,3 +771,32 @@ fn drill_grid_component_peers_keep_separate_member_ids() {
     assert!(m.drill_patterns.is_empty());
     assert!(m.drills().is_empty());
 }
+
+#[test]
+fn qa_constrained_scale_preview_matches_commit() {
+    let mut m = Model::default();
+    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    m.define_length(None, "Rail", 1.).unwrap();
+    m.constrain(edge, crate::Constraint::Variable("Rail".into())).unwrap();
+    let selection = BTreeSet::from([edge]);
+    let plan = crate::modeling::ScalePreview::new(&m, &selection).unwrap();
+    let mut preview = m.clone();
+    assert!(m.scale_selection(&selection, DVec3::ZERO, 2.).is_err());
+    assert!(plan.update(&mut preview, DVec3::ZERO, 2., None).is_err());
+    assert!(plan.gpu_factors(DVec3::ZERO, 2., None).is_none());
+}
+
+#[test]
+fn qa_constrained_scale_unrelated_edge_can_still_use_gpu() {
+    let mut m = Model::default();
+    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let other = m.add_edge(DVec3::Y, DVec3::Y + DVec3::X).unwrap();
+    m.constrain(edge, crate::Constraint::Length(1.)).unwrap();
+    let selection = BTreeSet::from([other]);
+    let plan = crate::modeling::ScalePreview::new(&m, &selection).unwrap();
+    let mut preview = m.clone();
+    assert!(plan.gpu_factors(DVec3::ZERO, 2., None).is_some());
+    plan.update(&mut preview, DVec3::ZERO, 2., None).unwrap();
+    m.scale_selection(&selection, DVec3::ZERO, 2.).unwrap();
+    assert_eq!(preview, m);
+}
