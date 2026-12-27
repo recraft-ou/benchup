@@ -58,6 +58,7 @@
   "drill.link": "Collega i fori corrispondenti",
   "drill.link_invalid": "Ogni posizione deve coincidere con un foro manuale distinto dello stesso diametro e profondità su questa faccia, incluso quello selezionato.",
   "drill.grid_hint": "Fai clic su una faccia per forare tutta la griglia. Ctrl + rotellina per regolare il diametro. Esc per terminare.",
+  "drill.distorted_grid": "Questa modifica deformerebbe una griglia di foratura dinamica. Usa una scala uniforme o scollega prima la griglia.",
   "drill.grid_invalid": "La griglia deve rientrare nella faccia senza sovrapporre i fori. Verifica la spaziatura, le distanze dai bordi e la profondità.",
   "drill.hint": "Fai clic su una faccia per forarla perpendicolarmente. Ctrl + rotellina per regolare il diametro. Esc per terminare.",
   "drill.invalid": "Scegli una faccia di un solido con spazio sufficiente per diametro e profondità.",

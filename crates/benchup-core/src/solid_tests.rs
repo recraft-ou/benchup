@@ -771,3 +771,78 @@ fn drill_grid_component_peers_keep_separate_member_ids() {
     assert!(m.drill_patterns.is_empty());
     assert!(m.drills().is_empty());
 }
+
+#[test]
+fn qa_grid_axis_scale_keeps_pattern_operations_reachable() {
+    use crate::drill::{DrillEdit, DrillSettings};
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let grid = Grid { dynamic: true, ..Default::default() };
+    let settings = DrillSettings { diameter: 0.006, depth: None };
+    let key = m.drill_grid(face, point, grid, settings).unwrap();
+    let original = m.clone();
+    for factors in [DVec3::new(1.,1.,2.), DVec3::new(1.5,1.,1.)] {
+        let mut scaled = original.clone();
+        let result = scaled.scale_selection_in_basis(&[board].into(), DVec3::ZERO, glam::DMat3::IDENTITY, factors);
+        if result.is_err() {
+            assert!(scaled == original);
+            assert_ne!(factors, DVec3::new(1.,1.,2.));
+            continue;
+        }
+        scaled.validate().unwrap();
+        let persisted = serde_json::from_str::<Model>(&serde_json::to_string(&scaled).unwrap()).unwrap();
+        assert!(persisted == scaled);
+        let count = scaled.drills().len();
+        let edit = scaled.edit_drill(key, DrillEdit::Remove);
+        eprintln!("AXES {factors:?} recognized={count} patterns={} removal={edit:?}",persisted.drill_patterns.len());
+        assert!(count == 4 && edit.is_ok(), "grid survives as unusable metadata");
+    }
+}
+
+#[test]
+fn constrained_grid_scale_matches_preview_and_accepts_the_local_bore_axis() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    use crate::inference::{Axis, AxisConstraint};
+    use crate::modeling::ScalePreview;
+    let mut model = Model::default();
+    let board = add_box(&mut model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = model.faces.values().find(|f| model.face_contains(f, point, false)).unwrap().id;
+    let grid = Grid { dynamic: true, ..Default::default() };
+    let settings = DrillSettings { diameter: 0.006, depth: Some(0.008) };
+    model.drill_grid(face, point, grid, settings).unwrap();
+    let selected = [board].into();
+    let plan = ScalePreview::new(&model, &selected).unwrap();
+    for (lock, allowed) in [
+        (AxisConstraint::Axis(Axis::X), false),
+        (AxisConstraint::Axis(Axis::Z), true),
+        (AxisConstraint::Plane(Axis::Z), true),
+        (AxisConstraint::Plane(Axis::Y), false),
+    ] {
+        let mut preview = model.clone();
+        let mut committed = model.clone();
+        assert_eq!(plan.update(&mut preview, DVec3::ZERO, 1.5, Some(lock)).is_ok(), allowed);
+        if !allowed {
+            assert!(plan.gpu_factors(DVec3::ZERO, 1.5, Some(lock)).is_none());
+        }
+        let result = committed.scale_selection_constrained(&selected, DVec3::ZERO, 1.5, Some(lock));
+        assert_eq!(result.is_ok(), allowed);
+        if allowed {
+            assert_eq!(committed.drills().len(), 4);
+            assert_eq!(preview.vertices, committed.vertices);
+        } else {
+            assert!(committed == model);
+        }
+    }
+    model.rotate_selection(&selected, DVec3::ZERO, DVec3::X, 37.).unwrap();
+    let basis = glam::DMat3::from_rotation_x(37_f64.to_radians());
+    model.scale_selection_in_basis(&selected, DVec3::ZERO, basis, DVec3::new(1., 1., 1.5)).unwrap();
+    assert_eq!(model.drills().len(), 4);
+    let saved = model.clone();
+    assert!(model.scale_selection_in_basis(&selected, DVec3::ZERO, basis, DVec3::new(1., 1.5, 1.)).is_err());
+    assert!(model == saved);
+}
