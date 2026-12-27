@@ -485,8 +485,15 @@ impl ControlUi for egui::Ui {
         self.scope(|ui| {
             // egui uses the inactive widget fill for both the rail and the idle
             // handle. Keep this local and outline the handle in the theme's ink.
+            let fill = if ui.visuals().dark_mode {
+                Color32::from_rgb(121, 133, 127)
+            } else {
+                let colors = Palette::for_ui(ui);
+                ui.spacing_mut().slider_rail_height = 4.;
+                colors.muted.lerp_to_gamma(colors.surface, 0.18)
+            };
             let widgets = &mut ui.visuals_mut().widgets;
-            widgets.inactive.bg_fill = Color32::from_rgb(121, 133, 127);
+            widgets.inactive.bg_fill = fill;
             for state in [
                 &mut widgets.inactive,
                 &mut widgets.hovered,
@@ -1353,17 +1360,25 @@ mod tests {
 
     #[test]
     fn slider_track_and_handle_contrast_in_both_themes() {
-        for (theme, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true)] {
+        for palette in ColorTheme::ALL {
+            check_slider(palette, egui::Theme::Light, false);
+            check_slider(palette, egui::Theme::Dark, true);
+        }
+
+        fn check_slider(palette: ColorTheme, theme: egui::Theme, dark: bool) {
             let ctx = egui::Context::default();
             apply(&ctx);
+            set_color_themes(&ctx, ColorThemes::both(palette));
             ctx.set_theme(theme);
-            let colors = Palette::new(dark);
+            let colors = Palette::new(Appearance { theme: palette, dark });
             let mut rail_size = egui::Vec2::ZERO;
             let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
-                rail_size = egui::vec2(ui.spacing().slider_width, ui.spacing().slider_rail_height);
+                let height = ui.spacing().slider_rail_height;
+                rail_size = egui::vec2(ui.spacing().slider_width, if dark { height } else { 4. });
                 let before = ui.visuals().widgets.inactive;
                 ui.control_slider(egui::Slider::new(&mut 0.5, 0.0..=1.0));
                 assert_eq!(ui.visuals().widgets.inactive, before);
+                assert_eq!(ui.spacing().slider_rail_height, height);
             });
             let mut rects = Vec::new();
             for shape in &output.shapes {
@@ -1373,6 +1388,8 @@ mod tests {
                 .iter()
                 .find(|r| r.rect.size() == rail_size)
                 .expect("slider track");
+            let dark_fill = Color32::from_rgb(121, 133, 127);
+            assert_eq!(rail.fill == dark_fill, dark);
             for background in [colors.paper, colors.surface, colors.canvas] {
                 assert!(contrast(rail.fill, background) >= 3., "track on {theme:?}");
             }
