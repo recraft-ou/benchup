@@ -2380,6 +2380,11 @@
   "startup.benchup_3d_workspace": "BenchUp — área de trabalho 3D",
   "startup.benchup_could_not_start_its_gpu_renderer_enable": "O BenchUp não conseguiu iniciar o renderizador da GPU. Ative a aceleração de hardware ou tente um navegador com suporte a WebGPU ou WebGL2.",
   "startup.the_bundled_benchup_icon_must_be_a_valid": "O ícone do BenchUp incluído no aplicativo precisa ser um PNG válido",
+  "stock_settings.pine": "Pinus",
+  "stock_settings.white_oak": "Carvalho-branco",
+  "stock_settings.hard_maple": "Bordo duro",
+  "stock_settings.black_walnut": "Nogueira-preta",
+  "stock_settings.western_red_cedar": "Cedro-vermelho-ocidental",
   "stock_settings.add_wood_stock": "+ Adicionar matéria-prima de madeira",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} objeto atribuído",
