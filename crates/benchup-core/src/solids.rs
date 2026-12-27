@@ -152,7 +152,18 @@ fn indexed(
     extras: impl IntoIterator<Item = DVec3>,
     epsilon: f64,
 ) -> Result<Indexed, &'static str> {
-    if polygons.len() > 12_000 {
+    indexed_with_bores(polygons, extras, epsilon, 0)
+}
+
+fn indexed_with_bores(
+    polygons: &[Polygon],
+    extras: impl IntoIterator<Item = DVec3>,
+    epsilon: f64,
+    bores: usize,
+) -> Result<Indexed, &'static str> {
+    // Each 32-sided through hole adds 64 wall triangles and 34
+    // triangles on each pierced face.
+    if polygons.len() > 12_000 + 132 * bores {
         return Err(tr!("core.solids.the_result_has_too_many_surface_fragments"));
     }
     let mut pool = Pool {
@@ -172,7 +183,7 @@ fn indexed(
     for point in extras {
         pool.add(point);
     }
-    if pool.points.len() > 4096 {
+    if pool.points.len() > 4096 + 64 * bores {
         return Err(tr!("core.solids.these_solids_have_too_many_vertices_for_this"));
     }
     // Split T-junctions introduced by clipping or by collinear triangulation vertices.
@@ -301,10 +312,14 @@ pub(crate) fn inside(point: DVec3, surfaces: &[Polygon]) -> bool {
     angle.abs() > std::f64::consts::TAU
 }
 fn import_surfaces(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'static str> {
+    import_surfaces_with_bores(model, frame, 0)
+}
+
+fn import_surfaces_with_bores(model: &Model, frame: Frame, bores: usize) -> Result<Vec<Polygon>, &'static str> {
     if model.faces.is_empty() {
         return Err(tr!("core.solids.the_body_needs_filled_faces_to_form_a"));
     }
-    if model.faces.len() > 4096 {
+    if model.faces.len() > 4096 + 33 * bores {
         return Err(tr!("core.solids.this_solid_has_too_many_faces_for_this"));
     }
     let boundary: BTreeSet<_> = model
@@ -385,11 +400,19 @@ pub(crate) fn import(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'stat
     Ok(surfaces)
 }
 fn import_mesh(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'static str> {
-    let surfaces = import_surfaces(model, frame)?;
-    let mut mesh = indexed(
+    // Credit only recognized bores, bounded by one full drill grid.
+    // Preserve the existing limits on ordinary meshes and boolean output.
+    let bores = if model.vertices.len() > 4096 || model.faces.len() > 4096 {
+        model.drills().len().min(crate::drill_grid::MAX_COUNT.pow(2))
+    } else {
+        0
+    };
+    let surfaces = import_surfaces_with_bores(model, frame, bores)?;
+    let mut mesh = indexed_with_bores(
         &surfaces,
         model.vertices.values().map(|v| frame.local(v.position)),
         frame.epsilon,
+        bores,
     )?;
     let edge_map = edges(&mesh);
     let groups = components(&mesh, &edge_map)?;
