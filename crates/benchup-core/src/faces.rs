@@ -161,7 +161,7 @@ pub(crate) fn strip_spurs(mut ring: Vec<u64>) -> Vec<u64> {
     }
     ring
 }
-fn contains_ring(model: &Model, outer: &[u64], inner: &[u64]) -> bool {
+pub(crate) fn contains_ring(model: &Model, outer: &[u64], inner: &[u64]) -> bool {
     let Some(p) = plane(model, outer) else {
         return false;
     };
