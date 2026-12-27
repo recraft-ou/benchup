@@ -594,3 +594,56 @@ fn shaping_drill_preview_reuses_large_scene_buffers() {
     assert!(app.drill_overlay.mesh_builds > overlays);
     assert_eq!(app.scene_cache.resident_builds(), 1);
 }
+
+#[test]
+fn hover_replay_checks_tool_display_selection_and_geometry() {
+    let ctx = egui::Context::default();
+    let mut app = BenchUpApp::with_document(Document::default(), None, true);
+    let board = ui_solid_box(&mut app.doc.model, DVec3::ZERO, DVec3::new(0.6, 0.4, 0.02));
+    app.doc.display.endpoints = true;
+    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 600.));
+    for tool in [Tool::Select, Tool::Move, Tool::Line, Tool::Paint] {
+        app.set_tool(tool);
+        app.selected.clear();
+        app.hover = None;
+        render(&mut app, &ctx, rect);
+        let baseline = app.scene_cache.image_projection();
+        let saved = app.scene_cache.key.clone().unwrap();
+        assert_eq!(saved.tool, tool);
+        app.hover = Some(board);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        app.hover = None;
+        render(&mut app, &ctx, rect);
+        assert_eq!(app.scene_cache.mesh_builds, builds, "{tool:?}");
+        assert!(app.scene_cache.key.as_ref() == Some(&saved));
+        assert_eq!(app.scene_cache.image_projection(), baseline);
+
+        app.hover = Some(board);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        app.hover = None;
+        app.doc.display.grid = !app.doc.display.grid;
+        render(&mut app, &ctx, rect);
+        assert!(app.scene_cache.mesh_builds > builds, "display {tool:?}");
+
+        app.hover = Some(board);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        app.hover = None;
+        app.selected.insert(board);
+        render(&mut app, &ctx, rect);
+        assert!(app.scene_cache.mesh_builds > builds, "selection {tool:?}");
+
+        app.selected.clear();
+        render(&mut app, &ctx, rect);
+        app.hover = Some(board);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        app.hover = None;
+        app.doc.model.move_selection(&[board].into(), DVec3::Y * 0.1).unwrap();
+        app.changed(&ctx);
+        render(&mut app, &ctx, rect);
+        assert!(app.scene_cache.mesh_builds > builds, "edit {tool:?}");
+    }
+}

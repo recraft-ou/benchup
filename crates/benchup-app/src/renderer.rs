@@ -416,9 +416,18 @@ impl SceneCache {
             })
         };
         if self.key.as_ref() != Some(key) || !annotations_match(&self.annotations) {
-            // Transient previews can return to the same key in the same scope.
-            // The extra frames are for navigation between scopes only.
-            if self.last_edit_context == key.edit_context || !self.agent_effects.starts.is_empty() {
+            // Reuse the retained GPU callback when the pointer leaves stock.
+            // Unlike a transient preview, the preceding frame must be keyed
+            // and differ only by its hover ID. Check the saved key and atlas
+            // below as for navigation between editing scopes.
+            let left_hover = key.hover.is_none() && self.key.as_ref().is_some_and(|last| {
+                last.hover.is_some() && key.selected.is_empty() && last.selected.is_empty()
+                    && last.outliner_hover.is_empty() && last.erasing.is_empty()
+                    && (SceneKey { hover: None, ..last.clone() }) == *key
+            });
+            if (self.last_edit_context == key.edit_context && !left_hover)
+                || !self.agent_effects.starts.is_empty()
+            {
                 return false;
             }
             let Some(index) = self.scope_frames.iter().position(|frame| {
@@ -459,7 +468,9 @@ impl SceneCache {
         self.scope_frames.retain(|frame| frame.key.model_revision == key.model_revision);
         // Opening a part with the mouse first hovers and selects it. Keep the
         // unhighlighted view, since closing the part clears that selection.
-        if key.tool != benchup_core::Tool::Select || key.hover.is_some() || !key.selected.is_empty()
+        use benchup_core::Tool;
+        if !matches!(key.tool, Tool::Select | Tool::Paint | Tool::Line | Tool::Move)
+            || key.hover.is_some() || !key.selected.is_empty()
             || !key.outliner_hover.is_empty() || !key.erasing.is_empty()
             || !self.agent_effects.starts.is_empty()
         {
