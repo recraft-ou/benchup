@@ -110,6 +110,39 @@ fn disjoint_touching_and_nested_solids() {
     }
 }
 #[test]
+fn qa_constrained_move_preview_matches_commit() {
+    let mut m = Model::default();
+    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let vertex = m.edges[&edge].a;
+    m.constrain(vertex, m.fixed_constraint(vertex).unwrap()).unwrap();
+    let selection = BTreeSet::from([edge]);
+    let plan = crate::modeling::MovePreview::new(&m, &selection).unwrap();
+    let mut preview = m.clone();
+    assert!(m.move_selection(&selection, DVec3::Y).is_err());
+    assert!(plan.update(&mut preview, DVec3::Y).is_err());
+    plan.update(&mut preview, DVec3::ZERO).unwrap();
+    assert_eq!(preview, m);
+}
+
+#[test]
+fn qa_constrained_move_checks_shared_vertices_and_valid_translation() {
+    let mut m = Model::default();
+    let a = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let b = m.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
+    m.constrain(b, crate::Constraint::Length(1.)).unwrap();
+    let mut preview = m.clone();
+    let one = BTreeSet::from([a]);
+    let plan = crate::modeling::MovePreview::new(&m, &one).unwrap();
+    assert!(plan.update(&mut preview, DVec3::X).is_err());
+    assert!(m.move_selection(&one, DVec3::X).is_err());
+    let both = BTreeSet::from([a, b]);
+    let plan = crate::modeling::MovePreview::new(&m, &both).unwrap();
+    plan.update(&mut preview, DVec3::Z).unwrap();
+    m.move_selection(&both, DVec3::Z).unwrap();
+    assert_eq!(preview, m);
+}
+
+#[test]
 fn flip_preserves_component_links_and_reflected_frames_when_editing_and_copying() {
     let mut model = box_model(DVec3::ZERO, DVec3::new(4., 2., 1.));
     let ids = model.root_entities();
@@ -773,34 +806,87 @@ fn drill_grid_component_peers_keep_separate_member_ids() {
 }
 
 #[test]
-fn qa_constrained_move_preview_matches_commit() {
-    let mut m = Model::default();
-    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
-    let vertex = m.edges[&edge].a;
-    m.constrain(vertex, m.fixed_constraint(vertex).unwrap()).unwrap();
-    let selection = BTreeSet::from([edge]);
-    let plan = crate::modeling::MovePreview::new(&m, &selection).unwrap();
-    let mut preview = m.clone();
-    assert!(m.move_selection(&selection, DVec3::Y).is_err());
-    assert!(plan.update(&mut preview, DVec3::Y).is_err());
-    plan.update(&mut preview, DVec3::ZERO).unwrap();
-    assert_eq!(preview, m);
+fn resize_grid_preserves_rim_ids_for_through_and_blind_drills() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    for depth in [Some(0.008), None] {
+        let mut m = Model::default();
+        let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+        let point = DVec3::new(0.15, 0.1, 0.02);
+        let face = m
+            .faces
+            .values()
+            .find(|f| m.face_contains(f, point, false))
+            .unwrap()
+            .id;
+        let grid = Grid {
+            dynamic: true,
+            ..Default::default()
+        };
+        let settings = DrillSettings {
+            diameter: 0.006,
+            depth,
+        };
+        let key = m.drill_grid(face, point, grid, settings).unwrap();
+        m.rotate_selection(&[board].into(), DVec3::ZERO, DVec3::new(3., 1., 2.), 37.)
+            .unwrap();
+        let before = m.drills();
+        let last = m.drill_patterns[&key].members[3];
+        let edited = DrillSettings {
+            diameter: 0.009,
+            depth: depth.map(|_| 0.01),
+        };
+        let new = m.change_drill(last, Some(edited)).unwrap().unwrap();
+        let after = m.drills();
+        assert_eq!(after.len(), 4);
+        for (a, b) in before.values().zip(after.values()) {
+            assert_eq!(a.top, b.top);
+            assert_eq!(a.bottom, b.bottom);
+            assert!(a.center.distance(b.center) < 1e-7);
+            assert!((b.settings.diameter - edited.diameter).abs() < 1e-7);
+        }
+        m.change_drill(new, None).unwrap();
+        assert!(m.drills().is_empty());
+        m.validate().unwrap();
+    }
 }
 
 #[test]
-fn qa_constrained_move_checks_shared_vertices_and_valid_translation() {
-    let mut m = Model::default();
-    let a = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
-    let b = m.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
-    m.constrain(b, crate::Constraint::Length(1.)).unwrap();
-    let mut preview = m.clone();
-    let one = BTreeSet::from([a]);
-    let plan = crate::modeling::MovePreview::new(&m, &one).unwrap();
-    assert!(plan.update(&mut preview, DVec3::X).is_err());
-    assert!(m.move_selection(&one, DVec3::X).is_err());
-    let both = BTreeSet::from([a, b]);
-    let plan = crate::modeling::MovePreview::new(&m, &both).unwrap();
-    plan.update(&mut preview, DVec3::Z).unwrap();
-    m.move_selection(&both, DVec3::Z).unwrap();
-    assert_eq!(preview, m);
+fn resize_grid_preserves_an_oblique_exit_after_rotation() {
+    let mut m = box_model(DVec3::ZERO, DVec3::new(0.2, 0.1, 0.03));
+    let center = DVec3::new(0.1, 0.05, 0.03);
+    let face = m
+        .faces
+        .values()
+        .find(|f| m.face_contains(f, center, false))
+        .unwrap()
+        .id;
+    for v in m.vertices.values_mut().filter(|v| v.position.z < 0.001) {
+        v.position.z += v.position.x * 0.05;
+    }
+    let stock = m.solid_volume(face).unwrap();
+    m.drill(face, center, 0.006, None).unwrap();
+    let (id, hole) = m.drills().into_iter().next().unwrap();
+    let exit = hole.exit.unwrap();
+    m.rotate_selection(&m.root_entities(), center, DVec3::new(2., -4., 3.), 39.)
+        .unwrap();
+    let p = crate::faces::plane(&m, &m.faces[&exit].vertices).unwrap();
+    for diameter in [0.01, 0.004, 0.006] {
+        let edit = crate::drill::DrillSettings {
+            diameter,
+            depth: None,
+        };
+        assert_eq!(m.change_drill(id, Some(edit)).unwrap(), Some(id));
+        let actual = m.drills()[&id].clone();
+        assert_eq!(actual.bottom, hole.bottom);
+        assert_eq!(actual.edges, hole.edges);
+        for vertex in &actual.bottom {
+            let v = m.vertices[vertex].position;
+            assert!((v - p.origin).dot(p.normal).abs() < 1e-8);
+        }
+        // Area of a regular 32-gon times the thickness at its center.
+        let area = 16. * (std::f64::consts::TAU / 32.).sin() * (diameter / 2.).powi(2);
+        let removed = stock - m.solid_volume(face).unwrap();
+        assert!((removed - area * 0.025).abs() < 1e-10);
+    }
 }
