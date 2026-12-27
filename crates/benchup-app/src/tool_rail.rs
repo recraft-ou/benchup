@@ -133,6 +133,7 @@ impl BenchUpApp {
         let rect = self.tool_rail_rect(viewport)?;
         let navigation = self.main_section.has_navigation_rail();
         let overflow = rect.width() < self.tool_rail_width();
+        let inspecting = self.design_exploded();
         let enabled = ui.is_enabled() && self.gesture.is_none() && self.section_drag.is_none();
         let area = egui::Area::new(egui::Id::unique("floating_tool_rail"))
             .order(egui::Order::Foreground)
@@ -219,7 +220,7 @@ impl BenchUpApp {
                     self.cycle_rail_tools(ui);
                 }
                 let mut open_context = false;
-                if over_rail
+                if over_rail && !inspecting
                     && ui.input(|input| input.pointer.secondary_clicked())
                     && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
                 {
@@ -687,19 +688,39 @@ impl BenchUpApp {
             egui::Popup::close_id(ui.ctx(), id.with("popup"));
             return;
         }
-        let tool = self.tool_for_rail_slot(slot);
-        let group = self.rail_groups.iter().find(|g| g.slot == slot).cloned();
+        let mut tool = self.tool_for_rail_slot(slot);
+        let mut group = self.rail_groups.iter().find(|g| g.slot == slot).cloned();
+        let inspecting = self.design_exploded();
+        // Respect custom tool groups without changing the saved rail layout.
+        if inspecting && let Some(group) = &mut group {
+            group.members.retain(|item| NAVIGATION_TOOLS.contains(item));
+            if !group.members.contains(&tool) && let Some(&first) = group.members.first() {
+                tool = first;
+            }
+        }
+        let disabled = inspecting && !NAVIGATION_TOOLS.contains(&tool);
+        let mut inactive;
+        let ui = if disabled {
+            inactive = ui.new_child(egui::UiBuilder::new().max_rect(rect).disabled());
+            &mut inactive
+        } else {
+            ui
+        };
         let active = self.active_rail_slot() == slot;
         let response = ui.interact(
             rect,
             ui.scope_id().with(("tool_rail_slot", slot as usize)),
             if placeholder {
                 Sense::hover()
+            } else if inspecting {
+                Sense::click()
             } else {
                 Sense::click_and_drag()
             },
         );
-        response.dnd_set_drag_payload(RailDrag::Slot(slot));
+        if !inspecting {
+            response.dnd_set_drag_payload(RailDrag::Slot(slot));
+        }
         if response.drag_started() {
             egui::Popup::close_all(ui.ctx());
         }
@@ -713,7 +734,7 @@ impl BenchUpApp {
         );
         if let Some(group) = group {
             Self::flyout_arrow(ui, rect, color);
-            if !placeholder && !suppress_flyouts {
+            if !disabled && !placeholder && !suppress_flyouts {
                 self.tool_rail_flyout(ui, &response, &group, grouping);
             }
         }
@@ -965,13 +986,21 @@ impl BenchUpApp {
             .iter()
             .position(|&slot| slot == active)
             .unwrap_or(0);
-        let next = if wheel > 0. {
-            current.saturating_sub(1)
-        } else {
-            (current + 1).min(self.tool_rail_order.len() - 1)
+        let available = |slot: &Tool| {
+            let tool = self.tool_for_rail_slot(*slot);
+            if !self.design_exploded() || NAVIGATION_TOOLS.contains(&tool) {
+                return Some(tool);
+            }
+            self.rail_groups.iter().find(|group| group.slot == *slot)?
+                .members.iter().copied().find(|tool| NAVIGATION_TOOLS.contains(tool))
         };
-        if next != current {
-            self.set_tool(self.tool_for_rail_slot(self.tool_rail_order[next]));
+        let next = if wheel > 0. {
+            self.tool_rail_order[..current].iter().rev().find_map(available)
+        } else {
+            self.tool_rail_order[current + 1..].iter().find_map(available)
+        };
+        if let Some(tool) = next {
+            self.set_tool(tool);
         }
     }
 

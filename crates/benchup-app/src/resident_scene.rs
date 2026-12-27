@@ -94,6 +94,7 @@ struct Uniform {
     volume_low: [f32; 4],
     volume_high: [f32; 4],
     joint_colors: [[f32; 4]; 2],
+    explosion: [f32; 4],
 }
 #[derive(Default)]
 pub(super) struct Cache {
@@ -110,6 +111,7 @@ pub(super) struct Cache {
     bounds: Option<(DVec3, DVec3)>,
     states: Arc<OnceLock<appearance::StateTexture>>,
     state_capacity: usize,
+    explosion_states: Option<appearance::ExplosionStates>,
     overlay_builds: usize,
     shadows: Option<Arc<shadows::Map>>,
     shadow_builds: usize,
@@ -689,6 +691,22 @@ impl SceneCache {
             &self.resident.removed,
             &self.agent_effects.starts,
         );
+        // The state texture already maps primitives to their owning part. Append
+        // translations once per pose, changing only a uniform during animation.
+        let mut explosion = [0.; 4];
+        let appearance = if let Some((offsets, amount)) = &self.explosion {
+            explosion[0] = *amount;
+            explosion[1] = appearance.len() as f32;
+            let hierarchy = self.resident.hierarchy.as_ref().unwrap();
+            let states = &mut self.resident.explosion_states;
+            if states.as_ref().is_none_or(|s| !s.matches(&appearance, offsets)) {
+                *states = Some(appearance::ExplosionStates::new(hierarchy, appearance, offsets));
+            }
+            states.as_ref().unwrap().packed.clone()
+        } else {
+            self.resident.explosion_states = None;
+            appearance
+        };
         if self.resident.state_capacity != appearance.len() {
             self.resident.states = Arc::new(OnceLock::new());
             self.resident.state_capacity = appearance.len();
@@ -765,6 +783,7 @@ impl SceneCache {
                 scale_pivot: self.scale_transform.map_or([0.; 4], |scale|
                     (scale.pivot - geometry.origin).extend(1.).as_vec4().to_array()),
                 scale_factors: self.scale_transform.map_or([1.; 3], |scale| scale.factors.as_vec3().to_array()),
+                explosion,
                 joint_first,
                 joint_offset: self.joint_pose.map_or([0.; 3], |pose| pose.first_offset.as_vec3().to_array()),
                 joint_second,

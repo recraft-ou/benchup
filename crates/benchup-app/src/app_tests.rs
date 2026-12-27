@@ -13406,3 +13406,21 @@ fn cnc_view_orbits_without_editing_the_document_or_design_camera() {
     assert!(h.app.doc.cnc_focus.is_none());
     assert!(!h.app.project.modified);
 }
+
+#[test]
+fn exploded_design_keeps_main_menu_and_navigation_shortcuts_available() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
+        .unwrap();
+    h.app.doc.display.design_exploded = true;
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.key(Key::O);
+    assert_eq!(h.app.tool, Tool::Orbit);
+    h.key(Key::R);
+    assert_eq!(h.app.tool, Tool::Orbit);
+    h.key(Key::Space);
+    assert_eq!(h.app.tool, Tool::Select);
+    let menu = h.open_main_menu();
+    menu_text_position(&menu, tr!("app.file"));
+    assert!(h.app.design_exploded());
+}

@@ -99,6 +99,8 @@ pub(crate) mod drawings;
 mod entity_gizmo;
 #[path = "estimate_stage.rs"]
 mod estimate_stage;
+#[path = "exploded_view.rs"]
+mod exploded_view;
 #[path = "finish_settings.rs"]
 mod finish_settings;
 #[path = "grain_direction.rs"]
@@ -633,6 +635,8 @@ pub struct BenchUpApp {
     viewport: Rect,
     touch_zoom: viewports::TouchZoom,
     trackpad_swipe: Option<viewports::TrackpadSwipe>,
+    inspection_camera: Option<(u64, Camera)>,
+    inspection_separation: f64,
     view_transition: Option<viewports::ViewTransition>,
     display_menu_open: bool,
     display_menu_tab: sidebar::DisplayMenuTab,
@@ -708,6 +712,7 @@ pub struct BenchUpApp {
     document_model_frame: Option<u64>,
     document_model_dirty: bool,
     ui_frame: Option<u64>,
+    exploded_pose: exploded_view::Pose,
     render_model: renderer::ModelSnapshot,
     shadow_cache: crate::shadows::ShadowCache,
     section_cache: display_scene::SectionCache,
@@ -894,6 +899,8 @@ impl BenchUpApp {
             viewport: Rect::NOTHING,
             touch_zoom: Default::default(),
             trackpad_swipe: None,
+            inspection_camera: None,
+            inspection_separation: 1.,
             view_transition: None,
             display_menu_open: false,
             display_menu_tab: Default::default(),
@@ -969,6 +976,7 @@ impl BenchUpApp {
             document_model_frame: None,
             document_model_dirty: true,
             ui_frame: None,
+            exploded_pose: Default::default(),
             render_model: renderer::ModelSnapshot::default(),
             shadow_cache: crate::shadows::ShadowCache::default(),
             section_cache: Default::default(),
@@ -1028,6 +1036,10 @@ impl BenchUpApp {
         self.document_model.revision()
     }
     fn camera_changed(&mut self, ctx: &egui::Context) {
+        if self.design_exploded() {
+            ctx.request_repaint();
+            return;
+        }
         self.changed_without_geometry(ctx);
     }
     /// Cameras and image shader settings do not invalidate retained scene
@@ -3180,6 +3192,7 @@ impl BenchUpApp {
             return;
         }
         if self.main_section != MainSection::Estimate
+            && !self.design_exploded()
             && !self.project.start_open
             && self.object_creation.is_none()
             && self.object_rename.is_none()
@@ -3237,6 +3250,24 @@ impl BenchUpApp {
         if self.project.start_open || !self.main_section.has_modeling_tools() {
             if ctx.input(|input| input.key_pressed(Key::F1)) {
                 self.help = true;
+            }
+            return;
+        }
+        if self.design_exploded() {
+            if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                self.end_inspection(ctx);
+            } else {
+                for tool in [Tool::Select, Tool::Orbit] {
+                    if let Some(key) = Key::from_name(self.general_settings.tool_shortcut(tool))
+                        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+                    {
+                        self.set_tool(tool);
+                        break;
+                    }
+                }
             }
             return;
         }
@@ -4132,6 +4163,9 @@ impl BenchUpApp {
 
     fn design_menu_sections(&mut self, ui: &mut egui::Ui, colors: Palette, ctx: &egui::Context) {
         app_menu::show_section(ui, tr!("app.edit"), |ui| {
+            if self.design_exploded() {
+                ui.disable();
+            }
             ui.visuals_mut().override_text_color = Some(colors.ink);
             Self::configure_entity_menu(ui);
             for (redo, action, label, modifiers) in [
@@ -4745,7 +4779,7 @@ impl BenchUpApp {
                                         self.history_action_label(true),
                                     ),
                                 ] {
-                                    let enabled = label.is_some();
+                                    let enabled = label.is_some() && !self.design_exploded();
                                     let tooltip = label
                                         .map(|label| {
                                             tr!(
@@ -5781,6 +5815,9 @@ impl BenchUpApp {
     }
 
     fn sidebar_contents(&mut self, ui: &mut egui::Ui, side: sidebar::InspectorSide) {
+        if self.design_exploded() {
+            ui.disable();
+        }
         let part = if side == sidebar::InspectorSide::Right {
             self.selected_part_id()
         } else {
@@ -6594,7 +6631,15 @@ impl BenchUpApp {
             );
             return;
         }
-        let (faces, entities, picking) = if !self.doc.model.has_machining()
+        let (faces, entities, picking) = if self.design_exploded()
+            && self.prepare_exploded_picking().is_some()
+        {
+            (
+                &self.render_face_cache,
+                &self.render_entity_cache,
+                &self.render_picking_cache,
+            )
+        } else if !self.doc.model.has_machining()
             && self.doc.model.connections.is_empty()
         {
             self.prepare_picking();
@@ -7399,9 +7444,11 @@ impl BenchUpApp {
         show_live_snap: bool,
         axis_lock_bar: Option<Rect>,
     ) {
+        self.scene_cache.explosion = None;
         self.scene_cache.joint_pose = None;
         self.scene_cache.detail_pose = None;
-        let evaluated = self.history_preview.is_some()
+        let evaluated = self.design_exploded()
+            || self.history_preview.is_some()
             || (self.tool == Tool::Orbit && self.joinery_edit_members().is_some())
             || self
                 .modeling
@@ -7413,6 +7460,7 @@ impl BenchUpApp {
         // Prepare picking while the scene is being prepared, not on its first
         // click. Plain source and render geometry can start from the same data.
         if background
+            && !self.design_exploded()
             && self.doc.model.faces.len() >= 1024
             && self.face_cache.revision() == 0
             && self.doc.model.connections.is_empty()
@@ -7530,6 +7578,9 @@ impl BenchUpApp {
         let machining_revision = (committed
             && (!self.doc.model.connections.is_empty() || !self.doc.model.routes.is_empty()))
         .then(|| self.document_revision(ui.ctx()));
+        let exploded = self.design_exploded()
+            .then(|| self.inspection_render_model())
+            .flatten();
         // History previews affect rendering only; editing, saving and picking
         // continue to use the committed document.
         let model = self.history_preview.as_ref().unwrap_or_else(|| {
@@ -7540,7 +7591,10 @@ impl BenchUpApp {
         });
         let source_stock = model;
         let joinery_scope = self.main_section.joinery_scope(model);
-        let evaluated = !model.connections.is_empty() || !model.routes.is_empty();
+        // Inspection already captured the evaluated assembly independently of
+        // the editing scope entered when selecting a nested board.
+        let evaluated = exploded.is_none()
+            && (!model.connections.is_empty() || !model.routes.is_empty());
         if evaluated {
             #[cfg(not(target_arch = "wasm32"))]
             let _profile = viewport_benchmark::scope("geometry_update");
@@ -7557,7 +7611,7 @@ impl BenchUpApp {
                 &self.shadow_cache,
                 machining_revision,
             );
-        } else {
+        } else if exploded.is_none() {
             self.joinery_geometry.clear_removed_connections();
         }
         let joint_preview = self.joint_highlight_preview_key();
@@ -7633,6 +7687,7 @@ impl BenchUpApp {
                 d.posed(ui.ctx(), self.joinery_dialog.separation)
             }
         });
+        let pose = exploded.or(pose);
         let model = pose.as_deref().unwrap_or(model);
         let model_revision = if let Some(pose) = &pose {
             self.render_model.update_detail(pose)
@@ -7678,7 +7733,7 @@ impl BenchUpApp {
             self.hover
         };
         let cache_revision = source_revision
-            .filter(|_| joint_preview.is_none() && detail.is_none())
+            .filter(|_| joint_preview.is_none() && pose.is_none())
             .unwrap_or(model_revision);
         self.entity_cache.update_for_revision(model, cache_revision);
         let entities = &self.entity_cache;
@@ -7723,6 +7778,10 @@ impl BenchUpApp {
         // without changing the user's display preference when switching sections.
         themed_display.wood_joinery = self.joint_indicators_visible();
         themed_display.joinery_exploded &= self.main_section == MainSection::Joinery;
+        if self.design_exploded() {
+            themed_display.wood_joinery = false;
+            themed_display.selected_dimensions = false;
+        }
         if joinery_parts.is_some() {
             if themed_display.face_style == benchup_core::FaceStyle::Wireframe {
                 themed_display.face_style = benchup_core::FaceStyle::Shaded;
@@ -7903,7 +7962,7 @@ impl BenchUpApp {
             Default::default()
         };
         let resident = key.as_ref().filter(|key| {
-            solid_detail
+            solid_detail || self.scene_cache.explosion.is_some()
                 || renderer::resident_capture_supported(key, model, &self.face_cache, !background)
         });
         let resident_active = resident.is_some();
@@ -8431,7 +8490,7 @@ impl BenchUpApp {
             if let Some((axis, start, end)) = move_axis_guide {
                 mesh.overlay_line(start, end, 1.5, self.axis_color(axis), false);
             }
-            if detail.is_none() {
+            if pose.is_none() {
                 self.paint_joint_highlights(&mut mesh, model, display, ui.visuals().dark_mode);
             }
             if has_joint_preview {
@@ -8503,8 +8562,10 @@ impl BenchUpApp {
             colors.paper,
             &self.scene_cache.agent_effects_cache,
         );
-        self.paint_fasteners(&p, rect, model);
-        self.paint_joinery(&p, rect);
+        if !self.design_exploded() {
+            self.paint_fasteners(&p, rect, model);
+            self.paint_joinery(&p, rect);
+        }
         let screen = |point: DVec3| view.project(point).map(|v| rect.min + pv(v));
         self.picking_cache.set_display(display);
         self.picking_cache.update(&self.face_cache);
@@ -9334,6 +9395,9 @@ impl BenchUpApp {
                             .inner_margin(egui::Margin::symmetric(18, 7)),
                     )
                     .show(ui, |ui| {
+                        if self.design_exploded() {
+                            ui.disable();
+                        }
                         ui.horizontal_centered(|ui| {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -9471,6 +9535,11 @@ impl BenchUpApp {
         }
         if self.tool == Tool::Walk {
             self.exit_walk(ctx);
+        }
+        if self.design_exploded() {
+            // Drop transient camera and geometry before handing off to another stage.
+            // The Design preference stays intact for the return trip.
+            self.finish_inspection(ctx);
         }
         let source = self.main_section;
         self.sync_section_state();
@@ -9873,7 +9942,7 @@ impl eframe::App for BenchUpApp {
             save_preference(theme.into(), storage);
         }
         let inspector_order_before = self.inspector_order;
-        if !self.project.start_open {
+        if !self.project.start_open && !self.design_exploded() {
             self.space_mouse_navigation(&ctx);
         }
         if self.main_section != MainSection::CutList {
@@ -9882,6 +9951,10 @@ impl eframe::App for BenchUpApp {
         }
         match self.main_section {
             _ if self.project.start_open => self.project_start(ui),
+            MainSection::Design if self.design_exploded() => {
+                self.inspector_panel(ui);
+                self.viewport_panel(ui);
+            }
             MainSection::Design | MainSection::Joinery | MainSection::Shaping => {
                 self.prepare_image_adjustment(&ctx);
                 if self.main_section == MainSection::Joinery {
