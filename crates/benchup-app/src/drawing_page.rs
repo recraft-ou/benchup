@@ -57,6 +57,7 @@ struct SourceKey {
     exploded: bool,
     machining: DrawingMachining,
     dimensions: bool,
+    smooth_curves: bool,
     units: benchup_core::UnitSettings,
     language: benchup_core::i18n::Language,
     grain: bool,
@@ -93,6 +94,7 @@ impl Source {
             exploded: sheet.exploded,
             machining: sheet.machining,
             dimensions: sheet.dimensions,
+            smooth_curves: scene.display.smooth_curves,
             units,
             language: benchup_core::i18n::current_language(),
             grain: scene.cut_layout.respect_grain,
@@ -516,7 +518,7 @@ impl Page {
                     }
                     let runs = source
                         .runs
-                        .get_or_init(|| EdgeRuns::new(&source.doc.model, &source.entities));
+                        .get_or_init(|| EdgeRuns::new(&source.doc.model, &source.entities, source.key.smooth_curves));
                     let projection = source
                         .projections
                         .entry(key)
@@ -1807,5 +1809,35 @@ mod tests {
         if let Some(dir) = std::env::var_os("BENCHUP_PDF_QA_DIR") {
             std::fs::write(std::path::Path::new(&dir).join("templates.pdf"), pdf).unwrap();
         }
+    }
+
+    #[test]
+    fn drawings_redraw_when_smooth_curves_change() {
+        let mut model = Model::default();
+        let ring: Vec<_> = (0..24)
+            .map(|i| {
+                let angle = f64::from(i) / 24. * std::f64::consts::TAU;
+                DVec3::new(angle.cos(), angle.sin(), 0.) * 0.1
+            })
+            .collect();
+        for i in 0..24 {
+            model.add_edge(ring[i], ring[(i + 1) % 24]).unwrap();
+        }
+        let face = *model.faces.keys().next().unwrap();
+        model.push_pull(face, 1.).unwrap();
+        let set = DrawingSet { sheets: vec![DrawingSheet::default()], ..Default::default() };
+        let settings = settings(&set.sheets[0], &Preferences::default());
+        let mut source = None;
+        // The same revision and the same cache, as when the setting is switched with a sheet open.
+        let mut lines = |smooth_curves| {
+            let display = benchup_core::DisplaySettings { smooth_curves, ..Default::default() };
+            let scene = Scene::new("Post".into(), display, model.clone());
+            Source::update(&mut source, &scene, &set, 0, Default::default(), 1, false).unwrap();
+            let page = Page::build(source.as_mut().unwrap(), &scene, &set, 0, &settings, false);
+            page.layers.iter().filter_map(|l| l.view.as_ref()).flat_map(|v| v.strokes().map(|p| p.segments.len()).collect::<Vec<_>>()).sum::<usize>()
+        };
+        let smooth = lines(true);
+        assert!(lines(false) > smooth + 20);
+        assert_eq!(lines(true), smooth);
     }
 }

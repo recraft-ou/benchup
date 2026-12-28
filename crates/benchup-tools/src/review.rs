@@ -1,6 +1,6 @@
 //! Read-only reviews an agent cannot do by looking at the model: a cut list and
 //! a check for problems such as overlapping boards without a joint.
-use crate::ops::parts::map_parallel;
+use crate::parallel::map_parallel;
 use crate::scene::{self, mm, point_mm};
 use benchup_core::{DVec3, Model, StockMaterial, connections::ConnectionOperation, joinery::{JointKind, JointSettings}};
 use serde_json::{Value, json};

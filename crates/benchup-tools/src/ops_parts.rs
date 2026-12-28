@@ -1,5 +1,6 @@
 //! check_parts: overlaps, contact and gaps between chosen parts, without
 //! changing the model. set_hidden: hide and show objects like the app does.
+use crate::parallel::map_parallel;
 use super::*;
 use benchup_core::part_contact::{PartSolid, box_distance};
 use crate::scene::{mm, point_mm};
@@ -54,35 +55,6 @@ fn parts(model: &Model, ids: &BTreeSet<u64>) -> BTreeSet<u64> {
 
 fn capped(list: Vec<Value>) -> Value {
     Value::Array(list.into_iter().take(MAX_LISTED).collect())
-}
-
-/// Applies `work` to every item, on several cores where there are threads. Results keep the order of the items.
-pub(crate) fn map_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        // Leave some cores to the rest of the computer.
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2)).min(12);
-        if threads > 1 && items.len() > 1 {
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            let worker = || {
-                let mut done = Vec::new();
-                while let Some((i, item)) = {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    items.get(i).map(|item| (i, item))
-                } {
-                    done.push((i, work(item)));
-                }
-                done
-            };
-            let mut all: Vec<(usize, R)> = std::thread::scope(|scope| {
-                let handles: Vec<_> = (0..threads.min(items.len())).map(|_| scope.spawn(worker)).collect();
-                handles.into_iter().flat_map(|h| h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
-            });
-            all.sort_by_key(|(i, _)| *i);
-            return all.into_iter().map(|(_, result)| result).collect();
-        }
-    }
-    items.iter().map(work).collect()
 }
 
 pub(super) fn check_parts(model: &Model, a: &CheckPartsArgs) -> Res {

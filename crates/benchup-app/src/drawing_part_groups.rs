@@ -57,18 +57,21 @@ impl PartGroups {
                     .chain(parents.get(id).copied())
             })
             .collect();
+        // Asking the model entity by entity searches every group each time.
+        let hidden = model.hidden_entities();
+        let finished_hidden = evaluated.map(|result| result.model.hidden_entities());
         let mut groups = Self::default();
         let mut buckets = BTreeMap::<_, Vec<(u64, Part<'_>)>>::new();
         for (&id, object) in &model.objects {
             if failed.contains(&id)
-                || model.is_hidden(id)
+                || hidden.contains(&id)
                 || object.entities.iter().any(|entity| {
                     !model.edges.contains_key(entity) && !model.faces.contains_key(entity)
                 })
             {
                 continue;
             }
-            let stock = Shape::new(model, object, false);
+            let stock = Shape::new(model, object, &hidden, false);
             let Some(center) = stock.center() else {
                 continue;
             };
@@ -85,7 +88,7 @@ impl PartGroups {
                 .find_map(Object::surface_treatment_override);
             let finished = evaluated.and_then(|result| {
                 let object = result.model.objects.get(&id)?;
-                Some(Shape::new(&result.model, object, true))
+                Some(Shape::new(&result.model, object, finished_hidden.as_ref()?, true))
             });
             let bucket = buckets
                 .entry((stock.size(), finished.as_ref().map(Shape::size), material))
@@ -238,7 +241,7 @@ struct Shape {
 }
 
 impl Shape {
-    fn new(model: &Model, object: &Object, finished: bool) -> Self {
+    fn new(model: &Model, object: &Object, hidden: &BTreeSet<u64>, finished: bool) -> Self {
         let mut shape = Self {
             vertices: Vec::new(),
             points: BTreeMap::new(),
@@ -267,7 +270,7 @@ impl Shape {
                 let holes = face.holes.iter().map(|ring| ring_vertices(ring)).collect();
                 shape.faces.insert(
                     face_key(outer, holes),
-                    (model.is_hidden(id), model.face_colors.get(&id).copied()),
+                    (hidden.contains(&id), model.face_colors.get(&id).copied()),
                 );
             }
         }
@@ -283,7 +286,7 @@ impl Shape {
                     .get(&id)
                     .copied()
                     .filter(|settings| settings.profile != router::Profile::None);
-                shape.edges.insert(key, (model.is_hidden(id), route));
+                shape.edges.insert(key, (hidden.contains(&id), route));
             }
         }
         shape
@@ -375,4 +378,33 @@ fn face_key(outer: Vec<u64>, holes: Vec<Vec<u64>>) -> FaceKey {
     let mut holes: Vec<_> = holes.iter().map(|ring| canonical_ring(ring)).collect();
     holes.sort_unstable();
     (canonical_ring(&outer), holes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_parts_and_faces_keep_parts_apart() {
+        let mut model = Model::default();
+        let mut boards = Vec::new();
+        for i in 0..4 {
+            let at = DVec3::X * f64::from(i) * 2.;
+            let ring = [at, at + DVec3::X, at + DVec3::new(1., 0.2, 0.), at + DVec3::Y * 0.2];
+            let mut entities: BTreeSet<_> = (0..4).map(|k| model.add_edge(ring[k], ring[(k + 1) % 4]).unwrap()).collect();
+            let face = *model.faces.keys().next_back().unwrap();
+            entities.insert(face);
+            boards.push(model.make_object(&entities, false, "Board").unwrap());
+        }
+        let face = *model.objects[&boards[1]].entities.iter().find(|id| model.faces.contains_key(id)).unwrap();
+        model.hidden.insert(face);
+        let room = model.make_object(&BTreeSet::from([boards[2]]), false, "Room").unwrap();
+        boards[2] = *model.objects[&room].entities.first().unwrap();
+        model.hidden.insert(room);
+        let groups = PartGroups::new(&model, None);
+        assert_eq!(groups.quantity(boards[0]), 2);
+        assert_eq!(groups.representative(boards[3]), boards[0]);
+        assert_eq!(groups.quantity(boards[1]), 1);
+        assert!(!groups.representatives.contains_key(&boards[2]));
+    }
 }

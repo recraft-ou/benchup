@@ -12,10 +12,18 @@ use std::collections::HashMap;
 pub(super) struct EdgeRuns {
     lines: Vec<benchup_core::Edge>,
     aliases: HashMap<u64, u64>,
+    /// Finds the lines between facets of a curve, when those are left out.
+    curves: Option<renderer::FaceCache>,
 }
 
 impl EdgeRuns {
-    pub fn new(model: &Model, entities: &renderer::EntityCache) -> Self {
+    pub fn new(model: &Model, entities: &renderer::EntityCache, smooth_curves: bool) -> Self {
+        let curves = smooth_curves.then(|| {
+            let mut faces = renderer::FaceCache::default();
+            faces.update(model);
+            faces
+        });
+        let is_smooth = |e: &benchup_core::Edge| curves.as_ref().is_some_and(|faces| faces.is_smooth(e.a, e.b));
         use benchup_core::Edge as Segment;
         enum Incident<'a> {
             End(&'a Segment),
@@ -52,7 +60,7 @@ impl EdgeRuns {
                 let direction = direction.normalize_or_zero();
                 while let Some(&Incident::Pair(first, second)) = incident.get(end) {
                     let next = if first.id == previous { second } else { first };
-                    if entities.parent(next.id) != entities.parent(edge.id) {
+                    if entities.parent(next.id) != entities.parent(edge.id) || is_smooth(next) != is_smooth(edge) {
                         break;
                     }
                     let other = if next.a == *end { next.b } else { next.a };
@@ -72,7 +80,16 @@ impl EdgeRuns {
             }
             lines.push(line);
         }
-        Self { lines, aliases }
+        Self { lines, aliases, curves }
+    }
+
+    /// A line between facets of a curve, where the curve does not end in a
+    /// parallel view from this side. The 3D view leaves out the same lines.
+    fn within_curve(&self, model: &Model, entities: &renderer::EntityCache, id: u64, toward_eye: DVec3) -> bool {
+        let Some(faces) = &self.curves else { return false };
+        let edge = &model.edges[&id];
+        faces.is_smooth(edge.a, edge.b)
+            && !display_scene::edge_is_profile(model, edge, toward_eye, faces, entities, &Default::default())
     }
 
     /// Older sheets may reference one or more segments of the same run.
@@ -230,13 +247,14 @@ impl Node {
         }
     }
 
+    /// Visits what hides the line, nearest groups first, until `visit` returns false.
     fn query(
         &self,
         triangles: &[Triangle],
         a: DVec3,
         b: DVec3,
-        visit: &mut impl FnMut(&Triangle, (f64, f64)),
-    ) {
+        visit: &mut impl FnMut(&Triangle, (f64, f64)) -> bool,
+    ) -> bool {
         let min = a.min(b);
         let max = a.max(b);
         if min.z >= self.hi.z - 1e-8
@@ -245,18 +263,15 @@ impl Node {
             || max.x < self.lo.x - 1e-10
             || max.y < self.lo.y - 1e-10
         {
-            return;
+            return true;
         }
         if let Some(nodes) = &self.children {
-            for node in nodes.iter() {
-                node.query(triangles, a, b, visit);
-            }
+            let [first, second] = &**nodes;
+            let (near, far) = if first.hi.z >= second.hi.z { (first, second) } else { (second, first) };
+            near.query(triangles, a, b, visit) && far.query(triangles, a, b, visit)
         } else {
-            for triangle in &triangles[self.range.clone()] {
-                if let Some(interval) = triangle.occluded(a, b) {
-                    visit(triangle, interval);
-                }
-            }
+            triangles[self.range.clone()].iter()
+                .all(|triangle| triangle.occluded(a, b).is_none_or(|interval| visit(triangle, interval)))
         }
     }
 }
@@ -277,6 +292,7 @@ impl LeaderIndex {
                 if triangle.owner != Some(owner) {
                     hidden.push(range);
                 }
+                true
             });
         merge_occlusions(&mut hidden, delta.length());
         hidden
@@ -469,6 +485,22 @@ impl Projection {
         let mut part_anchors = Vec::new();
         let mut faces = HashMap::new();
         if !centers.is_empty() {
+            let targets: Vec<_> = parts.iter().flat_map(|part| part.faces.iter().copied())
+                .filter_map(|face| Some((face, entities.parent(face)?, project(centers.get(&face)?.1))))
+                .collect();
+            let covered = benchup_tools::parallel::map_parallel(&targets, |&(_, owner, point)| {
+                let (mut behind, mut back_face) = (false, false);
+                index.query(&triangles, point, point, &mut |triangle, _| {
+                    if triangle.owner == Some(owner) {
+                        back_face = true;
+                    } else {
+                        behind = true;
+                    }
+                    !(behind && back_face)
+                });
+                (behind, back_face)
+            });
+            let covered: HashMap<u64, _> = targets.iter().map(|target| target.0).zip(covered).collect();
             for (row, part) in parts.iter().enumerate() {
                 let mut candidates = part
                     .faces
@@ -477,15 +509,7 @@ impl Projection {
                         let &(area, point) = centers.get(&face)?;
                         let owner = entities.parent(face)?;
                         let projected = project(point);
-                        let mut behind = false;
-                        let mut back_face = false;
-                        index.query(&triangles, projected, projected, &mut |triangle, _| {
-                            if triangle.owner == Some(owner) {
-                                back_face = true;
-                            } else {
-                                behind = true;
-                            }
-                        });
+                        let &(behind, back_face) = covered.get(&face)?;
                         let anchor = PartAnchor {
                             point,
                             projected,
@@ -523,13 +547,11 @@ impl Projection {
             .filter(|(_, anchor)| anchor.behind)
             .map(|(_, anchor)| (anchor.owner, Default::default()))
             .collect();
-        let mut own = Vec::new();
         let empty_cut = orientation == 8 && sections.is_empty();
         let mut paths = Paths::default();
         let mut highlights = Paths::default();
         let mut edges = BTreeMap::new();
         let mut hits = Vec::new();
-        let mut hidden = Vec::new();
         let mut choices = [None, None];
         let mut best = [f32::NEG_INFINITY; 2];
         let lines = runs.lines.iter().filter_map(|e| {
@@ -547,7 +569,33 @@ impl Projection {
             }
             Some((DrawingEdge::Model(e.id), a, b))
         });
-        for (id, world_a, world_b) in lines.chain(sections) {
+        // What hides a line does not depend on the other lines: work that out on several cores.
+        let lines: Vec<_> = lines.chain(sections).collect();
+        let occlusions = benchup_tools::parallel::map_parallel(&lines, |&(id, a, b)| {
+            let (a, b) = (project(a), project(b));
+            let length = f64::from((pv(b.truncate()) - pv(a.truncate())).length());
+            let (mut hidden, mut own) = (Vec::new(), Vec::new());
+            let DrawingEdge::Model(edge) = id else { return (hidden, own, false) };
+            if length <= EPS {
+                return (hidden, own, false);
+            }
+            if runs.within_curve(model, entities, edge, normal) {
+                return (hidden, own, true);
+            }
+            let owner = entities.parent(edge).filter(|id| outlines.contains_key(id));
+            index.query(&triangles, a, b, &mut |triangle, range| {
+                hidden.push(range);
+                if owner.is_some() && triangle.owner == owner {
+                    own.push(range);
+                }
+                // One triangle over the whole line settles it.
+                owner.is_some() || range != (0., 1.)
+            });
+            merge_occlusions(&mut hidden, length);
+            merge_occlusions(&mut own, length);
+            (hidden, own, false)
+        });
+        for ((id, world_a, world_b), (hidden, own, within_curve)) in lines.into_iter().zip(occlusions) {
             let a = project(world_a);
             let b = project(world_b);
             let ends = [pv(a.truncate()), pv(b.truncate())];
@@ -557,25 +605,21 @@ impl Projection {
                 continue;
             }
             let section = matches!(id, DrawingEdge::Cut(..));
+            if within_curve {
+                // Not drawn, but dimensions saved on it still measure it.
+                let at = highlights.segments.len() as u32;
+                edges.insert(id, Edge {
+                    id, ends, length: world_a.distance(world_b), vector: world_b - world_a, highlight: [at, at],
+                });
+                continue;
+            }
             let owner = match id {
                 DrawingEdge::Model(edge) if !outlines.is_empty() => entities.parent(edge),
                 _ => None,
             };
             let mut outline = owner.and_then(|id| outlines.get_mut(&id));
-            hidden.clear();
-            own.clear();
-            if !section {
-                index.query(&triangles, a, b, &mut |triangle, range| {
-                    hidden.push(range);
-                    if outline.is_some() && triangle.owner == owner {
-                        own.push(range);
-                    }
-                });
-                merge_occlusions(&mut hidden, length);
-                if let Some((_, marked)) = &mut outline {
-                    merge_occlusions(&mut own, length);
-                    outline_edge(marked, a, b, &hidden, &own, back_edges);
-                }
+            if !section && let Some((_, marked)) = &mut outline {
+                outline_edge(marked, a, b, &hidden, &own, back_edges);
             }
             let first_hit = hits.len();
             let first_span = highlights.segments.len();
@@ -724,6 +768,7 @@ impl Projection {
                     nearest = distance;
                     hit = Some(tri.face);
                 }
+                true
             });
         let face = hit?;
         Some((face, self.faces.get(&face)?.0))
@@ -909,7 +954,7 @@ mod tests {
                 let model = &evaluated.model;
                 let mut entities = renderer::EntityCache::default();
                 entities.update(model);
-                let runs = EdgeRuns::new(model, &entities);
+                let runs = EdgeRuns::new(model, &entities, true);
                 let (points, bounds) = screenshots::capture_points(model, &entities);
                 let (lo, hi) = bounds.unwrap();
                 let center = (lo + hi) * 0.5;
@@ -982,7 +1027,7 @@ mod tests {
         let runs = |model: &Model| {
             let mut entities = renderer::EntityCache::default();
             entities.update(model);
-            EdgeRuns::new(model, &entities)
+            EdgeRuns::new(model, &entities, true)
         };
         let joined = runs(&model);
         assert_eq!(joined.lines.len(), 3);
@@ -1002,5 +1047,64 @@ mod tests {
             .make_object(&BTreeSet::from([middle]), false, "Board")
             .unwrap();
         assert!(runs(&model).aliases.is_empty());
+    }
+
+    /// A cylinder along X, 1 m long.
+    fn round_bar(sides: usize) -> Model {
+        let mut model = Model::default();
+        let ring: Vec<_> = (0..sides)
+            .map(|i| {
+                let angle = (i as f64 + 0.5) / sides as f64 * std::f64::consts::TAU;
+                DVec3::new(0., angle.cos() * 0.1, angle.sin() * 0.1)
+            })
+            .collect();
+        for i in 0..sides {
+            model.add_edge(ring[i], ring[(i + 1) % sides]).unwrap();
+        }
+        let face = *model.faces.keys().next().unwrap();
+        model.push_pull(face, 1.).unwrap();
+        model
+    }
+
+    fn long_lines(model: &Model, orientation: u8, smooth_curves: bool) -> (Projection, usize) {
+        let mut entities = renderer::EntityCache::default();
+        entities.update(model);
+        let runs = EdgeRuns::new(model, &entities, smooth_curves);
+        let (points, _) = screenshots::capture_points(model, &entities);
+        let projection = Projection::new(model, &entities, &runs, &points, orientation, None, false, &[]);
+        let long = projection.hits.iter().filter(|(_, [a, b], _)| (a.x - b.x).abs() > 0.9).count();
+        (projection, long)
+    }
+
+    #[test]
+    fn drawings_leave_out_facet_lines_but_keep_outlines() {
+        let (bar, other) = (round_bar(24), round_bar(26));
+        // Top and front look across the bar: only its two outlines run along it.
+        // At 24 sides a facet stands exactly edge-on there, at 26 an edge does.
+        for (bar, view) in [1, 2, 3, 6].into_iter().flat_map(|view| [(&bar, view), (&other, view)]) {
+            let (projection, _) = long_lines(bar, view, true);
+            let mut heights: Vec<_> = projection.hits.iter()
+                .filter(|(_, [a, b], _)| (a.x - b.x).abs() > 0.9)
+                .map(|(_, [a, _], _)| (a.y * 1e4).round() as i32)
+                .collect();
+            heights.sort_unstable();
+            heights.dedup();
+            assert_eq!(heights.len(), 2, "view {view}");
+            assert_eq!(heights[0], -heights[1], "view {view}");
+            assert!(heights[1] > 980, "view {view}");
+            assert!(long_lines(bar, view, false).1 > 8, "view {view}");
+        }
+        // Six sides turn 60 degrees: real edges, all drawn as before.
+        let hexagon = round_bar(6);
+        assert_eq!(long_lines(&hexagon, 2, true).1, long_lines(&hexagon, 2, false).1);
+    }
+
+    #[test]
+    fn drawings_keep_facet_lines_for_saved_dimensions() {
+        let bar = round_bar(24);
+        let (projection, _) = long_lines(&bar, 2, true);
+        let (all, _) = long_lines(&bar, 2, false);
+        assert!(projection.hits.len() < all.hits.len());
+        assert!(all.edges.keys().all(|id| projection.edges.contains_key(id)));
     }
 }

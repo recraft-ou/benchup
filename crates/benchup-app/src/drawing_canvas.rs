@@ -2793,7 +2793,7 @@ mod tests {
         let mut entities = renderer::EntityCache::default();
         entities.update(&model);
         let points = screenshots::visible_points_with_entities(&model, &entities);
-        let runs = projection::EdgeRuns::new(&model, &entities);
+        let runs = projection::EdgeRuns::new(&model, &entities, true);
         let view =
             projection::Projection::new(&model, &entities, &runs, &points, 1, None, false, &[]);
         assert!(view.nearest(Vec2::ZERO, 0.01).is_none());

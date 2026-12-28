@@ -119,7 +119,9 @@ pub(super) fn edge_is_profile(
             if smooth && !routed && normal.dot(*reference.get_or_insert(normal)) < 0. {
                 normal = -normal;
             }
-            normal.dot(toward_eye) > 0.
+            let toward = normal.dot(toward_eye);
+            // A facet seen edge-on ends the curve on both its sides, whichever way rounding tips it.
+            if smooth && !routed && toward.abs() <= 1e-9 * toward_eye.length() { 0 } else if toward > 0. { 1 } else { -1 }
         });
     let Some(first) = neighbors.next() else { return !smooth };
     let Some(second) = neighbors.next() else { return true };
