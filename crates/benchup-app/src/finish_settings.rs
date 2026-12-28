@@ -1,8 +1,8 @@
 //! Reusable finishing products, stored with the device's material catalog.
-use benchup_core::tr;
-use benchup_core::surface_treatment::{Appearance, Sheen};
+use super::settings_ui::fields;
 use super::*;
-use crate::inspector_table::{Column, InspectorTable};
+use benchup_core::surface_treatment::{Appearance, Sheen};
+use benchup_core::tr;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum FinishType {
@@ -97,43 +97,93 @@ impl FinishType {
     }
 }
 
+fn reset_appearance(ui: &mut egui::Ui) -> egui::Response {
+    let size = ui.spacing().interact_size.y;
+    ui.add_sized([size, size], egui::Button::new("↶").frame(false))
+        .on_hover_text(tr!("finish_settings.reset_appearance_value"))
+}
+
 pub(super) fn tint_input(
     ui: &mut egui::Ui,
     tint: &mut Option<[u8; 3]>,
     inherited: Option<[u8; 3]>,
 ) {
-    ui.horizontal(|ui| {
-        let mut color = tint.or(inherited).unwrap_or([255; 3]);
-        if ui.color_edit_button_srgb(&mut color)
-            .on_hover_text(tr!("finish_settings.appearance_color"))
-            .changed()
-        {
-            *tint = Some(color);
-        }
-        if tint.is_some() && ui.small_button("↶")
-            .on_hover_text(tr!("finish_settings.reset_appearance_value")).clicked()
-        {
-            *tint = None;
-        } else if tint.is_none() && inherited.is_none() {
-            ui.text_weak(tr!("finish_settings.clear_color"));
-        }
-    });
+    let reset = settings_ui::input_with_action(
+        ui,
+        tint.is_some(),
+        |ui| {
+            let value = tint.or(inherited);
+            let [r, g, b] = value.unwrap_or([255; 3]);
+            let mut rgb = Color32::from_rgb(r, g, b);
+            let label = if value.is_some() {
+                format!("#{r:02X}{g:02X}{b:02X}")
+            } else {
+                tr!("finish_settings.clear_color").to_owned()
+            };
+            let response = ui.add(egui::Button::new("").frame(false));
+            let rect = response.rect;
+            let colors = Palette::for_ui(ui);
+            let text = ui.painter().layout_no_wrap(
+                label.clone(),
+                egui::FontId::proportional(13.),
+                colors.ink,
+            );
+            if value.is_none() || rect.width() >= text.size().x + 34. {
+                ui.painter_at(rect).galley(
+                    rect.left_center() - egui::vec2(0., text.size().y / 2.),
+                    text,
+                    colors.ink,
+                );
+            }
+            if value.is_some() {
+                ui.painter().rect(
+                    Rect::from_center_size(
+                        rect.right_center() - egui::vec2(20., 0.),
+                        Vec2::splat(22.),
+                    ),
+                    4,
+                    rgb,
+                    (1., colors.border),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label)
+            });
+            if settings_ui::color_popup(&response, &mut rgb) {
+                *tint = Some([rgb.r(), rgb.g(), rgb.b()]);
+            }
+            response.on_hover_text(format!(
+                "{} · {label}",
+                tr!("finish_settings.appearance_color")
+            ))
+        },
+        reset_appearance,
+    );
+    if reset {
+        *tint = None;
+    }
 }
 
 pub(super) fn strength_input(ui: &mut egui::Ui, strength: &mut Option<u8>, inherited: u8) {
-    ui.horizontal(|ui| {
-        let mut value = strength.unwrap_or(inherited);
-        if ui.add(egui::DragValue::new(&mut value).range(0..=100).suffix("%"))
-            .on_hover_text(tr!("finish_settings.coat_strength_help")).changed()
-        {
-            *strength = Some(value);
-        }
-        if strength.is_some() && ui.small_button("↶")
-            .on_hover_text(tr!("finish_settings.reset_appearance_value")).clicked()
-        {
-            *strength = None;
-        }
-    });
+    let reset = settings_ui::input_with_action(
+        ui,
+        strength.is_some(),
+        |ui| {
+            let mut value = strength.unwrap_or(inherited);
+            let response = ui
+                .add(egui::DragValue::new(&mut value).range(0..=100).suffix("%"))
+                .on_hover_text(tr!("finish_settings.coat_strength_help"));
+            if response.changed() {
+                *strength = Some(value);
+            }
+            response
+        },
+        reset_appearance,
+    );
+    if reset {
+        *strength = None;
+    }
 }
 
 fn sheen_label(sheen: Sheen) -> &'static str {
@@ -325,168 +375,151 @@ pub(super) fn product_choices(
     choices
 }
 
-pub(super) fn show(ui: &mut egui::Ui, finishes: &mut Vec<Finish>, currency: &str) {
-    sidebar::inspector_section(
-        ui,
-        tr!("finish_settings.finishing_products"),
-        "settings/stock/finishes",
-        true,
-        |ui| {
-            ui.text_weak(tr!("finish_settings.pre_stain_conditioner_stain_paint_varnish_and_other"));
-            if finishes.is_empty() {
-                ui.text_weak(tr!("finish_settings.no_finishing_products_yet_add_a_product_to"));
-            } else {
-                let key = "settings/stock/finishes/table";
-                let scroll = sidebar::restored_scroll_area(
-                    ui,
-                    key,
-                    egui::ScrollArea::horizontal()
-                        .id_salt(key)
-                        .auto_shrink([false, true]),
-                );
-                let mut table = InspectorTable::new(
-                    ui.available_width(),
-                    [
-                        Column::at_least(150.),
-                        Column::at_least(100.),
-                        Column::at_least(66.),
-                        Column::at_least(80.),
-                        Column::at_least(112.),
-                        Column::at_least(110.),
-                        Column::at_least(92.),
-                        Column::at_least(98.),
-                        Column::at_least(100.),
-                        Column::at_least(115.),
-                        Column::fixed(28.),
-                    ],
-                )
-                .striped();
-                let mut remove = None;
-                let output = scroll.show(ui, |ui| {
-                    table.header(
-                        ui,
-                        [
-                            tr!("finish_settings.product"),
-                            tr!("finish_settings.type"),
-                            tr!("finish_settings.quantity"),
-                            tr!("finish_settings.unit"),
-                            tr!("finish_settings.price_container"),
-                            tr!("finish_settings.m2_container_coat"),
-                            tr!("finish_settings.appearance_color"),
-                            tr!("finish_settings.coat_strength"),
-                            tr!("finish_settings.sheen"),
-                            tr!("finish_settings.formula"),
-                            "",
-                        ],
-                    );
-                    for finish in finishes.iter_mut() {
-                        table.row(ui, finish.id, |column, ui| match column {
-                            0 => {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut finish.name)
-                                        .hint_text(tr!("finish_settings.e_g_golden_oak_stain"))
-                                        .char_limit(120),
-                                );
-                            }
-                            1 => {
-                                crate::theme::select_box("type")
-                                    .width(ui.available_width())
-                                    .truncate()
-                                    .selected_text(finish.finish_type.label())
-                                    .show_ui(ui, |ui| {
-                                        for kind in FinishType::ALL {
-                                            ui.selectable_value(
-                                                &mut finish.finish_type,
-                                                kind,
-                                                kind.label(),
-                                            );
-                                        }
-                                    });
-                            }
-                            2 => {
-                                ui.add(
-                                    egui::DragValue::new(&mut finish.container_size)
-                                        .range(0.001..=1_000_000.)
-                                        .speed(0.1)
-                                        .max_decimals(3),
-                                );
-                            }
-                            3 => {
-                                crate::theme::select_box("unit")
-                                    .width(ui.available_width())
-                                    .truncate()
-                                    .selected_text(finish.container_unit.label())
-                                    .show_ui(ui, |ui| {
-                                        for unit in ContainerUnit::ALL {
-                                            ui.selectable_value(
-                                                &mut finish.container_unit,
-                                                unit,
-                                                unit.label(),
-                                            );
-                                        }
-                                    });
-                            }
-                            4 => {
-                                ui.add(currency::price_input(currency, &mut finish.price))
-                                    .on_hover_text(tr!("finish_settings.per_container", currency = currency));
-                            }
-                            5 => {
-                                let mut coverage = finish.coverage_m2_per_container.unwrap_or(0.);
-                                if ui.add(egui::DragValue::new(&mut coverage)
-                                    .range(0.0..=1_000_000.)
-                                    .speed(0.1)
-                                    .max_decimals(3))
-                                    .on_hover_text(tr!("finish_settings.area_covered_by_one_container_for_one_coat"))
-                                    .changed()
-                                {
-                                    finish.coverage_m2_per_container = (coverage > 0.).then_some(coverage);
-                                }
-                            }
-                            6 => {
-                                let tint = finish.visual_preset().0;
-                                tint_input(ui, &mut finish.appearance.tint, tint);
-                            }
-                            7 => {
-                                let strength = finish.visual_preset().1;
-                                strength_input(ui, &mut finish.appearance.strength, strength);
-                            }
-                            8 => sheen_input(ui, &mut finish.appearance.sheen, finish.finish_type.preset().2),
-                            9 => {
-                                let options = Formula::options(finish.finish_type);
-                                if options.len() > 1 {
-                                    crate::theme::select_box("formula")
-                                        .width(ui.available_width())
-                                        .selected_text(finish.formula.label())
-                                        .show_ui(ui, |ui| {
-                                            for &formula in options {
-                                                ui.selectable_value(&mut finish.formula, formula, formula.label());
-                                            }
-                                        });
-                                }
-                            }
-                            _ => {
-                                if ui
-                                    .button(tr!("finish_settings.format"))
-                                    .on_hover_text(tr!("finish_settings.remove", finish.name))
-                                    .clicked()
-                                {
-                                    remove = Some(finish.id);
-                                }
-                            }
-                        });
+pub(super) fn edit(ui: &mut egui::Ui, finish: &mut Finish, currency: &str) -> bool {
+    ui.spacing_mut().item_spacing.y = 7.;
+    let remove = ui
+        .horizontal(|ui| {
+            settings_ui::heading(ui, tr!("settings.product_details"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                settings_ui::remove(ui)
+                    .on_hover_text(tr!("finish_settings.remove", finish.name))
+                    .clicked()
+            })
+            .inner
+        })
+        .inner;
+    let mut edit = |column, ui: &mut egui::Ui| match column {
+        0 => {
+            ui.add(
+                egui::TextEdit::singleline(&mut finish.name)
+                    .hint_text(tr!("finish_settings.e_g_golden_oak_stain"))
+                    .char_limit(120),
+            );
+        }
+        1 => {
+            crate::theme::select_box("type")
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(finish.finish_type.label())
+                .show_ui(ui, |ui| {
+                    for kind in FinishType::ALL {
+                        ui.selectable_value(&mut finish.finish_type, kind, kind.label());
                     }
                 });
-                sidebar::remember_scroll(ui.ctx(), key, output.state.clamped_offset());
-                if let Some(id) = remove {
-                    finishes.retain(|finish| finish.id != id);
-                }
-                ui.text_weak(tr!("finish_settings.prices_in_per_container_coverage_in_m2_per", currency = currency));
+        }
+        2 => {
+            ui.add(
+                egui::DragValue::new(&mut finish.container_size)
+                    .range(0.001..=1_000_000.)
+                    .speed(0.1)
+                    .max_decimals(3),
+            );
+        }
+        3 => {
+            crate::theme::select_box("unit")
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(finish.container_unit.label())
+                .show_ui(ui, |ui| {
+                    for unit in ContainerUnit::ALL {
+                        ui.selectable_value(&mut finish.container_unit, unit, unit.label());
+                    }
+                });
+        }
+        4 => {
+            ui.add(currency::price_input(currency, &mut finish.price))
+                .on_hover_text(tr!("finish_settings.per_container", currency = currency));
+        }
+        5 => {
+            let mut coverage = finish.coverage_m2_per_container.unwrap_or(0.);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut coverage)
+                        .range(0.0..=1_000_000.)
+                        .speed(0.1)
+                        .max_decimals(3),
+                )
+                .on_hover_text(tr!(
+                    "finish_settings.area_covered_by_one_container_for_one_coat"
+                ))
+                .changed()
+            {
+                finish.coverage_m2_per_container = (coverage > 0.).then_some(coverage);
             }
-            if ui.button(tr!("finish_settings.add_finishing_product")).clicked() {
-                finishes.push(Finish::default());
+        }
+        6 => {
+            let tint = finish.visual_preset().0;
+            tint_input(ui, &mut finish.appearance.tint, tint);
+        }
+        7 => {
+            let strength = finish.visual_preset().1;
+            strength_input(ui, &mut finish.appearance.strength, strength);
+        }
+        8 => sheen_input(
+            ui,
+            &mut finish.appearance.sheen,
+            finish.finish_type.preset().2,
+        ),
+        9 => {
+            let options = Formula::options(finish.finish_type);
+            if options.len() == 1 {
+                ui.text_weak(options[0].label());
+            } else {
+                crate::theme::select_box("formula")
+                    .width(ui.available_width())
+                    .selected_text(finish.formula.label())
+                    .show_ui(ui, |ui| {
+                        for &formula in options {
+                            ui.selectable_value(&mut finish.formula, formula, formula.label());
+                        }
+                    });
             }
-        },
+        }
+        _ => unreachable!(),
+    };
+    fields(
+        ui,
+        "identity",
+        [tr!("finish_settings.product"), tr!("finish_settings.type")],
+        &mut edit,
     );
+    fields(
+        ui,
+        "pricing",
+        [
+            tr!("finish_settings.quantity"),
+            tr!("finish_settings.unit"),
+            tr!("finish_settings.price_container"),
+        ],
+        |i, ui| edit(i + 2, ui),
+    );
+    fields(
+        ui,
+        "coverage",
+        [
+            tr!("finish_settings.m2_container_coat"),
+            tr!("finish_settings.formula"),
+        ],
+        |i, ui| edit([5, 9][i], ui),
+    );
+    fields(
+        ui,
+        "appearance",
+        [
+            tr!("finish_settings.appearance_color"),
+            tr!("finish_settings.coat_strength"),
+            tr!("finish_settings.sheen"),
+        ],
+        |i, ui| edit(i + 6, ui),
+    );
+    ui.text_weak(
+        RichText::new(tr!(
+            "finish_settings.prices_in_per_container_coverage_in_m2_per",
+            currency = currency
+        ))
+        .size(12.),
+    );
+    remove
 }
 
 #[cfg(test)]

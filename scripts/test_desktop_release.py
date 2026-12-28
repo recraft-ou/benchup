@@ -13,6 +13,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import desktop_release as release
@@ -27,10 +28,24 @@ class DesktopReleaseTests(unittest.TestCase):
         self.current = tomllib.loads((release.ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
         self.tag = f"v{self.current}"
 
-    def assets(self, platform):
-        channel, _, _, suffix = release.PLATFORMS[platform]
+    def stage(self, platform):
+        """Stage the app executable and the command-line tool shipped beside it."""
+        (self.directory / release.PLATFORMS[platform][1]).touch()
+        (self.directory / release.tool_name(platform)).touch()
+
+    def assets(self, platform, tool=True):
+        channel, executable, _, suffix = release.PLATFORMS[platform]
         filename = f"{release.APP_ID}-{self.current}-{channel}-full.nupkg"
-        contents = b"test package contents"
+        if platform.startswith("linux"):
+            members = [f"lib/app/{release.APP_ID}.AppImage"]
+        else:
+            app = "lib/app/Contents/MacOS" if platform.startswith("macos") else "lib/app"
+            members = [f"{app}/{executable}"] + ([f"{app}/{release.tool_name(platform)}"] if tool else [])
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w") as archive:
+            for member in members:
+                archive.writestr(member, b"test package contents")
+        contents = package.getvalue()
         (self.directory / filename).write_bytes(contents)
         (self.directory / f"{release.APP_ID}-{channel}-Setup{suffix}").write_bytes(b"installer")
         asset = {
@@ -48,8 +63,9 @@ class DesktopReleaseTests(unittest.TestCase):
             with self.subTest(platform=platform):
                 executable = release.PLATFORMS[platform][1]
                 self.assertEqual(executable, "benchup-app.exe" if platform.startswith("windows") else "benchup-app")
-                (self.directory / executable).touch()
-                with patch.dict(os.environ, {}, clear=True), patch.object(release.subprocess, "run") as run, patch.object(release, "validate_assets"):
+                self.assertEqual(release.tool_name(platform), "benchup.exe" if platform.startswith("windows") else "benchup")
+                self.stage(platform)
+                with patch.dict(os.environ, {}, clear=True), patch.object(release.subprocess, "run") as run, patch.object(release, "validate_assets"), patch.object(release, "validate_appimage_tool"):
                     release.package(platform, self.tag, self.directory, self.directory / "dist")
                 args = run.call_args.args[0]
                 self.assertEqual(args[args.index("--packId") + 1], release.APP_ID)
@@ -62,8 +78,69 @@ class DesktopReleaseTests(unittest.TestCase):
                 if platform.startswith("macos"):
                     self.assertNotIn("--bundleId", args)
 
+    def test_packaging_requires_the_command_line_tool_beside_the_app(self):
+        for platform in release.PLATFORMS:
+            with self.subTest(platform=platform), patch.dict(os.environ, {}, clear=True), patch.object(release.subprocess, "run") as run:
+                self.stage(platform)
+                (self.directory / release.tool_name(platform)).unlink()
+                with self.assertRaisesRegex(ValueError, "Missing staged command-line tool"):
+                    release.package(platform, self.tag, self.directory, self.directory / "dist")
+                run.assert_not_called()
+
+    def test_update_package_without_the_command_line_tool_prevents_publication(self):
+        self.assertIsNone(release.packaged_tool("linux-x64"))
+        for platform, member in (
+            ("windows-x64", "lib/app/benchup.exe"),
+            ("macos-arm64", "lib/app/Contents/MacOS/benchup"),
+            ("macos-x64", "lib/app/Contents/MacOS/benchup"),
+        ):
+            with self.subTest(platform=platform):
+                self.assertEqual(release.packaged_tool(platform), member)
+                self.assets(platform, tool=False)
+                with self.assertRaisesRegex(ValueError, "does not contain the benchup command-line tool"):
+                    release.validate_assets(self.directory, self.current, [platform])
+                self.assets(platform)
+                release.validate_assets(self.directory, self.current, [platform])
+
+    def test_update_package_that_is_not_an_archive_prevents_publication(self):
+        feed, asset = self.assets("windows-x64")
+        contents = b"not an archive"
+        (self.directory / asset["FileName"]).write_bytes(contents)
+        asset.update(Size=len(contents), SHA256=hashlib.sha256(contents).hexdigest())
+        feed.write_text(json.dumps({"Assets": [asset]}))
+        with self.assertRaisesRegex(ValueError, "does not contain the benchup command-line tool"):
+            release.validate_assets(self.directory, self.current, ["windows-x64"])
+
+    def test_linux_packaging_extracts_the_tool_from_the_appimage(self):
+        self.stage("linux-x64")
+        output = self.directory / "dist"
+        output.mkdir()
+        image = output / f"{release.APP_ID}-linux-x64.AppImage"
+        image.write_bytes(b"image")
+        for mode, accepted in ((0o755, True), (0o644, False), (None, False)):
+            calls = []
+
+            def run(args, **kwargs):
+                calls.append(args)
+                # The first call is vpk; the second asks the image for the tool.
+                if args[0] == "vpk" or mode is None:
+                    return
+                self.assertEqual(args, [str(image.resolve()), "--appimage-extract", "usr/bin/benchup"])
+                tool = Path(kwargs["cwd"]) / "squashfs-root/usr/bin/benchup"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"tool")
+                tool.chmod(mode)
+
+            with self.subTest(mode=mode), patch.dict(os.environ, {}, clear=True), patch.object(release.subprocess, "run", side_effect=run), patch.object(release, "validate_assets"):
+                if accepted:
+                    release.package("linux-x64", self.tag, self.directory, output)
+                else:
+                    with self.assertRaisesRegex(ValueError, "does not contain an executable benchup"):
+                        release.package("linux-x64", self.tag, self.directory, output)
+                self.assertEqual(len(calls), 2)
+
     def test_macos_bundle_declares_project_opening_and_png_thumbnail_conformance(self):
-        (self.directory / "benchup-app").touch()
+        self.stage("macos-arm64")
         for platform in ("macos-arm64", "macos-x64"):
             with self.subTest(platform=platform):
                 captured = []
@@ -241,7 +318,7 @@ class DesktopReleaseTests(unittest.TestCase):
     def test_required_signing_never_falls_back_to_unsigned_packages(self):
         for platform in ("windows-x64", "macos-arm64", "macos-x64"):
             with self.subTest(platform=platform), patch.dict(os.environ, {"BENCHUP_REQUIRE_SIGNING": "true"}, clear=True), patch.object(release.subprocess, "run") as run:
-                (self.directory / release.PLATFORMS[platform][1]).touch()
+                self.stage(platform)
                 with self.assertRaisesRegex(ValueError, "signing is required"):
                     release.package(platform, self.tag, self.directory, self.directory / "dist")
                 run.assert_not_called()
@@ -253,8 +330,8 @@ class DesktopReleaseTests(unittest.TestCase):
             ("macos-x64", {"MACOS_SIGN_APP_IDENTITY": "configured"}),
         ):
             with self.subTest(platform=platform), patch.dict(os.environ, env, clear=True), patch.object(release.subprocess, "run") as run:
-                (self.directory / release.PLATFORMS[platform][1]).touch()
-                with self.assertRaises(ValueError):
+                self.stage(platform)
+                with self.assertRaisesRegex(ValueError, "Set both|signing is incomplete"):
                     release.package(platform, self.tag, self.directory, self.directory / "dist")
                 run.assert_not_called()
 
@@ -266,7 +343,7 @@ class DesktopReleaseTests(unittest.TestCase):
             "BENCHUP_MACOS_KEYCHAIN": "temporary.keychain-db",
             "BENCHUP_MACOS_NOTARY_PROFILE": "benchup-notary",
         }
-        (self.directory / "benchup-app").touch()
+        self.stage("macos-arm64")
         for platform in ("macos-arm64", "macos-x64"):
             with self.subTest(platform=platform), patch.dict(os.environ, env, clear=True), patch.object(release.subprocess, "run") as run, patch.object(release, "validate_assets"):
                 release.package(platform, self.tag, self.directory, self.directory / "dist")
@@ -290,7 +367,7 @@ class DesktopReleaseTests(unittest.TestCase):
 
         config = {"Endpoint": "https://example.invalid", "CodeSigningAccountName": "account", "CertificateProfileName": "profile"}
         env = {"AZURE_CREDENTIALS": "configured", "WINDOWS_AZURE_SIGNING": json.dumps(config)}
-        (self.directory / "benchup-app.exe").touch()
+        self.stage("windows-x64")
         with patch.dict(os.environ, env, clear=True), patch.object(release.subprocess, "run", side_effect=fail):
             with self.assertRaises(subprocess.CalledProcessError):
                 release.package("windows-x64", self.tag, self.directory, self.directory / "dist")
@@ -311,12 +388,16 @@ class DesktopReleaseTests(unittest.TestCase):
         })
 
         def fail_on_import(args, **kwargs):
+            self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
+            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
             if args[1] == "import":
                 raise subprocess.CalledProcessError(1, args)
 
-        with patch.dict(os.environ, env, clear=True), patch.object(macos_signing.subprocess, "run", side_effect=fail_on_import), contextlib.redirect_stdout(io.StringIO()):
+        stdout = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.object(macos_signing.subprocess, "run", side_effect=fail_on_import), contextlib.redirect_stdout(stdout):
             with self.assertRaises(SystemExit) as error:
                 macos_signing.main()
+        self.assertEqual(stdout.getvalue(), "")
         self.assertNotIn("secret-value", str(error.exception))
         self.assertFalse((self.directory / "benchup-certificates.p12").exists())
         self.assertFalse((self.directory / "environment").exists())

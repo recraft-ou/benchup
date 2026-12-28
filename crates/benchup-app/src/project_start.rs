@@ -141,14 +141,6 @@ fn panel(colors: Palette) -> egui::Frame {
         .inner_margin(12)
 }
 
-// Roboto is the bundled variable face. egui's strong() changes the text color.
-fn weighted(ui: &egui::Ui, text: &str, size: f32, weight: f32) -> RichText {
-    RichText::new(text)
-        .family(sidebar_title_font(ui.style()).family)
-        .size(size)
-        .variation(b"wght", weight)
-}
-
 fn dimensions(mm: [u64; 3], unit: LengthUnit) -> String {
     let lengths = mm.map(|v| {
         let value = v as f64 * 0.001 / unit.factor();
@@ -287,8 +279,11 @@ fn card(ui: &mut egui::Ui, index: usize, template: &Template, unit: LengthUnit) 
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
                                     ui.add(
-                                        egui::Label::new(weighted(ui, template.name, 16., 700.))
-                                            .truncate(),
+                                        egui::Label::new(semibold_text(
+                                            template.name,
+                                            text_size::VALUE,
+                                        ))
+                                        .truncate(),
                                     )
                                     .on_hover_text(template.name);
                                 },
@@ -297,7 +292,9 @@ fn card(ui: &mut egui::Ui, index: usize, template: &Template, unit: LengthUnit) 
                     );
                     ui.add(
                         egui::Label::new(
-                            RichText::new(template.note).size(13.).color(colors.muted),
+                            RichText::new(template.note)
+                                .size(text_size::BODY)
+                                .color(colors.muted),
                         )
                         .truncate(),
                     )
@@ -353,7 +350,7 @@ fn card(ui: &mut egui::Ui, index: usize, template: &Template, unit: LengthUnit) 
         ui.painter().rect_stroke(
             response.rect,
             12,
-            Stroke::new(1.5, colors.accent),
+            Stroke::new(1.5, colors.ink),
             egui::StrokeKind::Inside,
         );
     }
@@ -401,8 +398,8 @@ impl BenchUpApp {
                         let (badge, _) =
                             ui.allocate_exact_size(egui::vec2(34., 26.), Sense::hover());
                         ui.painter().rect_filled(badge, 6, colors.canvas);
-                        let text =
-                            weighted(ui, &format!(".{extension}"), 10.5, 600.).color(colors.muted);
+                        let text = semibold_text(format!(".{extension}"), text_size::SMALL)
+                            .color(colors.muted);
                         let galley = egui::WidgetText::from(text).into_galley(
                             ui,
                             None,
@@ -415,8 +412,12 @@ impl BenchUpApp {
                             colors.muted,
                         );
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(name).size(13.).color(colors.ink));
-                            ui.label(RichText::new(detail).size(12.).color(colors.muted));
+                            ui.label(RichText::new(name).size(text_size::BODY).color(colors.ink));
+                            ui.label(
+                                RichText::new(detail)
+                                    .size(text_size::SECONDARY)
+                                    .color(colors.muted),
+                            );
                         });
                     });
                 });
@@ -476,16 +477,17 @@ impl BenchUpApp {
 
     pub(super) fn open_template(&mut self, mut doc: Document, name: &str, ctx: &egui::Context) {
         doc.name = name.into();
+        doc.camera.projection = benchup_core::Projection::Perspective;
         doc.display = self.doc.display.clone();
         doc.display.units = self.general_settings.default_units;
+        self.drawings.preferences.initialize_sheets(&mut doc.drawings.sheets);
         self.replace_project(doc, None, ctx);
         self.project.modified = true;
     }
 
     pub(super) fn project_start(&mut self, ui: &mut egui::Ui) {
-        let colors = Palette::for_ui(ui);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(colors.canvas))
+            .frame(egui::Frame::new().fill(crate::color_theme::Surfaces::for_ui(ui).start))
             .show(ui, |ui| {
                 self.viewport = ui.available_rect_before_wrap();
                 egui::ScrollArea::vertical()
@@ -528,7 +530,7 @@ impl BenchUpApp {
 
     fn start_actions(&mut self, ui: &mut egui::Ui) {
         let colors = Palette::for_ui(ui);
-        ui.label(weighted(ui, tr!("start.title"), 42., 750.));
+        ui.label(semibold_text(tr!("start.title"), text_size::DISPLAY));
         ui.add_space(14.);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10., 8.);
@@ -548,7 +550,8 @@ impl BenchUpApp {
                     ui.add(
                         icons::labeled_button(
                             "new",
-                            weighted(ui, tr!("start.blank"), 15., 650.).color(Color32::WHITE),
+                            semibold_text(tr!("start.blank"), text_size::SUBTITLE)
+                                .color(Color32::WHITE),
                             Color32::WHITE,
                         )
                         .corner_radius(8)
@@ -563,7 +566,7 @@ impl BenchUpApp {
                 .add(
                     icons::labeled_button(
                         "open",
-                        weighted(ui, tr!("shortcuts.open_project"), 15., 600.),
+                        semibold_text(tr!("shortcuts.open_project"), text_size::SUBTITLE),
                         colors.ink,
                     )
                     .corner_radius(8)
@@ -579,24 +582,17 @@ impl BenchUpApp {
             let import = ui.add(
                 egui::Button::new((
                     import_icon,
-                    weighted(ui, tr!("app.import"), 15., 600.),
+                    semibold_text(tr!("app.import"), text_size::SUBTITLE),
                     icons::dropdown_atom(colors.ink),
                 ))
                 .gap(6.)
                 .corner_radius(8)
                 .min_size(height),
             );
-            egui::Popup::menu(&import)
+            crate::menu::popup(&import)
                 .align(egui::RectAlign::BOTTOM_START)
                 .gap(8.)
                 .width(300.)
-                .frame(
-                    egui::Frame::popup(ui.style())
-                        .fill(colors.paper)
-                        .stroke(Stroke::new(1., colors.border))
-                        .corner_radius(12)
-                        .inner_margin(6),
-                )
                 .show(|ui| self.start_import_formats(ui));
         });
     }
@@ -605,7 +601,10 @@ impl BenchUpApp {
         let colors = Palette::for_ui(ui);
         panel(colors).fill(colors.hovered).show(ui, |ui| {
             ui.set_width((width - 26.).max(0.));
-            ui.label(weighted(ui, tr!("drawings.project_units"), 15., 700.));
+            ui.label(semibold_text(
+                tr!("drawings.project_units"),
+                text_size::SUBTITLE,
+            ));
             ui.label(RichText::new(tr!("start.project_units_help")).color(colors.muted));
             ui.add_space(4.);
             crate::theme::segment_group_sized(ui, 3, 32., egui::vec2(8., 3.), |ui| {
@@ -671,7 +670,10 @@ impl BenchUpApp {
         ui.add_space(18.);
         ui.separator();
         ui.add_space(12.);
-        ui.label(weighted(ui, tr!("start.browse_templates"), 27., 740.));
+        ui.label(semibold_text(
+            tr!("start.browse_templates"),
+            text_size::HEADING,
+        ));
         ui.label(RichText::new(tr!("start.templates")).color(Palette::for_ui(ui).muted));
         ui.add_space(12.);
 
@@ -703,7 +705,10 @@ impl BenchUpApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn start_recent(&mut self, ui: &mut egui::Ui) {
-        ui.label(weighted(ui, tr!("projects.recent_projects"), 20., 700.));
+        ui.label(semibold_text(
+            tr!("projects.recent_projects"),
+            text_size::TITLE,
+        ));
         panel(Palette::for_ui(ui)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let mut chosen = None;
@@ -769,7 +774,10 @@ impl BenchUpApp {
                         icons::line_icon(ui.painter(), thumb.center(), "open", colors.muted);
                     }
                     ui.vertical(|ui| {
-                        ui.add(egui::Label::new(weighted(ui, &entry.name, 13., 600.)).truncate());
+                        ui.add(
+                            egui::Label::new(semibold_text(&entry.name, text_size::BODY))
+                                .truncate(),
+                        );
                         ui.add(
                             egui::Label::new(
                                 RichText::new(details.join("   ·   "))
@@ -832,7 +840,7 @@ mod tests {
 
         // The welcome thumbnail shows the open front and the right side from above.
         let camera = &app.doc.camera;
-        assert_eq!(camera.projection, Projection::Parallel);
+        assert_eq!(camera.projection, Projection::Perspective);
         assert!((camera.yaw - (-56_f64).to_radians()).abs() < 1e-10);
         assert!((camera.pitch - 24_f64.to_radians()).abs() < 1e-10);
         let mut drawing_camera = camera.clone();
@@ -906,6 +914,7 @@ mod tests {
             assert!(!app.project.start_open);
             assert!(app.project.modified && app.project.path.is_none());
             assert_eq!(app.doc.name, template.name);
+            assert_eq!(app.doc.camera.projection, benchup_core::Projection::Perspective);
             assert_eq!(app.doc.display.units.length, LengthUnit::Inches);
             assert_eq!(app.doc.model.objects.len(), template.parts);
             let model = &app.doc.model;

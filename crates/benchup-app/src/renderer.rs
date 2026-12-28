@@ -1,6 +1,7 @@
 use eframe::{egui, egui_wgpu, wgpu};
 use egui::{Color32, Rect};
 use crate::app::JoineryScope;
+use crate::color_theme::Appearance;
 use crate::app::surface_appearance::{Catalog, FaceMaterial};
 use benchup_core::{Camera, CameraView, DVec2, DVec3, Face, Model};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +11,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 mod resident;
 #[path = "scale_handles.rs"]
 mod scale_handles;
+#[path = "cnc_view.rs"]
+pub(crate) mod cnc_view;
+#[path = "drawing_lines.rs"]
+pub(crate) mod drawing_lines;
 #[path = "agent_effects.rs"]
 pub(crate) mod agent_effects;
 #[path = "scene_buffers.rs"]
@@ -300,7 +305,7 @@ pub struct SceneKey {
     pub pixels_per_point: f32,
     pub display: benchup_core::DisplaySettings,
     pub(crate) surface_catalog: Option<Arc<Catalog>>,
-    pub dark: bool,
+    pub(crate) appearance: Appearance,
     pub tool: benchup_core::Tool,
     pub selected: std::collections::BTreeSet<u64>,
     pub hidden_wireframes: std::collections::BTreeSet<u64>,
@@ -340,6 +345,7 @@ impl JointPose {
 
 #[derive(Default)]
 pub struct SceneCache {
+    pub(crate) explosion: Option<(Arc<BTreeMap<u64, DVec3>>, f32)>,
     pub(crate) joint_pose: Option<JointPose>,
     pub(crate) detail_pose: Option<(benchup_core::joinery::JoineryOptions, JointPose)>,
     pub(crate) scale_transform: Option<ScaleTransform>,
@@ -387,7 +393,7 @@ pub(crate) fn scale_preview_supported(camera: &Camera, display: &benchup_core::D
     resident_supported(&SceneKey {
         stage_joint: false, joinery_members: None, joint_preview: None, model_revision: 0,
         edit_context: model.edit_context, camera: camera.clone(), size: DVec2::ONE,
-        pixels_per_point: 1., display: display.clone(), surface_catalog: None, dark: false,
+        pixels_per_point: 1., display: display.clone(), surface_catalog: None, appearance: Appearance::original(false),
         tool: benchup_core::Tool::Scale, selected: Default::default(), hover: None,
         hidden_wireframes: Default::default(),
         outliner_hover: Default::default(), solid_sidebar_hover: false, erasing: Default::default(), reference_bounds: None,
@@ -409,6 +415,16 @@ impl SceneCache {
     pub(crate) fn image_projection(&self) -> (glam::DMat4, [f32; 4]) {
         (self.image_matrix.unwrap_or(glam::DMat4::IDENTITY), self.image_depth.unwrap_or([0.; 4]))
     }
+    /// Replay an overlay whose caller has matched its own geometry and view key.
+    pub(crate) fn repaint_overlay(&self, painter: &egui::Painter, rect: Rect, camera: &Camera) -> bool {
+        let Some(callback) = &self.retained else { return false };
+        let effects = agent_effects::Projected::new(&self.agent_effects, camera, rect, None, self.image_projection());
+        painter.add(egui_wgpu::Callback::new_paint_callback(
+            rect, SharedScene(Arc::clone(callback), effects),
+        ));
+        true
+    }
+
     pub fn repaint(&mut self, key: &SceneKey, painter: &egui::Painter, rect: Rect) -> bool {
         let annotations_match = |annotations: &Option<CachedAnnotations>| {
             annotations.as_ref().is_none_or(|(saved, atlas, shapes)| {
@@ -416,9 +432,18 @@ impl SceneCache {
             })
         };
         if self.key.as_ref() != Some(key) || !annotations_match(&self.annotations) {
-            // Transient previews can return to the same key in the same scope.
-            // The extra frames are for navigation between scopes only.
-            if self.last_edit_context == key.edit_context || !self.agent_effects.starts.is_empty() {
+            // Reuse the retained GPU callback when the pointer leaves stock.
+            // Unlike a transient preview, the preceding frame must be keyed
+            // and differ only by its hover ID. Check the saved key and atlas
+            // below as for navigation between editing scopes.
+            let left_hover = key.hover.is_none() && self.key.as_ref().is_some_and(|last| {
+                last.hover.is_some() && key.selected.is_empty() && last.selected.is_empty()
+                    && last.outliner_hover.is_empty() && last.erasing.is_empty()
+                    && (SceneKey { hover: None, ..last.clone() }) == *key
+            });
+            if (self.last_edit_context == key.edit_context && !left_hover)
+                || !self.agent_effects.starts.is_empty()
+            {
                 return false;
             }
             let Some(index) = self.scope_frames.iter().position(|frame| {
@@ -459,7 +484,9 @@ impl SceneCache {
         self.scope_frames.retain(|frame| frame.key.model_revision == key.model_revision);
         // Opening a part with the mouse first hovers and selects it. Keep the
         // unhighlighted view, since closing the part clears that selection.
-        if key.tool != benchup_core::Tool::Select || key.hover.is_some() || !key.selected.is_empty()
+        use benchup_core::Tool;
+        if !matches!(key.tool, Tool::Select | Tool::Paint | Tool::Line | Tool::Move)
+            || key.hover.is_some() || !key.selected.is_empty()
             || !key.outliner_hover.is_empty() || !key.erasing.is_empty()
             || !self.agent_effects.starts.is_empty()
         {
@@ -554,6 +581,7 @@ pub struct Mesh {
 }
 
 pub(crate) struct EdgeDraw {
+    pub constrained: bool,
     pub id: u64,
     pub key: (u64, u64),
     pub points: [DVec3; 2],
@@ -1367,6 +1395,7 @@ impl Mesh {
                 mesh.overlay_line(a, b, 1., edge.color.gamma_multiply(0.4), true);
             }
             if edge.visible {
+                let ink = mesh.vertices.len();
                 if edge.overlay {
                     mesh.overlay_line(a, b, edge.width, edge.color, false);
                 } else {
@@ -1382,6 +1411,19 @@ impl Mesh {
                             .map(Vec::as_slice)
                             .unwrap_or_default(),
                     );
+                }
+                // The projected path already clips the stroke into visible
+                // polygons. Store a continuous phase on these vertices so the
+                // fragment shader paints dots without extra primitives.
+                if edge.constrained
+                    && let Some((a,b)) = mesh.section_line(a,b).and_then(|(a,b)|mesh.view.segment(a,b))
+                {
+                    let axis = (b-a).normalize_or_zero();
+                    let offset = 16. - (a.distance(b) * 0.5) % 16.;
+                    for v in &mut mesh.vertices[ink..] {
+                        let p = DVec2::new(1. + v.position[0] as f64, 1. - v.position[1] as f64) * mesh.size * 0.5;
+                        v.dash_phase = -2. - (((p-a).dot(axis) + offset) / 16.) as f32;
+                    }
                 }
             }
             let stamp = mesh.agent_effects.stamp(edge.id);
@@ -1518,34 +1560,7 @@ impl Mesh {
         color: Color32,
         opaque_surface: bool,
     ) {
-        let Some(plane) = face.plane else { return };
-        let tangent = axis - plane.normal * plane.normal.dot(axis);
-        let end_grain = tangent.length_squared() < 1e-8;
-        let along = if end_grain {
-            plane.u
-        } else {
-            // Reversing an unoriented axis must not mirror the pattern.
-            let u = tangent.dot(plane.u);
-            let v = tangent.dot(plane.v);
-            let sign = if u.abs() >= v.abs() { u } else { v };
-            tangent.normalize() * sign.signum()
-        };
-        let across = plane.normal.cross(along);
-        // Anchor the pattern inside the face even when the outline's mean
-        // falls in a hole or outside a concave boundary.
-        let anchor = if face.contains_point(face.center) {
-            face.center
-        } else {
-            let Some(triangle) = face.triangles.iter().max_by(|[a, b, c], [d, e, f]| {
-                (*b - *a)
-                    .cross(*c - *a)
-                    .length_squared()
-                    .total_cmp(&(*e - *d).cross(*f - *d).length_squared())
-            }) else {
-                return;
-            };
-            triangle.iter().sum::<DVec3>() / 3.
-        };
+        let Some((anchor, along, across, end_grain)) = face.grain_frame(axis) else { return };
         let project = |point: DVec3| {
             let delta = point - anchor;
             DVec2::new(delta.dot(along), delta.dot(across))
@@ -2046,9 +2061,9 @@ impl Mesh {
         {
             let end = direction * length;
             let color = Color32::from_rgb(r, g, b);
-            // Keep both halves distinct from the subpixel grid strokes.
-            self.axis_line(&fade, -end, DVec3::ZERO, 1.5, color.gamma_multiply(0.6));
-            self.axis_line(&fade, DVec3::ZERO, end, 2., color.gamma_multiply(0.95));
+            // Quiet reference lines that still stand out from the grid strokes.
+            self.axis_line(&fade, -end, DVec3::ZERO, 1.25, color.gamma_multiply(0.35));
+            self.axis_line(&fade, DVec3::ZERO, end, 1.5, color.gamma_multiply(0.65));
         }
     }
 
@@ -3727,6 +3742,8 @@ pub(crate) fn install_resources(
     ground_shadow::install(device, format, renderer);
     crate::reference_image_gpu::install(device, format, renderer);
     scale_handles::install(device, format, renderer);
+    drawing_lines::install(device, format, renderer);
+    cnc_view::install(device, format, renderer);
     agent_effects::install(device, format, renderer);
     agent_effects::install_projected(device, format, renderer);
 }
@@ -4167,6 +4184,38 @@ pub(crate) struct GlueMesh {
     pub(crate) bare: Vec<[DVec3; 3]>,
     pub(crate) coated: Vec<[DVec3; 3]>,
 }
+impl CachedFace {
+    fn grain_frame(&self, axis: DVec3) -> Option<(DVec3, DVec3, DVec3, bool)> {
+        let plane = self.plane?;
+        let tangent = axis - plane.normal * plane.normal.dot(axis);
+        let end_grain = tangent.length_squared() < 1e-8;
+        let along = if end_grain {
+            plane.u
+        } else {
+            // Reversing an unoriented axis must not mirror the pattern.
+            let u = tangent.dot(plane.u);
+            let v = tangent.dot(plane.v);
+            let sign = if u.abs() >= v.abs() { u } else { v };
+            tangent.normalize() * sign.signum()
+        };
+        let across = plane.normal.cross(along);
+        // Anchor the pattern inside the face even when the outline's mean
+        // falls in a hole or outside a concave boundary.
+        let anchor = if self.contains_point(self.center) {
+            self.center
+        } else {
+            let triangle = self.triangles.iter().max_by(|[a, b, c], [d, e, f]| {
+                (*b - *a)
+                    .cross(*c - *a)
+                    .length_squared()
+                    .total_cmp(&(*e - *d).cross(*f - *d).length_squared())
+            })?;
+            triangle.iter().sum::<DVec3>() / 3.
+        };
+        Some((anchor, along, across, end_grain))
+    }
+}
+
 impl FaceCache {
     /// Picking also tracks loose edges, which need not change face geometry.
     pub(crate) fn source_revision(&self) -> Option<u64> { self.source_revision }
@@ -4831,6 +4880,7 @@ mod tests {
         let inverse = camera.matrix(size).inverse();
         let world = |x, y| inverse.project_point3(DVec3::new(x / 256. - 1., 1. - y / 256., 0.4));
         let edges: Vec<_> = (0..256).map(|i| EdgeDraw {
+            constrained: false,
             id: i, key: (0, 1), points: [world(10., i as f64 * 1.8), world(500., i as f64 * 1.8)],
             color: Color32::BLACK, width: 1.8, visible: true, back: false, overlay: false, decorate: true,
         }).collect();
@@ -5026,7 +5076,7 @@ mod tests {
                     if selected { mesh.begin_selected_edges(); }
                     let edges: Vec<_> = (0..288).map(|i| {
                         let y = 20. + f64::from(i) * 1.5;
-                        EdgeDraw { id: i as u64 + u64::from(selected) * 1000,
+                        EdgeDraw { constrained: false, id: i as u64 + u64::from(selected) * 1000,
                             key: (0, 1), points: [world(10., y, 0.4), world(490., 500. - y, 0.4)],
                             color: if selected { Color32::RED } else { Color32::BLACK },
                             width: if selected { 3. } else { 1.8 },
@@ -8726,7 +8776,7 @@ mod reference_axis_tests {
         let mut mesh = Mesh::new(&camera, size);
         mesh.world_axes(&camera, &display);
         for [r, g, b] in display.axis_colors {
-            let color = Color32::from_rgb(r, g, b).gamma_multiply(0.95).to_array();
+            let color = Color32::from_rgb(r, g, b).gamma_multiply(0.65).to_array();
             assert!(mesh.vertices.iter().any(|vertex| vertex.color == color));
         }
         display.axes = false;

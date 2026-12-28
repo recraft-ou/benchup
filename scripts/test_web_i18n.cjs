@@ -10,8 +10,11 @@ const script = id => html.match(new RegExp(`<script id="${id}">([\\s\\S]*?)<\\/s
 const startupLanguage = script('startup-language');
 const startup = script('startup-messages');
 
-function runStartup(document, fetch, {language = null, languages = ['en-US'], storageBlocked = false} = {}) {
+// The loading page also requests the release notes to show the app version.
+// Answer that here, so that `fetchCatalog` only receives catalog requests.
+function runStartup(document, fetchCatalog, {language = null, languages = ['en-US'], storageBlocked = false} = {}) {
     document.documentElement ??= {};
+    const fetch = async url => url === 'assets/release-notes.json' ? {ok: false} : fetchCatalog(url);
     return vm.runInNewContext(startupLanguage + startup, {document, fetch, window: {}, navigator: {languages},
         localStorage: {getItem() { if (storageBlocked) throw new Error('blocked'); return language; }},
         Math: {random: () => 0, floor: Math.floor}});
@@ -100,7 +103,7 @@ test('browser language detection works without storage and avoids Traditional Ch
         [['zh-Hans'], 'zh_CN'], [['de-DE'], 'en_US']]) {
         const requests = [];
         await runStartup({getElementById: () => ({setAttribute() {}})}, async url => {
-            requests.push(url);
+            if (url.startsWith('assets/i18n/')) requests.push(url);
             return {ok: true, json: async () => catalog};
         }, {languages, storageBlocked: true});
         assert.deepEqual(requests, [`assets/i18n/${expected}.json`]);
@@ -111,8 +114,8 @@ test('a missing translated startup catalog falls back to English', async () => {
     const requests = [];
     const document = {getElementById: () => ({setAttribute() {}})};
     await runStartup(document, async url => {
-        requests.push(url);
-        return {ok: requests.length === 2, json: async () => catalog};
+        if (url.startsWith('assets/i18n/')) requests.push(url);
+        return {ok: url === 'assets/i18n/en_US.json', json: async () => catalog};
     }, {language: 'vi_VN'});
     assert.deepEqual(requests, ['assets/i18n/vi_VN.json', 'assets/i18n/en_US.json']);
 });

@@ -1,5 +1,65 @@
 [
   {
+    "version": "0.8.3",
+    "date": "2026-12-27",
+    "title": "CNC preparation and drill grids",
+    "sections": [
+      {
+        "title": "CNC preparation",
+        "changes": [
+          "Open CNC from Cut List or the top bar to review the whole project or selected boards. Search by name, object number, or CNC mark, then pick a part in 3D to inspect its operations.",
+          "Export a ZIP for external CAM with full-scale DXF and SVG files for ready parts, a setup PDF, an operations table, and a job manifest. Parts that need attention stay in the report."
+        ]
+      },
+      {
+        "title": "Shaping",
+        "changes": [
+          "Choose Dynamic in the Drill tool to preview a grid of holes. Set the axis, angle, spacing, and alignment, then drill the entire pattern in one undoable edit. Manual mode still places one hole at a time.",
+          "Find all edge profiles in the Profiles submenu beside Drill."
+        ]
+      },
+      {
+        "title": "Cut List and Design",
+        "changes": [
+          "Stock to Buy and Summary now explain what to check when the cut list is empty.",
+          "Light mode uses thinner slider tracks, and the Design sidebar has a cleaner layout above Joints."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.8.2",
+    "date": "2026-12-26",
+    "title": "Editable drawing sheets and precision dimensions",
+    "sections": [
+      {
+        "title": "Drawings",
+        "changes": [
+          "Start with a blank sheet or a template. Move and resize views, tables, notes, and title blocks independently with grid snapping.",
+          "Set orientation, scale, and back edges for each view. Export the current sheet or the full set as a vector PDF.",
+          "Dimension continuous edges, parallel edges, and hole centers. Measure real angles in isometric views and set general tolerances or override them for individual dimensions.",
+          "Select and move annotations from the sheet or sidebar. Part indicators highlight the whole part and use dashed lines where other parts obscure the leader."
+        ]
+      },
+      {
+        "title": "Design and machining",
+        "changes": [
+          "Use the Workshop theme by default, with clearer slider tracks and updated toolbars. Hold Space to pan.",
+          "Automatically group and name newly drawn rectangles, circles, and polygons.",
+          "Preview drilling depth and adjust drill diameter with Ctrl and the mouse wheel in Shaping.",
+          "Add straight screw joints between touching boards and cut dowels and pockets at contacting faces. Joint previews recalculate in the background."
+        ]
+      },
+      {
+        "title": "Desktop and web",
+        "changes": [
+          "Desktop packages now include the benchup command. CLI and MCP tools can work with live cut lists and estimates.",
+          "The web editor loads starter projects, SketchUp support, and additional fonts on demand."
+        ]
+      }
+    ]
+  },
+  {
     "version": "0.8.1",
     "date": "2026-12-23",
     "title": "Cut allowances, viewport controls, and live material pricing",

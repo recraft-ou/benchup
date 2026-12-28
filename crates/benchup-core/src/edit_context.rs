@@ -265,7 +265,7 @@ impl Model {
             let mut next = self.clone();
             next.replace_contents(context, &contents)?;
             before_sync(&mut next, &result);
-            next.synchronize_edit_context()?;
+            next.synchronize_after_edit(next.edit_context, Some(self))?;
             *self = next;
         }
         Ok(result)
@@ -279,6 +279,7 @@ impl Model {
         self.guides.retain(|id, _| !ids.contains(id));
         self.edges.retain(|id, _| !ids.contains(id));
         self.routes.retain(|id, _| !ids.contains(id));
+        self.drill_patterns.retain(|_, p| p.members.iter().all(|id| !ids.contains(id)));
         self.routing_appearance.remove(&ids);
         self.faces.retain(|id, _| !ids.contains(id));
         self.wood_glue.retain(|id, _| !ids.contains(id));
@@ -298,6 +299,7 @@ impl Model {
         self.vertices.extend(contents.vertices.clone());
         self.edges.extend(contents.edges.clone());
         self.routes.extend(contents.routes.clone());
+        self.drill_patterns.extend(contents.drill_patterns.clone());
         self.routing_appearance.extend(&contents.routing_appearance);
         self.faces.extend(contents.faces.clone());
         self.dimensions.extend(contents.dimensions.clone());
@@ -421,6 +423,14 @@ impl Model {
     pub(crate) fn synchronize_object_contexts(
         &mut self,
         contexts: impl IntoIterator<Item = u64>,
+    ) -> Result<(), &'static str> {
+        self.synchronize_after_edit(contexts, None)
+    }
+
+    pub(crate) fn synchronize_after_edit(
+        &mut self,
+        contexts: impl IntoIterator<Item = u64>,
+        before: Option<&Self>,
     ) -> Result<(), &'static str> {
         let mut sources = BTreeMap::new();
         for context in contexts {
@@ -575,10 +585,33 @@ impl Model {
                     .iter()
                     .map(|(key, id)| (*key, remap[id]))
                     .collect();
+                // A peer receives new edge/face IDs, but its constraints and
+                // relation frames belong to that instance. Surviving vertices
+                // already use their original IDs, including fixed point lists.
+                if !self.constraints.is_empty() || !self.relations.is_empty() {
+                    let replacements: BTreeMap<_, _> = object.definition_entities.iter()
+                        .filter_map(|(key, &new)| {
+                            Some((*peer_instance.definition_entities.get(key)?, new))
+                        })
+                        .collect();
+                    for (&old, &new) in &replacements {
+                        if let Some(constraint) = self.constraints.remove(&old) {
+                            self.constraints.insert(new, constraint);
+                        }
+                    }
+                    for (id, mut link) in std::mem::take(&mut self.relations) {
+                        let source = replacements.get(&id).copied().unwrap_or(id);
+                        if let Some(&new) = replacements.get(&link.reference) {
+                            link.reference = new;
+                        }
+                        self.relations.insert(source, link);
+                    }
+                }
             }
         }
         self.clean_unused_vertices();
         self.clean_entity_state();
+        if let Some(before) = before { self.resolve_relations(before)?; }
         self.validate()
     }
     /// Pasting a peer's new contents gives its boards new ids. Returns the

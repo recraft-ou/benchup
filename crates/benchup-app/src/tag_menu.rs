@@ -38,7 +38,7 @@ fn tag_color_picker(ui: &mut egui::Ui, name: &str, color: &mut Color32) -> bool 
             }
             ui.add(
                 crate::natural_text::Label::new(
-                    RichText::new(tr!("tag_menu.color_2", name)).strong(),
+                    RichText::new(tr!("tag_menu.color_2", name)).semibold(),
                 )
                 .truncate(),
             );
@@ -227,11 +227,7 @@ impl BenchUpApp {
                     let button = cell
                         .add(egui::Button::new("").fill(rgb).stroke(Stroke::new(
                             if selected { 2. } else { 1. },
-                            if selected {
-                                colors.accent
-                            } else {
-                                colors.border
-                            },
+                            if selected { colors.ink } else { colors.border },
                         )))
                         .accessible_name(tr!("tag_menu.color", tag.name))
                         .on_hover_text(tr!("tag_menu.click_to_edit_the_tag_color"));
@@ -333,13 +329,12 @@ impl BenchUpApp {
             if let Some((button, popup_id)) = swatch {
                 let screen = ui.ctx().content_rect();
                 let width = (screen.width() - 24.).clamp(1., 250.);
-                egui::Popup::menu(&button)
+                crate::menu::popup(&button)
                     .id(popup_id)
                     .anchor(row.intersect(ui.clip_rect()))
                     .align(egui::RectAlign::RIGHT_START)
                     .gap(8.)
                     .width(width)
-                    .style(Self::menu_style)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
                         ui.set_width(width);

@@ -149,9 +149,10 @@ mod tests {
 
     #[test]
     fn nonce_validation() {
-        assert!(valid_nonce(&"0f".repeat(32)));
-        assert!(!valid_nonce(&"0F".repeat(32)));
-        assert!(!valid_nonce("abc"));
-        assert!(!valid_nonce(&"g".repeat(64)));
+        let valid = to_hex(&[15; 32]);
+        assert!(valid_nonce(&valid));
+        assert!(!valid_nonce(&valid.to_uppercase()));
+        assert!(!valid_nonce(&valid[..63]));
+        assert!(!valid_nonce(&valid.replace('f', "g")));
     }
 }

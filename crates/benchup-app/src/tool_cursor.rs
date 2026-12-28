@@ -27,9 +27,10 @@ pub fn show_focus(ctx: &egui::Context) -> bool {
 }
 
 fn show_impl(ctx: &egui::Context, tool: Tool, hotspot: egui::Vec2, offset: egui::Vec2, focus: bool) -> bool {
-    let dark = ctx.global_style().visuals.dark_mode;
+    let appearance = crate::color_theme::Appearance::of(ctx);
+    let dark = appearance.dark;
     let scale = ctx.zoom_factor();
-    let key = format!("{tool:?}:{dark}:{scale}:{focus}");
+    let key = format!("{tool:?}:{appearance:?}:{scale}:{focus}");
     // Only generate geometry when the tool, theme, or browser zoom changes.
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
@@ -39,6 +40,7 @@ fn show_impl(ctx: &egui::Context, tool: Tool, hotspot: egui::Vec2, offset: egui:
         let shapes = cache.entry(key.clone()).or_insert_with(|| {
             let icon_ctx = egui::Context::default();
             icon_ctx.set_global_style(ctx.global_style());
+            appearance.store(&icon_ctx);
             let painter = icon_ctx.layer_painter(egui::LayerId::background());
             // A 64-point image leaves room for measurement icons' offset.
             if focus {

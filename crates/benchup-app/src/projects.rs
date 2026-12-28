@@ -265,6 +265,7 @@ impl BenchUpApp {
         doc.display.group_emphasis = self.doc.display.group_emphasis;
         doc.display.grain_direction = self.design_view_defaults()
             .map_or(self.doc.display.grain_direction, |view| view.grain_direction);
+        doc.display.design_exploded = self.doc.display.design_exploded;
         doc.display.router_preview = self.doc.display.router_preview;
         doc.display.environment_horizon = self.doc.display.environment_horizon;
         doc.display.ground_shadow = self.doc.display.ground_shadow;
@@ -284,6 +285,9 @@ impl BenchUpApp {
         egui::DragAndDrop::clear_payload(ctx);
         storage::invalidate_selection_source();
         self.drawings.reset_document();
+        self.constraint_point = None;
+        self.pending_relation = None;
+        self.picked_part_edge = None;
         self.doc = doc;
         self.doc_epoch += 1;
         self.view_transition = None;
@@ -554,7 +558,7 @@ impl BenchUpApp {
                 && self.history_preview.is_none() && self.modeling.is_none()
                 && self.joint_highlight_preview_key().is_none())
                 .then(|| self.scene_cache.capture_resident(
-                    &super::screenshot_dialog::capture_display(&self.doc, ctx.global_style().visuals.dark_mode),
+                    &super::screenshot_dialog::capture_display(&self.doc, Appearance::of(ctx)),
                     self.render_model.shared(), self.render_model.revision(),
                 )).flatten().map(|scene| (scene, crate::screenshots::visible_points_with_entities(&self.doc.model, &self.entity_cache)));
             match super::screenshot_dialog::Capture::with_scene(

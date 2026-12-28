@@ -74,6 +74,26 @@ impl Model {
         &mut self,
         selected: &BTreeSet<u64>,
         f: impl Fn(DVec3) -> DVec3,
+        update: impl Fn(crate::InstanceTransform) -> crate::InstanceTransform,
+    ) -> Result<(), &'static str> {
+        let mut next = self.clone();
+        next.apply_selection_transform(selected, f, update)?;
+        next.resolve_relations(self)?;
+        next.validate_constraints()?;
+        next.validate().map_err(
+            |_| tr!("core.modeling.this_change_would_collapse_an_edge_or_bend"),
+        )?;
+        *self = next;
+        Ok(())
+    }
+
+    // Mutate only the candidate. The initiating transform and all its
+    // followers share a single snapshot and are validated together.
+    pub(crate) fn apply_selection_transform(
+        &mut self,
+        selected: &BTreeSet<u64>,
+        f: impl Fn(DVec3) -> DVec3,
+        update: impl Fn(crate::InstanceTransform) -> crate::InstanceTransform,
     ) -> Result<(), &'static str> {
         if self.selection_locked(selected) {
             return Err(tr!("core.modeling.unlock_the_selection_before_editing_it"));
@@ -107,7 +127,6 @@ impl Model {
         if !vertices.is_disjoint(&self.selection_vertices(&protected)) {
             return Err(tr!("core.modeling.unlock_the_connected_geometry_before_editing_it"));
         }
-        let mut next = self.clone();
         for id in guides {
             let source = &self.guides[&id];
             let origin = f(source.origin);
@@ -119,17 +138,20 @@ impl Model {
                         .ok_or(tr!("core.modeling.this_change_would_collapse_a_guide"))
                 })
                 .transpose()?;
-            next.guides
+            self.guides
                 .insert(id, crate::ConstructionGuide { origin, direction });
         }
         for id in dimensions {
             let d = &self.dimensions[&id];
             let (a, b) = d.points(self);
-            let changed = next.dimensions.get_mut(&id).unwrap();
+            let pivot = d.vertex.as_ref().map(|v| f(v.position(self)));
+            let changed = self.dimensions.get_mut(&id).unwrap();
             changed.start.point = f(a);
             changed.end.point = f(b);
-            if let Some(vertex) = &mut changed.vertex { vertex.point = f(d.vertex.as_ref().unwrap().position(self)); }
-            changed.offset = f(a + d.offset) - f(a);
+            if let (Some(vertex), Some(point)) = (&mut changed.vertex, pivot) {
+                vertex.point = point;
+            }
+            changed.offset = f(a + changed.offset) - f(a);
             for anchor in changed.anchors_mut() {
                 if anchor.weights.iter().any(|(id, _)| !vertices.contains(id)) {
                     anchor.weights.clear();
@@ -139,7 +161,6 @@ impl Model {
         for id in texts {
             let source = &self.texts[&id];
             let [a, b] = source.layout(self);
-            let changed = next.texts.get_mut(&id).unwrap();
             let attached_geometry_moves = !source.anchor.weights.is_empty()
                 && source
                     .anchor
@@ -152,17 +173,20 @@ impl Model {
             } else {
                 a
             };
+            let changed = self.texts.get_mut(&id).unwrap();
             changed.anchor.point = anchor;
             changed.offset = f(b) - anchor;
         }
         for id in vertices {
-            next.vertices.get_mut(&id).unwrap().position = f(self.vertices[&id].position);
+            let vertex = self.vertices.get_mut(&id).unwrap();
+            vertex.position = f(vertex.position);
         }
-        next.sync_dimensions();
-        next.validate().map_err(
-            |_| tr!("core.modeling.this_change_would_collapse_an_edge_or_bend"),
-        )?;
-        *self = next;
+        for id in self.expand_entities(selected) {
+            if let Some(object) = self.objects.get_mut(&id) {
+                object.transform = Some(update(object.transform.unwrap_or_default()));
+            }
+        }
+        self.sync_dimensions();
         Ok(())
     }
 
@@ -177,13 +201,7 @@ impl Model {
         if self.edit_context.is_some() {
             return self.edit_in_context(|model| model.move_selection(selected, delta));
         }
-        self.transform_selection(selected, |p| p + delta)?;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                object.transform = Some(object.transform.unwrap_or_default().translated(delta));
-            }
-        }
-        Ok(())
+        self.transform_selection(selected, |p| p + delta, |frame| frame.translated(delta))
     }
 
     /// Rotate atomically about any world-space pivot, retaining component frames.
@@ -204,13 +222,25 @@ impl Model {
         }
         let rotation = glam::DMat3::from_axis_angle(axis, degrees.to_radians());
         let rotate = |p: DVec3| pivot + rotation * (p - pivot);
-        self.transform_selection(selected, rotate)?;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                let mut frame = object.transform.unwrap_or_default();
-                frame.translation = rotate(frame.translation);
-                frame.basis = rotation * frame.basis;
-                object.transform = Some(frame);
+        let entities = self.expand_entities(selected);
+        let mut axes = BTreeMap::new();
+        for connection in self.connections.values() {
+            if matches!(connection.operation, crate::connections::ConnectionOperation::Joinery(_)) {
+                for id in connection.members {
+                    if entities.contains(&id) {
+                        axes.entry(id).or_insert_with(|| self.local_joinery_axes(id));
+                    }
+                }
+            }
+        }
+        self.transform_selection(selected, rotate, |mut frame| {
+            frame.translation = rotate(frame.translation);
+            frame.basis = rotation * frame.basis;
+            frame
+        })?;
+        for (id, local) in axes {
+            if let (Some(object), Some(local)) = (self.objects.get_mut(&id), local) {
+                object.joinery_axes = Some(local);
             }
         }
         Ok(())
@@ -230,20 +260,51 @@ impl Model {
             .ok_or(tr!("core.modeling.select_geometry_to_flip_first"))?;
         let normal = axis.vector();
         let mirror = |p: DVec3| p - normal * 2. * (p - center).dot(normal);
-        self.transform_selection(selected, mirror)?;
         let signs = DVec3::ONE - normal * 2.;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                let mut frame = object.transform.unwrap_or_default();
-                frame.translation = mirror(frame.translation);
-                frame.basis = glam::DMat3::from_diagonal(signs)
-                    * frame.basis
-                    * glam::DMat3::from_diagonal(signs);
-                frame.axes *= signs;
-                object.transform = Some(frame);
-            }
+        self.transform_selection(selected, mirror, |mut frame| {
+            frame.translation = mirror(frame.translation);
+            frame.basis = glam::DMat3::from_diagonal(signs)
+                * frame.basis
+                * glam::DMat3::from_diagonal(signs);
+            frame.axes *= signs;
+            frame
+        })
+    }
+
+    // The seam of the first wall runs from the entry to the bottom.
+    // Only the two in-plane directions determine the pattern spacing.
+    fn pattern_axis(&self, id: u64) -> Option<DVec3> {
+        let [top, _, _, bottom] = self.faces.get(&id)?.vertices.as_slice() else { return None; };
+        (self.vertices[bottom].position - self.vertices[top].position).try_normalize()
+    }
+
+    fn pattern_factor(axis: Option<DVec3>, scaling: glam::DMat3) -> f64 {
+        let Some(axis) = axis else { return 1.; };
+        let tangent = axis.any_orthonormal_vector();
+        let u = scaling * tangent;
+        let v = scaling * axis.cross(tangent);
+        let factor = u.length();
+        if (v.length() - factor).abs() > 1e-9 * factor
+            || u.dot(v).abs() > 1e-9 * factor * factor
+            || (factor - 1.).abs() < 1e-12
+        {
+            return 1.;
         }
-        Ok(())
+        factor
+    }
+
+    fn selected_patterns(
+        &self,
+        selected: &BTreeSet<u64>,
+    ) -> Vec<(u64, crate::drill::Pattern)> {
+        if self.drill_patterns.is_empty() {
+            return Vec::new();
+        }
+        let entities = self.expand_entities(selected);
+        self.drill_patterns.iter()
+            .filter(|(_, p)| p.members.iter().all(|id| entities.contains(id)))
+            .map(|(&id, p)| (id, p.clone()))
+            .collect()
     }
 
     pub fn scale_selection(
@@ -258,13 +319,12 @@ impl Model {
         if self.edit_context.is_some() {
             return self.edit_in_context(|model| model.scale_selection(selected, center, factor));
         }
-        self.transform_selection(selected, |p| center + (p - center) * factor)?;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                object.transform =
-                    Some(object.transform.unwrap_or_default().scaled(center, factor));
-            }
-        }
+        let patterns = self.selected_patterns(selected)
+            .into_iter()
+            .map(|(id, pattern)| Ok((id, pattern.scaled(factor)?)))
+            .collect::<Result<Vec<_>, &'static str>>()?;
+        self.transform_selection(selected, |p| center + (p - center) * factor, |frame| frame.scaled(center, factor))?;
+        self.drill_patterns.extend(patterns);
         Ok(())
     }
 
@@ -286,6 +346,28 @@ impl Model {
         self.scale_selection_in_basis(selected, center, glam::DMat3::IDENTITY, factors)
     }
 
+    /// A saved grid is editable only while its openings are circular and
+    /// the bore direction stays perpendicular to the entry plane.
+    fn preserves_grid_bores(&self, entities: &BTreeSet<u64>, scale: glam::DMat3) -> bool {
+        self.drill_patterns.keys().filter(|id| entities.contains(id)).all(|id| {
+            // The first wall is ordered [top_i, top_j, bottom_j, bottom_i].
+            let Some(wall) = self.faces.get(id) else { return false };
+            let [top, _, _, bottom] = wall.vertices.as_slice() else { return false };
+            let Some(axis) = (self.vertices[bottom].position - self.vertices[top].position)
+                .try_normalize() else { return false };
+            let tangent = axis.any_orthonormal_vector();
+            let u = scale * tangent;
+            let v = scale * axis.cross(tangent);
+            let n = scale * axis;
+            let r = u.length();
+            let tol = 1e-9;
+            (r - v.length()).abs() <= tol * r
+                && u.dot(v).abs() <= tol * r * r
+                && u.dot(n).abs() <= tol * r * n.length()
+                && v.dot(n).abs() <= tol * r * n.length()
+        })
+    }
+
     /// Resize along the given axes, preserving the instance frames of linked components.
     pub fn scale_selection_in_basis(
         &mut self,
@@ -303,18 +385,30 @@ impl Model {
                 model.scale_selection_in_basis(selected, center, basis, factors)
             });
         }
-        let transform = |point: DVec3| center + scaling * (point - center);
-        self.transform_selection(selected, transform)?;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                let mut frame = object.transform.unwrap_or_default();
-                frame.translation = transform(frame.translation);
-                frame.basis = scaling * frame.basis
-                    * glam::DMat3::from_diagonal(DVec3::ONE / factors);
-                frame.axes *= factors;
-                object.transform = Some(frame);
-            }
+        if !self.drill_patterns.is_empty()
+            && !self.preserves_grid_bores(&self.expand_entities(selected), scaling)
+        {
+            return Err(tr!("drill.distorted_grid"));
         }
+        if factors == DVec3::splat(factors.x) {
+            return self.scale_selection(selected, center, factors.x);
+        }
+        let patterns = self.selected_patterns(selected)
+            .into_iter()
+            .map(|(id, pattern)| {
+                let factor = Self::pattern_factor(self.pattern_axis(id), scaling);
+                Ok((id, pattern.scaled(factor)?))
+            })
+            .collect::<Result<Vec<_>, &'static str>>()?;
+        let transform = |point: DVec3| center + scaling * (point - center);
+        self.transform_selection(selected, transform, |mut frame| {
+            frame.translation = transform(frame.translation);
+            frame.basis = scaling * frame.basis
+                * glam::DMat3::from_diagonal(DVec3::ONE / factors);
+            frame.axes *= factors;
+            frame
+        })?;
+        self.drill_patterns.extend(patterns);
         Ok(())
     }
 
@@ -483,6 +577,16 @@ impl Model {
                 self.insert_edge(ring[i], ring[(i + 1) % ring.len()]);
             }
         }
+        self.insert_new_face(vertices, holes, color)
+    }
+
+    /// The caller has created every boundary edge and established uniqueness.
+    pub(crate) fn insert_new_face(
+        &mut self,
+        vertices: Vec<u64>,
+        holes: Vec<Vec<u64>>,
+        color: Option<[u8; 3]>,
+    ) -> u64 {
         let id = self.id();
         self.faces.insert(
             id,
@@ -794,14 +898,23 @@ impl Model {
         )?;
         let mut next = self.clone();
         next.erase(&ids);
-        let group = solids::output(&mut next, result, frame, "", false, true)?;
-        let result_ids = group
-            .map(|id| next.dissolve_objects(&BTreeSet::from([id]), true))
-            .unwrap_or_default();
-        let result_faces: Vec<_> = result_ids
-            .into_iter()
-            .filter(|id| next.faces.contains_key(id))
-            .collect();
+        // Clipping the triangulated walls leaves points where their diagonals
+        // crossed the cut. Each extra edge would become a separate wall on the
+        // next pull. Clean only the cut body, keeping real junctions intact.
+        let mut cut = Model {
+            next_id: next.next_id,
+            ..Default::default()
+        };
+        if let Some(group) = solids::output(&mut cut, result, frame, "", false, true)? {
+            let entities = cut.dissolve_objects(&BTreeSet::from([group]), true);
+            cut.clean_collinear_vertices(&entities)?;
+        }
+        let result_faces: Vec<_> = cut.faces.keys().copied().collect();
+        next.next_id = cut.next_id;
+        next.vertices.extend(cut.vertices);
+        next.edges.extend(cut.edges);
+        next.faces.extend(cut.faces);
+        next.face_colors.extend(cut.face_colors);
         for id in &result_faces {
             let point = next.face_triangles(&next.faces[id])[0]
                 .iter()
@@ -860,6 +973,7 @@ impl Model {
                 cap
             })
             .unwrap_or(face_id);
+        next.resolve_relations(self)?;
         next.validate()?;
         *self = next;
         Ok(Some(cap))
@@ -910,17 +1024,44 @@ impl Model {
                     })
                 })
         };
-        if !keep_starting_face
-            && boundary.iter().all(|&(a, b)| {
-                self.faces.values().any(|other| {
-                    other.id != face_id
-                        && self.parent(other.id).is_none()
-                        && faces::plane(self, &other.vertices)
-                            .is_some_and(|p| p.normal.cross(normal).length() > EPS)
-                        && shares_edge(other, a, b)
-                })
+        let wall_at = |&(a, b)| {
+            self.faces.values().find(|other| {
+                other.id != face_id
+                    && shares_edge(other, a, b)
+                    && self.parent(other.id).is_none()
+                    && faces::plane(self, &other.vertices)
+                        .is_some_and(|p| p.normal.cross(normal).length() > EPS)
             })
+        };
+        if !keep_starting_face
+            && let Some(walls) = boundary.iter().map(wall_at).collect::<Option<Vec<_>>>()
         {
+            // After switching back to normal mode, stretching a wall through
+            // its starting partition would fold it over the previous layer.
+            // Only look for a partition when the cap reaches a wall edge.
+            let travel = delta.dot(normal);
+            let origin = self.vertices[&face.vertices[0]].position;
+            let reached = |id| {
+                let depth = (self.vertices[&id].position - origin).dot(normal) * travel.signum();
+                depth > EPS && depth <= travel.abs() + EPS
+            };
+            let crosses_seam = walls.iter().any(|wall| {
+                let ring = &wall.vertices;
+                (0..ring.len()).any(|i| {
+                    let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                    reached(a)
+                        && reached(b)
+                        && self
+                            .faces
+                            .values()
+                            .filter(|other| other.id != wall.id && shares_edge(other, a, b))
+                            .nth(1)
+                            .is_some()
+                })
+            });
+            if crosses_seam && let Some(cap) = self.inward_new_face(face_id, delta)? {
+                return Ok(cap);
+            }
             self.move_selection(&BTreeSet::from([face_id]), delta)?;
             return Ok(face_id);
         }
@@ -1033,6 +1174,7 @@ impl Model {
                 next.transfer_glue(cap, &polygons);
             }
         }
+        next.resolve_relations(self)?;
         next.validate()?;
         *self = next;
         Ok(cap)
@@ -1104,6 +1246,7 @@ impl Model {
                 next.face_colors.insert(*id, color);
             }
         }
+        next.resolve_relations(self)?;
         next.validate()?;
         *self = next;
         Ok(())
@@ -1200,6 +1343,7 @@ fn offset_ring(points: &[DVec2], distance: f64) -> Result<Vec<DVec2>, &'static s
 /// A reusable translation of a fixed, valid model for interactive previews.
 /// Only affected geometry is checked here; commits still use `move_selection`.
 pub struct MovePreview {
+    constrained: Vec<u64>,
     vertices: Vec<(u64, DVec3)>,
     dimensions: Vec<crate::Dimension>,
     texts: Vec<crate::TextAnnotation>,
@@ -1217,6 +1361,13 @@ impl MovePreview {
         }) {
             return Err(tr!("core.modeling.scoped_moves_require_component_synchronization"));
         }
+        let linked;
+        let selected = if model.relations.is_empty() {
+            selected
+        } else {
+            linked = model.relation_preview_selection(selected, false)?;
+            &linked
+        };
         if model.selection_locked(selected) {
             return Err(tr!("core.modeling.unlock_the_selection_before_editing_it"));
         }
@@ -1261,13 +1412,13 @@ impl MovePreview {
         if !vertices.is_disjoint(&model.selection_vertices(&protected)) {
             return Err(tr!("core.modeling.unlock_the_connected_geometry_before_editing_it"));
         }
-        let edges = model
+        let edges: Vec<_> = model
             .edges
             .values()
             .filter(|e| vertices.contains(&e.a) || vertices.contains(&e.b))
             .map(|e| e.id)
             .collect();
-        let faces = model
+        let faces: Vec<_> = model
             .faces
             .values()
             .filter_map(|face| {
@@ -1281,7 +1432,20 @@ impl MovePreview {
             .filter_map(|id| model.objects.get(id))
             .map(|o| (o.id, o.transform.unwrap_or_default()))
             .collect();
+        // Shared endpoints can move constraints on unselected neighbours.
+        // Collect them once, outside the pointer update loop.
+        let constrained = if model.constraints.is_empty() {
+            Vec::new()
+        } else {
+            vertices.iter()
+                .chain(&edges)
+                .chain(faces.iter().map(|(id, _)| id))
+                .filter(|id| model.constraints.contains_key(id))
+                .copied()
+                .collect()
+        };
         Ok(Self {
+            constrained,
             vertices: vertices
                 .into_iter()
                 .map(|id| (id, model.vertices[&id].position))
@@ -1359,6 +1523,7 @@ impl MovePreview {
                 return Err(invalid);
             }
         }
+        preview.validate_affected_constraints(&self.constrained)?;
         preview.validate_dimensions().map_err(|_| invalid)?;
         preview.validate_texts().map_err(|_| invalid)?;
         Ok(())
@@ -1369,6 +1534,9 @@ impl MovePreview {
 /// Topology and lock dependencies are collected once; commit still performs
 /// the complete validated operation, including component synchronization.
 pub struct ScalePreview {
+    grid_axes: [bool; 3],
+    patterns: Vec<(u64, crate::drill::Pattern, Option<DVec3>)>,
+    pattern_scale_range: std::ops::RangeInclusive<f64>,
     affected: MovePreview,
     texts: Vec<([DVec3; 2], bool)>,
     areas: BTreeMap<u64, DVec3>,
@@ -1381,6 +1549,9 @@ impl ScalePreview {
     pub fn new(model: &Model, selected: &BTreeSet<u64>) -> Result<Self, &'static str> {
         if model.edit_context.is_some() {
             return Err(tr!("core.modeling.scoped_moves_require_component_synchronization"));
+        }
+        if !model.relations.is_empty() {
+            model.relation_preview_selection(selected, true)?;
         }
         let affected = MovePreview::new(model, selected)?;
         let vertices: BTreeSet<_> = affected.vertices.iter().map(|(id, _)| *id).collect();
@@ -1413,7 +1584,11 @@ impl ScalePreview {
         let entities = model.expand_entities(selected);
         // The shader transforms complete selected primitives. Shared vertices,
         // scoped definitions and attached annotations need the CPU edit path.
-        let gpu_bounds = (model.dimensions.is_empty() && model.texts.is_empty()
+        let patterns = model.selected_patterns(selected);
+        // A shader-only transform cannot report a violated model constraint.
+        // Keep the fast path for every unrelated selection.
+        let gpu_bounds = (affected.constrained.is_empty()
+            && model.dimensions.is_empty() && model.texts.is_empty()
             && model.connections.is_empty() && model.reference_images.is_empty()
             && affected.guides.is_empty()
             && affected.edges.iter().all(|id| entities.contains(id))
@@ -1430,7 +1605,27 @@ impl ScalePreview {
                     .fold(0., f64::max)
             })
         }).fold(f64::INFINITY, f64::min);
+        // Axis and complementary plane locks have the same requirement:
+        // the bore must be parallel to the singled-out axis. Probe once
+        // per direction so GPU eligibility remains constant time.
+        let grid_axes = [DVec3::X, DVec3::Y, DVec3::Z].map(|axis| {
+            model.preserves_grid_bores(&entities, glam::DMat3::from_diagonal(DVec3::ONE + axis))
+        });
         Ok(Self {
+            grid_axes,
+            pattern_scale_range: patterns.iter().fold(0.0_f64..=f64::INFINITY, |range, (_, p)| {
+                let mut lo = *range.start();
+                let mut hi = *range.end();
+                let sizes = crate::router::Settings::SIZE;
+                for line in [p.grid.rows, p.grid.columns] {
+                    lo = lo.max(sizes.start() / line.pitch.min(line.inset));
+                    hi = hi.min(sizes.end() / line.pitch.max(line.inset));
+                }
+                lo..=hi
+            }),
+            patterns: patterns.into_iter()
+                .map(|(id, pattern)| (id, pattern, model.pattern_axis(id)))
+                .collect(),
             affected,
             texts,
             areas,
@@ -1441,15 +1636,29 @@ impl ScalePreview {
         })
     }
 
+    fn preserves_grids(&self, factor: f64, lock: Option<crate::inference::AxisConstraint>) -> bool {
+        use crate::inference::{Axis, AxisConstraint};
+        factor == 1. || lock.is_none_or(|lock| {
+            let (AxisConstraint::Axis(axis) | AxisConstraint::Plane(axis)) = lock;
+            self.grid_axes[match axis { Axis::X => 0, Axis::Y => 1, Axis::Z => 2 }]
+        })
+    }
+
     /// Conservative, constant-time eligibility for a GPU-only preview. A
     /// positive diagonal transform preserves complete faces; bounds and lower
     /// singular-value limits reject numeric collapse before touching buffers.
     pub fn gpu_factors(&self, center: DVec3, factor: f64,
         constraint: Option<crate::inference::AxisConstraint>) -> Option<DVec3> {
         let (lo, hi) = self.gpu_bounds?;
+        if !self.preserves_grids(factor, constraint) { return None; }
         if !factor.is_finite() || factor <= EPS || factor > 1e7 { return None; }
         let factors = constraint.map_or(DVec3::splat(factor), |lock|
             DVec3::ONE + lock.project(DVec3::ONE) * (factor - 1.));
+        if !matches!(constraint, Some(crate::inference::AxisConstraint::Axis(_)))
+            && !self.pattern_scale_range.contains(&factor)
+        {
+            return None;
+        }
         let min = factors.min_element();
         if self.min_edge * min < EPS * 2.
             || self.min_area * min * min <= EPS * EPS * 2.
@@ -1478,6 +1687,17 @@ impl ScalePreview {
         let factors = constraint.map_or(DVec3::splat(factor), |lock| {
             DVec3::ONE + lock.project(DVec3::ONE) * (factor - 1.)
         });
+        if !self.preserves_grids(factor, constraint) {
+            return Err(tr!("drill.distorted_grid"));
+        }
+        for (id, source, axis) in &self.patterns {
+            let local = if constraint.is_none() {
+                factor
+            } else {
+                Model::pattern_factor(*axis, glam::DMat3::from_diagonal(factors))
+            };
+            preview.drill_patterns.insert(*id, source.scaled(local)?);
+        }
         let scale = |point: DVec3| center + (point - center) * factors;
         for &(id, point) in &self.affected.vertices {
             let point = scale(point);
@@ -1566,6 +1786,7 @@ impl ScalePreview {
                 return Err(invalid);
             }
         }
+        preview.validate_affected_constraints(&self.affected.constrained)?;
         preview.validate_dimensions().map_err(|_| invalid)?;
         preview.validate_texts().map_err(|_| invalid)?;
         Ok(())

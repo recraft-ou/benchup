@@ -341,7 +341,14 @@
       const add = !q && filter !== "have" ? `<button class="addtile" data-add="${c.name}">${icon("plus", 14)}Add a tool</button>` : "";
       return `<section class="cat" id="cat-${c.id}"><h3>${c.name}<span>${ownedCount(c.id)} of ${BP.TOOLS.filter((t) => t.cat === c.id).length}</span></h3><div class="tiles">${tiles}${add}</div></section>`;
     }).join("");
-    $("sections").innerHTML = html || `<div class="nores">No tools match “${query}”.</div>`;
+    const sections = $("sections");
+    sections.innerHTML = html;
+    if (!html) {
+      const empty = document.createElement("div");
+      empty.className = "nores";
+      empty.textContent = `No tools match “${query}”.`;
+      sections.appendChild(empty);
+    }
     $("facts").innerHTML = `<b>${ownedCount()}</b> of ${BP.TOOLS.length} tools`;
     $("subtitle").textContent = `Shared by every project · ${ownedCount()} tools`;
   }

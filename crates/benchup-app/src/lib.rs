@@ -4,6 +4,8 @@ mod server_config;
 mod app;
 mod identity;
 mod brand_mark;
+#[cfg(not(target_arch = "wasm32"))]
+mod bundled_cli;
 mod cutting_layout;
 mod cutting_plan;
 mod environment;
@@ -14,7 +16,10 @@ mod fonts;
 mod web_assets;
 mod pdf_header;
 mod icons;
+mod stroke_icons;
 mod inspector_table;
+mod key_hint;
+mod menu;
 pub(crate) use benchup_io::{interchange, mesh_exchange};
 mod modal;
 mod natural_text;
@@ -27,6 +32,7 @@ mod shadows;
 #[cfg(not(target_arch = "wasm32"))]
 mod viewport_workers;
 mod storage;
+mod color_theme;
 mod theme;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;

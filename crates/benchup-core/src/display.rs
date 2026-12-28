@@ -31,7 +31,7 @@ impl FaceStyle {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySettings {
-    pub joinery_preview: bool,
+    pub design_exploded: bool,
     pub joinery_exploded: bool,
     /// Legacy saved preference; Router profiles now apply only on activation.
     pub router_preview: bool,
@@ -110,10 +110,10 @@ pub struct DisplaySettings {
 impl Default for DisplaySettings {
     fn default() -> Self {
         Self {
-            joinery_preview: true,
+            design_exploded: false,
             joinery_exploded: false,
             router_preview: true,
-            wood_joinery: true,
+            wood_joinery: false,
             fasteners: true,
             fastener_preview: false,
             fastener_face_handles: false,
@@ -269,18 +269,18 @@ mod tests {
     use crate::Document;
 
     #[test]
-    fn grid_and_wood_joinery_default_on_and_preserve_saved_visibility() {
+    fn grid_defaults_on_and_wood_joinery_defaults_off_with_saved_overrides() {
         for display in [
             DisplaySettings::default(),
             serde_json::from_str::<DisplaySettings>("{}").unwrap(),
         ] {
             assert!(display.grid);
-            assert!(display.wood_joinery);
+            assert!(!display.wood_joinery);
         }
         let saved: DisplaySettings =
-            serde_json::from_str(r#"{"grid":false,"wood_joinery":false}"#).unwrap();
+            serde_json::from_str(r#"{"grid":false,"wood_joinery":true}"#).unwrap();
         assert!(!saved.grid);
-        assert!(!saved.wood_joinery);
+        assert!(saved.wood_joinery);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Shared empty states wrap text within panes and content-sized popups.
-use crate::theme::Palette;
+use crate::theme::{Palette, semibold, text_size};
 use eframe::egui::{self, Align, FontId, Vec2};
 
 pub(crate) struct EmptyState<'a> {
@@ -47,18 +47,17 @@ impl<'a> EmptyState<'a> {
         };
         let padding = 20_f32.min(width * 0.1);
         let text_width = (width - padding * 2.).max(1.);
-        let layout = |text: &str, size, color| {
-            let mut job = egui::text::LayoutJob::simple(
-                text.into(),
-                FontId::proportional(size),
-                color,
-                text_width,
-            );
+        let layout = |text: &str, font, color| {
+            let mut job = egui::text::LayoutJob::simple(text.into(), font, color, text_width);
             job.halign = Align::Center;
             ui.painter().layout_job(job)
         };
-        let title = layout(self.title, 14., colors.ink);
-        let description = layout(self.description, 12., colors.muted);
+        let title = layout(self.title, semibold(text_size::BODY), colors.ink);
+        let description = layout(
+            self.description,
+            FontId::proportional(text_size::SECONDARY),
+            colors.muted,
+        );
         let gap = if self.title.is_empty() || self.description.is_empty() {
             0.
         } else {
@@ -90,8 +89,6 @@ impl<'a> EmptyState<'a> {
                 ui.add(egui::Label::new(description));
                 if rows > 0 {
                     ui.add_space(12.);
-                    let font = FontId::new(13., crate::theme::sidebar_title_font(ui.style()).family);
-                    ui.style_mut().text_styles.insert(egui::TextStyle::Button, font);
                     ui.spacing_mut().button_padding = egui::vec2(8., 4.);
                     ui.spacing_mut().interact_size.y = 32.;
                     ui.spacing_mut().item_spacing.y = 4.;

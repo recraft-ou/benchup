@@ -51,7 +51,7 @@ fn wood_area(model: &Model, selected: &BTreeSet<u64>) -> f64 {
 fn pocket_joints_are_counted_and_use_their_saved_workshop_allowances() {
     use benchup_core::{connections::Connection, joinery::JointSettings};
     let mut app = BenchUpApp::with_document(Document::default(), None, true);
-    let kinds = [JointKind::Biscuit, JointKind::Domino, JointKind::Groove, JointKind::LooseTongue];
+    let kinds = [JointKind::Biscuit, JointKind::Domino, JointKind::Groove, JointKind::LooseTongue, JointKind::Screw];
     // Reporting counts saved relations without requiring valid machining stock.
     for (i, kind) in kinds.into_iter().enumerate() {
         app.doc.model.connections.insert(1000 + i as u64, Connection {

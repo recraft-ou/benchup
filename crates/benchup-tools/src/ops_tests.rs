@@ -505,8 +505,10 @@ fn openai_and_mcp_adapters_keep_the_wire_shapes() {
         assert_eq!(mcp[i]["description"], d.description.as_str());
         assert_eq!(mcp[i]["inputSchema"], d.input_schema);
         let read_only_hint = match d.name.as_str() {
-            "list_stock_catalog" => Some(true),
-            "set_stock_price" | "set_finish_product" => Some(false),
+            "list_stock_catalog" | "get_cutting_plan" | "get_estimate_settings" | "get_drawings" | "get_plan" => Some(true),
+            "set_stock_price" | "set_finish_product" | "set_cutting_options" | "set_estimate_settings"
+            | "set_drawing_options" | "add_drawing_sheet" | "set_drawing_sheet" | "remove_drawing_sheet"
+            | "set_plan_options" | "set_plan_progress" => Some(false),
             _ => None,
         };
         let tool = mcp[i].as_object().unwrap();
@@ -521,6 +523,65 @@ fn openai_and_mcp_adapters_keep_the_wire_shapes() {
             assert!(!tool.contains_key("annotations"));
         }
     }
+}
+
+#[test]
+fn workshop_report_tools_need_the_open_app_and_name_every_joint_kind_and_profile() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let before = model.clone();
+    for name in ["get_cutting_plan", "set_cutting_options", "get_estimate_settings", "set_estimate_settings"] {
+        assert!(is_known(name) && is_live_only(name) && is_workshop_tool(name) && !is_mutating(name));
+        assert_eq!(changes_settings(name), name.starts_with("set_"));
+        let outcome = execute(&mut model, &Call::new("1", name, json!({})), &mut env);
+        assert!(!outcome.ok);
+        assert_eq!(outcome.result["error"], format!("{name} is only available in live mode"));
+        assert!(outcome.result["hint"].as_str().unwrap().contains("--live"));
+    }
+    assert_eq!(model, before);
+    assert!(env.before.is_none(), "a refused call starts no edit");
+
+    let schema = definitions().into_iter().find(|d| d.name == "set_estimate_settings").unwrap().input_schema;
+    for field in ["joinery_minutes", "joint_supplies"] {
+        let kinds = schema["properties"][field]["properties"].as_object().unwrap();
+        assert_eq!(kinds.len(), benchup_core::joinery::JointKind::ALL.len());
+        assert!(kinds.contains_key("dowel") && kinds.contains_key("pocket_screw"));
+        assert_eq!(schema["properties"][field]["additionalProperties"], false);
+    }
+    let profiles = schema["properties"]["router_supplies"]["properties"].as_object().unwrap();
+    assert_eq!(profiles.len(), 8);
+    assert!(!profiles.contains_key("none"), "an edge without a profile has nothing to estimate");
+}
+
+#[test]
+fn drawings_and_plan_tools_need_the_open_app_and_only_plan_progress_edits_the_project_history() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let before = model.clone();
+    let drawings = ["get_drawings", "set_drawing_options", "add_drawing_sheet", "set_drawing_sheet", "remove_drawing_sheet"];
+    let plan = ["get_plan", "set_plan_options", "set_plan_progress"];
+    for name in drawings.into_iter().chain(plan) {
+        assert!(is_known(name) && is_live_only(name) && is_workshop_tool(name), "{name}");
+        assert_eq!(is_drawing_tool(name), drawings.contains(&name), "{name}");
+        assert_eq!(is_plan_tool(name), plan.contains(&name), "{name}");
+        // Plan progress is an undo step of the project; the rest is saved outside its history.
+        assert_eq!(is_mutating(name), name == "set_plan_progress", "{name}");
+        assert_eq!(changes_settings(name), !name.starts_with("get_") && name != "set_plan_progress", "{name}");
+        let outcome = execute(&mut model, &Call::new("1", name, json!({})), &mut env);
+        assert!(!outcome.ok);
+        assert_eq!(outcome.result["error"], format!("{name} is only available in live mode"));
+        assert!(outcome.result["hint"].as_str().unwrap().contains("--live"));
+    }
+    assert_eq!(model, before);
+    assert!(env.before.is_none(), "a refused call starts no edit");
+
+    let schema = |name: &str| definitions().into_iter().find(|d| d.name == name).unwrap().input_schema;
+    let sheet = schema("set_drawing_sheet");
+    assert_eq!(sheet["required"], json!(["sheet"]));
+    assert_eq!(sheet["properties"]["views"]["items"]["enum"].as_array().unwrap().len(), 7);
+    assert_eq!(sheet["properties"]["title"]["maxLength"], MAX_SHEET_TITLE);
+    let steps = json!(["stock", "cut", "rout", "join", "assemble", "finish"]);
+    assert_eq!(schema("set_plan_progress")["properties"]["step"]["enum"], steps);
+    assert_eq!(schema("set_plan_progress")["required"], json!(["step", "done"]));
+    assert_eq!(schema("set_plan_options")["properties"]["tools"]["properties"].as_object().unwrap().len(), 5);
 }
 
 #[test]
@@ -962,11 +1023,11 @@ fn joint_tool_schemas_share_the_pocket_kinds_and_parameters() {
     let set = properties("set_joint");
     assert_eq!(add["kind"], set["kind"]);
     assert_eq!(add["params"], set["params"]);
-    for kind in ["biscuit", "domino", "groove", "loose_tongue"] {
+    for kind in ["biscuit", "domino", "groove", "loose_tongue", "screw"] {
         assert!(add["kind"]["enum"].as_array().unwrap().contains(&json!(kind)));
     }
     let params = &add["params"]["properties"];
-    for name in ["pocket_width_mm", "pocket_thickness_mm", "pocket_depth_mm"] {
+    for name in ["pocket_width_mm", "pocket_thickness_mm", "pocket_depth_mm", "screw_length_mm", "screw_head_mm"] {
         assert_eq!(params[name]["type"], "number");
         assert_eq!(params[name]["exclusiveMinimum"], 0);
     }
@@ -1085,6 +1146,60 @@ fn pocket_joints_cut_from_a_face_contact_without_lengthening_either_board() {
             assert_eq!(check["warnings"], 0, "{check}");
         }
     }
+}
+
+#[test]
+fn screws_join_touching_boards_and_follow_them() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let side = board(&mut model, &mut env, "Side", [0., 0., 0.], [18., 369., 782.]);
+    let shelf = board(&mut model, &mut env, "Shelf", [18., 0., 426.], [380., 369., 18.]);
+    let before = ok(&mut model, &mut env, "get_cut_list", json!({})).result;
+    let joint = ok(&mut model, &mut env, "add_joint", json!({
+        "a": side, "b": shelf, "kind": "screw", "params": {"pocket_count": 3}
+    })).joints[0];
+    let detail = ok(&mut model, &mut env, "get_object", json!({"id": joint})).result;
+    assert_eq!((&detail["kind"], &detail["status"]), (&json!("screw"), &json!("ok")), "{detail}");
+    assert!(detail["roles"]["a"].as_str().unwrap().contains("countersunk"), "{detail}");
+    let params = &detail["params"];
+    assert_eq!((&params["depth_axis_name"], &params["width_axis_name"]), (&json!("x"), &json!("y")));
+    assert_eq!(params["pocket_count"], 3);
+    assert_eq!(params["pocket_thickness_mm"], 4.);
+    assert_eq!(params["screw_length_mm"], 50.);
+    assert_eq!(params["screw_head_mm"], 8.);
+    assert_eq!(params["screw_end_distance_mm"], 40.);
+    assert!(params.get("pocket_depth_mm").is_none(), "{detail}");
+    assert_eq!(detail["screw_spacing_mm"], 144.5);
+
+    ok(&mut model, &mut env, "set_joint", json!({"id": joint, "params": {
+        "pocket_thickness_mm": 3, "screw_length_mm": 40, "screw_head_mm": 6, "screw_end_distance_mm": 50, "pocket_count": 2
+    }}));
+    ok(&mut model, &mut env, "move", json!({"ids": [shelf], "delta_mm": [0, 0, -20]}));
+    let detail = ok(&mut model, &mut env, "get_object", json!({"id": joint})).result;
+    assert_eq!(detail["status"], "ok", "{detail}");
+    assert_eq!(detail["params"]["screw_length_mm"], 40.);
+    assert_eq!(detail["screw_spacing_mm"], 269.);
+    let evaluated = model.evaluate_joinery().model;
+    let rims: Vec<_> = evaluated.selection_vertices(&BTreeSet::from([side])).into_iter()
+        .map(|id| evaluated.vertices[&id].position * 1000.)
+        .filter(|p| p.x.abs() < 1e-6 && (300. ..500.).contains(&p.z))
+        .collect();
+    let (lo, hi) = rims.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.z), hi.max(p.z)));
+    assert!((lo - 412.).abs() < 1e-3 && (hi - 418.).abs() < 1e-3, "the 6 mm heads sit at the new shelf height: {lo}..{hi}");
+
+    let check = ok(&mut model, &mut env, "check_model", json!({})).result;
+    assert_eq!((&check["errors"], &check["warnings"]), (&json!(0), &json!(0)), "{check}");
+    assert_eq!(ok(&mut model, &mut env, "get_cut_list", json!({})).result, before);
+    let estimate = ok(&mut model, &mut env, "get_estimate", json!({})).result;
+    assert_eq!(estimate["joinery"], json!([{"kind": "screw", "count": 1, "work_minutes": 5.}]));
+
+    for (arguments, expected) in [
+        (json!({"id": joint, "params": {"screw_length_mm": 0}}), "screw_length_mm"),
+        (json!({"id": joint, "params": {"screw_end_distance_mm": -1}}), "screw_end_distance_mm"),
+    ] {
+        assert!(err(&mut model, &mut env, "set_joint", arguments).contains(expected));
+    }
+    let reversed = err(&mut model, &mut env, "flip_joint", json!({"ids": [joint]}));
+    assert!(reversed.contains("swap the boards"), "{reversed}");
 }
 
 #[test]

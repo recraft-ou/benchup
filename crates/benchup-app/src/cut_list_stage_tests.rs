@@ -380,10 +380,46 @@ fn cut_allowance_edit_from_the_stage_is_saved_and_undoable() {
 }
 
 #[test]
+fn empty_cut_list_warns_in_both_sections_for_the_current_scope() {
+    for selection in [false, true] {
+        let (mut app, bench) = app_with_bench();
+        if selection {
+            app.selected.insert(bench.top);
+        }
+        for object in app.doc.model.objects.values_mut() {
+            if !selection || object.id == bench.top {
+                object.stock_material = None;
+            }
+        }
+        let mut stage = Stage::new(app);
+        let output = stage.frame(vec![]);
+        let stock = find_text(&output, tr!("cutting_view.no_stock")).unwrap();
+        let summary = find_text(&output, if selection {
+            tr!("cutting_view.no_selection_summary")
+        } else {
+            tr!("cutting_view.no_summary")
+        }).unwrap();
+        let header = |label: &str| find_text(&output, &label.to_uppercase()).unwrap().y;
+        assert!(header(tr!("cutting_view.stock_to_buy")) < stock.y);
+        assert!(stock.y < header(tr!("cutting_view.summary")));
+        assert!(header(tr!("cutting_view.summary")) < summary.y);
+        assert!(summary.y < header(tr!("cutting_view.layout_options")));
+        assert!(!stage.app.project.modified);
+    }
+}
+
+#[test]
 fn the_stage_lists_parts_stock_and_summary_beside_the_cut_table() {
     let (app, _) = app_with_bench();
     let mut stage = Stage::new(app);
     let output = stage.frame(vec![]);
+    for warning in [
+        tr!("cutting_view.no_stock"),
+        tr!("cutting_view.no_selection_summary"),
+        tr!("cutting_view.no_summary"),
+    ] {
+        assert!(find_text(&output, warning).is_none());
+    }
     let lead = find_text(&output, tr!("cutting_view.lead")).expect("cut table lead");
     for label in [
         tr!("cutting_view.parts").to_uppercase().as_str(),
@@ -727,6 +763,48 @@ fn cut_list_parts_drop_onto_material_and_tag_headings() {
 }
 
 #[test]
+fn cut_list_parts_menu_only_offers_applicable_part_actions() {
+    let (mut app, bench) = app_with_bench();
+    let tag = app.doc.model.add_tag("Shelf label").unwrap();
+    let mut stage = Stage::new(app);
+    let output = stage.frame(vec![]);
+    let pos = texts(&output, "Shelf").into_iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    assert!(pos.x < stage.app.left_inspector_width);
+    for pressed in [true, false] {
+        stage.frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    let output = stage.frame(vec![]);
+    for label in [tr!("context_menu.rename"), tr!("context_menu.copy_dimensions"), tr!("context_menu.hide"), tr!("context_menu.lock")] {
+        assert!(find_text(&output, label).is_some(), "missing {label}");
+    }
+    for label in [
+        tr!("context_menu.make_group"),
+        tr!("context_menu.duplicate"),
+        tr!("context_menu.paste"),
+        tr!("context_menu.clean_aligned_vertices"),
+        tr!("outliner.expand_children"),
+        tr!("outliner.collapse_children"),
+    ] {
+        assert!(find_text(&output, label).is_none(), "unexpected {label}");
+    }
+    assert!(find_text(&output, tr!("sidebar.materials")).is_some());
+    let tags = find_text(&output, tr!("sidebar.tags")).unwrap();
+    stage.frame(vec![egui::Event::PointerMoved(tags)]);
+    let choices = stage.frame(vec![]);
+    stage.click(find_text(&choices, "Shelf label").unwrap(), egui::Modifiers::NONE);
+    assert_eq!(stage.app.doc.model.entity_tags.get(&bench.shelf), Some(&tag));
+    assert_eq!(stage.app.main_section, MainSection::CutList);
+}
+
+#[test]
 fn duplicating_from_cut_list_parts_starts_the_move_in_design() {
     let (mut app, bench) = app_with_bench();
     app.selected.insert(bench.shelf);
@@ -836,4 +914,23 @@ fn the_selection_scope_is_disabled_without_a_selection() {
     stage.click(selection, egui::Modifiers::NONE);
     assert!(!stage.app.cut_report_selection());
     assert_eq!(stage.app.project.cutting_plan_selection_preference, None);
+}
+
+#[test]
+fn cut_list_copy_dimensions_formats_each_board_without_switching_to_design() {
+    let (mut app, bench) = app_with_bench();
+    app.main_section = MainSection::CutList;
+    app.doc.display.units.length = benchup_core::LengthUnit::Millimeters;
+    app.doc.display.units.precision.length = Some(0);
+    app.selected = BTreeSet::from([bench.top, bench.shelf]);
+    let output = egui::Context::default().run_test_ui(Default::default(), |ui| {
+        app.context_action(ui.ctx(), ContextAction::CopyDimensions);
+    });
+    let expected = "Top\t900 mm × 350 mm × 20 mm\nShelf\t700 mm × 250 mm × 20 mm";
+    assert!(output.platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text) if text == expected)
+    }));
+    assert_eq!(app.main_section, MainSection::CutList);
+    assert_eq!(app.selected, BTreeSet::from([bench.top, bench.shelf]));
+    assert!(!app.project.modified);
 }

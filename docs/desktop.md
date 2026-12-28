@@ -11,6 +11,10 @@ and launch it. AppImage mounting may require your distro's FUSE 2 compatibility
 package; the GPU/display runtime requirements in the [developer README](../README.md#prerequisites) still apply. Do not extract
 the AppImage or run a bare executable if you want automatic updates.
 
+Releases after 0.8.1 also install the `benchup` command for shells and AI
+agents next to the app; [Command line and AI agents](cli.md#installation) says
+where it is on each system.
+
 ## Automatic desktop updates
 
 The packaged app checks public GitHub Releases in the background at most once

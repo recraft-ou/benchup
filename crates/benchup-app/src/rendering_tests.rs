@@ -230,6 +230,14 @@ fn unchanged_views_skip_mesh_builds_and_appearance_changes_invalidate_them() {
     ctx.set_pixels_per_point(1.5);
     render(&mut app, &ctx, rect.shrink(10.));
     assert_eq!(app.scene_cache.mesh_builds, previous + 3);
+    // The retained mesh includes the grid, even with a custom background.
+    app.doc.display.background = [97, 111, 105];
+    render(&mut app, &ctx, rect.shrink(10.));
+    let previous = app.scene_cache.mesh_builds - 3;
+    crate::theme::set_color_themes(&ctx, ColorThemes::both(ColorTheme::Workshop));
+    render(&mut app, &ctx, rect.shrink(10.));
+    assert_eq!(app.scene_cache.mesh_builds, previous + 4);
+    let previous = previous + 1;
 
     // A different project can reuse entity IDs while changing the geometry.
     app.doc.model = Model::default();
@@ -566,12 +574,112 @@ fn shaping_drill_preview_reuses_large_scene_buffers() {
     let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.));
     app.viewport = rect;
     render(&mut app, &ctx, rect);
+    app.router.through = false;
+    app.router.grid.dynamic = true;
     for offset in [0., 20., 40.] {
+        app.router.drill_depth = 0.005 + f64::from(offset) * 0.0005;
         app.update_pointer(rect.center() + egui::vec2(offset, 0.));
         assert_eq!(app.doc.model.parent(app.hover.unwrap()), Some(board));
         assert!(app.snap.is_some());
         render(&mut app, &ctx, rect);
         assert_eq!(app.scene_cache.resident_builds(), 1);
         assert_eq!(app.scene_cache.mesh_builds, 0);
+    }
+    let overlays = app.drill_overlay.mesh_builds;
+    app.update_pointer(rect.center());
+    render(&mut app, &ctx, rect);
+    assert_eq!(app.drill_overlay.mesh_builds, overlays);
+    app.router.grid.columns.count += 1;
+    render(&mut app, &ctx, rect);
+    assert!(app.drill_overlay.mesh_builds > overlays);
+    assert_eq!(app.scene_cache.resident_builds(), 1);
+}
+
+#[test]
+fn hover_replay_checks_tool_display_selection_and_geometry() {
+    let ctx = egui::Context::default();
+    let mut app = BenchUpApp::with_document(Document::default(), None, true);
+    let board = ui_solid_box(&mut app.doc.model, DVec3::ZERO, DVec3::new(0.6, 0.4, 0.02));
+    app.doc.display.endpoints = true;
+    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 600.));
+    for tool in [Tool::Select, Tool::Move, Tool::Line, Tool::Paint] {
+        app.set_tool(tool);
+        app.selected.clear();
+        app.hover = None;
+        render(&mut app, &ctx, rect);
+        let baseline = app.scene_cache.image_projection();
+        let saved = app.scene_cache.key.clone().unwrap();
+        assert_eq!(saved.tool, tool);
+        app.hover = Some(board);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        app.hover = None;
+        render(&mut app, &ctx, rect);
+        assert_eq!(app.scene_cache.mesh_builds, builds, "{tool:?}");
+        assert!(app.scene_cache.key.as_ref() == Some(&saved));
+        assert_eq!(app.scene_cache.image_projection(), baseline);
+
+        app.hover = Some(board);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        app.hover = None;
+        app.doc.display.grid = !app.doc.display.grid;
+        render(&mut app, &ctx, rect);
+        assert!(app.scene_cache.mesh_builds > builds, "display {tool:?}");
+
+        app.hover = Some(board);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        app.hover = None;
+        app.selected.insert(board);
+        render(&mut app, &ctx, rect);
+        assert!(app.scene_cache.mesh_builds > builds, "selection {tool:?}");
+
+        app.selected.clear();
+        render(&mut app, &ctx, rect);
+        app.hover = Some(board);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        app.hover = None;
+        app.doc.model.move_selection(&[board].into(), DVec3::Y * 0.1).unwrap();
+        app.changed(&ctx);
+        render(&mut app, &ctx, rect);
+        assert!(app.scene_cache.mesh_builds > builds, "edit {tool:?}");
+    }
+}
+
+#[test]
+fn relation_highlights_change_independently_of_cached_and_resident_scene_frames() {
+    for large in [false, true] {
+        let mut doc = Document::default();
+        if large {
+            doc.model = crate::picking::tests::triangle_grid(2048);
+        }
+        let first = doc.model.add_edge(DVec3::Z, DVec3::Z + DVec3::X).unwrap();
+        let second = doc.model.add_edge(DVec3::Z + DVec3::Y, DVec3::ONE).unwrap();
+        let mut app = BenchUpApp::with_document(doc, None, true);
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.));
+        app.viewport = rect;
+        app.doc.camera.target = DVec3::new(0.5, 0.5, 1.);
+        app.doc.camera.distance = 3.;
+        app.begin_relation(None, benchup_core::RelationKind::Rigid, &ctx);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        let resident = app.scene_cache.resident_builds();
+        app.hover = Some(first);
+        render(&mut app, &ctx, rect);
+        let overlays = |app: &BenchUpApp| app.relation_overlay.as_ref().unwrap().cache.mesh_builds;
+        let single = overlays(&app);
+        assert!(single > 0);
+        app.begin_relation(Some(first), benchup_core::RelationKind::Rigid, &ctx);
+        app.hover = Some(second);
+        render(&mut app, &ctx, rect);
+        let pair = overlays(&app);
+        assert!(pair > single);
+        render(&mut app, &ctx, rect);
+        assert_eq!(overlays(&app), pair);
+        assert_eq!(app.scene_cache.mesh_builds, builds);
+        assert_eq!(app.scene_cache.resident_builds(), resident);
     }
 }

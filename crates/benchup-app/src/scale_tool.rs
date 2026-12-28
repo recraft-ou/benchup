@@ -219,7 +219,7 @@ impl BenchUpApp {
                     rect.min + pv(point) + egui::vec2(14., 14.),
                     Align2::LEFT_TOP,
                     label,
-                    FontId::proportional(12.),
+                    FontId::proportional(text_size::SECONDARY),
                     Color32::from_rgb(255, 210, 35),
                 );
             }

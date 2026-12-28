@@ -172,8 +172,15 @@ if d.property(d.root,'_NET_ACTIVE_WINDOW') != [window]: raise RuntimeError('The 
 `,String(browser.pid),fileURLToPath(new URL('./capture_readme_desktop.py',import.meta.url))],{encoding:'utf8'});
   if(focus.status!==0)throw Error('Cannot focus benchmark window: '+focus.stderr);
  }
- const installSeed=async (source,mode)=>await call('Page.addScriptToEvaluateOnNewDocument',{source:
- `{let value=${JSON.stringify(source)},edits=null;
+ const installSeed = (source, mode) => {
+  // CDP takes source here. The base64 alphabet keeps document and preference
+  // data inside a string literal until the browser decodes it.
+  const settings = Buffer.from(JSON.stringify({
+   source, inspectorPreferences, mode, camera: projectData.camera, seconds, legacy: args.includes('--legacy'),
+  }), 'utf8').toString('base64');
+  return call('Page.addScriptToEvaluateOnNewDocument', {source:
+ `{const settings=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob("${settings}"),char=>char.charCodeAt(0))));
+ let value=settings.source,edits=null;
  window.benchupBenchmarkLoadNonce=Math.random().toString(36);
  const NativeWebSocket=window.WebSocket;
  window.WebSocket=new Proxy(NativeWebSocket,{construct(target,args,newTarget){if(String(args[0]).includes('/.well-known/trunk/ws'))return Object.assign(new EventTarget(),{readyState:3,close(){},send(){}});return Reflect.construct(target,args,newTarget)}});
@@ -198,7 +205,15 @@ if d.property(d.root,'_NET_ACTIVE_WINDOW') != [window]: raise RuntimeError('The 
  if(globalThis.WebGL2RenderingContext){for(const method of ['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced']){const draw=WebGL2RenderingContext.prototype[method];if(draw)WebGL2RenderingContext.prototype[method]=function(...args){if(this.canvas.id==='benchup-canvas')submitted();return draw.apply(this,args)}}}
  const getContext=HTMLCanvasElement.prototype.getContext;
  HTMLCanvasElement.prototype.getContext=function(kind,...args){const context=getContext.call(this,kind,...args);if(context&&kind==='webgl2'&&this.id==='benchup-canvas'){const info=context.getExtension('WEBGL_debug_renderer_info');const renderer=context.getParameter(info?info.UNMASKED_RENDERER_WEBGL:context.RENDERER);window.benchupViewportAdapter={backend:'webgl2',vendor:context.getParameter(info?info.UNMASKED_VENDOR_WEBGL:context.VENDOR),renderer,isFallbackAdapter:/swiftshader|llvmpipe|software/i.test(renderer)}}return context};}
- const get=Storage.prototype.getItem, set=Storage.prototype.setItem; Storage.prototype.getItem=function(k){return k==='benchup.document.v1'?value:k==='benchup.inspector.v1'&&${JSON.stringify(inspectorPreferences)}!==null?${JSON.stringify(inspectorPreferences)}:get.call(this,k)}; Storage.prototype.setItem=function(k,v){recordRecovery(k,v);if(k!=='benchup.document.v1')set.call(this,k,v)}; if(navigator.gpu){const prototype=Object.getPrototypeOf(navigator.gpu), request=prototype.requestAdapter; prototype.requestAdapter=async function(...args){const adapter=await request.apply(this,args);if(adapter)window.benchupViewportAdapter={backend:'webgpu',...Object.fromEntries(['vendor','architecture','device','description','isFallbackAdapter'].map(k=>[k,adapter.info[k]]))};return adapter;}} window.benchupViewportBenchmarkMode=${JSON.stringify(mode)}; window.benchupViewportBenchmarkCamera=${JSON.stringify(projectData.camera)}; window.benchupViewportBenchmark=${seconds}; window.benchupViewportBenchmarkLegacy=${args.includes("--legacy")};}`});
+ const get=Storage.prototype.getItem, set=Storage.prototype.setItem;
+ Storage.prototype.getItem=function(k){return k==='benchup.document.v1'?value:k==='benchup.inspector.v1'&&settings.inspectorPreferences!==null?settings.inspectorPreferences:get.call(this,k)};
+ Storage.prototype.setItem=function(k,v){recordRecovery(k,v);if(k!=='benchup.document.v1')set.call(this,k,v)};
+ if(navigator.gpu){const prototype=Object.getPrototypeOf(navigator.gpu), request=prototype.requestAdapter; prototype.requestAdapter=async function(...args){const adapter=await request.apply(this,args);if(adapter)window.benchupViewportAdapter={backend:'webgpu',...Object.fromEntries(['vendor','architecture','device','description','isFallbackAdapter'].map(k=>[k,adapter.info[k]]))};return adapter;}}
+ window.benchupViewportBenchmarkMode=settings.mode;
+ window.benchupViewportBenchmarkCamera=settings.camera;
+ window.benchupViewportBenchmark=settings.seconds;
+ window.benchupViewportBenchmarkLegacy=settings.legacy;}`});
+ };
  let seed=await installSeed(boxDocument?JSON.stringify(boxDocument):eraseSetup?JSON.stringify(eraseSetup.document):model,(mode==='screenshot'||mode==='box-select'||mode.startsWith('draw-')||mode==='measure-tape'||mode==='walk'||mode.startsWith('erase-'))?'observe':mode);
  await call('Page.navigate',{url:option('--url','http://127.0.0.1:8080/')});
  await call('Page.bringToFront');

@@ -228,3 +228,47 @@ fn material_cost_shows_a_dash_without_prices_and_marks_partial_totals() {
     assert_eq!(currency::format_value("EUR", -0.001), "0.00");
     assert_eq!(currency::format_value("EUR", -2.25), "-2.25");
 }
+
+#[test]
+fn selected_pieces_have_a_readable_outline_on_light_and_dark_materials() {
+    use crate::test_ui::ContextExt as _;
+    let section = section(&board_catalog(10.), &[piece(10000, 500, 1)]);
+    let rows = [CutRow {
+        mark: 0,
+        names: vec!["Shelf".into()],
+        dimensions: [10000, 500, 100],
+        rectangular: true,
+        grain: Default::default(),
+        joinery: Default::default(),
+        quantity: 1,
+        objects: vec![Some(7)],
+        parts: Vec::new(),
+    }];
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        for (material, expected) in [
+            (Color32::from_rgb(199, 155, 104), Color32::BLACK),
+            (Color32::from_rgb(70, 42, 28), Color32::WHITE),
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            ctx.set_theme(theme);
+            let outlines = |selected: BTreeSet<u64>| {
+                let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+                    draw_sheet(ui, &section.layout.stock[0], &rows, &selected, material);
+                });
+                output
+                    .shapes
+                    .iter()
+                    .filter(|shape| match &shape.shape {
+                        Shape::Rect(rect) => {
+                            rect.stroke == Stroke::new(SELECTED_PIECE_WIDTH, expected)
+                        }
+                        _ => false,
+                    })
+                    .count()
+            };
+            assert_eq!(outlines(BTreeSet::from([7])), 1, "{theme:?} {material:?}");
+            assert_eq!(outlines(BTreeSet::new()), 0);
+        }
+    }
+}

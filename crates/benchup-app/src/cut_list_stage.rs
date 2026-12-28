@@ -15,6 +15,8 @@ use cutting_view::{Pick, Totals};
 use sidebar::{DockSection, InspectorHeaderAction, InspectorSection, InspectorSide, SectionContents};
 
 const CENTRE_MIN_WIDTH: f32 = 360.;
+/// How much of the footer the labels button takes next to the PDF export.
+const LABELS_BUTTON_SHARE: f32 = 0.44;
 const TABLE_SCROLL: &str = "cut_list/table";
 
 /// The sections of the Cut list stage's sidebars.
@@ -100,11 +102,16 @@ pub(crate) struct State {
     reveal_table: bool,
 }
 
+enum Report<'a> {
+    Calculating,
+    Unavailable,
+    Ready(&'a CutView, Totals),
+}
+
 /// Draws the Cut list sections for one frame and collects what they ask for.
 struct Sections<'a> {
     app: &'a mut BenchUpApp,
-    view: Option<&'a CutView>,
-    totals: Option<&'a Totals>,
+    report: Report<'a>,
     selection: &'a mut bool,
     labels: bool,
     pdf: bool,
@@ -125,17 +132,28 @@ impl SectionContents<CutListSection> for Sections<'_> {
                 let reveal = self.app.project.cut_list.reveal_part.take();
                 self.app.outliner_rows(ui, fill_pane, reveal);
             }
-            CutListSection::Stock => {
-                if let (Some(view), Some(totals)) = (self.view, self.totals) {
+            CutListSection::Stock | CutListSection::Summary => match &self.report {
+                Report::Calculating => {
+                    ui.text_weak(tr!("cutting_view.calculating"));
+                }
+                Report::Unavailable => {
+                    let message = if section == CutListSection::Stock {
+                        tr!("cutting_view.no_stock")
+                    } else if *self.selection {
+                        tr!("cutting_view.no_selection_summary")
+                    } else {
+                        tr!("cutting_view.no_summary")
+                    };
+                    crate::theme::warning_card(ui, message, |_| {});
+                }
+                Report::Ready(view, totals) if section == CutListSection::Stock => {
                     cutting_view::stock_to_buy(ui, view, totals, &currency);
                 }
-            }
-            CutListSection::Summary => {
-                if let Some(totals) = self.totals {
+                Report::Ready(_, totals) => {
                     let used_cost = self.app.project.cutting_plan_used_area_cost;
                     cutting_view::summary(ui, totals, &currency, used_cost);
                 }
-            }
+            },
             CutListSection::Layout => {
                 self.app.cut_list_layout_options(ui, self.selection);
             }
@@ -148,15 +166,29 @@ impl SectionContents<CutListSection> for Sections<'_> {
 
     fn section_footer(&mut self, ui: &mut egui::Ui, _side: InspectorSide) {
         let enabled = !self.app.project.blocked();
-        ui.columns(2, |columns| {
-            self.labels |= columns[0].with_layout(
-                egui::Layout::top_down_justified(egui::Align::Center),
-                |ui| ui.add_enabled(
-                    enabled,
-                    icons::labeled_button("printer", tr!("common.labels"), Palette::for_ui(ui).ink),
-                ),
-            ).inner.clicked();
-            self.pdf |= workshop_controls::export_pdf_button(&mut columns[1], enabled && self.view.is_some()).clicked();
+        // The export label is the longer one in every language, so it gets the wider share.
+        let gap = ui.spacing().item_spacing.x;
+        let labels_width = ((ui.available_width() - gap) * LABELS_BUTTON_SHARE).floor();
+        ui.horizontal_top(|ui| {
+            self.labels |= ui
+                .allocate_ui_with_layout(
+                    egui::vec2(labels_width, 0.),
+                    egui::Layout::top_down_justified(egui::Align::Center),
+                    |ui| {
+                        ui.add_enabled(
+                            enabled,
+                            icons::labeled_button(
+                                "printer",
+                                tr!("common.labels"),
+                                Palette::for_ui(ui).ink,
+                            ),
+                        )
+                    },
+                )
+                .inner
+                .clicked();
+            self.pdf |=
+                workshop_controls::export_pdf_button(ui, enabled && matches!(self.report, Report::Ready(..))).clicked();
         });
     }
 
@@ -185,10 +217,11 @@ impl BenchUpApp {
         let result = cache.view(&ctx, revision, &model, &scope, layout);
         let view = cutting_view::finished(result);
         let highlighted = view.as_ref().map(|view| self.selected_cut_parts(view)).unwrap_or_default();
-        let totals = view
-            .as_ref()
-            .ok()
-            .map(|view| cutting_view::totals(view, &self.general_settings.stock));
+        let report = match result {
+            None => Report::Calculating,
+            Some(Err(_)) => Report::Unavailable,
+            Some(Ok(view)) => Report::Ready(view, cutting_view::totals(view, &self.general_settings.stock)),
+        };
         let table_clicked = std::mem::take(&mut self.project.cut_list.table_clicked);
         if table_clicked || self.project.cut_list.highlighted.is_none() {
             self.project.cut_list.reveal_part = self.selected.first().copied();
@@ -204,8 +237,7 @@ impl BenchUpApp {
         let mut widths = [self.left_inspector_width, self.inspector_width];
         let mut sections = Sections {
             app: self,
-            view: view.as_ref().ok().copied(),
-            totals: totals.as_ref(),
+            report,
             selection: &mut selection,
             labels: false,
             pdf: false,
@@ -217,6 +249,9 @@ impl BenchUpApp {
         let mut table_pick = None;
 
         workshop_controls::report_page(ui, TABLE_SCROLL, tr!("app.main_section.cut_list"), |ui| {
+            if ui.button(tr!("cnc.title")).clicked() {
+                self.switch_main_section(MainSection::Cnc, &ctx);
+            }
             ui.text_weak(tr!("cutting_view.lead"));
             match &view {
                 Ok(view) => {
@@ -344,13 +379,8 @@ impl BenchUpApp {
                 return;
             }
             let input_id = ui.make_persistent_id(("cut_allowance_input", id, current));
-            input = selection_toolbar::dimension_field(
-                ui,
-                input_id,
-                &display,
-                editable,
-                None,
-                |ui, edit| {
+            input =
+                selection_toolbar::dimension_field(ui, input_id, &display, editable, |ui, edit| {
                     ui.add(edit.desired_width(ui.available_width()))
                         .accessible_name(label)
                         .on_hover_text(hint)

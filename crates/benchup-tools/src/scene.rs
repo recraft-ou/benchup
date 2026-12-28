@@ -385,11 +385,18 @@ pub fn joint_detail(model: &Model, id: u64) -> Option<Value> {
     let connection = &model.connections[&id];
     if let ConnectionOperation::Joinery(s) = &connection.operation {
         let axes = ["x", "y", "z"];
-        joint["roles"] = json!({
-            "a": "carries the tenon, tongue, tails, fingers or lap (the board that goes into the other)",
-            "b": "receives the mortise, groove, sockets or lap",
-        });
         use benchup_core::joinery::JointKind;
+        joint["roles"] = if s.kind == JointKind::Screw {
+            json!({
+                "a": "is drilled through and countersunk (the board the screw heads sit in)",
+                "b": "receives the pilot holes (the board the screws bite into)",
+            })
+        } else {
+            json!({
+                "a": "carries the tenon, tongue, tails, fingers or lap (the board that goes into the other)",
+                "b": "receives the mortise, groove, sockets or lap",
+            })
+        };
         let mut params = json!({
             "depth_axis": s.depth_axis, "width_axis": s.width_axis,
             "depth_axis_name": axes[s.depth_axis.min(2)], "width_axis_name": axes[s.width_axis.min(2)],
@@ -417,6 +424,13 @@ pub fn joint_detail(model: &Model, id: u64) -> Option<Value> {
                 params["taper_degrees"] = json!(s.taper_degrees);
             }
             JointKind::Finger => params["fingers"] = json!(s.fingers),
+            JointKind::Screw => {
+                params["pocket_count"] = json!(s.pocket_count);
+                params["pocket_thickness_mm"] = json!(mm(s.pocket_thickness));
+                params["screw_length_mm"] = json!(mm(s.screw_length));
+                params["screw_head_mm"] = json!(mm(s.screw_head));
+                params["screw_end_distance_mm"] = json!(mm(s.screw_end_distance));
+            }
             JointKind::PocketScrew
             | JointKind::Dowel
             | JointKind::Biscuit
@@ -451,6 +465,9 @@ pub fn joint_detail(model: &Model, id: u64) -> Option<Value> {
         if let Some(stock) = stock {
             let overlap = stock.overlap();
             joint["overlap_mm"] = point_mm(overlap.bounds.1 - overlap.bounds.0);
+            if let Some(spacing) = stock.screw_spacing(s) {
+                joint["screw_spacing_mm"] = json!(mm(spacing));
+            }
             if let Some(geometry) = joint_geometry(s, &stock) {
                 joint["geometry"] = geometry;
             }
@@ -563,7 +580,8 @@ fn joint_geometry(
         JointKind::Finger => {}
         // Pocket cuts use their own dimensions and can extend beyond the
         // overlap; the traditional profile bounds would misrepresent them.
-        JointKind::PocketScrew
+        JointKind::Screw
+        | JointKind::PocketScrew
         | JointKind::Dowel
         | JointKind::Biscuit
         | JointKind::Domino
@@ -617,23 +635,29 @@ fn joint_geometry(
 
 /// Stable scene names for all joint kinds (mortise_tenon, tongue_groove, ...).
 pub fn joint_kind(connection: &benchup_core::connections::Connection) -> &'static str {
-    use benchup_core::joinery::JointKind;
     match &connection.operation {
-        ConnectionOperation::Joinery(settings) => match settings.kind {
-            JointKind::MortiseTenon => "mortise_tenon",
-            JointKind::HalfLap => "half_lap",
-            JointKind::TongueGroove => "tongue_groove",
-            JointKind::Rabbet => "rabbet",
-            JointKind::Dovetail => "dovetail",
-            JointKind::Finger => "finger",
-            JointKind::Biscuit => "biscuit",
-            JointKind::PocketScrew => "pocket_screw",
-            JointKind::Dowel => "dowel",
-            JointKind::Domino => "domino",
-            JointKind::Groove => "groove",
-            JointKind::LooseTongue => "loose_tongue",
-        },
+        ConnectionOperation::Joinery(settings) => joint_kind_name(settings.kind),
         ConnectionOperation::Fasteners(_) => "fasteners",
+    }
+}
+
+/// The name of a joint kind in the scene and in the estimate settings.
+pub fn joint_kind_name(kind: benchup_core::joinery::JointKind) -> &'static str {
+    use benchup_core::joinery::JointKind;
+    match kind {
+        JointKind::MortiseTenon => "mortise_tenon",
+        JointKind::HalfLap => "half_lap",
+        JointKind::TongueGroove => "tongue_groove",
+        JointKind::Rabbet => "rabbet",
+        JointKind::Dovetail => "dovetail",
+        JointKind::Finger => "finger",
+        JointKind::Biscuit => "biscuit",
+        JointKind::PocketScrew => "pocket_screw",
+        JointKind::Screw => "screw",
+        JointKind::Dowel => "dowel",
+        JointKind::Domino => "domino",
+        JointKind::Groove => "groove",
+        JointKind::LooseTongue => "loose_tongue",
     }
 }
 

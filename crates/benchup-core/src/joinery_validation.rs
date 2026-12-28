@@ -1,11 +1,12 @@
 //! Non-destructive checks on full, machined stock, before inspection clipping.
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum JointFault {
     Detached,
     Interference,
     TenonsCollide,
+    ReversedTee,
     InvalidCut,
     NoOverlap,
 }
@@ -16,13 +17,14 @@ impl JointFault {
             Self::Detached => tr!("joinery.detached"),
             Self::Interference => tr!("joinery.interference"),
             Self::TenonsCollide => tr!("joinery.collision"),
+            Self::ReversedTee => tr!("joinery.swap_first_and_second_boards"),
             Self::NoOverlap => tr!("joinery.no_overlap"),
             Self::InvalidCut => tr!("joinery.invalid_cut"),
         }
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct JointDefect {
     pub fault: JointFault,
     /// A fragment belongs to one board. A shared cut volume belongs to both.
@@ -57,6 +59,28 @@ impl JointDefect {
             anchor: (lo + hi) * 0.5,
             triangles,
         }
+    }
+}
+
+impl JoineryOptions {
+    /// Highlight the shared patch of two touching rectangular boards.
+    pub fn face_contact_defect(&self) -> Option<JointDefect> {
+        let axis = self.contact_axis?;
+        let (lo, hi) = self.geometry.bounds;
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        let mut along_u = lo;
+        let mut along_v = lo;
+        along_u[u] = hi[u];
+        along_v[v] = hi[v];
+        let frame = self.geometry.frame;
+        let [a, b, c, d] = [lo, along_u, hi, along_v].map(|point| frame.world(point));
+        Some(JointDefect {
+            fault: JointFault::NoOverlap,
+            member: None,
+            anchor: frame.world((lo + hi) * 0.5),
+            triangles: vec![[a, b, c], [a, c, d]],
+        })
     }
 }
 
@@ -238,8 +262,39 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{board_at, pair};
+    use super::super::tests::{board_at, pair, pair_settings};
     use super::*;
+
+    #[test]
+    fn touching_tee_highlights_only_the_shared_rectangle_in_both_orders() {
+        let mut stock = Model::default();
+        let crossbar = board_at(&mut stock, DVec3::ZERO, DVec3::new(0.3, 0.1, 0.04), false);
+        let stem = board_at(
+            &mut stock,
+            DVec3::new(0.15, 0.1, 0.),
+            DVec3::new(0.25, 0.4, 0.04),
+            false,
+        );
+        let angle = 27_f64;
+        stock.rotate_selection(&BTreeSet::from([crossbar, stem]), DVec3::ZERO, DVec3::Z, angle).unwrap();
+        let unrotate = glam::DQuat::from_rotation_z(-angle.to_radians());
+        let lo = DVec3::new(0.15, 0.1, 0.);
+        let hi = DVec3::new(0.25, 0.1, 0.04);
+        for members in [[crossbar, stem], [stem, crossbar]] {
+            let contact = stock.prepare_joinery(members).unwrap().face_contact_defect().unwrap();
+            assert_eq!(contact.member, None);
+            assert!((unrotate * contact.anchor).distance((lo + hi) * 0.5) < EPS);
+            let mut area = 0.;
+            for triangle in contact.triangles {
+                let [a, b, c] = triangle.map(|point| unrotate * point);
+                for point in [a, b, c] {
+                    assert!(point.distance(point.clamp(lo, hi)) < EPS);
+                }
+                area += (b - a).cross(c - a).length() * 0.5;
+            }
+            assert!((area - 0.004).abs() < EPS);
+        }
+    }
 
     #[test]
     fn wrong_axis_detaches_a_tenon_and_correction_removes_the_fault() {
@@ -359,10 +414,7 @@ mod tests {
         let overlap = stock.prepare_joinery(members).unwrap().overlap();
         for kind in JointKind::ALL {
             let mut result = stock.clone();
-            let settings = JointSettings {
-                kind,
-                ..Default::default()
-            };
+            let settings = pair_settings(kind);
             result
                 .test_cut_joint(members, &settings)
                 .unwrap_or_else(|e| panic!("{kind:?}: {e}"));

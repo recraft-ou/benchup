@@ -560,7 +560,7 @@ impl BenchUpApp {
             ui.text_label(
                 RichText::new(value)
                     .monospace()
-                    .size(22.)
+                    .size(text_size::FIGURE)
                     .color(Palette::for_ui(ui).green),
             );
         }
@@ -838,7 +838,7 @@ pub(super) fn measurement_label_shape(
     text: String,
     color: Color32,
 ) -> (Rect, egui::Shape) {
-    let galley = p.layout_no_wrap(text, FontId::monospace(12.), color);
+    let galley = p.layout_no_wrap(text, FontId::monospace(text_size::SECONDARY), color);
     let rect = Rect::from_center_size(at, galley.size() + egui::vec2(12., 8.));
     (
         rect,

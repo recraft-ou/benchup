@@ -98,6 +98,11 @@ jobs:
       - name: Warm release libraries
         run: bash scripts/ci_cargo.sh build -p benchup-app --lib --release --locked --target "${{ matrix.target }}"
 
+      # Releases build the command-line tool separately from the app.
+      - name: Warm command-line tool
+        if: matrix.platform != 'wasm'
+        run: bash scripts/ci_cargo.sh build -p benchup-cli --bin benchup --release --locked --target "${{ matrix.target }}"
+
       - name: Warm desktop compatibility test dependencies
         if: matrix.platform != 'wasm'
         run: |

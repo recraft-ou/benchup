@@ -30,6 +30,7 @@ mod reparent;
 pub mod selection;
 pub mod solids;
 pub mod drill;
+pub mod drill_grid;
 pub mod surface_treatment;
 pub mod tags;
 pub mod units;
@@ -357,3 +358,7 @@ mod face_center_tests;
 
 #[cfg(test)]
 mod visible_snap_tests;
+mod relations;
+pub use relations::{RelationKind, EdgeRelation};
+mod parametric;
+pub use parametric::Constraint;

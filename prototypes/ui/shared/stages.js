@@ -104,7 +104,21 @@
     for (const el of outputs) {
       const name = names.get(el);
       setText(el, "");
-      el.insertAdjacentHTML("beforeend", `<span class="ico">${iconTag(INFO[name].icon, 18)}</span><span class="nm">${name}<small>${INFO[name].sub}</small></span><span class="tick">✓</span>`);
+      const icon = document.createElement("i");
+      icon.dataset.icon = INFO[name].icon;
+      icon.dataset.size = "18";
+      const iconSlot = document.createElement("span");
+      iconSlot.className = "ico";
+      iconSlot.append(icon);
+      const title = document.createElement("span");
+      title.className = "nm";
+      const description = document.createElement("small");
+      description.textContent = INFO[name].sub;
+      title.append(name, description);
+      const tick = document.createElement("span");
+      tick.className = "tick";
+      tick.textContent = "✓";
+      el.append(iconSlot, title, tick);
       el.setAttribute("role", "menuitem");
       pop.appendChild(el);
     }

@@ -1,4 +1,4 @@
-use super::{BenchUpApp, egui};
+use super::egui;
 use egui::menu::MenuState;
 use egui::{Id, Key, PointerButton, Popup, PopupCloseBehavior, Response, Ui};
 use std::time::Duration;
@@ -117,11 +117,10 @@ pub(super) fn show_main_menu(response: &Response, content: impl FnOnce(&mut Ui))
         held.then_some(MenuPress::Held)
     };
 
-    let popup = Popup::menu(response)
+    let popup = crate::menu::popup(response)
         .open_memory((started || clicked || hover_open).then_some(egui::SetOpenCommand::Bool(true)))
         // Check the whole menu tree for outside clicks after its submenus have been shown.
         .close_behavior(PopupCloseBehavior::IgnoreClicks)
-        .style(BenchUpApp::menu_style)
         .show(|ui| {
             if let Some(press) = press {
                 ui.data_mut(|data| data.insert_temp(MenuPress::id(), press));
@@ -163,7 +162,11 @@ pub(super) fn show_main_menu(response: &Response, content: impl FnOnce(&mut Ui))
 }
 
 pub(super) fn show_section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
-    ui.menu_button(title, content).response.menu_press_target();
+    let button = egui::Button::new(title).right_text(crate::menu::submenu_arrow());
+    egui::menu::SubMenuButton::from_button(button)
+        .ui(ui, content)
+        .0
+        .menu_press_target();
 }
 
 #[cfg(test)]

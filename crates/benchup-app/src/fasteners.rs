@@ -168,7 +168,7 @@ impl BenchUpApp {
         };
         let eligible = self.fastener_pair_eligible(ui.ctx(), members);
         if !eligible {
-            ui.colored_label(Color32::LIGHT_RED, self.fastener_pair_block_reason(ui.ctx(), members));
+            ui.colored_label(error_text(ui, Color32::LIGHT_RED), self.fastener_pair_block_reason(ui.ctx(), members));
         }
         let mut objects = members.to_vec();
         ui.control_checkbox(
@@ -224,7 +224,7 @@ impl BenchUpApp {
             }
             let evaluation = connection.evaluate(&self.doc.model);
             for error in &evaluation.errors {
-                ui.colored_label(Color32::LIGHT_RED, error);
+                ui.colored_label(error_text(ui, Color32::LIGHT_RED), error);
             }
             for warning in evaluation
                 .placements
@@ -232,7 +232,7 @@ impl BenchUpApp {
                 .flat_map(|p| &p.warnings)
                 .collect::<BTreeSet<_>>()
             {
-                ui.colored_label(Color32::YELLOW, warning);
+                ui.colored_label(warning_text(ui, Color32::YELLOW), warning);
             }
             ui.text_label(tr!(
                 "fasteners.preview_fasteners",
@@ -322,7 +322,7 @@ impl BenchUpApp {
                 });
                 let evaluation = connection.evaluate(&self.doc.model);
                 for error in &evaluation.errors {
-                    ui.colored_label(Color32::LIGHT_RED, error);
+                    ui.colored_label(error_text(ui, Color32::LIGHT_RED), error);
                 }
                 for warning in evaluation
                     .placements
@@ -330,7 +330,7 @@ impl BenchUpApp {
                     .flat_map(|p| &p.warnings)
                     .collect::<BTreeSet<_>>()
                 {
-                    ui.colored_label(Color32::YELLOW, warning);
+                    ui.colored_label(warning_text(ui, Color32::YELLOW), warning);
                 }
                 let ConnectionOperation::Fasteners(settings) = &connection.operation else { return; };
                 ui.text_label(tr!(
@@ -411,7 +411,7 @@ impl BenchUpApp {
             });
         }
         if invalid > 0 {
-            ui.colored_label(Color32::LIGHT_RED,tr!("fasteners.invalid_connections", count = invalid));
+            ui.colored_label(error_text(ui, Color32::LIGHT_RED),tr!("fasteners.invalid_connections", count = invalid));
         }
         ui.text_weak(tr!("fasteners.review_geometric_warnings_before_purchasing_structural_strength_has"));
     }
@@ -478,7 +478,7 @@ impl BenchUpApp {
                             point,
                             Align2::LEFT_BOTTOM,
                             tr!("fasteners.invalid_fastener_connection"),
-                            FontId::proportional(12.),
+                            FontId::proportional(text_size::SECONDARY),
                             Color32::LIGHT_RED,
                         );
                     }

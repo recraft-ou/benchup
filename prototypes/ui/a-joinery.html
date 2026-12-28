@@ -615,7 +615,13 @@
             <div class="nm">${jointTitle(j)}<small>${j.loc}${j.custom ? " · custom" : ""}</small></div>
             ${j.id === selected && dirty() ? '<span class="tag" style="background:var(--warn-bg);color:var(--warn-strong)">edited</span>' : ""}</div>`;
         }).join("");
-    }).join("") || `<div class="empty">No joints match “${filter}”.</div>`;
+    }).join("");
+    if (!shown.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = `No joints match “${filter}”.`;
+      host.appendChild(empty);
+    }
     host.querySelectorAll(".jrow").forEach((r) => (r.onclick = () => selectJoint(r.dataset.id)));
     const c = document.getElementById("contacts");
     c.innerHTML = `<button class="contacts-toggle" id="ctoggle"><span>Contacts without a joint</span><span style="display:flex;gap:8px;align-items:center"><span class="count-pill">${contacts.length}</span>${icon(contactsOpen ? "chevronDown" : "chevronRight", 14)}</span></button>` +

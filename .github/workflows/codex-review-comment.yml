@@ -1,0 +1,19 @@
+name: Codex review comment
+run-name: Codex review comment ${{ github.event.comment.id }}
+
+on:
+  pull_request_review_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.event.comment.user.type == 'User' && contains(github.event.comment.body, '@dude')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      # Fork review events lack secrets. The trusted workflow uses the run name
+      # only to locate the comment, then verifies the author and command via GitHub.
+      - name: Signal the BenchUp GitHub assistant
+        run: ':'

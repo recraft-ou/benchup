@@ -1,6 +1,7 @@
 //! Text keeps natural glyph spacing even inside full-width control layouts.
 #[cfg(test)]
 use crate::test_ui::ContextExt as _;
+use crate::theme::TextWeight as _;
 use eframe::egui::{self, Response, RichText, Ui, Widget, WidgetText};
 
 pub(crate) struct Label(egui::Label);
@@ -70,7 +71,7 @@ impl TextUi for Ui {
         self.text_label(text.into().small())
     }
     fn text_strong(&mut self, text: impl Into<RichText>) -> Response {
-        self.text_label(text.into().strong())
+        self.text_label(text.into().semibold())
     }
     fn text_weak(&mut self, text: impl Into<RichText>) -> Response {
         self.text_label(text.into().weak())

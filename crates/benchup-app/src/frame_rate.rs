@@ -1,4 +1,5 @@
 //! Optional frame timing for performance diagnostics on desktop and web.
+use crate::theme::text_size;
 use benchup_core::tr;
 use eframe::egui::{self, FontId, Rect};
 
@@ -53,7 +54,7 @@ pub(crate) fn paint(ui: &egui::Ui, viewport: Rect) {
     let painter = ui
         .painter()
         .with_clip_rect(viewport.intersect(ui.clip_rect()));
-    let galley = painter.layout_no_wrap(text, FontId::monospace(11.), colors.ink);
+    let galley = painter.layout_no_wrap(text, FontId::monospace(text_size::SMALL), colors.ink);
     let size = galley.size() + egui::vec2(12., 8.);
     let rect = Rect::from_min_size(viewport.left_bottom() + egui::vec2(8., -8. - size.y), size);
     painter.rect_filled(rect, 4, colors.paper.gamma_multiply(0.94));

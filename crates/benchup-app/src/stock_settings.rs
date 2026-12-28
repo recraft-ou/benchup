@@ -1,7 +1,7 @@
 //! Reusable purchasing catalog. Geometry and project assignments remain in documents.
+use super::settings_ui::fields;
 use benchup_core::tr;
 use super::*;
-use crate::inspector_table::{Column, InspectorTable};
 #[cfg(test)]
 use crate::test_ui::ContextExt as _;
 use benchup_core::LengthUnit;
@@ -222,21 +222,40 @@ impl DimensionLockOverrides {
     }
 }
 
-const LOCK_BUTTON_WIDTH: f32 = 22.;
-
-pub(super) fn dimension_lock_button(ui: &mut egui::Ui, dimension: &str, locked: bool) -> bool {
-    let action = if locked { tr!("context_menu.unlock") } else { tr!("context_menu.lock") };
-    let label = format!("{dimension} · {action}");
-    let response = ui.add_sized(
-        [LOCK_BUTTON_WIDTH, ui.spacing().interact_size.y],
-        egui::Button::new("").selected(locked).frame_when_inactive(false),
-    );
-    let color = if locked { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
-    icons::line_icon(ui.painter(), response.rect.center(), if locked { "lock" } else { "unlock" }, color);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), locked, &label)
-    });
-    response.on_hover_text(label).clicked()
+pub(super) fn dimension_input(
+    ui: &mut egui::Ui,
+    dimension: &str,
+    locked: bool,
+    input: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> bool {
+    settings_ui::input_with_action(ui, true, input, |ui| {
+        let action = if locked {
+            tr!("context_menu.unlock")
+        } else {
+            tr!("context_menu.lock")
+        };
+        let label = format!("{dimension} · {action}");
+        let size = ui.spacing().interact_size.y;
+        let response = ui.add_sized([size, size], egui::Button::new("").frame(false));
+        let colors = Palette::for_ui(ui);
+        let color = if response.hovered() || response.has_focus() {
+            colors.accent
+        } else if locked {
+            colors.ink
+        } else {
+            colors.muted
+        };
+        icons::line_icon(
+            ui.painter(),
+            response.rect.center(),
+            if locked { "lock" } else { "unlock" },
+            color,
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), locked, &label)
+        });
+        response.on_hover_text(label)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -246,6 +265,7 @@ pub(super) struct Settings {
     pub currency_filter: String,
     pub units: LengthUnit,
     pub wood: Vec<Stock>,
+    pub wood_defaults_initialized: bool,
     pub projects: std::collections::BTreeMap<String, ProjectUsage>,
     pub finishes: Vec<finish_settings::Finish>,
 }
@@ -259,6 +279,14 @@ pub(super) struct ProjectUsage {
     pub materials: std::collections::BTreeMap<benchup_core::MaterialId, usize>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct CatalogView {
+    pub products_tab: bool,
+    pub search: [String; 2],
+    pub selected: [Option<benchup_core::MaterialId>; 2],
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -266,6 +294,7 @@ impl Default for Settings {
             currency_filter: String::new(),
             units: LengthUnit::Millimeters,
             wood: Vec::new(),
+            wood_defaults_initialized: false,
             projects: Default::default(),
             finishes: Vec::new(),
         }
@@ -273,6 +302,55 @@ impl Default for Settings {
 }
 
 impl Settings {
+    // Seed after restoring the language. An empty catalog can also be a saved user choice.
+    pub(super) fn initialize_wood_stock(&mut self) {
+        if self.wood_defaults_initialized {
+            return;
+        }
+        self.wood_defaults_initialized = true;
+        if !self.wood.is_empty() {
+            return;
+        }
+
+        const INCH: f64 = 25.4;
+        let board = |name: String, thickness: f64, width: f64| Stock {
+            name,
+            wood_type: WoodType::SolidWood,
+            thickness_mm: thickness * INCH,
+            width_mm: width * INCH,
+            length_mm: 96. * INCH,
+            ..Stock::default()
+        };
+        // Nominal labels, dressed cross-sections in inches.
+        for (nominal, size, thickness, width) in [
+            (4, 4, 3.5, 3.5),
+            (2, 4, 1.5, 3.5),
+            (2, 6, 1.5, 5.5),
+            (2, 10, 1.5, 9.25),
+        ] {
+            self.wood.push(Stock {
+                dimension_locks: DimensionLocks { width: true, ..Default::default() },
+                ..board(format!("{nominal}×{size}"), thickness, width)
+            });
+        }
+        self.wood.push(Stock {
+            wood_type: WoodType::Plywood,
+            ..board(tr!("stock_settings.plywood").into(), 0.75, 48.)
+        });
+        for (name, source) in [
+            (tr!("stock_settings.pine"), "Pine"),
+            (tr!("stock_settings.white_oak"), "White oak"),
+            (tr!("stock_settings.hard_maple"), "Hard maple"),
+            (tr!("stock_settings.black_walnut"), "Black walnut"),
+            (tr!("stock_settings.western_red_cedar"), "Western red cedar"),
+        ] {
+            self.wood.push(Stock {
+                appearance_color: Some(default_wood_color(source, WoodType::SolidWood)),
+                ..board(name.into(), 0.75, 5.5)
+            });
+        }
+    }
+
     pub(super) fn wood_definitions(
         &self,
     ) -> std::collections::BTreeMap<benchup_core::MaterialId, benchup_core::StockMaterial> {
@@ -345,162 +423,411 @@ impl Settings {
         finish_settings::normalize(&mut self.finishes);
     }
 
-    pub(super) fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        type_filters: &mut std::collections::BTreeMap<String, String>,
-    ) -> Option<benchup_core::MaterialId> {
-        let mut requested_removal = None;
-        ui.text_weak(tr!("stock_settings.save_the_wood_stock_and_finishing_products_you"));
-        ui.horizontal_wrapped(|ui| {
-            ui.text_label(tr!("stock_settings.currency"));
-            currency::selector(ui, &mut self.currency, &mut self.currency_filter)
-                .on_hover_text(tr!("stock_settings.used_for_all_prices_and_cost_estimates_in"));
-            ui.text_label(tr!("stock_settings.sizing_units"));
+    pub(super) fn options(&mut self, ui: &mut egui::Ui, products: bool) {
+        ui.text_weak(
+            RichText::new(tr!("stock_settings.currency"))
+                .size(13.)
+                .semibold(),
+        );
+        currency::selector_with_width(ui, &mut self.currency, &mut self.currency_filter, 100.)
+            .on_hover_text(tr!(
+                "stock_settings.used_for_all_prices_and_cost_estimates_in"
+            ));
+        if !products {
+            ui.text_weak(
+                RichText::new(tr!("stock_settings.sizing_units"))
+                    .size(13.)
+                    .semibold(),
+            );
             crate::theme::select_box("stock_sizing_units")
-                .selected_text(self.units.label())
+                .width(110.)
+                .selected_text(self.units.symbol())
                 .show_ui(ui, |ui| {
                     for &unit in LengthUnit::ALL {
                         ui.selectable_value(&mut self.units, unit, unit.label());
                     }
                 });
-        });
-        sidebar::inspector_section(ui, tr!("stock_settings.wood"), "settings/stock/wood", true, |ui| {
-            if self.wood.is_empty() {
-                ui.text_weak(
-                    tr!("stock_settings.no_wood_stock_yet_add_a_board_or"),
-                );
-            } else {
-                let key = "settings/stock/wood/table";
-                let scroll = sidebar::restored_scroll_area(
-                    ui,
-                    key,
-                    egui::ScrollArea::horizontal()
-                        .id_salt(key)
-                        .auto_shrink([false, true]),
-                );
-                let mut table = InspectorTable::new(
-                    ui.available_width(),
-                    [
-                        Column::at_least(100.),
-                        Column::at_least(150.),
-                        Column::at_least(90.),
-                        Column::at_least(90.),
-                        Column::at_least(90.),
-                        Column::at_least(112.),
-                        Column::at_least(92.),
-                        Column::fixed(28.),
-                    ],
-                )
-                .striped();
-                let output = scroll.show(ui, |ui| {
-                    table.header(
-                        ui,
-                        [
-                            tr!("stock_settings.stock"),
-                            tr!("stock_settings.type"),
-                            tr!("stock_settings.thickness"),
-                            tr!("stock_settings.width"),
-                            tr!("stock_settings.length"),
-                            tr!("stock_settings.price_piece"),
-                            tr!("finish_settings.appearance_color"),
-                            "",
-                        ],
-                    );
-                    for stock in &mut self.wood {
-                        table.row(ui, stock.id, |column, ui| {
-                            let factor = self.units.factor() * 1000.;
-                            match column {
-                                0 => {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut stock.name)
-                                            .hint_text(tr!("stock_settings.e_g_pine_2_4"))
-                                            .char_limit(120),
-                                    );
-                                }
-                                1 => {
-                                    use super::searchable_selector::{Choice, SearchableSelector};
-                                    let key = format!("settings/stock/wood/{}/type", stock.id);
-                                    SearchableSelector {
-                                        id_salt: egui::IdSalt::new((&key, "selector")),
-                                        scroll_key: &format!("{key}/results"),
-                                        selected: egui::Atoms::new(stock.wood_type.label()),
-                                        width: ui.available_width(),
-                                        popup_width: 240.,
-                                        hint: tr!("stock_settings.search_wood_types"),
-                                        empty_text: tr!("stock_settings.no_wood_types_match_your_search"),
+        }
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        type_filters: &mut std::collections::BTreeMap<String, String>,
+        view: &mut CatalogView,
+    ) -> Option<benchup_core::MaterialId> {
+        let products = view.products_tab;
+        let index = usize::from(products);
+        let query = &mut view.search[index];
+        let selected = &mut view.selected[index];
+        let mut requested_removal = None;
+        let key = if products {
+            "settings/stock/finishes/table"
+        } else {
+            "settings/stock/wood/table"
+        };
+        let width = ui.available_width();
+        let stacked = width < 580.;
+        let layout = if stacked {
+            egui::Layout::top_down(egui::Align::Min)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Min)
+        };
+        let list_width = if stacked { width } else { width * 0.323 };
+        let list_height = if stacked { 138. } else { 254. };
+        ui.with_layout(layout, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(list_width, list_height + 108.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    let palette = Palette::for_ui(ui);
+                    egui::Frame::new()
+                        .inner_margin(11)
+                        .fill(palette.canvas)
+                        .stroke((1., palette.border))
+                        .corner_radius(8)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 8.;
+                            let hint = if products {
+                                tr!("finish_settings.search_name_or_type")
+                            } else {
+                                tr!("stock_settings.search_name_or_size")
+                            };
+                            ui.add(
+                                egui::TextEdit::singleline(query)
+                                    .desired_width(ui.available_width())
+                                    .hint_text(hint),
+                            );
+                            let filter = query.trim().to_lowercase();
+                            let mut first = None;
+                            let mut matched = false;
+                            let scroll = sidebar::restored_scroll_area(
+                                ui,
+                                key,
+                                egui::ScrollArea::vertical()
+                                    .id_salt(key)
+                                    .max_height(list_height)
+                                    .auto_shrink([false, false]),
+                            );
+                            let output = scroll.show(ui, |ui| {
+                                let mut item = |id, name: &str, details: String, color: Color32| {
+                                    if !filter.is_empty()
+                                        && !format!("{name} {details}")
+                                            .to_lowercase()
+                                            .contains(&filter)
+                                    {
+                                        return;
                                     }
-                                    .show(
-                                        ui,
-                                        &mut stock.wood_type,
-                                        type_filters.entry(key.clone()).or_default(),
-                                        WoodType::ALL
-                                            .into_iter()
-                                            .map(|kind| Choice::new(kind, kind.label()))
-                                            .collect(),
-                                    );
-                                }
-                                2..=4 => {
-                                    let (dimension, locked, label) = match column {
-                                        2 => (&mut stock.thickness_mm, &mut stock.dimension_locks.thickness, tr!("stock_settings.thickness")),
-                                        3 => (&mut stock.width_mm, &mut stock.dimension_locks.width, tr!("stock_settings.width")),
-                                        _ => (&mut stock.length_mm, &mut stock.dimension_locks.length, tr!("stock_settings.length")),
-                                    };
-                                    ui.horizontal(|ui| {
-                                        let mut value = *dimension / factor;
-                                        let width = ui.available_width() - LOCK_BUTTON_WIDTH - ui.spacing().item_spacing.x;
-                                        let height = ui.spacing().interact_size.y;
-                                        if ui.add_sized(
-                                            [width, height],
-                                            egui::DragValue::new(&mut value)
-                                                .range((0.01 / factor)..=(1_000_000. / factor))
-                                                .speed(1. / factor)
-                                                .max_decimals(4),
-                                        ).changed() {
-                                            *dimension = value * factor;
+                                    first.get_or_insert(id);
+                                    let active = Some(id) == *selected;
+                                    matched |= active;
+                                    ui.push_id(id, |ui| {
+                                        let (r, response) = ui.allocate_exact_size(
+                                            egui::vec2(ui.available_width(), 40.),
+                                            Sense::click(),
+                                        );
+                                        if active || response.hovered() || response.has_focus() {
+                                            ui.painter().rect(
+                                                r,
+                                                7,
+                                                palette.surface,
+                                                (1., palette.border),
+                                                egui::StrokeKind::Inside,
+                                            );
                                         }
-                                        if dimension_lock_button(ui, label, *locked) {
-                                            *locked = !*locked;
+                                        let ink = if active { palette.accent } else { palette.ink };
+                                        ui.painter().rect_filled(
+                                            Rect::from_center_size(
+                                                r.left_center() + egui::vec2(24., 0.),
+                                                Vec2::splat(22.),
+                                            ),
+                                            5,
+                                            color,
+                                        );
+                                        let rect = r.shrink2(egui::vec2(0., 4.));
+                                        ui.scope_builder(
+                                            egui::UiBuilder::new()
+                                                .max_rect(Rect::from_min_max(
+                                                    rect.min + egui::vec2(46., 0.),
+                                                    rect.max - egui::vec2(31., 0.),
+                                                ))
+                                                .layout(egui::Layout::left_to_right(
+                                                    egui::Align::Center,
+                                                )),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(name).color(ink),
+                                                    )
+                                                    .truncate()
+                                                    .selectable(false),
+                                                );
+                                            },
+                                        );
+                                        if active {
+                                            let c = r.right_center() - egui::vec2(18., 0.);
+                                            ui.painter().add(egui::Shape::line(
+                                                vec![
+                                                    c + egui::vec2(-2., -4.),
+                                                    c + egui::vec2(2., 0.),
+                                                    c + egui::vec2(-2., 4.),
+                                                ],
+                                                (1.5, ink),
+                                            ));
+                                        }
+                                        response.widget_info(|| {
+                                            egui::WidgetInfo::selected(
+                                                egui::Role::Button,
+                                                ui.is_enabled(),
+                                                active,
+                                                name,
+                                            )
+                                        });
+                                        if response.on_hover_text(details).clicked() {
+                                            *selected = Some(id);
+                                            matched = true;
                                         }
                                     });
-                                }
-                                5 => {
-                                    ui.add(currency::price_input(&self.currency, &mut stock.price))
-                                        .on_hover_text(tr!("stock_settings.per_piece", self.currency));
-                                }
-                                6 => {
-                                    let fallback = default_wood_color(&stock.name, stock.wood_type);
-                                    finish_settings::tint_input(
-                                        ui,
-                                        &mut stock.appearance_color,
-                                        Some(fallback),
-                                    )
-                                }
-                                _ => {
-                                    if ui
-                                        .button(tr!("stock_settings.format"))
-                                        .on_hover_text(tr!("stock_settings.remove", stock.name))
-                                        .clicked()
-                                    {
-                                        requested_removal = Some(stock.id);
+                                };
+                                if products {
+                                    for product in &self.finishes {
+                                        let [r, g, b] = product
+                                            .appearance
+                                            .tint
+                                            .or(product.visual_preset().0)
+                                            .unwrap_or([218, 205, 180]);
+                                        item(
+                                            product.id,
+                                            &product.name,
+                                            product.finish_type.label().to_owned(),
+                                            Color32::from_rgb(r, g, b),
+                                        );
                                     }
+                                } else {
+                                    for stock in &self.wood {
+                                        item(
+                                            stock.id,
+                                            &stock.name,
+                                            stock.dimension_label(),
+                                            stock.color(),
+                                        );
+                                    }
+                                }
+                            });
+                            sidebar::remember_scroll(ui.ctx(), key, output.state.clamped_offset());
+                            if !matched {
+                                *selected = first;
+                            }
+                            let add = if products {
+                                tr!("finish_settings.add_finishing_product")
+                            } else {
+                                tr!("stock_settings.add_wood_stock")
+                            };
+                            if ui
+                                .add_sized([ui.available_width(), 34.], egui::Button::new(add))
+                                .clicked()
+                            {
+                                query.clear();
+                                if products {
+                                    let entry = finish_settings::Finish::default();
+                                    *selected = Some(entry.id);
+                                    self.finishes.push(entry);
+                                } else {
+                                    let entry = Stock::default();
+                                    *selected = Some(entry.id);
+                                    self.wood.push(entry);
                                 }
                             }
                         });
-                    }
-                });
-                sidebar::remember_scroll(ui.ctx(), key, output.state.clamped_offset());
-                ui.text_weak(tr!(
-                    "stock_settings.sizes_in_prices_in_per_piece",
-                    self.units.symbol(),
-                    self.currency
-                ));
-            }
-            if ui.button(tr!("stock_settings.add_wood_stock")).clicked() {
-                self.wood.push(Stock::default());
-            }
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 362.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    settings_ui::panel(ui, egui::Margin::symmetric(19, 12), |ui| {
+                        ui.set_min_height(336.);
+                        ui.spacing_mut().item_spacing.y = 13.;
+                        let Some(id) = *selected else {
+                            ui.text_weak(match (products, query.is_empty()) {
+                                (true, true) => tr!(
+                                    "finish_settings.no_finishing_products_yet_add_a_product_to"
+                                ),
+                                (true, false) => {
+                                    tr!("finish_settings.no_products_match_your_search")
+                                }
+                                (false, true) => {
+                                    tr!("stock_settings.no_wood_stock_yet_add_a_board_or")
+                                }
+                                (false, false) => {
+                                    tr!("stock_settings.no_stock_materials_match_your_search")
+                                }
+                            });
+                            return;
+                        };
+                        ui.push_id(id, |ui| {
+                            if products {
+                                if let Some(finish) = self.finishes.iter_mut().find(|f| f.id == id)
+                                {
+                                    if finish_settings::edit(ui, finish, &self.currency) {
+                                        self.finishes.retain(|f| f.id != id);
+                                        *selected = None;
+                                    }
+                                }
+                                return;
+                            }
+                            let Some(stock) = self.wood.iter_mut().find(|s| s.id == id) else {
+                                return;
+                            };
+                            ui.horizontal(|ui| {
+                                settings_ui::heading(ui, tr!("settings.stock_details"));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if settings_ui::remove(ui)
+                                            .on_hover_text(tr!("stock_settings.remove", stock.name))
+                                            .clicked()
+                                        {
+                                            requested_removal = Some(id);
+                                        }
+                                    },
+                                );
+                            });
+                            let mut edit = |column, ui: &mut egui::Ui| {
+                                let factor = self.units.factor() * 1000.;
+                                match column {
+                                    0 => {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut stock.name)
+                                                .hint_text(tr!("stock_settings.e_g_pine_2_4"))
+                                                .char_limit(120),
+                                        );
+                                    }
+                                    1 => {
+                                        use super::searchable_selector::{
+                                            Choice, SearchableSelector,
+                                        };
+                                        let key = format!("settings/stock/wood/{}/type", stock.id);
+                                        SearchableSelector {
+                                            id_salt: egui::IdSalt::new((&key, "selector")),
+                                            scroll_key: &format!("{key}/results"),
+                                            selected: egui::Atoms::new(stock.wood_type.label()),
+                                            width: ui.available_width(),
+                                            popup_width: 240.,
+                                            hint: tr!("stock_settings.search_wood_types"),
+                                            empty_text: tr!(
+                                                "stock_settings.no_wood_types_match_your_search"
+                                            ),
+                                        }
+                                        .show(
+                                            ui,
+                                            &mut stock.wood_type,
+                                            type_filters.entry(key.clone()).or_default(),
+                                            WoodType::ALL
+                                                .into_iter()
+                                                .map(|kind| Choice::new(kind, kind.label()))
+                                                .collect(),
+                                        );
+                                    }
+                                    2..=4 => {
+                                        let (dimension, locked, label) = match column {
+                                            2 => (
+                                                &mut stock.thickness_mm,
+                                                &mut stock.dimension_locks.thickness,
+                                                tr!("stock_settings.thickness"),
+                                            ),
+                                            3 => (
+                                                &mut stock.width_mm,
+                                                &mut stock.dimension_locks.width,
+                                                tr!("stock_settings.width"),
+                                            ),
+                                            _ => (
+                                                &mut stock.length_mm,
+                                                &mut stock.dimension_locks.length,
+                                                tr!("stock_settings.length"),
+                                            ),
+                                        };
+                                        let mut value = *dimension / factor;
+                                        if dimension_input(ui, label, *locked, |ui| {
+                                            let unit = self.units.symbol();
+                                            let display = format!("{value} {unit}");
+                                            let mut drag = egui::DragValue::new(&mut value)
+                                                .range((0.01 / factor)..=(1_000_000. / factor))
+                                                .speed(1. / factor)
+                                                .max_decimals(4);
+                                            // The sizing unit is also shown above the form.
+                                            if ui.available_width() >= 82. {
+                                                drag = drag.suffix(format!(" {unit}"));
+                                            }
+                                            let response = ui.add(drag).on_hover_text(display);
+                                            if response.changed() {
+                                                *dimension = value * factor;
+                                            }
+                                            response
+                                        }) {
+                                            *locked = !*locked;
+                                        }
+                                    }
+                                    5 => {
+                                        ui.add(currency::price_input(
+                                            &self.currency,
+                                            &mut stock.price,
+                                        ))
+                                        .on_hover_text(
+                                            tr!("stock_settings.per_piece", self.currency),
+                                        );
+                                    }
+                                    6 => {
+                                        let fallback =
+                                            default_wood_color(&stock.name, stock.wood_type);
+                                        finish_settings::tint_input(
+                                            ui,
+                                            &mut stock.appearance_color,
+                                            Some(fallback),
+                                        )
+                                    }
+                                    _ => unreachable!(),
+                                }
+                            };
+                            ui.add_space(5.);
+                            fields(
+                                ui,
+                                "identity",
+                                [tr!("stock_settings.stock"), tr!("stock_settings.type")],
+                                &mut edit,
+                            );
+                            ui.add_space(5.);
+                            fields(
+                                ui,
+                                "sizes",
+                                [
+                                    tr!("stock_settings.thickness"),
+                                    tr!("stock_settings.width"),
+                                    tr!("stock_settings.length"),
+                                ],
+                                |i, ui| edit(i + 2, ui),
+                            );
+                            ui.add_space(5.);
+                            fields(
+                                ui,
+                                "cost",
+                                [
+                                    tr!("stock_settings.price_piece"),
+                                    tr!("finish_settings.appearance_color"),
+                                ],
+                                |i, ui| edit(i + 5, ui),
+                            );
+                            ui.text_weak(tr!(
+                                "stock_settings.sizes_in_prices_in_per_piece",
+                                self.units.symbol(),
+                                self.currency
+                            ));
+                        });
+                    });
+                },
+            );
         });
-        finish_settings::show(ui, &mut self.finishes, &self.currency);
         requested_removal
     }
 }
@@ -508,15 +835,11 @@ impl Settings {
 impl Stock {
     /// What a stock picker lists: the name, the wood type or species when there is one, and the
     /// sizes ("Wood stock · Sugi (Japanese cedar) (19 × 89 × 2440 mm)").
-    pub(super) fn label(&self) -> String {
-        let name = typed_name(&self.name, self.wood_type);
-        tr!(
-            "stock_settings.mm",
-            name,
-            self.thickness_mm,
-            self.width_mm,
-            self.length_mm
-        )
+    pub(super) fn dimension_label(&self) -> String {
+        // Round only the displayed millimetres, including for previously saved stock.
+        let [thickness, width, length] = [self.thickness_mm, self.width_mm, self.length_mm]
+            .map(|mm| (mm * 100.).round() / 100.);
+        tr!("stock_settings.mm", typed_name(&self.name, self.wood_type), thickness, width, length)
     }
 
     pub(super) fn rgb(&self) -> [u8; 3] {
@@ -757,6 +1080,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wood_stock_labels_round_to_hundredths_without_trailing_zeroes() {
+        let stock = Stock {
+            name: "4×4".into(),
+            thickness_mm: 3.5 * 25.4,
+            width_mm: 3.5 * 25.4,
+            length_mm: 96. * 25.4,
+            ..Stock::default()
+        };
+        assert_eq!(stock.dimension_label(), tr!("stock_settings.mm", "4×4", "88.9", "88.9", "2438.4"));
+        let custom = Stock {
+            thickness_mm: 19.05,
+            width_mm: 234.948,
+            length_mm: 2400.,
+            ..stock
+        };
+        assert_eq!(custom.dimension_label(), tr!("stock_settings.mm", "4×4", "19.05", "234.95", "2400"));
+        assert_eq!(custom.width_mm, 234.948);
+    }
+
+    #[test]
+    fn wood_stock_defaults_use_dressed_sizes_and_cuttable_lengths() {
+        let mut settings = Settings::default();
+        settings.initialize_wood_stock();
+        assert_eq!(settings.wood.len(), 10);
+        assert_eq!(settings.wood_definitions().len(), 10);
+        let sizes = [(88.9, 88.9), (38.1, 88.9), (38.1, 139.7), (38.1, 234.95), (19.05, 1219.2)];
+        for (i, stock) in settings.wood.iter().enumerate() {
+            let (thickness, width) = sizes.get(i).copied().unwrap_or((19.05, 139.7));
+            assert!((stock.thickness_mm - thickness).abs() < 0.001);
+            assert!((stock.width_mm - width).abs() < 0.001);
+            assert!((stock.length_mm - 2438.4).abs() < 0.001);
+            assert_eq!(stock.dimension_locks, DimensionLocks {
+                thickness: true, width: i < 4, length: false,
+            });
+            assert_eq!(stock.wood_type, if i == 4 { WoodType::Plywood } else { WoodType::SolidWood });
+        }
+    }
+
+    #[test]
+    fn wood_stock_preserves_existing_catalog() {
+        let mut settings = Settings::default();
+        let custom = Stock::default();
+        settings.wood.push(custom.clone());
+        settings.initialize_wood_stock();
+        assert_eq!(settings.wood, [custom]);
+    }
+
+    #[test]
     fn legacy_stock_defaults_to_unspecified_and_all_types_round_trip() {
         let old: Stock = serde_json::from_str(r#"{"name":"Oak","price":12.5}"#).unwrap();
         assert_eq!(old.dimension_locks, DimensionLocks {
@@ -786,9 +1157,9 @@ mod tests {
             length_mm: 3000.,
             ..Default::default()
         };
-        assert_eq!(sugi.label(), "Wood stock · Sugi (Japanese cedar) (105 × 105 × 3000 mm)");
+        assert_eq!(sugi.dimension_label(), "Wood stock · Sugi (Japanese cedar) (105 × 105 × 3000 mm)");
         for wood_type in [WoodType::Unspecified, WoodType::Other] {
-            assert_eq!(Stock { wood_type, ..sugi.clone() }.label(), "Wood stock (105 × 105 × 3000 mm)");
+            assert_eq!(Stock { wood_type, ..sugi.clone() }.dimension_label(), "Wood stock (105 × 105 × 3000 mm)");
         }
     }
 
@@ -840,38 +1211,45 @@ mod tests {
             ..Default::default()
         };
         for currency in ["USD", "EUR"] {
-            settings.currency = currency.into();
-            let mut labels = Vec::new();
-            for _ in 0..3 {
-                let output = ctx.run_test_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200., 900.))),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        settings.show(ui, &mut Default::default());
-                    },
-                );
-                labels.clear();
-                for shape in &output.shapes {
-                    collect(&shape.shape, &mut labels);
+            for products_tab in [false, true] {
+                let mut view = CatalogView {
+                    products_tab,
+                    ..Default::default()
+                };
+                settings.currency = currency.into();
+                let mut labels = Vec::new();
+                for _ in 0..3 {
+                    let output = ctx.run_test_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(
+                                Pos2::ZERO,
+                                egui::vec2(1200., 900.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            // Count the currency on the price itself, independently
+                            // from the code shown in the header selector.
+                            settings.show(ui, &mut Default::default(), &mut view);
+                        },
+                    );
+                    labels.clear();
+                    for shape in &output.shapes {
+                        collect(&shape.shape, &mut labels);
+                    }
                 }
+                assert_eq!(
+                    labels.iter().filter(|text| text.trim() == currency).count(),
+                    1,
+                    "Selected price must display the currency: {labels:?}"
+                );
+                let unit = if products_tab { "container" } else { "piece" };
+                assert!(
+                    labels
+                        .iter()
+                        .any(|text| text.contains(&format!("Prices in {currency} per {unit}")))
+                );
             }
-            assert_eq!(
-                labels.iter().filter(|text| text.trim() == currency).count(),
-                2,
-                "Wood and finishing prices must both display the selected currency: {labels:?}"
-            );
-            assert!(
-                labels
-                    .iter()
-                    .any(|text| text.starts_with(&format!("Prices in {currency} per container")))
-            );
-            assert!(
-                labels
-                    .iter()
-                    .any(|text| text.contains(&format!("Prices in {currency} per piece")))
-            );
         }
     }
 

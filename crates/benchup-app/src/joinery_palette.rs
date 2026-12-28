@@ -1,6 +1,6 @@
 //! Native controls using the workshop prototype's monochrome icon strip.
 use super::*;
-pub(super) use workshop_controls::{border, group_heading, label_font, muted};
+pub(super) use workshop_controls::{border, group_heading, muted};
 
 pub(super) fn icon(ui: &egui::Ui, index: usize, rect: Rect, color: Color32) {
     let key = egui::Id::unique("joinery_workshop_icons");
@@ -36,7 +36,7 @@ pub(super) fn eye(color: Color32) -> egui::Atom<'static> {
     })
 }
 
-pub(super) fn move_arrows(color: Color32) -> egui::Atom<'static> {
+pub(in crate::app) fn move_arrows(color: Color32) -> egui::Atom<'static> {
     egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
         icon(ui, 12, args.rect, color)
     })
@@ -46,7 +46,7 @@ pub(super) fn glyph(kind: JointKind) -> usize {
     match kind {
         JointKind::MortiseTenon => 1,
         JointKind::Dowel => 2,
-        JointKind::PocketScrew => 4,
+        JointKind::PocketScrew | JointKind::Screw => 4,
         JointKind::Domino | JointKind::Groove | JointKind::TongueGroove => 3,
         JointKind::Dovetail => 5,
         JointKind::HalfLap | JointKind::Rabbet => 6,
@@ -54,6 +54,28 @@ pub(super) fn glyph(kind: JointKind) -> usize {
         JointKind::Biscuit => 9,
         JointKind::LooseTongue => 8,
     }
+}
+
+/// The icon strip has a single screw, used by pocket screws. Draw the straight
+/// one as a countersunk screw crossing from one board into the next.
+fn paint_kind(ui: &egui::Ui, kind: JointKind, rect: Rect, color: Color32) {
+    if kind != JointKind::Screw {
+        return icon(ui, glyph(kind), rect, color);
+    }
+    let at = |x: f32, y: f32| rect.min + rect.size() * egui::vec2(x, y);
+    let stroke = egui::Stroke::new(rect.width() / 16., color);
+    let painter = ui.painter();
+    for board in [
+        [at(0.1, 0.12), at(0.4, 0.12), at(0.4, 0.88), at(0.1, 0.88)],
+        [at(0.4, 0.26), at(0.94, 0.26), at(0.94, 0.74), at(0.4, 0.74)],
+    ] {
+        painter.add(egui::Shape::closed_line(board.to_vec(), stroke));
+    }
+    painter.add(egui::Shape::convex_polygon(
+        vec![at(0.1, 0.32), at(0.26, 0.46), at(0.72, 0.46), at(0.8, 0.5), at(0.72, 0.54), at(0.26, 0.54), at(0.1, 0.68)],
+        color,
+        egui::Stroke::NONE,
+    ));
 }
 
 pub(super) fn quiet_fill(ui: &egui::Ui) -> Color32 {
@@ -82,6 +104,7 @@ pub(super) fn selector(ui: &mut egui::Ui, current: &mut JointKind) {
         Dowel,
         Domino,
         PocketScrew,
+        Screw,
         Dovetail,
         HalfLap,
         Finger,
@@ -97,7 +120,7 @@ pub(super) fn selector(ui: &mut egui::Ui, current: &mut JointKind) {
             label,
             *current == kind,
             size,
-            |ui, rect, color| icon(ui, glyph(kind), rect, color),
+            |ui, rect, color| paint_kind(ui, kind, rect, color),
         )
         .on_hover_text(kind.label())
         .clicked()
@@ -119,10 +142,10 @@ fn dimension(
             ui.spacing_mut().item_spacing.y = 1.;
             ui.spacing_mut().interact_size.y = 20.;
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.label(RichText::new(label).size(11.).color(muted(ui)));
+                ui.label(RichText::new(label).size(text_size::SMALL).color(muted(ui)));
                 ui.horizontal(|ui| {
                     let unit = tr!("joinery.mm").trim();
-                    let unit_font = label_font(11.);
+                    let unit_font = FontId::proportional(text_size::SMALL);
                     let width = ui
                         .painter()
                         .layout_no_wrap(unit.to_owned(), unit_font.clone(), muted(ui))
@@ -140,7 +163,7 @@ fn dimension(
                                     ui.style_mut().drag_value_text_style = egui::TextStyle::Body;
                                     ui.style_mut()
                                         .text_styles
-                                        .insert(egui::TextStyle::Body, label_font(16.));
+                                        .insert(egui::TextStyle::Body, semibold(text_size::VALUE));
                                     ui.spacing_mut().button_padding = Vec2::ZERO;
                                     ui.spacing_mut().interact_size.x = 0.;
                                     ui.add(
@@ -158,7 +181,7 @@ fn dimension(
                                             "{}",
                                             (*value * 100.).round() / 100.
                                         ))
-                                        .font(label_font(16.))
+                                        .font(semibold(text_size::VALUE))
                                         .color(muted(ui)),
                                     )
                                 }
@@ -190,7 +213,7 @@ fn segment_row<T: Copy + PartialEq>(
     )
     .row(ui, key, |col, ui| {
         if col == 0 {
-            ui.label(RichText::new(label).size(13.).color(muted(ui)));
+            ui.label(RichText::new(label).size(text_size::BODY).color(muted(ui)));
             return;
         }
         crate::theme::segment_group(ui, |ui| {
@@ -199,7 +222,7 @@ fn segment_row<T: Copy + PartialEq>(
                 ((ui.available_width() - ui.spacing().item_spacing.x * (count - 1.)) / count)
                     .floor();
             for &(choice, text) in options {
-                let button = egui::Button::new(RichText::new(text).font(label_font(12.)))
+                let button = egui::Button::new(RichText::new(text).size(text_size::SECONDARY))
                     .selected(*value == choice)
                     .wrap();
                 if ui.add_sized([option_width, 26.], button).clicked() {

@@ -29,8 +29,8 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
                 "tool_tooltips" => "tool_tooltips",
                 "grain_direction" => "grain_direction",
                 "move_wireframe" => "move_wireframe",
+                "design_exploded" => "design_exploded",
                 "joinery_exploded" => "joinery_exploded",
-                "joinery_preview" => "joinery_preview",
                 "wood_joinery" => "wood_joinery",
                 "fasteners" => "fasteners",
                 "fastener_preview" => "fastener_preview",
@@ -179,7 +179,7 @@ pub(super) fn render_workspace(name: &str) -> BenchUpApp {
     app.doc.camera.target = DVec3::new(1., 0., 1.);
     app.doc.camera.distance = 22.;
     match case.key {
-        "joinery_exploded" | "joinery_preview" | "wood_joinery" => {
+        "joinery_exploded" | "wood_joinery" => {
             app.doc.model = Model::default();
             let a = ui_solid_box(&mut app.doc.model, DVec3::ZERO, DVec3::new(0.3, 0.1, 0.04));
             let b = ui_solid_box(&mut app.doc.model, DVec3::new(0.25, 0., 0.), DVec3::new(0.55, 0.1, 0.04));
@@ -191,9 +191,7 @@ pub(super) fn render_workspace(name: &str) -> BenchUpApp {
                     operation: benchup_core::connections::ConnectionOperation::Joinery(Default::default()),
                 }).unwrap();
             } else {
-                if case.key == "joinery_exploded" {
-                    app.main_section = MainSection::Joinery;
-                }
+                app.main_section = MainSection::Joinery;
                 app.selected = BTreeSet::from([a, b]);
                 app.open_joinery(&egui::Context::default());
                 app.doc.display.wood_joinery = true;
@@ -964,7 +962,7 @@ fn edit_environment_color(key: &str) {
     h.app.doc.display.environment_horizon = key != "background";
     let before = serde_json::to_value(&h.app.doc.display).unwrap()[key].clone();
     let actual =
-        crate::environment::for_theme(&h.app.doc.display, h.ctx.global_style().visuals.dark_mode);
+        crate::environment::for_theme(&h.app.doc.display, Appearance::of(&h.ctx));
     let actual = serde_json::to_value(actual).unwrap()[key].clone();
     let rgb = [
         actual[0].as_u64().unwrap() as u8,

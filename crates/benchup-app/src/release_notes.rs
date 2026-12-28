@@ -4,7 +4,7 @@ use crate::test_ui::ContextExt as _;
 use crate::natural_text::TextUi as _;
 use crate::{
     modal::{Modal, primary_button},
-    theme::Palette,
+    theme::{Palette, TextWeight as _},
 };
 use eframe::egui::{self, RichText};
 
@@ -133,7 +133,7 @@ impl ReleaseNotes {
                 );
                 for section in &release.sections {
                     ui.add_space(14.);
-                    ui.text_label(RichText::new(&section.title).strong());
+                    ui.text_label(RichText::new(&section.title).semibold());
                     for change in &section.changes {
                         ui.horizontal_top(|ui| {
                             ui.text_label(tr!("release_notes.format"));

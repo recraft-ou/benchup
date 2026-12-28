@@ -166,10 +166,7 @@ pub(in crate::app) fn search_field(
     let colors = ControlPalette::for_ui(ui);
     ui.scope(|ui| {
         ui.spacing_mut().icon_spacing = 8.;
-        edit.font(FontId::new(
-            13.,
-            crate::theme::sidebar_title_font(ui.style()).family,
-        ))
+        edit.font(FontId::proportional(text_size::BODY))
         .align(Align2::LEFT_CENTER)
         .min_size(egui::vec2(0., 32.))
         .prefix(

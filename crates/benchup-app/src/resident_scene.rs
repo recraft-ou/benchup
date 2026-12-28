@@ -36,6 +36,7 @@ struct FaceVertex {
 struct SurfaceVertex {
     grain: [f32; 3],
     finish: [u8; 4],
+    direction: [f32; 3],
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -93,6 +94,7 @@ struct Uniform {
     volume_low: [f32; 4],
     volume_high: [f32; 4],
     joint_colors: [[f32; 4]; 2],
+    explosion: [f32; 4],
 }
 #[derive(Default)]
 pub(super) struct Cache {
@@ -109,6 +111,7 @@ pub(super) struct Cache {
     bounds: Option<(DVec3, DVec3)>,
     states: Arc<OnceLock<appearance::StateTexture>>,
     state_capacity: usize,
+    explosion_states: Option<appearance::ExplosionStates>,
     overlay_builds: usize,
     shadows: Option<Arc<shadows::Map>>,
     shadow_builds: usize,
@@ -182,7 +185,7 @@ fn geometry_key(key: &SceneKey) -> SceneKey {
         joint_preview: key.joint_preview.clone(),
         model_revision: key.model_revision,
         edit_context: None, camera: Camera::default(), size: DVec2::ZERO,
-        pixels_per_point: 1., display: key.display.clone(), surface_catalog: key.surface_catalog.clone(), dark: key.dark,
+        pixels_per_point: 1., display: key.display.clone(), surface_catalog: key.surface_catalog.clone(), appearance: key.appearance.for_model(),
         tool: benchup_core::Tool::Orbit, selected: Default::default(), hover: None,
         hidden_wireframes: Default::default(),
         outliner_hover: Default::default(), solid_sidebar_hover: false, erasing: Default::default(), reference_bounds: None,
@@ -356,6 +359,11 @@ pub(crate) fn edited_geometry(
         );
     }
     let mut edges = changed(&source.edges, &model.edges);
+    edges.extend(changed(&source.constraints, &model.constraints).into_iter()
+        .filter(|id| source.edges.contains_key(id) || model.edges.contains_key(id)));
+    if source.relations != model.relations {
+        edges.extend(source.related_edges().symmetric_difference(&model.related_edges()));
+    }
     let before = &source.routing_appearance;
     let after = &model.routing_appearance;
     edges.extend(before.edges.symmetric_difference(&after.edges));
@@ -459,7 +467,10 @@ pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache
         }
     }
     let d = &key.display;
-    model.faces.len() >= 1024
+    // A pull changes the model on every pointer move. Even medium-sized
+    // assemblies benefit from retaining the stationary geometry in this case.
+    let pulling = key.tool == benchup_core::Tool::PushPull && !paper;
+    (model.faces.len() >= 1024 || (pulling && model.faces.len() >= 128))
         && faces.max_edge_faces <= 4
         && (matches!(d.face_style, benchup_core::FaceStyle::Materials | benchup_core::FaceStyle::Shaded)
             || (paper && d.face_style == benchup_core::FaceStyle::HiddenLine && !d.shadows))
@@ -472,7 +483,7 @@ pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache
             || d.back_edges
             || d.endpoints
             || d.extensions
-            || d.grain_direction
+            || (d.grain_direction && !pulling)
             || d.hidden_geometry
             || d.hidden_objects
             || d.section_planes
@@ -574,14 +585,16 @@ impl SceneCache {
                 if catalog_changed {
                     dirty.extend(&model.routing_appearance.faces);
                 }
-                if key.surface_catalog.is_some() || self.resident.source_catalog.is_some() {
+                if key.display.grain_direction || key.surface_catalog.is_some() || self.resident.source_catalog.is_some() {
                     let source = self.resident.source.as_ref().unwrap();
                     // Only treatments and the part's grain direction change
                     // baked attributes independently of the affected vertices.
                     let mut touched = std::collections::BTreeSet::new();
                     for (&id, object) in &model.objects {
                         if (catalog_changed && (object.stock_material_id.is_some() || object.stock_material.is_some()))
-                            || source.objects.get(&id).is_some_and(|before| appearance_changed(before, object))
+                            || source.objects.get(&id).is_some_and(|before| appearance_changed(before, object)
+                                || (key.display.grain_direction && (before.world_grain_axis() != object.world_grain_axis()
+                                    || before.entities != object.entities)))
                         {
                             touched.insert(id);
                         }
@@ -691,11 +704,27 @@ impl SceneCache {
             &self.resident.removed,
             &self.agent_effects.starts,
         );
+        // The state texture already maps primitives to their owning part. Append
+        // translations once per pose, changing only a uniform during animation.
+        let mut explosion = [0.; 4];
+        let appearance = if let Some((offsets, amount)) = &self.explosion {
+            explosion[0] = *amount;
+            explosion[1] = appearance.len() as f32;
+            let hierarchy = self.resident.hierarchy.as_ref().unwrap();
+            let states = &mut self.resident.explosion_states;
+            if states.as_ref().is_none_or(|s| !s.matches(&appearance, offsets)) {
+                *states = Some(appearance::ExplosionStates::new(hierarchy, appearance, offsets));
+            }
+            states.as_ref().unwrap().packed.clone()
+        } else {
+            self.resident.explosion_states = None;
+            appearance
+        };
         if self.resident.state_capacity != appearance.len() {
             self.resident.states = Arc::new(OnceLock::new());
             self.resident.state_capacity = appearance.len();
         }
-        let palette = Palette::for_ui(ui);
+        let palette = Palette::for_model(ui);
         let face_palette = FacePalette::for_ui(ui);
         let rgba = |color: Color32| color.to_array().map(|v| v as f32 / 255.);
         let previous_shadow = self.resident.shadows.clone();
@@ -756,7 +785,7 @@ impl SceneCache {
                 } else {
                     palette.green
                 }),
-                edge_inactive: rgba(if key.dark {
+                edge_inactive: rgba(if key.appearance.dark {
                     palette.border
                 } else {
                     Color32::from_rgb(184, 193, 181)
@@ -767,6 +796,7 @@ impl SceneCache {
                 scale_pivot: self.scale_transform.map_or([0.; 4], |scale|
                     (scale.pivot - geometry.origin).extend(1.).as_vec4().to_array()),
                 scale_factors: self.scale_transform.map_or([1.; 3], |scale| scale.factors.as_vec3().to_array()),
+                explosion,
                 joint_first,
                 joint_offset: self.joint_pose.map_or([0.; 3], |pose| pose.first_offset.as_vec3().to_array()),
                 joint_second,
@@ -847,7 +877,7 @@ impl Geometry {
         dirty: Option<&std::collections::BTreeSet<u64>>,
         origin: Option<DVec3>,
     ) -> Self {
-        let palette = Palette::for_ui(ui);
+        let palette = Palette::for_model(ui);
         let face_palette = FacePalette::for_ui(ui);
         let bounds = model.vertices.values().map(|v| v.position).fold(
             (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
@@ -881,15 +911,27 @@ impl Geometry {
                 (cached.triangles.as_slice(), &[][..], None),
                 |glue| (glue.bare.as_slice(), glue.coated.as_slice(), Some(glue.material)),
             );
+            let direction = if key.display.grain_direction && !model.routing_appearance.faces.contains(&face.id) {
+                std::iter::successors(entities.parent(face.id), |id| entities.parent(*id))
+                    .find_map(|id| model.objects.get(&id)?.world_grain_axis())
+                    .and_then(|axis| cached.grain_frame(axis))
+            } else {
+                None
+            };
             for (triangle, finish) in bare.iter().map(|triangle| (triangle, finish))
                 .chain(coated.iter().map(|triangle| (triangle, glue)))
             {
                 for &p in triangle {
-                    if let Some(surface) = finish.filter(|_| !paper) {
+                    let surface = finish.filter(|_| !paper);
+                    if surface.is_some() || direction.is_some() {
                         material_vertices.resize(vertices.len(), SurfaceVertex::default());
                         material_vertices.push(SurfaceVertex {
-                            grain: surface.coordinates(p),
-                            finish: surface.params,
+                            grain: surface.map_or([0.; 3], |material| material.coordinates(p)),
+                            finish: surface.map_or([0; 4], |material| material.params),
+                            direction: direction.map_or([0.; 3], |(anchor, along, across, end)| {
+                                let delta = (p - anchor) * 10.;
+                                [delta.dot(along) as f32, delta.dot(across) as f32, if end { 1. } else { -1. }]
+                            }),
                         });
                     }
                     vertices.push(FaceVertex {
@@ -956,6 +998,7 @@ impl Geometry {
         let mut edges = Vec::new();
         let mut hidden_edges: BTreeMap<u64, Vec<EdgeInstance>> = BTreeMap::new();
         let mut endpoints: std::collections::BTreeMap<u64, Vec<u32>> = Default::default();
+        let related = model.related_edges();
         for edge in stroke_edges(model).filter(|e| dirty.is_none_or(|dirty| dirty.contains(&e.id))) {
             let state = entities.get(edge.id);
             let routed = model.routing_appearance.smooth_edges.contains(&edge.id);
@@ -1000,7 +1043,7 @@ impl Geometry {
             let (n2, i2, f2) = surface(2);
             let (n3, i3, f3) = surface(3);
             let (a, b) = model.points(edge);
-            let width = 1.8;
+            let width = if model.constraints.contains_key(&edge.id) || related.contains(&edge.id) { 5. } else { 1.8 };
             edges.push(EdgeInstance {
                 a: point(a),
                 b: point(b),
@@ -1156,7 +1199,7 @@ pub(super) fn install(
         bind_group_layouts: &[Some(&layout), Some(&visibility_layout)],
         immediate_size: 0,
     });
-    let material_attributes = wgpu::vertex_attr_array![6=>Float32x3,7=>Unorm8x4];
+    let material_attributes = wgpu::vertex_attr_array![6=>Float32x3,7=>Unorm8x4,8=>Float32x3];
     use Pass::*;
     #[derive(Clone, Copy)]
     enum Pass {
@@ -1721,7 +1764,7 @@ mod tests {
                 ..Default::default()
             },
             surface_catalog: None,
-            dark: false,
+            appearance: false.into(),
             tool: benchup_core::Tool::Orbit,
             selected: Default::default(),
             hidden_wireframes: Default::default(),
@@ -1830,6 +1873,45 @@ mod tests {
         assert_eq!(board_vertices.len(), 3);
         assert!(board_vertices.iter().all(|vertex| vertex.color == finished_color));
         assert!(geometry.materials.is_empty());
+    }
+
+    #[test]
+    fn parametric_binding_updates_one_retained_edge_without_resizing() {
+        let ctx = egui::Context::default();
+        let mut model = model(1024);
+        let mut snapshot = ModelSnapshot::default();
+        let mut faces = FaceCache::default();
+        let mut entities = EntityCache::default();
+        let mut cache = SceneCache::default();
+        let mut key = key();
+        let mut render = |model: &Model, key: &mut SceneKey, cache: &mut SceneCache| {
+            key.model_revision = snapshot.update_scene(model);
+            faces.update_for_revision(model, key.model_revision);
+            entities.update_for_revision(model, key.model_revision);
+            assert!(supported(key, model, &faces));
+            let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+                cache.prepare_resident(key, model, &faces, &entities, ui);
+            });
+        };
+        render(&model, &mut key, &mut cache);
+        let geometry = cache.resident.geometry.as_ref().unwrap().clone();
+        model.define_length(None, "Width", 1.).unwrap();
+        model.constrain(4, benchup_core::Constraint::Variable("Width".into())).unwrap();
+        key.selected.insert(4);
+        render(&model, &mut key, &mut cache);
+        assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
+        let overlay = cache.resident.overlay.as_ref().unwrap();
+        assert_eq!(overlay.edges.len(), 1);
+        assert!(overlay.edges[0].width > 3.);
+
+        // Rigid preserves positions. Both edges must still get the dotted
+        // shader style, without uploading the other 3,069 edge instances.
+        model.relate_edges(11, 18, benchup_core::RelationKind::Rigid).unwrap();
+        render(&model, &mut key, &mut cache);
+        assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
+        let overlay = cache.resident.overlay.as_ref().unwrap();
+        assert_eq!(overlay.edges.len(), 3);
+        assert!(overlay.edges.iter().all(|edge| edge.width == 5.));
     }
 
     #[test]

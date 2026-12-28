@@ -52,6 +52,9 @@ pub struct Object {
     /// Unoriented axis in the object's local frame, shared by linked instances.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) grain_axis: Option<DVec3>,
+    /// Local axes of existing cuts, captured when the board rotates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) joinery_axes: Option<glam::DMat3>,
     pub kind: ObjectKind,
     pub entities: BTreeSet<u64>,
     /// Stable definition entity -> this instance's entity, retained by copies.
@@ -479,6 +482,8 @@ impl Model {
                 })
     }
     pub(crate) fn clean_entity_state(&mut self) {
+        self.drill_patterns.retain(|_, p| p.members.iter().all(|id| self.faces.contains_key(id)));
+        self.prune_constraints();
         self.routes.retain(|edge, _| self.edges.contains_key(edge));
         self.sync_dimensions();
         self.clean_wood_glue();
@@ -515,6 +520,9 @@ impl Model {
             connections: self.connections.iter()
                 .filter(|(_, c)| c.members.iter().all(|id| ids.contains(id)))
                 .map(|(id, c)| (*id, c.clone())).collect(),
+            drill_patterns: self.drill_patterns.iter()
+                .filter(|(_, p)| p.members.iter().all(|id| ids.contains(id)))
+                .map(|(&id, p)| (id, p.clone())).collect(),
             routes: self.routes.iter()
                 .filter(|(edge, _)| ids.contains(edge) && self.route_board(**edge).is_none_or(|board| {
                     self.objects[&board].entities.is_subset(&ids)
@@ -731,6 +739,12 @@ impl Model {
                 .collect();
             self.objects.insert(o.id, o);
         }
+        for pattern in source.drill_patterns.values() {
+            let Some(members) = pattern.members.iter().map(|id| ids.get(id).copied()).collect::<Option<Vec<_>>>() else { continue };
+            if let Some(&leader) = members.first() {
+                self.drill_patterns.insert(leader, crate::drill::Pattern { members, ..pattern.clone() });
+            }
+        }
         for (&edge, &settings) in &source.routes {
             if let Some(&id) = ids.get(&edge) {
                 self.routes.insert(id, settings);
@@ -822,6 +836,10 @@ impl Model {
         self.edges
             .retain(|id, _| !ids.contains(id) || outside_edges.contains(id));
         self.objects.retain(|id, _| !ids.contains(id));
+        // The paste below allocates fresh primitive IDs. Preserve the
+        // attachments before cleaning state for the old primitives.
+        let constraints = self.constraints.clone();
+        let relations = self.relations.clone();
         self.clean_entity_state();
         let prepared = self.prepare_clipboard(&copy).ok()?;
         let (entities, remap) = self.paste_mapped(&prepared, DVec3::ZERO, true);
@@ -857,6 +875,7 @@ impl Model {
                 outliner_order: None,
                 transform: Some(crate::InstanceTransform::default()),
                 grain_axis: None,
+                joinery_axes: None,
                 name: if name.trim().is_empty() {
                     if component { tr!("core.objects.component") } else { tr!("core.objects.group") }.into()
                 } else {
@@ -876,6 +895,19 @@ impl Model {
         let used: BTreeSet<_> = self.edges.values().flat_map(|e| [e.a, e.b]).collect();
         self.vertices.retain(|id, _| used.contains(id));
         self.sync_dimensions();
+        for (old, constraint) in constraints {
+            if let Some(&new) = remap.get(&old) {
+                self.constraints.remove(&old);
+                if matches!(constraint, crate::Constraint::Fixed(_)) {
+                    if let Some(fixed) = self.fixed_constraint(new) {
+                        self.constraints.insert(new, fixed);
+                    }
+                } else {
+                    self.constraints.insert(new, constraint);
+                }
+            }
+        }
+        self.remap_relations(relations, &remap);
         Some(id)
     }
     /// Gives a component instance a definition of its own: edits to it stop reaching the

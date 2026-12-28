@@ -15,6 +15,7 @@ pub(super) struct Preferences {
     pub shaping_orbit: bool,
     pub shaping_clean: bool,
     pub drill: bool,
+    pub grid: drill_grid::Grid,
     pub diameter: f64,
     pub drill_depth: f64,
     pub through: bool,
@@ -28,6 +29,7 @@ impl Default for Preferences {
             shaping_orbit: false,
             shaping_clean: false,
             drill: false,
+            grid: Default::default(),
             diameter: 0.008,
             drill_depth: 0.012,
             through: true,
@@ -42,6 +44,7 @@ impl Default for Preferences {
 
 impl Preferences {
     pub(super) fn sanitize(&mut self) {
+        self.grid.sanitize();
         if !Settings::SIZE.contains(&self.diameter) {
             self.diameter = Self::default().diameter;
         }
@@ -55,8 +58,7 @@ impl Preferences {
             .retain(|preset| SHAPING_PROFILES.contains(&preset.profile) && preset.valid());
     }
 
-    fn select_brush(&mut self, profile: Profile) {
-        self.brush = true;
+    fn select_profile(&mut self, profile: Profile) {
         self.settings = self
             .brush_presets
             .iter()
@@ -106,6 +108,8 @@ fn apply_draft(model: &mut Model, draft: &BTreeMap<u64, Settings>) {
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) drill: Option<drill::Draft>,
+    pub(super) last_drill_target: Option<drill::Placement>,
+    pub(super) adjusting_drill: bool,
     pub(super) active: bool,
     pub(super) reveal: bool,
     pub(super) scroll_to: bool,
@@ -164,7 +168,7 @@ pub(super) fn size_field(ui: &mut egui::Ui, id: &str, label: &str, meters: &mut 
     crate::inspector_table::inspector_field(ui, id, label, |ui| ui.add(size_input(meters)));
 }
 
-fn size_input(meters: &mut f64) -> egui::DragValue<'_> {
+pub(super) fn size_input(meters: &mut f64) -> egui::DragValue<'_> {
     egui::DragValue::from_get_set(move |new| {
         if let Some(mm) = new {
             *meters = mm / 1000.;
@@ -305,6 +309,7 @@ fn paint_rim_section(
     area: Rect,
     section: &RimSection,
     colors: ControlPalette,
+    active: Color32,
 ) {
     let right = area.right() - 54.;
     let left = area.left() + 36.;
@@ -364,7 +369,7 @@ fn paint_rim_section(
     ));
     for (i, points) in paths {
         let color = if i == section.active {
-            colors.focus
+            active
         } else {
             colors.muted
         };
@@ -379,7 +384,7 @@ fn paint_rim_section(
             label + egui::vec2(2., 0.),
             Align2::LEFT_CENTER,
             shaping_length(section.cuts[i].unwrap().width),
-            FontId::proportional(10.),
+            FontId::proportional(text_size::TINY),
             color,
         );
     }
@@ -397,7 +402,7 @@ fn paint_rim_section(
         egui::pos2(dim - 4., area.bottom() - 4.),
         Align2::LEFT_BOTTOM,
         shaping_length(section.thickness),
-        FontId::proportional(10.),
+        FontId::proportional(text_size::TINY),
         colors.muted,
     );
 }
@@ -421,14 +426,24 @@ pub(super) enum ShapingMenuAction {
 fn shaping_profile_menu(ui: &mut egui::Ui, current: Option<Profile>) -> Option<Profile> {
     let mut chosen = None;
     BenchUpApp::menu_submenu(ui, tr!("shaping.routing"), Some("router"), |ui| {
-        for profile in SHAPING_PROFILES {
-            let item = BenchUpApp::menu_item_button(ui, profile.label(), None)
-                .selected(current == Some(profile));
-            if ui.add(item).menu_activated() {
-                chosen = Some(profile);
-            }
-        }
+        chosen = profile_menu_items(ui, current);
     });
+    chosen
+}
+
+pub(super) fn profile_menu_items(ui: &mut egui::Ui, current: Option<Profile>) -> Option<Profile> {
+    let mut chosen = None;
+    for profile in SHAPING_PROFILES {
+        let icon = egui::Atom::paint(egui::Vec2::splat(ui.spacing().icon_width), move |ui, args| {
+            profile_tile_icon(ui.painter(), args.rect, profile, args.fallback_text_color);
+        });
+        let item = egui::Button::new((icon, profile.label()))
+            .gap(ui.spacing().icon_spacing)
+            .selected(current == Some(profile));
+        if ui.add(item).menu_activated() {
+            chosen = Some(profile);
+        }
+    }
     chosen
 }
 
@@ -495,7 +510,7 @@ fn profile_grid(ui: &mut egui::Ui, current: &mut Profile) -> ProfileInteraction 
                                 response.rect.center(),
                                 Align2::CENTER_CENTER,
                                 profile.label(),
-                                FontId::proportional(12.),
+                                FontId::proportional(text_size::SECONDARY),
                                 colors.ink,
                             );
                         } else {
@@ -514,7 +529,7 @@ fn profile_grid(ui: &mut egui::Ui, current: &mut Profile) -> ProfileInteraction 
                             );
                             let mut label = egui::text::LayoutJob::simple(
                                 profile.label().to_owned(),
-                                FontId::proportional(12.),
+                                FontId::proportional(text_size::SECONDARY),
                                 colors.ink,
                                 width - 4.,
                             );
@@ -812,7 +827,7 @@ fn brush_input(
             cell.set_clip_rect(clip);
             let response = cell
                 .add(
-                    egui::Button::new(RichText::new(label).size(11.))
+                    egui::Button::new(RichText::new(label).size(text_size::SMALL))
                         .selected(*value)
                         .wrap(),
                 )
@@ -823,6 +838,24 @@ fn brush_input(
             return;
         }
     };
+    number_cell(ui, builder, rect, label, input);
+}
+
+const FIELD_HEIGHT: f32 = 42.;
+
+pub(super) fn inspector_number(ui: &mut egui::Ui, key: &str, label: &str, input: egui::DragValue<'_>) {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), FIELD_HEIGHT));
+    number_cell(ui, egui::UiBuilder::new().id_salt(key), rect, label, input);
+}
+
+fn number_cell(
+    ui: &mut egui::Ui,
+    builder: egui::UiBuilder,
+    rect: Rect,
+    label: &str,
+    input: egui::DragValue<'_>,
+) {
+    let clip = ui.clip_rect().intersect(rect);
     let colors = ControlPalette::for_ui(ui);
     let background = ui.painter().add(egui::Shape::Noop);
     let mut cell = ui.new_child(
@@ -833,7 +866,7 @@ fn brush_input(
     cell.set_clip_rect(clip);
     cell.spacing_mut().item_spacing.y = 0.;
     cell.visuals_mut().button_frame = false;
-    cell.add(egui::Label::new(RichText::new(label).weak().size(11.)).truncate());
+    cell.add(egui::Label::new(RichText::new(label).weak().size(text_size::SMALL)).truncate());
     let response = cell
         .add_sized([cell.available_width(), cell.available_height()], input)
         .accessible_name(label);
@@ -855,7 +888,6 @@ impl BenchUpApp {
         view_bar: Rect,
     ) -> Option<Rect> {
         use viewports::{TOOL_PANEL_GAP as GAP, TOOL_PANEL_INSET as INSET};
-        const FIELD_HEIGHT: f32 = 42.;
         const MIN_FIELD_WIDTH: f32 = 100.;
 
         let layer = shaping_options_layer_id();
@@ -871,8 +903,15 @@ impl BenchUpApp {
         let inner_width = width - 2. * INSET;
         let colors = Palette::for_ui(ui);
         let title = ui.painter().layout(
-            if drill { tr!("drill.tool") } else { profile.label() }.into(),
-            sidebar_title_font(ui.style()),
+            if drill && self.router.grid.dynamic {
+                let grid = self.router.grid;
+                format!("{} · {} × {}", tr!("drill.tool"), grid.columns.count, grid.rows.count)
+            } else if drill {
+                tr!("drill.tool").into()
+            } else {
+                profile.label().into()
+            },
+            semibold(text_size::BODY),
             colors.ink,
             inner_width - 22.,
         );
@@ -1051,15 +1090,16 @@ impl BenchUpApp {
     pub(super) fn arm_shaping_brush(&mut self, profile: Profile) {
         self.set_tool(Tool::Router);
         self.router_editor.duplicate = None;
-        self.router.select_brush(profile);
+        self.router.brush = true;
+        self.router.select_profile(profile);
     }
 
     pub(super) fn choose_shaping_profile(&mut self, profile: Profile, ctx: &egui::Context) {
         let edges = self.selected_route_edges();
         if edges.is_empty() {
             self.arm_shaping_brush(profile);
-        } else {
-            self.apply_shaping_profile(edges, ctx, |settings| settings.profile = profile);
+        } else if self.apply_shaping_profile(edges, ctx, |settings| settings.profile = profile) {
+            self.router.select_profile(profile);
         }
     }
 
@@ -1245,6 +1285,8 @@ impl BenchUpApp {
             .collect();
         self.router_editor = Editor {
             drill: None,
+            last_drill_target: None,
+            adjusting_drill: false,
             active: self.router_editor.active,
             reveal: self.router_editor.reveal,
             scroll_to: self.router_editor.scroll_to,
@@ -1625,12 +1667,7 @@ impl BenchUpApp {
                     .inner_margin(12)
                     .show(ui, |ui| {
                         ui.set_width(216.);
-                        ui.label(
-                            RichText::new(tr!("shaping.section").to_uppercase())
-                                .size(11.)
-                                .weak()
-                                .strong(),
-                        );
+                        ui.label(section_label(ui, tr!("shaping.section")));
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(216., 106.), Sense::hover());
                         if let Some(section) = section {
@@ -1639,6 +1676,7 @@ impl BenchUpApp {
                                 rect,
                                 section,
                                 ControlPalette::for_ui(ui),
+                                Palette::for_ui(ui).green,
                             );
                         } else {
                             profile_icon(
@@ -1655,7 +1693,7 @@ impl BenchUpApp {
     }
     pub(super) fn router_contents(&mut self, ui: &mut egui::Ui) {
         if self.drilling() {
-            ui.text_weak(tr!("drill.hint"));
+            drill_grid::controls(&mut self.router.grid, ui, false);
             return;
         }
         if let Some(id) = self.selected_drill() {
@@ -1808,7 +1846,7 @@ impl BenchUpApp {
                     };
                     let response = colors.dimension_frame(ui, 8, true, |ui| {
                         ui.set_width((field_width - 16.).max(1.));
-                        ui.label(RichText::new(label).weak().size(11.));
+                        ui.label(RichText::new(label).weak().size(text_size::SMALL));
                         ui.add(
                             egui::DragValue::new(&mut mm)
                                 .range(
@@ -1823,7 +1861,11 @@ impl BenchUpApp {
                     if let Some(flat) = show_flat {
                         colors.dimension_frame(ui, 8, false, |ui| {
                             ui.set_width((field_width - 16.).max(1.));
-                            ui.label(RichText::new(tr!("shaping.flat_left")).weak().size(11.));
+                            ui.label(
+                                RichText::new(tr!("shaping.flat_left"))
+                                    .weak()
+                                    .size(text_size::SMALL),
+                            );
                             ui.label(shaping_length(flat))
                         });
                     }

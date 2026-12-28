@@ -1,6 +1,11 @@
 use eframe::egui::FontData;
 
-pub(crate) static ROBOTO: &[u8] = include_bytes!("../../../assets/fonts/Roboto[wdth,wght].ttf");
+/// The interface font, with a weight axis from 400 to 600 and tabular digits.
+/// See `scripts/subset_ui_font.py`.
+pub(crate) static INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-UI.ttf");
+
+/// Embedded in PDF exports, and the interface fallback for Greek and Cyrillic.
+pub(crate) static ROBOTO: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Regular.ttf");
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn cjk() -> Option<&'static FontData> {

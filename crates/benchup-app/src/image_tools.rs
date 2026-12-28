@@ -507,13 +507,13 @@ fn appearance_fields(
             )
         }),
         field(ui, "Opacity", tr!("image_tools.opacity"), |ui| {
-            ui.add(egui::Slider::new(&mut settings.opacity, 0. ..=1.))
+            ui.control_slider(egui::Slider::new(&mut settings.opacity, 0. ..=1.))
         }),
         field(ui, "Brightness", tr!("image_tools.brightness"), |ui| {
-            ui.add(egui::Slider::new(&mut settings.brightness, 0. ..=2.))
+            ui.control_slider(egui::Slider::new(&mut settings.brightness, 0. ..=2.))
         }),
         field(ui, "Contrast", tr!("image_tools.contrast"), |ui| {
-            ui.add(egui::Slider::new(&mut settings.contrast, 0. ..=2.))
+            ui.control_slider(egui::Slider::new(&mut settings.contrast, 0. ..=2.))
         }),
     ] {
         active = active.or(response);
@@ -763,7 +763,7 @@ mod tests {
                     let previous = settings.clone();
                     let active = field(ui, "Brightness", "Brightness", |ui| {
                         let response =
-                            ui.add(egui::Slider::new(&mut settings.brightness, 0. ..=2.));
+                            ui.control_slider(egui::Slider::new(&mut settings.brightness, 0. ..=2.));
                         rect = response.rect;
                         response
                     });

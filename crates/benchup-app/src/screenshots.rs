@@ -415,9 +415,12 @@ pub(crate) fn pdf_pages(
 
 /// Store compressed RGB and alpha streams while the next sheet renders.
 pub(crate) struct PdfImage {
+    header_title: Option<String>,
     rgb: Vec<u8>,
     alpha: Vec<u8>,
     pixels: [u32; 2],
+    ink: crate::app::drawings::layout::Ink,
+    appendix: Option<Vec<String>>,
 }
 impl PdfImage {
     pub fn encode(page: &RgbaImage, index: usize) -> Self {
@@ -430,6 +433,7 @@ impl PdfImage {
             image::Luma([page.get_pixel(x, y)[3]])
         });
         Self {
+            header_title: None,
             rgb: pdf_image_stream(
                 DynamicImage::ImageRgb8(rgb),
                 "DeviceRGB",
@@ -438,7 +442,39 @@ impl PdfImage {
             ),
             alpha: pdf_image_stream(DynamicImage::ImageLuma8(alpha), "DeviceGray", 1, None),
             pixels,
+            ink: Default::default(),
+            appendix: None,
         }
+    }
+
+    pub(crate) fn vector(ink: crate::app::drawings::layout::Ink, header_title: &str) -> Self {
+        Self {
+            header_title: Some(header_title.to_owned()),
+            rgb: Vec::new(),
+            alpha: Vec::new(),
+            pixels: [0, 0],
+            ink,
+            appendix: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drawing(mut self, ink: crate::app::drawings::layout::Ink) -> Self {
+        self.ink = ink;
+        self
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &str> {
+        self.header_title.iter().map(String::as_str)
+            .chain(self.ink.texts())
+            .chain(self.appendix.iter().flatten().map(String::as_str))
+    }
+
+    pub(crate) fn continuation(header_title: &str, lines: Vec<String>) -> Self {
+        let mut page = Self::vector(Default::default(), header_title);
+        page.appendix = Some(lines);
+        page
     }
 }
 
@@ -455,19 +491,28 @@ pub(crate) fn pdf_book(
     let font_id = logo_id + 1;
     let date = crate::estimate_pdf::generation_date()
         .unwrap_or_else(|_| tr!("screenshots.date_unavailable").into());
-    let header =
-        crate::pdf_header::layout(title, report, &date, [w, h], crate::pdf_header::paper_width);
     let mut kids = Vec::new();
     for (index, page) in pages.into_iter().enumerate() {
+        let header = crate::pdf_header::paper_layout(
+            page.header_title.as_deref().unwrap_or(title),
+            report,
+            &date,
+            [w, h],
+            page.header_title.is_some(),
+        );
         let id = objects.len() + 1;
         kids.push(format!("{id} 0 R"));
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4} {h:.4}] /Resources << /Font << /FH {font_id} 0 R >> /XObject << /Logo {logo_id} 0 R /View {} 0 R >> >> /Contents {} 0 R >>", id + 1, id + 2).into_bytes());
-        let scale = image_points_per_pixel(w, header.body_top, page.pixels);
+        // Reserve the same object numbers for mixed screenshot/vector books.
+        // A vector sheet embeds no model image or transparency mask.
+        let vector = page.pixels == [0,0];
+        let view = if vector { String::new() } else { format!("/View {} 0 R",id+1) };
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4} {h:.4}] /Resources << /Font << /FH {font_id} 0 R >> /XObject << /Logo {logo_id} 0 R {view} >> >> /Contents {} 0 R >>", id + 2).into_bytes());
+        let scale = if vector { 1. } else { image_points_per_pixel(w, header.body_top, page.pixels) };
         let [image_w, image_h] = page.pixels.map(|px| f64::from(px) * scale);
-        objects.push(page.rgb);
+        objects.push(if vector { b"null".to_vec() } else { page.rgb });
         let x = (w - image_w) * 0.5;
         let y = 42. + (header.body_top - 42. - image_h).max(0.) * 0.5;
-        let mut commands = header.graphics.clone();
+        let mut commands = header.graphics;
         for text in &header.text {
             crate::pdf_header::paper_text(&mut commands, text.x, text.y, text.size, &text.value);
         }
@@ -480,9 +525,18 @@ pub(crate) fn pdf_book(
                 caption,
             );
         }
-        commands.push_str(&format!(
-            "q {image_w:.4} 0 0 {image_h:.4} {x:.4} {y:.4} cm /View Do Q\n"
-        ));
+        if let Some(lines) = &page.appendix {
+            for (i, line) in lines.iter().enumerate() {
+                crate::pdf_header::paper_text(&mut commands, 42., header.body_top - 18. - i as f64 * 14., 10., line);
+            }
+        } else if vector {
+            page.ink.write_pdf(&mut commands,42.,header.body_top,1.);
+        } else {
+            commands.push_str(&format!(
+                "q {image_w:.4} 0 0 {image_h:.4} {x:.4} {y:.4} cm /View Do Q\n"
+            ));
+            page.ink.write_pdf(&mut commands, x, y + image_h, scale);
+        }
         objects.push(
             format!(
                 "<< /Length {} >>\nstream\n{commands}endstream",
@@ -490,7 +544,7 @@ pub(crate) fn pdf_book(
             )
             .into_bytes(),
         );
-        objects.push(page.alpha);
+        objects.push(if vector { b"null".to_vec() } else { page.alpha });
     }
     objects.push(crate::pdf_header::logo_hex_object().into_bytes());
     objects.push(
@@ -524,6 +578,43 @@ pub(crate) fn pdf_book(
         .as_bytes(),
     );
     out
+}
+
+pub(crate) fn drawing_continuation(
+    mm: [f64; 2], header_title: &str, title: &str, rows: &[String],
+) -> Vec<Vec<String>> {
+    let page = mm.map(|v| v * 72. / 25.4);
+    let header = crate::pdf_header::paper_layout(header_title, "", "", page, true);
+    let width = page[0] - 84.;
+    let line_count = ((header.body_top - 72.) / 14.).floor().max(2.) as usize - 1;
+    let mut lines = Vec::new();
+    for row in rows {
+        for paragraph in row.lines() {
+            let mut line = String::new();
+            let mut used = 0.;
+            for word in paragraph.split_whitespace() {
+                let word_width = crate::pdf_header::paper_width(word, 10.);
+                if used + word_width > width && !line.is_empty() {
+                    lines.push(std::mem::take(&mut line));
+                    used = 0.;
+                }
+                if used > 0. { line.push(' '); used += 5.4; }
+                for ch in word.chars() {
+                    let ch_width = crate::pdf_header::paper_width(ch.encode_utf8(&mut [0; 4]), 10.);
+                    if used + ch_width > width && !line.is_empty() {
+                        lines.push(std::mem::take(&mut line));
+                        used = 0.;
+                    }
+                    line.push(ch);
+                    used += ch_width;
+                }
+            }
+            lines.push(line);
+        }
+    }
+    lines.chunks(line_count).map(|chunk| {
+        std::iter::once(title.to_owned()).chain(chunk.iter().cloned()).collect()
+    }).collect()
 }
 
 pub(crate) fn image_points_per_pixel(width: f64, body_top: f64, pixels: [u32; 2]) -> f64 {

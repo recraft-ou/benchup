@@ -285,3 +285,33 @@ fn double_click_still_edits_text_annotations() {
     h.click(point);
     assert_eq!(h.app.text_editor.as_ref().unwrap().text, "Beam label");
 }
+
+#[test]
+fn constraint_targets_follow_point_face_and_edge_clicks() {
+    let (mut h, cap, _, _) = body_fixture();
+    let face_center = h.at(DVec3::new(2., 2., 2.));
+    h.click(face_center);
+    assert_eq!(h.app.constraint_target(), Some(cap));
+    let button = accessible_control_position(&mut h, tr!("pv.title"));
+    h.click(button);
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(menu_text_position(&frame, tr!("pv.plane")));
+    assert!(matches!(h.app.doc.model.constraints.get(&cap), Some(benchup_core::Constraint::Plane { .. })));
+    h.click(button);
+    let corner = DVec3::new(4., 0., 2.);
+    let vertex = h.app.doc.model.faces[&cap].vertices.iter().copied()
+        .find(|v| h.app.doc.model.vertices[v].position == corner).unwrap();
+    h.click(h.at(corner));
+    assert_eq!(h.app.constraint_target(), Some(vertex));
+    h.click(button);
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(menu_text_position(&frame, tr!("pv.z")));
+    assert!(matches!(h.app.doc.model.constraints.get(&vertex), Some(benchup_core::Constraint::Coordinate { axis: 2, .. })));
+    h.click(button);
+    h.time += 1.;
+    h.click(h.at(DVec3::new(2., 0., 2.)));
+    assert!(h.app.doc.model.edges.contains_key(&h.app.constraint_target().unwrap()));
+    h.app.undo(&h.ctx, false);
+    assert!(!h.app.doc.model.constraints.contains_key(&vertex));
+    assert!(h.app.doc.model.constraints.contains_key(&cap));
+}

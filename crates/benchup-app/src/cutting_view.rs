@@ -8,6 +8,7 @@ use crate::cutting_plan::{
 };
 use crate::inspector_table::{Column, InspectorTable};
 use crate::natural_text::TextUi as _;
+use crate::theme::{TextWeight as _, section_label, text_size};
 use benchup_core::{Model, tr};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Shape, Stroke, Vec2};
 use std::{
@@ -92,7 +93,7 @@ impl Cache {
     }
 }
 
-fn compute(model: &Model, selected: &BTreeSet<u64>, settings: LayoutSettings) -> CutResult {
+pub(super) fn compute(model: &Model, selected: &BTreeSet<u64>, settings: LayoutSettings) -> CutResult {
     settings
         .validate()
         .and_then(|()| cutting_plan::CuttingPlan::collect_with_layout(model, selected, settings))
@@ -159,7 +160,7 @@ pub(crate) fn show(
         let material_color = catalog.wood_color(section.material_id, &section.material);
         let sheets = section.sheets();
         report_card(ui, |ui| {
-            ui.text_label(section_title(ui, tr!(
+            ui.text_label(section_title(tr!(
                 "cutting_view.material_heading",
                 section.material.name.as_str(),
                 dimensions_mm(section.material.dimensions)
@@ -201,19 +202,14 @@ pub(crate) fn show(
             let header_fill = crate::theme::Palette::sidebar_fill(ui).lerp_to_gamma(colors.canvas, 0.36);
             table.row_filled(ui, "header", Some(header_fill), |column, cell| {
                 cell.with_layout(egui::Layout::top_down(align[column]), |ui| {
-                    let text = egui::RichText::new(labels[column].to_uppercase())
-                        .font(crate::theme::sidebar_title_font(ui.style()))
-                        .size(11.)
-                        .variation(b"wght", 600.)
-                        .extra_letter_spacing(0.55)
-                        .color(crate::theme::PartsTextColors::for_ui(ui).muted);
+                    let text = section_label(ui, labels[column]);
                     ui.add(crate::natural_text::Label::new(text).truncate());
                 });
             });
             for row in &section.rows {
                 let chosen = row_selected(row, selected);
                 let fill = if chosen {
-                    Some(colors.selected)
+                    Some(crate::theme::ControlPalette::for_ui(ui).selected)
                 } else {
                     (hovered_before == Some((index, row.mark))).then_some(colors.hovered)
                 };
@@ -266,12 +262,15 @@ pub(crate) fn show(
         });
         for (number, stock) in section.layout.stock.iter().enumerate() {
             report_card(ui, |ui| {
-                ui.text_weak(egui::RichText::new(tr!(
-                    "cutting_plan.stock_page_heading",
-                    tr!("cutting_plan.stock"),
-                    number + 1,
-                    sheets
-                )).size(12.));
+                ui.text_weak(
+                    egui::RichText::new(tr!(
+                        "cutting_plan.stock_page_heading",
+                        tr!("cutting_plan.stock"),
+                        number + 1,
+                        sheets
+                    ))
+                    .size(text_size::SECONDARY),
+                );
                 let (grained, joined) = cutting_plan::sheet_legend(stock, |mark| {
                     row_for(&section.rows, mark).map(|row| (row.grain, &row.joinery))
                 });
@@ -288,7 +287,9 @@ pub(crate) fn show(
         }
         if !section.layout.oversized.is_empty() {
             report_card(ui, |ui| {
-                ui.text_label(section_title(ui, tr!("cutting_plan.does_not_fit_selected_stock")));
+                ui.text_label(section_title(tr!(
+                    "cutting_plan.does_not_fit_selected_stock"
+                )));
                 for piece in &section.layout.oversized {
                     ui.text_label(tr!(
                         "cutting_view.oversized_piece",
@@ -331,6 +332,12 @@ impl Totals {
     pub(crate) fn purchase_amount(&self, currency: &str) -> String {
         self.costs.amount(currency, self.costs.whole_total)
     }
+
+    /// The price of the whole stock pieces and of only the area cut from them.
+    /// Unpriced stock adds nothing to either.
+    pub(super) fn material_costs(&self) -> [f64; 2] {
+        [self.costs.whole_total, self.costs.used_total]
+    }
 }
 
 pub(crate) fn totals(view: &CutView, catalog: &stock_settings::Settings) -> Totals {
@@ -367,8 +374,7 @@ fn value_table(ui: &mut egui::Ui, rows: &[(String, String)]) {
                 cell.text_label(label.as_str());
             } else {
                 cell.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                    ui.text_label(egui::RichText::new(value.as_str())
-                        .font(crate::theme::sidebar_title_font(ui.style())).variation(b"wght", 600.));
+                    ui.text_label(egui::RichText::new(value.as_str()).semibold());
                 });
             }
         });
@@ -386,8 +392,10 @@ pub(crate) fn stock_to_buy(ui: &mut egui::Ui, view: &CutView, totals: &Totals, c
                 cell.text_weak(dimensions_mm(section.material.dimensions));
             } else {
                 cell.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                    ui.text_label(egui::RichText::new(tr!("cutting_view.sheet_count", count = cost.sheets))
-                        .font(crate::theme::sidebar_title_font(ui.style())).variation(b"wght", 600.));
+                    ui.text_label(
+                        egui::RichText::new(tr!("cutting_view.sheet_count", count = cost.sheets))
+                            .semibold(),
+                    );
                     if let Some(whole) = cost.whole {
                         ui.text_weak(currency::format_value(currency_name, whole));
                     }
@@ -527,6 +535,9 @@ fn swatch(ui: &mut egui::Ui, color: Color32) {
     ui.painter().rect_filled(rect, 2., color);
 }
 
+/// Wider than the hover outline of the same color.
+const SELECTED_PIECE_WIDTH: f32 = 3.;
+
 fn draw_sheet(
     ui: &mut egui::Ui,
     stock: &cutting_layout::Stock,
@@ -578,7 +589,11 @@ fn draw_sheet(
             clipped.extend(Shape::dashed_line(&corners, Stroke::new(1., green), 4., 3.));
         }
         let label = cutting_plan::offcut_label(r);
-        let galley = clipped.layout_no_wrap(label.clone(), FontId::proportional(11.), label_color);
+        let galley = clipped.layout_no_wrap(
+            label.clone(),
+            FontId::proportional(text_size::SMALL),
+            label_color,
+        );
         if offcut.width() >= galley.size().x + 8. && offcut.height() >= galley.size().y + 4. {
             clipped.galley(offcut.min + Vec2::new(4., 2.), galley, label_color);
         }
@@ -626,14 +641,20 @@ fn draw_sheet(
                 piece.center(),
                 Align2::CENTER_CENTER,
                 piece_mark(placement.mark),
-                FontId::proportional(11.),
+                FontId::proportional(text_size::SMALL),
                 ink,
             );
         }
     }
-    // Outlines go on top so neighbouring pieces do not cover them.
+    // Outlines go on top so neighbouring pieces do not cover them. They use the
+    // ink that reads on this material, because green marks reusable offcuts.
     for piece in outlines {
-        painter.rect_stroke(piece, 0., Stroke::new(2., colors.accent), egui::StrokeKind::Inside);
+        painter.rect_stroke(
+            piece,
+            0.,
+            Stroke::new(SELECTED_PIECE_WIDTH, ink),
+            egui::StrokeKind::Inside,
+        );
     }
     let Some((row, object, piece)) = hovered else {
         if let Some(label) = offcut_hint {

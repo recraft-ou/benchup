@@ -1,0 +1,92 @@
+name: BenchUp GitHub assistant
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: [Codex review comment]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  ask:
+    if: >-
+      (github.event_name == 'issues' || github.event_name == 'pull_request_target') ||
+      (github.event_name == 'issue_comment' && github.event.comment.user.type == 'User' &&
+        contains(github.event.comment.body, '@dude')) ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request_review_comment' &&
+        github.event.workflow_run.path == '.github/workflows/codex-review-comment.yml' &&
+        github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.run_attempt == 1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      destination: ${{ steps.prepare.outputs.destination }}
+      reply: ${{ steps.openai.outputs.reply }}
+    steps:
+      - name: Check out trusted workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Authorize and prepare the prompt
+        id: prepare
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await require('./.github/codex/prepare.cjs')({ github, context, core });
+
+      - name: Generate a reply with the OpenAI Responses API
+        id: openai
+        if: steps.prepare.outputs.destination != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-6.2-sol' }}
+          OPENAI_REQUEST_FILE: ${{ steps.prepare.outputs.request-file }}
+        with:
+          script: |
+            const { readFile } = require('node:fs/promises');
+            const respond = require('./.github/codex/respond.cjs');
+            const request = JSON.parse(await readFile(process.env.OPENAI_REQUEST_FILE, 'utf8'));
+            const reply = await respond(request, process.env.OPENAI_MODEL, process.env.OPENAI_API_KEY);
+            core.setOutput('reply', reply);
+
+  reply:
+    needs: ask
+    if: needs.ask.outputs.destination != '' && needs.ask.outputs.reply != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Post the reply
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CODEX_DESTINATION: ${{ needs.ask.outputs.destination }}
+          CODEX_REPLY: ${{ needs.ask.outputs.reply }}
+        with:
+          script: |
+            const { number, commentUrl, reviewThread } = JSON.parse(process.env.CODEX_DESTINATION);
+            const reply = process.env.CODEX_REPLY.trim();
+            if (!reply) return;
+            const heading = commentUrl ? `🤖 BenchUp AI · [Reply to comment](${commentUrl})` : '🤖 BenchUp AI';
+            const body = `${heading}\n\n${reply.slice(0, 60_000)}`;
+            if (reviewThread) {
+              await github.rest.pulls.createReplyForReviewComment({
+                ...context.repo, pull_number: number, comment_id: reviewThread, body,
+              });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: number, body });
+            }

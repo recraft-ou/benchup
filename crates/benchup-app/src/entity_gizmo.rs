@@ -74,7 +74,7 @@ fn layout(camera: &Camera, rect: Rect, label_sizes: [Vec2; 3]) -> (Pos2, [GizmoA
 impl BenchUpApp {
     pub(super) fn entity_axis_gizmo(&self, ui: &mut egui::Ui, size: DVec3) {
         let colors = Palette::for_ui(ui);
-        ui.text_label(RichText::new(tr!("entity_gizmo.object_lenghts")).size(12.));
+        ui.text_label(RichText::new(tr!("entity_gizmo.object_lenghts")).size(text_size::SECONDARY));
         ui.add_space(4.);
         let lengths =
             [size.x, size.y, size.z].map(|value| self.doc.display.units.format_length(value));
@@ -94,13 +94,16 @@ impl BenchUpApp {
         );
         let galleys: [_; 3] = std::array::from_fn(|index| {
             let color = self.axis_color(AXES[index]);
-            let mut galley =
-                painter.layout_no_wrap(labels[index].clone(), FontId::monospace(12.), color);
+            let mut galley = painter.layout_no_wrap(
+                labels[index].clone(),
+                FontId::monospace(text_size::SECONDARY),
+                color,
+            );
             let available = (regions(rect).1.width() - 2. * LABEL_PADDING.x).max(1.);
             if galley.size().x > available {
                 galley = painter.layout_no_wrap(
                     labels[index].clone(),
-                    FontId::monospace(12. * available / galley.size().x),
+                    FontId::monospace(text_size::SECONDARY * available / galley.size().x),
                     color,
                 );
             }

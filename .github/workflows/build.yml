@@ -61,18 +61,22 @@ jobs:
             os: windows-2022
             target: x86_64-pc-windows-msvc
             executable: benchup-app.exe
+            tool: benchup.exe
           - platform: macos-arm64
             os: macos-15
             target: aarch64-apple-darwin
             executable: benchup-app
+            tool: benchup
           - platform: macos-x64
             os: macos-15-intel
             target: x86_64-apple-darwin
             executable: benchup-app
+            tool: benchup
           - platform: linux-x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             executable: benchup-app
+            tool: benchup
 
     defaults:
       run:
@@ -99,7 +103,9 @@ jobs:
         run: |
           sudo python3 scripts/install_linux_dependencies.py \
             build-essential pkg-config libx11-dev libxcb1-dev \
-            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libudev-dev
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libudev-dev \
+            libxkbcommon-x11-0 libxcb-xkb1 patchelf \
+            xvfb xauth xdotool libx11-xcb1 libvulkan1 mesa-vulkan-drivers
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.97.1
@@ -145,19 +151,47 @@ jobs:
           shared-key: desktop-${{ matrix.target }}
           save-if: 'false'
 
-      - name: Build release executable
-        run: bash scripts/ci_cargo.sh build -p benchup-app --bin benchup-app --release --locked --target "${{ matrix.target }}"
+      # The benchup command-line tool ships beside the app. Build it on its own:
+      # one invocation for both packages would give it the app's dependency
+      # features, such as TLS, which the tool's tests do not use.
+      - name: Build release executables
+        run: |
+          bash scripts/ci_cargo.sh build -p benchup-app --bin benchup-app --release --locked --target "${{ matrix.target }}"
+          bash scripts/ci_cargo.sh build -p benchup-cli --bin benchup --release --locked --target "${{ matrix.target }}"
 
       - name: Stage distribution
         run: |
           mkdir -p dist package/licenses/skp
           cp "target/${{ matrix.target }}/release/${{ matrix.executable }}" package/
+          cp "target/${{ matrix.target }}/release/${{ matrix.tool }}" package/
           cp LICENSE README.md package/
           cp crates/benchup-io/vendor/skp/LICENSE* package/licenses/skp/
           cp crates/benchup-skp/vendor/openskp/miniz/LICENSE package/licenses/skp/LICENSE-miniz
+          # The staged tool must start on this platform before it is packaged.
+          "package/${{ matrix.tool }}" tools --names > /dev/null
+
+      # winit loads the keyboard libraries with dlopen, so inspecting the
+      # executable's linked dependencies alone misses them.
+      - name: Bundle X11 keyboard libraries
+        if: runner.os == 'Linux'
+        run: |
+          # Keep xkbcommon and its X11 extension at the same version.
+          install -Dm644 -t package/lib \
+            /usr/lib/x86_64-linux-gnu/{libxkbcommon.so.0,libxkbcommon-x11.so.0,libxcb-xkb.so.1}
+          for pkg in libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1; do
+            cp "/usr/share/doc/$pkg/copyright" "package/licenses/$pkg.txt"
+          done
+          # Each object needs its own search path for its direct dependencies.
+          patchelf --set-rpath '$ORIGIN/lib' package/benchup-app
+          patchelf --set-rpath '$ORIGIN' package/lib/libxkbcommon-x11.so.0
 
       - name: Create installer and update feed
         run: python scripts/desktop_release.py package --tag "$TAG_NAME" --platform "${{ matrix.platform }}"
+
+      - name: Check the packaged AppImage on X11
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: xvfb-run -a -s '-screen 0 800x600x24' bash scripts/check_appimage_x11.sh dist/*.AppImage
 
       - name: Remove temporary macOS keychain
         if: always() && runner.os == 'macOS'
@@ -257,6 +291,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Node.js for browser input tests
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Test browser 3D Mouse connection
+        run: node --test scripts/test_space_mouse_web.mjs
+
+      - name: Test browser loading, assets, and workers
+        run: node --test scripts/test_web_loading.mjs scripts/test_web_i18n.cjs scripts/test_web_workers.mjs scripts/test_skp_import.cjs
+
       - name: Install Rust and WebAssembly target
         uses: dtolnay/rust-toolchain@1.97.1
         with:
@@ -314,6 +360,32 @@ jobs:
         with:
           name: benchup-wasm
           path: dist/benchup-*-wasm.zip
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      # Stage the tagged site here so workflow_run never executes release code.
+      - name: Add the released browser app to the site
+        run: |
+          mkdir -p dist/site
+          mv dist/wasm dist/site/play
+
+      - name: Stage landing page and discovery files
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_stage_site.py'
+          python3 scripts/stage_site.py
+          test -f dist/site/index.html
+          test -f dist/site/sitemap.xml
+          test -f dist/site/llms.txt
+          test -f dist/site/play/index.html
+          test -n "$(find dist/site/play -name '*.wasm' -print -quit)"
+
+      - name: Upload staged site for Pages
+        uses: actions/upload-artifact@v7
+        with:
+          name: pages-site
+          path: dist/site
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

@@ -11,6 +11,9 @@ pub(super) fn fits_bounds(options: JoineryOptions, settings: &JointSettings) -> 
     if !settings.valid() {
         return false;
     }
+    if settings.kind == JointKind::Screw {
+        return screws::layout(options, settings).is_ok();
+    }
     let (lo, hi) = options.overlap().bounds;
     let bounds = options.board_bounds();
     let (d, u) = (settings.depth_axis, settings.width_axis);
@@ -244,6 +247,7 @@ pub(super) fn loose_connectors(options: JoineryOptions, frame: Frame, settings: 
     }
     match settings.kind {
         JointKind::PocketScrew => screw_tools(options, frame, settings, ScrewGeometry::Insert),
+        JointKind::Screw => screws::solids(options, frame, settings, screws::ScrewCut::Insert),
         JointKind::Biscuit | JointKind::Domino | JointKind::Dowel | JointKind::LooseTongue => {
             let count = if settings.kind == JointKind::LooseTongue { 1 } else { settings.pocket_count };
             (0..count).map(|index| pocket(options.geometry, frame, settings, index, 0.)).collect()
@@ -332,11 +336,19 @@ fn cut_box(stock: &JointStock, settings: &JointSettings, incoming: &[Polygon], m
             .total_cmp(&(b[v] - center[v]).atan2(b[u] - center[u])));
         holes.push(opening.into_iter().map(|p| stock.geometry.frame.world(p)).collect::<Vec<_>>());
     }
-    // Triangulate the one planar face with all openings together. The ordinary
-    // solid output still merges coplanar triangles and validates the result.
+    let boundary = opening_face.vertices.iter().map(|p| stock.frame.world(*p)).collect();
+    shell.extend(holed_face(boundary, holes, opening_face.normal, opening_face.color, stock.frame)?);
+    Some(shell)
+}
+
+/// Triangulate one planar face with all its openings together. The ordinary
+/// solid output still merges coplanar triangles and validates the result.
+pub(super) fn holed_face(boundary: Vec<DVec3>, holes: Vec<Vec<DVec3>>, normal: DVec3, color: Option<[u8; 3]>,
+    frame: Frame) -> Option<Vec<Polygon>>
+{
     let mut mesh = Model::default();
     let mut rings = Vec::new();
-    for points in std::iter::once(opening_face.vertices.iter().map(|p| stock.frame.world(*p)).collect()).chain(holes) {
+    for points in std::iter::once(boundary).chain(holes) {
         let mut ring = Vec::new();
         for point in points {
             let id = mesh.id();
@@ -348,16 +360,13 @@ fn cut_box(stock: &JointStock, settings: &JointSettings, incoming: &[Polygon], m
     let face = crate::Face { id: 0, vertices: rings.remove(0), holes: rings };
     let triangles = mesh.face_triangles(&face);
     if triangles.is_empty() { return None; }
-    for triangle in triangles {
+    Some(triangles.into_iter().filter_map(|triangle| {
         // Aligned openings can produce collapsed triangulation fragments from
         // floating-point roundoff. Discard them as the solid importer does.
-        let Some(mut polygon) = Polygon::new(triangle.map(|p| stock.frame.local(p)).to_vec(), opening_face.color, stock.frame.epsilon) else {
-            continue;
-        };
-        if polygon.normal.dot(opening_face.normal) < 0. { polygon.flip(); }
-        shell.push(polygon);
-    }
-    Some(shell)
+        let mut polygon = Polygon::new(triangle.map(|p| frame.local(p)).to_vec(), color, frame.epsilon)?;
+        if polygon.normal.dot(normal) < 0. { polygon.flip(); }
+        Some(polygon)
+    }).collect())
 }
 
 pub(super) fn cut(
@@ -365,6 +374,9 @@ pub(super) fn cut(
     settings: &JointSettings,
     mut solids: [Vec<Polygon>; 2],
 ) -> Result<[Vec<Polygon>; 2], &'static str> {
+    if settings.kind == JointKind::Screw {
+        screws::layout(stock.options(), settings)?;
+    }
     if !fits(stock, settings) {
         return Err(tr!("core.joinery.pockets_do_not_fit"));
     }
@@ -373,11 +385,21 @@ pub(super) fn cut(
     let seam = (lo[d] + hi[d]) * 0.5;
     let forward = stock.options().forward(d);
     for (i, solid) in solids.iter_mut().enumerate() {
-        let rounded = matches!(settings.kind, JointKind::Biscuit | JointKind::Domino | JointKind::Dowel);
+        if settings.kind == JointKind::Screw && let Some(result) = screws::drill(stock, settings, solid, i) {
+            *solid = result;
+            continue;
+        }
+        // Straight screws only pass through the first board; their pilots in
+        // the second open onto the seam like any other rounded pocket.
+        let rounded = matches!(settings.kind, JointKind::Biscuit | JointKind::Domino | JointKind::Dowel)
+            || (settings.kind == JointKind::Screw && i == 1);
         let count = if rounded { settings.pocket_count } else { 1 };
         let tools = if settings.kind == JointKind::PocketScrew {
             let mode = if i == 0 { ScrewGeometry::Entry } else { ScrewGeometry::Pilot };
             screw_tools(stock.options(), stock.frame, settings, mode)?
+        } else if settings.kind == JointKind::Screw {
+            let cut = if i == 0 { screws::ScrewCut::Countersunk } else { screws::ScrewCut::Pilot };
+            screws::solids(stock.options(), stock.frame, settings, cut)?
         } else { (0..count).map(|index| pocket(stock.geometry, stock.frame, settings, index,
             if i == 1 { settings.clearance } else { 0. })).collect::<Result<Vec<_>, _>>()? };
         if rounded && let Some(result) = cut_box(stock, settings, solid, i, &tools, (i == 0) == forward) {

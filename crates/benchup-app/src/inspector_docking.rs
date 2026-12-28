@@ -54,6 +54,8 @@ pub(in super::super) trait DockSection:
     fn default_open(self) -> bool;
     /// Where the section starts, and where it is added to older saved layouts.
     fn default_side(self) -> InspectorSide;
+    /// A newly introduced companion may precede its list in the same pane.
+    fn initial_before(self) -> Option<Self> { None }
     /// The saved scroll position key of a sidebar's first area.
     fn scroll_key(side: InspectorSide) -> &'static str;
     fn visible(self, _visibility: Self::Visibility) -> bool {
@@ -250,7 +252,6 @@ impl<S: DockSection> DockLayout<S> {
         }
     }
 
-    #[cfg(test)]
     fn pane_for(&self, section: S) -> Option<u64> {
         match self {
             Self::Stack { id, sections } if sections.contains(&section) => Some(*id),
@@ -639,7 +640,17 @@ impl<S: DockSection> SidebarLayout<S> {
                 .copied()
                 .filter(|s| s.default_side() == side && !present.contains(s))
                 .collect();
-            dock.append(&missing);
+            for section in missing {
+                if let Some(anchor) = section.initial_before()
+                    && let Some(pane) = dock.pane_for(anchor)
+                    && let Some(DockLayout::Stack { sections, .. }) = dock.stack_mut(pane)
+                    && let Some(index) = sections.iter().position(|s| *s == anchor)
+                {
+                    sections.insert(index, section);
+                } else {
+                    dock.append(&[section]);
+                }
+            }
         }
         Self {
             dock: Some(right),
@@ -928,8 +939,8 @@ impl<S: DockSection> SidebarLayout<S> {
                 painter.rect(
                     target.preview.shrink(2.),
                     6,
-                    colors.accent.linear_multiply(0.15),
-                    Stroke::new(2., colors.accent),
+                    colors.green.linear_multiply(0.15),
+                    Stroke::new(2., colors.green),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1301,10 +1312,13 @@ fn section_panel<S: DockSection, H: SectionContents<S> + ?Sized>(
         InspectorHeaderAction::AddBeforeChevron => {
             Some(inspector_header_action_rect(header.rect, MATERIAL_ADD_WIDTH))
         }
-        InspectorHeaderAction::AtRight => Some(Rect::from_center_size(
-            egui::pos2(pos.x + width - parts_header_width(ui) / 2., header.rect.center().y),
-            egui::vec2(parts_header_width(ui), HEADER_ACTION_SIZE),
-        )),
+        InspectorHeaderAction::AtRight | InspectorHeaderAction::AddAtRight => {
+            let action_width = style.action.trailing_width(ui);
+            Some(Rect::from_center_size(
+                egui::pos2(pos.x + width - action_width / 2., header.rect.center().y),
+                egui::vec2(action_width, HEADER_ACTION_SIZE),
+            ))
+        }
     };
     if let Some(rect) = action_rect {
         // Use the header's layer so the button follows sticky and floating headers.
@@ -1415,6 +1429,10 @@ impl DockSection for InspectorSection {
         matches!(self, Self::EntityInfo | Self::Joints | Self::Materials | Self::MaterialEstimate)
     }
 
+    fn header_divider(self, count: Option<usize>) -> bool {
+        self != Self::Joints && self.compact() && count.is_some()
+    }
+
     fn flush_body(self) -> bool {
         self == Self::Outliner
     }
@@ -1439,6 +1457,7 @@ impl SectionContents<InspectorSection> for BenchUpApp {
             InspectorSection::TimeCostEstimates => self.time_estimates_contents(ui),
             InspectorSection::Materials => self.materials_contents(ui),
             InspectorSection::MaterialEstimate => self.material_estimate_contents(ui),
+            InspectorSection::ParametricEdges => self.parametric_rows(ui),
             InspectorSection::History => self.history_contents(ui),
             InspectorSection::Router => self.router_contents(ui),
             InspectorSection::Joints => {
@@ -1465,7 +1484,11 @@ impl SectionContents<InspectorSection> for BenchUpApp {
                 if ui
                     .put(
                         rect,
-                        egui::Link::new(RichText::new(tr!("design.add")).size(12.).color(colors.accent)),
+                        egui::Link::new(
+                            RichText::new(tr!("design.add"))
+                                .size(text_size::SECONDARY)
+                                .color(colors.accent),
+                        ),
                     )
                     .on_hover_text(tr!("design.add_material"))
                     .clicked()
@@ -1487,14 +1510,17 @@ impl SectionContents<InspectorSection> for BenchUpApp {
                 action.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
                 });
-                egui::Popup::menu(&action)
+                crate::menu::popup(&action)
                     .align(egui::emath::RectAlign::BOTTOM_END)
-                    .style(Self::menu_style)
                     .show(|ui| {
                         if ui
                             .add_enabled(
                                 !self.project.blocked(),
-                                egui::Button::new(tr!("inspector_docking.generate_pdf")),
+                                Self::menu_item_button(
+                                    ui,
+                                    tr!("inspector_docking.generate_pdf"),
+                                    Some("export_pdf"),
+                                ),
                             )
                             .on_hover_text(tr!("inspector_docking.export_time_and_cost_estimates_as_pdf"))
                             .clicked()

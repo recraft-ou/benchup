@@ -174,6 +174,48 @@ fn new_face_inward_pull_trims_the_body_and_merges_previously_created_layers() {
 }
 
 #[test]
+fn reversing_past_a_new_face_leaves_four_edges_for_the_next_pull() {
+    for new_faces in [true, false] {
+        let mut model = Model::default();
+        let base = rectangle(&mut model, DVec3::ZERO, DVec3::new(4., 3., 0.));
+        model.push_pull_along(base, DVec3::Z * 2.).unwrap();
+        let mut side = model
+            .faces
+            .values()
+            .find(|face| model.face_contains(face, DVec3::new(4., 1.5, 1.), false))
+            .unwrap()
+            .id;
+        let mut width = 4.;
+        for depth in [1.5, 1., 1.25] {
+            let end = model
+                .push_pull_along_with_new_faces(side, DVec3::X)
+                .unwrap();
+            // One wall per side, even when the previous cut crossed diagonals.
+            assert_eq!(
+                (model.vertices.len(), model.edges.len(), model.faces.len()),
+                (12, 20, 11)
+            );
+            let delta = -DVec3::X * depth;
+            side = if new_faces {
+                model.push_pull_along_with_new_faces(end, delta).unwrap()
+            } else {
+                model.push_pull_along(end, delta).unwrap()
+            };
+            width += 1. - depth;
+            assert!(!model.faces.contains_key(&end));
+            assert_eq!(
+                (model.vertices.len(), model.edges.len(), model.faces.len()),
+                (8, 12, 6)
+            );
+            assert!(model.faces.values().all(|face| face.vertices.len() == 4));
+            assert!(model.face_contains(&model.faces[&side], DVec3::new(width, 1.5, 1.), false));
+            assert!((model.solid_volume(side).unwrap() - width * 6.).abs() < 1e-6);
+            model.validate().unwrap();
+        }
+    }
+}
+
+#[test]
 fn new_face_inward_push_merges_branched_layers_with_four_face_seams() {
     // Multiple Ctrl extrusions leave intersecting partitions at the layer and
     // branch junctions. Counting exactly three faces at an edge misses them.

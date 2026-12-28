@@ -3,6 +3,8 @@ use std::fmt::Write;
 
 pub(crate) struct Text {
     pub x: f64,
+    /// Right edge for renderers that use a different font than the PDF.
+    pub right: Option<f64>,
     pub y: f64,
     pub size: f64,
     pub value: String,
@@ -19,24 +21,49 @@ pub(crate) fn layout(
     page: [f64; 2],
     measure: impl Fn(&str, f64) -> f64,
 ) -> Header {
+    layout_inner(name, subtitle, date, page, measure, false)
+}
+
+pub(crate) fn paper_layout(
+    name: &str,
+    subtitle: &str,
+    date: &str,
+    page: [f64; 2],
+    drawing: bool,
+) -> Header {
+    layout_inner(name, subtitle, date, page, header_width, drawing)
+}
+
+fn layout_inner(
+    name: &str,
+    subtitle: &str,
+    date: &str,
+    page: [f64; 2],
+    measure: impl Fn(&str, f64) -> f64,
+    drawing: bool,
+) -> Header {
     let [width, height] = page;
     let right = width - 42.;
     let top = height - 57.;
     let mut text = vec![
         Text {
             x: 85.,
+            right: None,
             y: top,
             size: 17.,
             value: "BenchUp".into(),
         },
         Text {
             x: 85.,
+            right: None,
             y: top - 15.,
             size: 10.,
             value: subtitle.into(),
         },
     ];
-    let max_width = (width * 0.42).min(245.);
+    // Combined project and sheet names can use the right half of the paper.
+    // Avoid losing drawing height to a second line on wide sheets.
+    let max_width = if drawing { width * 0.5 } else { (width * 0.42).min(245.) };
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in name.split_whitespace() {
@@ -68,6 +95,7 @@ pub(crate) fn layout(
     for line in lines {
         text.push(Text {
             x: right - measure(&line, 20.),
+            right: Some(right),
             y,
             size: 20.,
             value: line,
@@ -76,6 +104,7 @@ pub(crate) fn layout(
     }
     text.push(Text {
         x: right - measure(date, 9.),
+        right: Some(right),
         y: y + 6.,
         size: 9.,
         value: date.into(),
@@ -136,6 +165,38 @@ pub(crate) fn literal(text: &str) -> String {
     out
 }
 
+/// Helvetica WinAnsi advances in thousandths of an em, for the printable
+/// ASCII and Latin-1 ranges emitted by literal(). PDF Tj does not kern pairs.
+fn header_width(text: &str, size: f64) -> f64 {
+    #[rustfmt::skip]
+    const WIDTHS: [u16; 192] = [
+        278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584,
+        278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556,
+        556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722,
+        722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+        667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278,
+        278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556,
+        556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500,
+        278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 0,
+        278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556,
+        584, 333, 737, 333, 400, 584, 333, 333, 333, 556, 537, 278,
+        333, 333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667,
+        667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+        722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722,
+        722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 500,
+        556, 556, 556, 556, 278, 278, 278, 278, 556, 556, 556, 556,
+        556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
+    ];
+    if text.chars().any(|ch| ch as u32 > 255) {
+        return outline_text(text, size, None);
+    }
+    let units: u32 = text.chars().filter(|ch| !ch.is_control()).map(|ch| {
+        let index = ch as usize - if ch as u32 >= 160 { 64 } else { 32 };
+        u32::from(WIDTHS[index])
+    }).sum();
+    f64::from(units) * size / 1000.
+}
+
 /// The title block accommodates full-width CJK glyphs as well as Latin text.
 pub(crate) fn paper_width(text: &str, size: f64) -> f64 {
     text.chars().map(|ch| if matches!(ch as u32, 0x2e80..=0x9fff | 0xf900..=0xfaff | 0xff01..=0xff60) {
@@ -148,14 +209,25 @@ pub(crate) fn paper_width(text: &str, size: f64) -> f64 {
 /// Helvetica covers WinAnsi. For other scripts, draw the bundled UI font
 /// outlines so a printed project name does not depend on the viewer's fonts.
 pub(crate) fn paper_text(commands: &mut String, x: f64, y: f64, size: f64, text: &str) {
+    paper_text_in_color(commands, x, y, size, text, "0.15 0.20 0.17");
+}
+
+pub(crate) fn paper_text_in_color(commands: &mut String, x: f64, y: f64, size: f64, text: &str, rgb: &str) {
     if text.chars().all(|ch| ch as u32 <= 255) {
         let _ = writeln!(
             commands,
-            "0.15 0.20 0.17 rg BT /FH {size:.3} Tf 1 0 0 1 {x:.3} {y:.3} Tm ({}) Tj ET",
+            "{rgb} rg BT /FH {size:.3} Tf 1 0 0 1 {x:.3} {y:.3} Tm ({}) Tj ET",
             literal(text)
         );
         return;
     }
+    let _ = writeln!(commands, "q {rgb} rg 1 0 0 1 {x:.3} {y:.3} cm");
+    outline_text(text, size, Some(&mut PdfPen { commands, last: [0.; 2] }));
+    commands.push_str("Q\n");
+}
+
+/// Use exactly the same glyph advances for measuring and emitting outlined text.
+fn outline_text(text: &str, size: f64, mut pen: Option<&mut PdfPen<'_>>) -> f64 {
     use skrifa::{
         FontRef, MetadataProvider,
         instance::{LocationRef, Size},
@@ -164,11 +236,7 @@ pub(crate) fn paper_text(commands: &mut String, x: f64, y: f64, size: f64, text:
     let latin = FontRef::new(crate::fonts::ROBOTO).unwrap();
     let cjk = crate::fonts::cjk().and_then(|font| FontRef::new(font.bytes()).ok());
     let size = Size::new(size as f32);
-    let mut pen = PdfPen {
-        commands,
-        last: [0.; 2],
-    };
-    let _ = writeln!(pen.commands, "q 0.15 0.20 0.17 rg 1 0 0 1 {x:.3} {y:.3} cm");
+    let mut advance = 0.;
     for ch in text.chars().filter(|ch| !ch.is_control()) {
         let font = if latin.charmap().map(ch).is_some() {
             &latin
@@ -176,19 +244,24 @@ pub(crate) fn paper_text(commands: &mut String, x: f64, y: f64, size: f64, text:
             cjk.as_ref().unwrap_or(&latin)
         };
         let id = font.charmap().map(ch).unwrap_or_default();
-        if let Some(glyph) = font.outline_glyphs().get(id) {
+        if let Some(pen) = pen.as_deref_mut()
+            && let Some(glyph) = font.outline_glyphs().get(id)
+        {
             let _ = glyph.draw(
                 DrawSettings::unhinted(size, LocationRef::default()),
-                &mut pen,
+                pen,
             );
         }
         let width = font
             .glyph_metrics(size, LocationRef::default())
             .advance_width(id)
             .unwrap_or_default();
-        let _ = writeln!(pen.commands, "f 1 0 0 1 {width:.3} 0 cm");
+        advance += f64::from(width);
+        if let Some(pen) = pen.as_deref_mut() {
+            let _ = writeln!(pen.commands, "f 1 0 0 1 {width:.3} 0 cm");
+        }
     }
-    pen.commands.push_str("Q\n");
+    advance
 }
 
 struct PdfPen<'a> {
@@ -223,5 +296,22 @@ impl skrifa::outline::OutlinePen for PdfPen<'_> {
     }
     fn close(&mut self) {
         self.commands.push_str("h\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawing_heading_and_date_share_the_right_margin() {
+        let header = paper_layout("WWW iii · Birdhouse", "Drawings", "2026", [600., 800.], true);
+        let title = &header.text[2];
+        let date = header.text.last().unwrap();
+        assert_eq!(title.right, Some(558.));
+        assert_eq!(date.right, title.right);
+        assert!((date.x + 4. * 0.556 * 9. - 558.).abs() < 0.001);
+        assert!((header_width("Wi", 20.) - 23.32).abs() < 0.001);
+        assert!((title.x + header_width(&title.value, title.size) - 558.).abs() < 0.001);
     }
 }

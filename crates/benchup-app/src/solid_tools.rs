@@ -287,7 +287,7 @@ impl BenchUpApp {
                 .get(&first)
                 .map(|o| o.name.as_str())
                 .unwrap_or(tr!("solid_tools.connected_body"));
-            ui.text_label(RichText::new(name).strong());
+            ui.text_label(RichText::new(name).semibold());
             if let Ok(volume) = self.solid_volume_cache.volume(&self.doc.model, first) {
                 Self::property(ui, tr!("solid_tools.volume"), &self.doc.display.units.format_volume(volume));
             }
@@ -421,7 +421,7 @@ impl BenchUpApp {
                     points[2],
                     Align2::CENTER_CENTER,
                     label,
-                    FontId::proportional(12.),
+                    FontId::proportional(text_size::SECONDARY),
                     color,
                 );
             }

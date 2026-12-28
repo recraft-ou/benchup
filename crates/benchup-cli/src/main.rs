@@ -7,7 +7,7 @@ mod launch;
 mod mcp;
 mod project;
 
-use benchup_tools::{definitions, is_catalog_tool, is_mutating, mcp_tools};
+use benchup_tools::{definitions, is_live_only, is_mutating, mcp_tools};
 use project::Project;
 use serde_json::{Value, json};
 use std::io::{Read, stdin, stdout};
@@ -185,9 +185,10 @@ fn tools(args: Args) -> Result<Output, String> {
         tool
     });
     let shared_tools = || mcp_tools().into_iter().map(|mut tool| {
-        if tool["name"].as_str().is_some_and(is_catalog_tool) {
+        if let Some(name) = tool["name"].as_str().filter(|name| is_live_only(name)).map(str::to_owned) {
             tool["live_only"] = json!(true);
-            tool["changes_model"] = json!(false);
+            // Plan progress is the live-only change recorded in the project's history.
+            tool["changes_model"] = json!(is_mutating(&name));
         }
         tool
     });
@@ -205,7 +206,7 @@ fn tools(args: Args) -> Result<Output, String> {
                 .into_iter()
                 .map(|d| {
                     let mut tool = json!({"name": d.name, "changes_model": is_mutating(&d.name), "description": d.description});
-                    if is_catalog_tool(&d.name) {
+                    if is_live_only(&d.name) {
                         tool["live_only"] = json!(true);
                     }
                     tool

@@ -141,16 +141,6 @@ impl SectionContents<JoinerySection> for BenchUpApp {
     }
 
     fn section_contents(&mut self, ui: &mut egui::Ui, section: JoinerySection, fill_pane: bool) {
-        let family = crate::theme::sidebar_title_font(ui.style()).family;
-        for text_style in [
-            egui::TextStyle::Body,
-            egui::TextStyle::Button,
-            egui::TextStyle::Small,
-        ] {
-            if let Some(font) = ui.style_mut().text_styles.get_mut(&text_style) {
-                font.family = family.clone();
-            }
-        }
         match section {
             JoinerySection::Outliner => self.outliner_rows(ui, fill_pane, None),
             JoinerySection::Joints => self.stage_joint_list(ui),

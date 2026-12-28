@@ -44,6 +44,8 @@ fn arbitrary_relative_angles_cut_complementary_profiles_without_removing_other_s
                     kind,
                     clearance: 0.,
                     taper_degrees: 1.,
+                    // Reaches through half of one 40 mm board into the other.
+                    screw_length: 0.03,
                     ..Default::default()
                 };
                 let supported = model.supported_joinery_axes(members, &settings);

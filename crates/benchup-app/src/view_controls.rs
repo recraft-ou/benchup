@@ -42,6 +42,7 @@ enum ViewportMenu {
     Grid,
     Units,
     Display,
+    Variables,
     Tags,
 }
 
@@ -56,7 +57,7 @@ struct ViewportMenus {
 impl ViewportMenu {
     fn available(self, app: &BenchUpApp) -> bool {
         match self {
-            Self::Tags | Self::Paint => app.main_section == MainSection::Design,
+            Self::Variables | Self::Tags | Self::Paint => app.main_section == MainSection::Design,
             Self::Snap => app.main_section == MainSection::Design || app.drilling(),
             Self::Fit | Self::Grid | Self::Units | Self::Display => true,
         }
@@ -70,12 +71,15 @@ impl ViewportMenu {
             Self::Grid => (tr!("sidebar.grid"), "grid"),
             Self::Units => (tr!("sidebar.units"), "units"),
             Self::Display => (tr!("sidebar.display"), "display"),
+            Self::Variables => (tr!("pv.title"), "fx"),
             Self::Tags => (tr!("sidebar.tags"), "tags"),
         };
         let colors = ControlPalette::for_ui(ui);
         let ink = if selected { colors.ink } else { colors.muted };
         let icon = egui::Atom::paint(egui::vec2(18., 18.), move |ui, args| {
-            if self == Self::Paint {
+            if self == Self::Variables {
+                ui.painter().text(args.rect.center(), egui::Align2::CENTER_CENTER, "fx", egui::FontId::proportional(16.), ink);
+            } else if self == Self::Paint {
                 icons::rail_tool(ui.painter(), args.rect, Tool::Paint, ink);
             } else {
                 icons::line_icon(ui.painter(), args.rect.center(), icon, ink);
@@ -182,7 +186,7 @@ impl ViewportMenus {
         } else {
             egui::PopupCloseBehavior::CloseOnClickOutside
         };
-        let popup = egui::Popup::menu(button).close_behavior(behavior);
+        let popup = crate::menu::popup(button).close_behavior(behavior);
         // Reserve egui's single memory slot for child pickers in the settings and paint menus.
         let popup = if matches!(menu, ViewportMenu::Fit | ViewportMenu::Snap) {
             popup.open_memory((previous != active).then_some(egui::SetOpenCommand::Bool(true)))
@@ -201,6 +205,7 @@ impl ViewportMenus {
 impl BenchUpApp {
     pub(in crate::app) fn viewport_menu_open(&self, ctx: &egui::Context) -> bool {
         (self.tags_menu_open && ViewportMenu::Tags.available(self))
+            || (self.variables_menu_open && ViewportMenu::Variables.available(self))
             || self.display_menu_open
             || self.units_menu_open
             || self.grid_menu_open
@@ -216,7 +221,9 @@ impl BenchUpApp {
         let mut state = ui
             .data(|d| d.get_temp::<ViewportMenus>(id))
             .unwrap_or_default();
-        let active = if self.tags_menu_open {
+        let active = if self.variables_menu_open {
+            Some(Variables)
+        } else if self.tags_menu_open {
             Some(Tags)
         } else if self.display_menu_open {
             Some(Display)
@@ -230,12 +237,13 @@ impl BenchUpApp {
 
         // Resolve all triggers before drawing a popup so switching in either direction
         // never paints the previous menu underneath the new one.
-        let buttons = [Fit, Snap, Paint, Grid, Units, Display, Tags].map(|menu| {
+        // The viewport toolbar lays out controls from right to left.
+        let buttons = [Fit, Snap, Paint, Grid, Units, Display, Tags, Variables].map(|menu| {
             let enabled = menu.available(self);
             let selected =
                 enabled && (active == Some(menu) || (menu == Paint && self.tool == Tool::Paint));
             let response = menu.button(ui, enabled, selected);
-            if menu == Fit {
+            if matches!(menu, Fit | Tags) {
                 ui.separator();
             }
             (menu, response)
@@ -247,12 +255,13 @@ impl BenchUpApp {
         }
         // Hover alone must never write an open menu into inspector preferences.
         let confirmed = active.filter(|_| !state.preview);
+        self.variables_menu_open = confirmed == Some(Variables);
         self.tags_menu_open = confirmed == Some(Tags);
         self.display_menu_open = confirmed == Some(Display);
         self.units_menu_open = confirmed == Some(Units);
         self.grid_menu_open = confirmed == Some(Grid);
         state.transient = match confirmed {
-            Some(Tags | Display | Units | Grid) => None,
+            Some(Variables | Tags | Display | Units | Grid) => None,
             _ => active,
         };
         ui.data_mut(|d| d.insert_temp(id, state));
@@ -271,12 +280,11 @@ impl BenchUpApp {
             fn(&mut Self, &mut egui::Ui, f32),
         ) = match menu {
             Fit => {
-                return popup
-                    .style(Self::menu_style)
-                    .show(|ui| self.fit_view_menu_contents(ui));
+                return popup.show(|ui| self.fit_view_menu_contents(ui));
             }
             Snap => return popup.show(|ui| self.snapping_menu_contents(ui)),
             Paint => return popup.show(|ui| self.paint_menu_contents(ui)),
+            Variables => (420., 0.75, Self::variables_contents),
             Tags => (400., 0.66, Self::tags_contents),
             Units => (440., 1., Self::units_menu_contents),
             Grid => (360., 1., |app, ui, _| app.grid_menu_contents(ui)),
@@ -285,9 +293,7 @@ impl BenchUpApp {
         let screen = ui.ctx().content_rect();
         let width = (screen.width() - 36.).clamp(1., preferred_width);
         let gap = 6.;
-        let frame = egui::Frame::popup(ui.style())
-            .inner_margin(10)
-            .corner_radius(10);
+        let frame = crate::menu::frame(ui, 10);
         let available_height = screen.bottom() - popup.get_anchor_rect()?.bottom() - gap - 4.;
         let max_height = (available_height.min(screen.height() * height_fraction)
             - frame.total_margin().sum().y)
@@ -410,15 +416,19 @@ impl BenchUpApp {
     ) {
         let colors = Palette::for_ui(ui);
         if framed {
-            egui::Frame::new()
-                .stroke(Stroke::new(1., colors.border))
-                .corner_radius(8)
-                .inner_margin(6)
-                .show(ui, |ui| unit_settings_table(ui, units));
+            settings_ui::table_panel(ui, |ui| unit_settings_table(ui, units, true));
         } else {
-            unit_settings_table(ui, units);
+            unit_settings_table(ui, units, false);
         }
 
+        if framed {
+            ui.add_space(22.);
+            settings_ui::note(
+                ui,
+                tr!("sidebar.precision_controls_displayed_decimal_places_lengths_entered_without"),
+            );
+            return;
+        }
         ui.add_space(4.);
         ui.text_label(
             RichText::new(tr!(
@@ -515,7 +525,7 @@ impl BenchUpApp {
 
     fn display_camera(&mut self, ui: &mut egui::Ui) {
         let before = self.doc.camera.clone();
-        ui.text_label(RichText::new(tr!("view_controls.projection")).strong());
+        ui.text_label(RichText::new(tr!("view_controls.projection")).semibold());
         crate::theme::segment_group(ui, |ui| {
             let width = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.)
                 .floor()
@@ -549,7 +559,7 @@ impl BenchUpApp {
                     "field_of_view",
                     tr!("view_controls.field_of_view"),
                     |ui| {
-                        ui.add(
+                        ui.control_slider(
                             egui::Slider::new(&mut degrees, 15. ..=100.)
                                 .suffix(tr!("view_controls.degree_symbol")),
                         )
@@ -599,7 +609,7 @@ impl BenchUpApp {
 }
 
 fn grid_mode_control(ui: &mut egui::Ui, label: &str, value: &mut bool, choices: [&str; 2]) {
-    ui.text_label(RichText::new(label).strong());
+    ui.text_label(RichText::new(label).semibold());
     crate::theme::segment_group(ui, |ui| {
         let width = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.)
             .floor()
@@ -641,133 +651,191 @@ fn grid_length_control(
     response
 }
 
-fn unit_settings_table(ui: &mut egui::Ui, units: &mut UnitSettings) {
-    let mut table = InspectorTable::new(
-        ui.available_width(),
+fn unit_settings_table(ui: &mut egui::Ui, units: &mut UnitSettings, wide: bool) {
+    let width = ui.available_width();
+    let labels = [
+        tr!("units_menu.measurement"),
+        tr!("finish_settings.unit"),
+        tr!("units_menu.precision"),
+    ];
+    let mut compact = InspectorTable::new(
+        width,
         [Column::flex(1.2), Column::flex(2.), Column::flex(1.)],
     )
     .striped()
     .cell_padding(4.);
-    table.header(
-        ui,
+    let mut expanded = InspectorTable::new(
+        width,
         [
-            tr!("units_menu.measurement"),
-            tr!("finish_settings.unit"),
-            tr!("units_menu.precision"),
+            Column::flex(1.3),
+            Column::flex(2.),
+            Column::flex(1.2),
+            Column::flex(1.3),
         ],
-    );
+    )
+    .settings_rows(71.);
+    if wide {
+        expanded.header(
+            ui,
+            [labels[0], labels[1], labels[2], tr!("settings.example")],
+        );
+    } else {
+        compact.header(ui, labels);
+    }
+    let mut row =
+        |key: &str, label: &str, example: &str, edit: &mut dyn FnMut(usize, &mut egui::Ui)| {
+            if wide {
+                expanded.row(ui, key, |column, ui| match column {
+                    0 => {
+                        ui.text_strong(label);
+                    }
+                    3 => {
+                        ui.text_label(
+                            RichText::new(example)
+                                .semibold()
+                                .color(Palette::for_ui(ui).accent),
+                        );
+                    }
+                    _ => edit(column, ui),
+                });
+            } else {
+                compact.row(ui, key, |column, ui| {
+                    if column == 0 {
+                        unit_example(ui, label, example);
+                    } else {
+                        edit(column, ui)
+                    }
+                });
+            }
+        };
     let length_example = units.format_length(0.47625);
-    table.row(ui, "length", |column, ui| match column {
-        0 => unit_example(ui, tr!("sidebar.length"), &length_example),
-        1 => {
-            unit_picker(
-                ui,
-                "length_unit",
-                tr!("sidebar.length"),
-                &mut units.length,
-                LengthUnit::ALL,
-                LengthUnit::label,
-            );
-            if matches!(units.length, LengthUnit::Inches | LengthUnit::Feet) {
-                ui.text_small(tr!("sidebar.length_format"));
+    row(
+        "length",
+        tr!("sidebar.length"),
+        &length_example,
+        &mut |column, ui| match column {
+            1 => {
                 unit_picker(
                     ui,
-                    "length_format",
-                    tr!("sidebar.length_format"),
-                    &mut units.length_format,
-                    LengthFormat::ALL,
-                    LengthFormat::label,
+                    "length_unit",
+                    tr!("sidebar.length"),
+                    &mut units.length,
+                    LengthUnit::ALL,
+                    LengthUnit::label,
                 );
-            }
-        }
-        _ => {
-            let label = tr!("sidebar.length_precision");
-            if units.length_format == LengthFormat::Fractional
-                && matches!(units.length, LengthUnit::Inches | LengthUnit::Feet)
-            {
-                let mut denominator = units.fraction_denominator();
-                if unit_picker(
-                    ui,
-                    "fraction_precision",
-                    label,
-                    &mut denominator,
-                    &[1, 2, 4, 8, 16, 32, 64],
-                    |denominator| {
-                        if denominator == 1 {
-                            "1 in".to_owned()
-                        } else {
-                            format!("1/{denominator} in")
-                        }
-                    },
-                ) {
-                    units.fraction_denominator = denominator;
+                if matches!(units.length, LengthUnit::Inches | LengthUnit::Feet) {
+                    ui.text_small(tr!("sidebar.length_format"));
+                    unit_picker(
+                        ui,
+                        "length_format",
+                        tr!("sidebar.length_format"),
+                        &mut units.length_format,
+                        LengthFormat::ALL,
+                        LengthFormat::label,
+                    );
                 }
-            } else {
-                decimal_precision(ui, label, &mut units.precision.length, 3);
             }
-        }
-    });
+            _ => {
+                let label = tr!("sidebar.length_precision");
+                if units.length_format == LengthFormat::Fractional
+                    && matches!(units.length, LengthUnit::Inches | LengthUnit::Feet)
+                {
+                    let mut denominator = units.fraction_denominator();
+                    if unit_picker(
+                        ui,
+                        "fraction_precision",
+                        label,
+                        &mut denominator,
+                        &[1, 2, 4, 8, 16, 32, 64],
+                        |denominator| {
+                            if denominator == 1 {
+                                "1 in".to_owned()
+                            } else {
+                                format!("1/{denominator} in")
+                            }
+                        },
+                    ) {
+                        units.fraction_denominator = denominator;
+                    }
+                } else {
+                    decimal_precision(ui, label, &mut units.precision.length, 3);
+                }
+            }
+        },
+    );
 
     let area_example = units.format_area(0.57321);
-    table.row(ui, "area", |column, ui| match column {
-        0 => unit_example(ui, tr!("sidebar.area"), &area_example),
-        1 => {
-            unit_picker(
+    row(
+        "area",
+        tr!("sidebar.area"),
+        &area_example,
+        &mut |column, ui| match column {
+            1 => {
+                unit_picker(
+                    ui,
+                    "area_unit",
+                    tr!("sidebar.area"),
+                    &mut units.area,
+                    AreaUnit::ALL,
+                    AreaUnit::label,
+                );
+            }
+            _ => decimal_precision(
                 ui,
-                "area_unit",
-                tr!("sidebar.area"),
-                &mut units.area,
-                AreaUnit::ALL,
-                AreaUnit::label,
-            );
-        }
-        _ => decimal_precision(
-            ui,
-            tr!("sidebar.area_precision"),
-            &mut units.precision.area,
-            3,
-        ),
-    });
+                tr!("sidebar.area_precision"),
+                &mut units.precision.area,
+                3,
+            ),
+        },
+    );
     let volume_example = units.format_volume(0.023456);
-    table.row(ui, "volume", |column, ui| match column {
-        0 => unit_example(ui, tr!("sidebar.volume"), &volume_example),
-        1 => {
-            unit_picker(
+    row(
+        "volume",
+        tr!("sidebar.volume"),
+        &volume_example,
+        &mut |column, ui| match column {
+            1 => {
+                unit_picker(
+                    ui,
+                    "volume_unit",
+                    tr!("sidebar.volume"),
+                    &mut units.volume,
+                    VolumeUnit::ALL,
+                    VolumeUnit::label,
+                );
+            }
+            _ => decimal_precision(
                 ui,
-                "volume_unit",
-                tr!("sidebar.volume"),
-                &mut units.volume,
-                VolumeUnit::ALL,
-                VolumeUnit::label,
-            );
-        }
-        _ => decimal_precision(
-            ui,
-            tr!("sidebar.volume_precision"),
-            &mut units.precision.volume,
-            3,
-        ),
-    });
+                tr!("sidebar.volume_precision"),
+                &mut units.precision.volume,
+                3,
+            ),
+        },
+    );
     let angle_example = units.format_angle(37.56789);
-    table.row(ui, "angle", |column, ui| match column {
-        0 => unit_example(ui, tr!("sidebar.angle"), &angle_example),
-        1 => {
-            unit_picker(
+    row(
+        "angle",
+        tr!("sidebar.angle"),
+        &angle_example,
+        &mut |column, ui| match column {
+            1 => {
+                unit_picker(
+                    ui,
+                    "angle_unit",
+                    tr!("sidebar.angle"),
+                    &mut units.angle,
+                    AngleUnit::ALL,
+                    AngleUnit::label,
+                );
+            }
+            _ => decimal_precision(
                 ui,
-                "angle_unit",
-                tr!("sidebar.angle"),
-                &mut units.angle,
-                AngleUnit::ALL,
-                AngleUnit::label,
-            );
-        }
-        _ => decimal_precision(
-            ui,
-            tr!("sidebar.angle_precision"),
-            &mut units.precision.angle,
-            units.angle.default_precision(),
-        ),
-    });
+                tr!("sidebar.angle_precision"),
+                &mut units.precision.angle,
+                units.angle.default_precision(),
+            ),
+        },
+    );
 }
 
 fn unit_example(ui: &mut egui::Ui, measurement: &str, example: &str) {
@@ -830,7 +898,7 @@ fn display_section(
         let open = restored_header_open(ui, key, default_open);
         let width = ui.available_width();
         ui.visuals_mut().collapsing_header_frame = true;
-        let section = egui::CollapsingHeader::new(RichText::new(label).strong())
+        let section = egui::CollapsingHeader::new(RichText::new(label).semibold())
             .id_salt(key)
             .default_open(default_open)
             .open(open)
@@ -843,7 +911,7 @@ fn display_section(
 }
 
 fn display_style(ui: &mut egui::Ui, display: &mut DisplaySettings) {
-    ui.text_label(RichText::new(tr!("sidebar.face_style")).strong());
+    ui.text_label(RichText::new(tr!("sidebar.face_style")).semibold());
     let colors = Palette::for_ui(ui);
     let faces = FacePalette::for_ui(ui);
     egui::Frame::new()
@@ -894,7 +962,7 @@ fn display_style(ui: &mut egui::Ui, display: &mut DisplaySettings) {
         }
         ui.add_enabled_ui(display.profiles, |ui| {
             inspector_field(ui, "profile_width", tr!("sidebar.profile_width"), |ui| {
-                ui.add(egui::Slider::new(&mut display.profile_width, 1. ..=8.))
+                ui.control_slider(egui::Slider::new(&mut display.profile_width, 1. ..=8.))
             });
         });
     });
@@ -915,19 +983,19 @@ fn display_environment(ui: &mut egui::Ui, display: &mut DisplaySettings) {
         ui.control_checkbox(&mut display.shadows, tr!("sidebar.display_shadows"));
         ui.add_enabled_ui(display.shadows, |ui| {
             inspector_field(ui, "sun_direction", tr!("sidebar.direction"), |ui| {
-                ui.add(
+                ui.control_slider(
                     egui::Slider::new(&mut display.sun_angle, 0. ..=360.)
                         .suffix(tr!("view_controls.degree_symbol")),
                 )
             });
             inspector_field(ui, "sun_elevation", tr!("sidebar.elevation"), |ui| {
-                ui.add(
+                ui.control_slider(
                     egui::Slider::new(&mut display.sun_elevation, 5. ..=85.)
                         .suffix(tr!("view_controls.degree_symbol")),
                 )
             });
             inspector_field(ui, "shadow_darkness", tr!("sidebar.darkness"), |ui| {
-                ui.add(egui::Slider::new(&mut display.shadow_darkness, 0. ..=1.))
+                ui.control_slider(egui::Slider::new(&mut display.shadow_darkness, 0. ..=1.))
             });
         });
     });
@@ -1013,7 +1081,6 @@ fn face_style_preview(
 
 impl BenchUpApp {
     fn paint_menu_contents(&mut self, ui: &mut egui::Ui) {
-        Self::menu_style(ui.style_mut());
         ui.set_width(256.);
         let padding = ui.spacing().button_padding.x as i8;
         egui::Frame::new()
@@ -1147,10 +1214,9 @@ impl BenchUpApp {
     pub(in crate::app) fn sections_menu(&mut self, ui: &mut egui::Ui) {
         let button = egui::Button::new((Self::menu_item_icon(ui, Some("sections")), tr!("view_controls.sections")))
             .gap(ui.spacing().icon_spacing)
-            .right_text(egui::menu::SubMenuButton::arrow_atom(None));
+            .right_text(crate::menu::submenu_arrow());
         let response = egui::menu::SubMenuButton::from_button(button)
             .ui(ui, |ui| {
-                Self::menu_style(ui.style_mut());
                 ui.set_width(208.);
                 self.section_controls(ui);
             })

@@ -4,9 +4,12 @@ use crate::natural_text::TextUi as _;
 use crate::inspector_table::{Column, InspectorTable};
 use eframe::egui::{self, Color32, Rect};
 use benchup_core::{Camera, DisplaySettings, Projection};
+use crate::color_theme::{Appearance, viewport_background, viewport_glow};
 
 /// Adapt the default environment without changing saved or custom project colors.
-pub fn for_theme(display: &DisplaySettings, dark: bool) -> DisplaySettings {
+pub fn for_theme(display: &DisplaySettings, appearance: impl Into<Appearance>) -> DisplaySettings {
+    let appearance = appearance.into();
+    let dark = appearance.dark;
     const LEGACY_BACKGROUND: [u8; 3] = [240, 242, 234];
     const PREVIOUS_BACKGROUND: [u8; 3] = [244; 3];
     let mut themed = display.clone();
@@ -17,7 +20,11 @@ pub fn for_theme(display: &DisplaySettings, dark: bool) -> DisplaySettings {
         || display.background == PREVIOUS_BACKGROUND
         || (!display.environment_horizon && legacy_default)
     {
-        themed.background = if dark {
+        themed.background = if let Some(background) = viewport_background(appearance)
+            && (dark || !display.environment_horizon)
+        {
+            background
+        } else if dark {
             [32; 3]
         } else if display.environment_horizon {
             display.background
@@ -25,7 +32,7 @@ pub fn for_theme(display: &DisplaySettings, dark: bool) -> DisplaySettings {
             defaults.background
         };
     } else if dark && legacy_default {
-        themed.background = [28, 34, 30];
+        themed.background = viewport_background(appearance).unwrap_or([28, 34, 30]);
     }
     if dark {
         for (color, light, dark) in [
@@ -56,15 +63,24 @@ pub fn paint(
     rect: Rect,
     camera: &Camera,
     display: &DisplaySettings,
-    dark: bool,
+    appearance: impl Into<Appearance>,
     sun_visible: bool,
 ) {
+    let appearance = appearance.into();
     if !display.environment_horizon {
+        // Fog fades the model into one color, so it needs a flat background.
+        if !display.fog
+            && viewport_background(appearance) == Some(display.background)
+            && let Some([center, edge]) = viewport_glow(appearance)
+        {
+            painter.add(glow(rect, center, edge));
+            return;
+        }
         let [r, g, b] = display.background;
         painter.rect_filled(rect, 0., Color32::from_rgb(r, g, b));
         return;
     }
-    painter.add(backdrop(rect, camera, display, dark));
+    painter.add(backdrop(rect, camera, display, appearance.dark));
     // Editing emphasis can suppress face shadows without hiding the user's sun.
     if sun_visible
         && let Some(center) = sun_center(rect, camera, display)
@@ -86,6 +102,33 @@ pub fn paint(
             egui::Stroke::new(1., Color32::from_rgb(r, g, b)),
         );
     }
+}
+
+/// A soft light behind the model that falls off toward the edges. The mesh has
+/// a small fixed size, whatever the viewport or the model.
+fn glow(rect: Rect, center: Color32, edge: Color32) -> egui::Mesh {
+    const COLUMNS: u32 = 16;
+    const ROWS: u32 = 12;
+    let mut mesh = egui::Mesh::default();
+    for row in 0..=ROWS {
+        for column in 0..=COLUMNS {
+            let at = egui::vec2(column as f32 / COLUMNS as f32, row as f32 / ROWS as f32);
+            // An ellipse centered above the middle, wider than it is tall.
+            let distance = egui::vec2((at.x - 0.5) / 1.2, (at.y - 0.35) / 0.9).length();
+            mesh.colored_vertex(
+                rect.min + at * rect.size(),
+                center.lerp_to_gamma(edge, distance.min(1.)),
+            );
+        }
+    }
+    for row in 0..ROWS {
+        for column in 0..COLUMNS {
+            let i = row * (COLUMNS + 1) + column;
+            mesh.add_triangle(i, i + 1, i + COLUMNS + 1);
+            mesh.add_triangle(i + 1, i + COLUMNS + 2, i + COLUMNS + 1);
+        }
+    }
+    mesh
 }
 
 // The sun is at infinity: panning and camera distance cannot move it. Use the
@@ -207,7 +250,7 @@ pub fn controls(ui: &mut egui::Ui, display: &mut DisplaySettings) {
             tr!("environment.sky_and_ground"),
         );
     });
-    let mut themed = for_theme(display, ui.visuals().dark_mode);
+    let mut themed = for_theme(display, Appearance::for_ui(ui));
     ui.separator();
     let mut table =
         InspectorTable::new(ui.available_width(), [Column::flex(1.), Column::flex(1.)]).centered();
@@ -285,7 +328,7 @@ pub fn controls(ui: &mut egui::Ui, display: &mut DisplaySettings) {
 }
 
 pub fn background_control(ui: &mut egui::Ui, display: &mut DisplaySettings) -> egui::Response {
-    let mut background = for_theme(display, ui.visuals().dark_mode).background;
+    let mut background = for_theme(display, Appearance::for_ui(ui)).background;
     let response = ui.color_edit_button_srgb(&mut background);
     if response.changed() {
         display.background = background;
@@ -450,6 +493,28 @@ mod tests {
     }
 
     #[test]
+    fn workshop_changes_only_a_background_the_user_has_not_chosen() {
+        use crate::color_theme::ColorTheme::Workshop;
+        let themed = |display: &DisplaySettings, dark| {
+            for_theme(display, Appearance { theme: Workshop, dark })
+        };
+        let mut display = DisplaySettings::default();
+        assert_eq!(themed(&display, false).background, [245, 244, 241]);
+        assert_eq!(themed(&display, true).background, [31, 30, 26]);
+        for dark in [false, true] {
+            let expected = DisplaySettings {
+                background: themed(&display, dark).background,
+                ..for_theme(&display, dark)
+            };
+            assert_eq!(themed(&display, dark), expected);
+        }
+        display.background = [97, 111, 105];
+        for dark in [false, true] {
+            assert_eq!(themed(&display, dark).background, display.background);
+        }
+    }
+
+    #[test]
     fn plain_background_updates_saved_defaults_and_preserves_custom_colors() {
         let mut display = DisplaySettings::default();
         for background in [display.background, [244; 3], [240, 242, 234]] {
@@ -494,6 +559,57 @@ mod tests {
             Some(egui::Shape::Rect(fill)) if fill.rect == rect && fill.fill == Color32::from_rgb(244, 243, 241)
         ));
         assert!(backdrop.next().is_none());
+    }
+
+    #[test]
+    fn workshop_lights_the_default_background_and_leaves_other_backgrounds_flat() {
+        use crate::color_theme::ColorTheme;
+        let rect = Rect::from_min_size(egui::pos2(20., 50.), egui::vec2(800., 600.));
+        let background = |display: &DisplaySettings, appearance: Appearance| {
+            let display = for_theme(display, appearance);
+            let output = egui::Context::default().run_test_ui(Default::default(), |ui| {
+                let painter = ui.painter().with_clip_rect(rect);
+                paint(&painter, rect, &Camera::default(), &display, appearance, false);
+            });
+            let mut shapes = output.shapes.into_iter().filter(|shape| shape.clip_rect == rect);
+            let shape = shapes.next().unwrap().shape;
+            assert!(shapes.next().is_none());
+            shape
+        };
+        let plain = DisplaySettings::default();
+        for dark in [false, true] {
+            let workshop = Appearance { theme: ColorTheme::Workshop, dark };
+            let egui::Shape::Mesh(mesh) = background(&plain, workshop) else {
+                panic!("The default background must be a mesh");
+            };
+            assert_eq!(mesh.calc_bounds(), rect);
+            assert!(mesh.is_valid());
+            let brightness = |at: egui::Pos2| {
+                let nearest = mesh
+                    .vertices
+                    .iter()
+                    .min_by(|a, b| a.pos.distance(at).total_cmp(&b.pos.distance(at)));
+                nearest.unwrap().color.intensity()
+            };
+            let light = brightness(rect.min + rect.size() * egui::vec2(0.5, 0.35));
+            for corner in [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()] {
+                assert!(brightness(corner) < light);
+            }
+            // Fog blends into one color, and a chosen color is painted as it is.
+            let fog = DisplaySettings { fog: true, ..plain.clone() };
+            let custom = DisplaySettings { background: [97, 111, 105], ..plain.clone() };
+            for (display, appearance) in [
+                (&fog, workshop),
+                (&custom, workshop),
+                (&plain, Appearance { theme: ColorTheme::BenchUp, dark }),
+            ] {
+                let expected = for_theme(display, appearance).background;
+                assert!(matches!(
+                    background(display, appearance),
+                    egui::Shape::Rect(fill) if fill.fill == Color32::from_rgb(expected[0], expected[1], expected[2])
+                ));
+            }
+        }
     }
 }
 

@@ -338,17 +338,23 @@ impl BenchUpApp {
     fn paint_dimension_box(&self, p: &egui::Painter, rect: Rect, dimension: DimensionBox) {
         let colors = Palette::for_painter(p);
         let show_caret = dimension.active && dimension.typed && !dimension.selected;
-        let label = p.layout_no_wrap(dimension.label.to_owned(), FontId::proportional(10.), colors.muted);
+        let label = p.layout_no_wrap(
+            dimension.label.to_owned(),
+            FontId::proportional(text_size::TINY),
+            colors.muted,
+        );
         let value = p.layout_no_wrap(
             if dimension.text.is_empty() { "—".to_owned() } else { dimension.text },
-            FontId::monospace(14.),
+            FontId::monospace(text_size::SUBTITLE),
             if dimension.typed || dimension.active { colors.ink } else { colors.muted },
         );
         let padding = egui::vec2(9., 5.);
-        let note = dimension
-            .note
-            .map(|note| p.layout_no_wrap(note, FontId::proportional(10.), colors.muted));
-        let note_size = note.as_ref().map_or(Vec2::ZERO, |note| note.size() + egui::vec2(0., 1.));
+        let note = dimension.note.map(|note| {
+            p.layout_no_wrap(note, FontId::proportional(text_size::TINY), colors.muted)
+        });
+        let note_size = note
+            .as_ref()
+            .map_or(Vec2::ZERO, |note| note.size() + egui::vec2(0., 1.));
         let caret = if show_caret { 5. } else { 0. };
         let inner = egui::vec2(
             label.size().x.max(value.size().x + caret).max(note_size.x),

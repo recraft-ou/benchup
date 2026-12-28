@@ -535,12 +535,12 @@
   };
   function origin() {
     const key = new URLSearchParams(location.search).get("from");
-    const k = ORIGINS[key] ? key : "planning";
+    const k = Object.hasOwn(ORIGINS, key) ? key : "planning";
     return Object.assign({ key: k }, ORIGINS[k]);
   }
   const withFrom = (href, key = origin().key) => {
     const [path, hash] = href.split("#");
-    return `${path}?from=${key}${hash ? "#" + hash : ""}`;
+    return `${path}?from=${encodeURIComponent(key)}${hash ? "#" + hash : ""}`;
   };
   const fmtQty = (step) => `${step.qty} ${step.unit}`;
   const toolName = (id, n) => (n > 1 ? `${TOOL[id].name} × ${n}` : TOOL[id].name);

@@ -24,12 +24,12 @@ def main():
     certificate = directory / "benchup-certificates.p12"
     keychain = directory / "benchup-signing.keychain-db"
     password = secrets.token_urlsafe(32)
-    # GitHub must mask our generated keychain password as well as input secrets.
-    print(f"::add-mask::{password}", flush=True)
 
     def run(*args):
         try:
-            subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
+            # Signing tools receive secrets on their command lines. Keep their
+            # diagnostics out of the log and report only the command that failed.
+            subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except subprocess.CalledProcessError:
             # Do not include arguments containing passwords in exceptions.
             raise SystemExit(f"macOS signing command failed: {args[0]} {args[1]}") from None

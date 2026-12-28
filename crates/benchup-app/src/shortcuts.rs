@@ -34,8 +34,8 @@ impl Section<'_> {
                 ui.set_min_width(ui.available_width());
                 ui.text_label(
                     RichText::new(self.title)
-                        .size(15.)
-                        .strong()
+                        .size(text_size::SUBTITLE)
+                        .semibold()
                         .color(colors.ink),
                 );
                 ui.add_space(8.);
@@ -60,7 +60,7 @@ impl Section<'_> {
                                             crate::natural_text::Label::new(
                                                 RichText::new(keys)
                                                     .monospace()
-                                                    .size(11.)
+                                                    .size(text_size::SMALL)
                                                     .color(colors.green),
                                             )
                                             .wrap(),
@@ -341,6 +341,12 @@ impl BenchUpApp {
                     ],
                 );
             }
+            if self.general_settings.hold_space_to_pan {
+                navigation.rows.insert(
+                    2,
+                    (tr!("shortcuts.pan_from_any_tool"), tr!("shortcuts.hold_space_drag").to_owned()),
+                );
+            }
             navigation.rows.extend(
                 MainSection::NUMBERED.into_iter().zip(SECTION_KEYS)
                     .map(|(section, key)| (section.label(), key.name().to_owned())),
@@ -391,7 +397,7 @@ impl BenchUpApp {
                 let colors = Palette::for_ui(ui);
                 if !any_matches {
                     ui.add_space(24.);
-                    ui.text_label(RichText::new(tr!("shortcuts.no_shortcuts_found")).strong());
+                    ui.text_label(RichText::new(tr!("shortcuts.no_shortcuts_found")).semibold());
                     ui.text_label(
                         RichText::new(tr!(
                             "shortcuts.try_a_tool_name_like_orbit_or_a",

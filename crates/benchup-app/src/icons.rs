@@ -1,5 +1,6 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use benchup_core::Tool;
+use crate::color_theme::{Appearance, ColorTheme};
 
 // Tool buttons, flyouts, and cursors share the same theme palette.
 const OUTLINE: Color32 = Color32::from_rgb(63, 70, 76);
@@ -20,9 +21,13 @@ struct ToolPalette {
 
 impl ToolPalette {
     fn for_painter(p: &egui::Painter) -> Self {
-        if p.ctx().global_style().visuals.dark_mode {
+        let Appearance { theme, dark } = Appearance::of(p.ctx());
+        if dark {
             Self {
-                outline: Color32::from_rgb(203, 214, 204),
+                outline: match theme {
+                    ColorTheme::BenchUp => Color32::from_rgb(203, 214, 204),
+                    _ => crate::theme::Palette::for_painter(p).ink,
+                },
                 red: Color32::from_rgb(246, 142, 125),
                 blue: Color32::from_rgb(131, 185, 239),
                 gold: Color32::from_rgb(230, 190, 104),
@@ -56,6 +61,17 @@ pub fn dropdown_chevron(p: &egui::Painter, center: Pos2, color: Color32) {
         egui::vec2(-3.5, -1.5),
         egui::vec2(0., 2.),
         egui::vec2(3.5, -1.5),
+    ]
+    .map(|offset| center + offset);
+    p.add(egui::Shape::line(points.to_vec(), Stroke::new(1.2, color)));
+}
+
+/// The same stroke, pointing toward a submenu.
+pub fn submenu_chevron(p: &egui::Painter, center: Pos2, color: Color32) {
+    let points = [
+        egui::vec2(-1.5, -3.5),
+        egui::vec2(2., 0.),
+        egui::vec2(-1.5, 3.5),
     ]
     .map(|offset| center + offset);
     p.add(egui::Shape::line(points.to_vec(), Stroke::new(1.2, color)));
@@ -140,7 +156,7 @@ enum IconKind {
 struct IconMeshKey {
     kind: IconKind,
     size: egui::Vec2,
-    dark: bool,
+    appearance: Appearance,
     pixels_per_point: f32,
 }
 
@@ -157,82 +173,11 @@ pub fn ui_tool(p: &egui::Painter, rect: Rect, tool: Tool) {
 
 pub fn rail_tool(p: &egui::Painter, rect: Rect, tool: Tool, ink: Color32) {
     cached_icon(p, rect, IconKind::RailTool(tool, ink), |p, rect| {
-        if paint_workshop_glyph(p, rect, tool, ink) {
-            return;
+        match crate::stroke_icons::tool(tool) {
+            Some(path) => crate::stroke_icons::paint(p, rect, path, ink),
+            None => paint_stock_plank(p, rect, ink, Color32::TRANSPARENT),
         }
-        let fill = ink.gamma_multiply(0.12);
-        let colors = ToolPalette {
-            outline: ink,
-            red: ink,
-            blue: ink,
-            gold: ink,
-            yellow: fill,
-            pink: fill,
-            pink_edge: ink,
-            face: fill,
-            metal: fill,
-            warm_face: fill,
-        };
-        paint_tool(p, rect, tool, colors);
     });
-}
-
-/// Toolbar counterparts of the 24-unit stroke icons in prototypes/ui/shared/icons.js.
-/// Other tools retain their distinctive silhouettes in the same ink.
-fn paint_workshop_glyph(p: &egui::Painter, rect: Rect, tool: Tool, ink: Color32) -> bool {
-    let scale = rect.width().min(rect.height()) / 24.;
-    let xy = |x, y| rect.center() + egui::vec2(x - 12., y - 12.) * scale;
-    let stroke = Stroke::new(1.6 * scale, ink);
-    let path = |points: &[(f32, f32)]| {
-        p.line(points.iter().map(|&(x, y)| xy(x, y)).collect(), stroke);
-    };
-    match tool {
-        Tool::Select => path(&[(6., 4.), (18., 11.), (12.5, 12.5), (10., 18.), (6., 4.)]),
-        Tool::Sketch => paint_stock_plank(p, rect, ink, Color32::TRANSPARENT),
-        Tool::Line => {
-            path(&[(4., 20.), (8., 19.), (19., 8.), (16., 5.), (5., 16.), (4., 20.)]);
-            path(&[(14., 6.), (17., 9.)]);
-        }
-        Tool::Rectangle => {
-            p.rect_stroke(Rect::from_two_pos(xy(4., 6.), xy(20., 18.)), 1, stroke, egui::StrokeKind::Middle);
-        }
-        Tool::PushPull => {
-            path(&[(4., 17.), (12., 21.), (20., 17.), (12., 13.), (4., 17.)]);
-            path(&[(12., 13.), (12., 3.)]);
-            path(&[(8.5, 6.5), (12., 3.), (15.5, 6.5)]);
-        }
-        Tool::Move => {
-            path(&[(12., 3.), (12., 21.)]);
-            path(&[(3., 12.), (21., 12.)]);
-            path(&[(9., 6.), (12., 3.), (15., 6.)]);
-            path(&[(9., 18.), (12., 21.), (15., 18.)]);
-            path(&[(6., 9.), (3., 12.), (6., 15.)]);
-            path(&[(18., 9.), (21., 12.), (18., 15.)]);
-        }
-        Tool::Rotate => {
-            let arc = (0..=28).map(|i| {
-                let angle = (315.0_f32 * i as f32 / 28.).to_radians();
-                xy(12. + 8. * angle.cos(), 12. + 8. * angle.sin())
-            });
-            p.line(arc.collect(), stroke);
-            path(&[(20., 4.), (20., 8.), (16., 8.)]);
-        }
-        Tool::Flip => {
-            for y in [3., 7., 11., 15., 19.] {
-                path(&[(12., y), (12., y + 2.)]);
-            }
-            path(&[(9., 7.), (4., 17.), (9., 17.), (9., 7.)]);
-            path(&[(15., 7.), (20., 17.), (15., 17.), (15., 7.)]);
-        }
-        Tool::TapeMeasure => {
-            path(&[(3., 16.), (16., 3.), (21., 8.), (8., 21.), (3., 16.)]);
-            for (x, y) in [(7., 12.), (10., 9.), (13., 6.)] {
-                path(&[(x, y), (x + 2., y + 2.)]);
-            }
-        }
-        _ => return false,
-    }
-    true
 }
 
 fn paint_stock_plank(p: &egui::Painter, rect: Rect, ink: Color32, fill: Color32) {
@@ -268,7 +213,7 @@ fn cached_icon(
     let key = IconMeshKey {
         kind,
         size: rect.size(),
-        dark: p.ctx().global_style().visuals.dark_mode,
+        appearance: Appearance::of(p.ctx()),
         pixels_per_point: p.ctx().pixels_per_point(),
     };
     let id = egui::Id::unique("static_icon_mesh_cache");
@@ -283,6 +228,7 @@ fn cached_icon(
         // Collect vector shapes offscreen without adding them to the UI layer.
         let scratch = egui::Context::default();
         scratch.set_global_style(p.ctx().global_style());
+        key.appearance.store(&scratch);
         let collector = scratch.layer_painter(egui::LayerId::background());
         paint(&collector, Rect::from_min_size(Pos2::ZERO, key.size));
         let mut shapes = Vec::new();
@@ -816,29 +762,13 @@ pub fn line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Color32) {
     sized_line_icon(p, c, kind, color, 32.);
 }
 
-/// Compact, action-colored icons shared by the main menu and context menus.
+/// Compact icons shared by the main menu and context menus. They all use one
+/// quiet ink, so that only destructive actions stand out.
 pub fn menu_icon(p: &egui::Painter, c: Pos2, kind: &str) {
-    if kind == "wood_glue" {
-        ui_tool(p, Rect::from_center_size(c, egui::Vec2::splat(26.)), Tool::WoodGlue);
-        return;
-    }
-    let colors = ToolPalette::for_painter(p);
-    let color = match kind {
-        "new" => {
-            if p.ctx().global_style().visuals.dark_mode {
-                Color32::WHITE
-            } else {
-                colors.outline
-            }
-        }
-        "cut" | "delete" | "close" => colors.red,
-        "save" | "paste" | "import" | "unlock" | "clean_aligned" => {
-            crate::theme::Palette::for_painter(p).green
-        }
-        "open" | "group" | "lock" | "dimension" | "connections/wood_joinery" => colors.gold,
-        "component" | "share" | "sections" => colors.pink_edge,
-        "rename" | "text" | "connections/fasteners" => colors.outline,
-        _ => colors.blue,
+    let color = if kind == "delete" {
+        ToolPalette::for_painter(p).red
+    } else {
+        crate::theme::Palette::for_painter(p).muted
     };
     sized_line_icon(p, c, kind, color, 26.);
 }
@@ -850,6 +780,12 @@ pub(super) fn sized_line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Col
         Rect::from_center_size(c, egui::Vec2::splat(size)),
         IconKind::Line(kind.to_owned(), color),
         |p, rect| {
+            if let Some(path) = crate::stroke_icons::line(kind) {
+                // The drawing leaves the same margin as the other icons.
+                let rect = Rect::from_center_size(rect.center(), rect.size() * 0.625);
+                crate::stroke_icons::paint(p, rect, path, color);
+                return;
+            }
             paint_line_icon(p, rect.center(), kind, color);
             if size != 32. {
                 scale_icon_shapes(p, rect.center(), size / 32.);
@@ -858,679 +794,59 @@ pub(super) fn sized_line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Col
     );
 }
 
+/// Window buttons, and icons whose fill carries a meaning.
 fn paint_line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Color32) {
     let s = Stroke::new(1.5, color);
     let at = |x: f32, y: f32| c + egui::vec2(x, y);
     match kind {
-        "cut_list" => {
-            p.rect_stroke(Rect::from_min_max(at(-7., -5.5), at(7., 5.5)), 1, s, egui::StrokeKind::Inside);
-            p.line_segment([at(-6.5, -2.5), at(6.5, -2.5)], Stroke::new(1., color));
-            p.line_segment([at(-2.5, -2.5), at(-2.5, 5.)], Stroke::new(1., color));
-        }
-        "receipt" => {
-            let stroke = Stroke::new(1.2, color);
-            p.add(egui::Shape::closed_line(vec![
-                at(-4.5, -6.), at(4.5, -6.), at(4.5, 6.), at(2., 4.5),
-                at(0., 6.), at(-2., 4.5), at(-4.5, 6.),
-            ], stroke));
-            for y in [-3., 0.] {
-                p.line_segment([at(-2.5, y), at(2.5, y)], stroke);
-            }
-        }
-        "plan_list" => {
-            for (y, end) in [(-4., 5.5), (0., 5.5), (4., 1.5)] {
-                p.line_segment([at(-5.5, y), at(end, y)], s);
-            }
-        }
-        "printer" => {
-            let stroke = Stroke::new(1.2, color);
-            for (min, max) in [
-                (at(-4.5, -6.5), at(4.5, -2.5)),
-                (at(-6., -2.5), at(6., 3.5)),
-                (at(-4., 2.), at(4., 6.5)),
-            ] {
-                p.rect_stroke(Rect::from_min_max(min, max), 1, stroke, egui::StrokeKind::Inside);
-            }
-        }
-        "router" => tool_vectors(
-            p,
-            Rect::from_center_size(c, egui::Vec2::splat(26.)),
-            Tool::Router,
-        ),
-        "clean_aligned" => {
-            // Aligned endpoints, a redundant middle vertex, and a cleanup sparkle.
-            for (start, end) in [(-5., -2.), (2., 5.)] {
-                p.line_segment([at(start, 5.), at(end, 5.)], s);
-            }
-            for x in [-7., 7.] {
-                p.circle_filled(at(x, 5.), 2., color);
-            }
-            p.circle_stroke(at(0., 5.), 2., s);
-            p.add(egui::Shape::closed_line(
-                vec![
-                    at(2., -8.), at(3., -5.), at(6., -4.), at(3., -3.),
-                    at(2., 0.), at(1., -3.), at(-2., -4.), at(1., -5.),
-                ],
-                s,
-            ));
-        }
-        "new" => {
-            p.add(egui::Shape::closed_line(
-                vec![at(-6., -8.), at(2., -8.), at(6., -4.), at(6., 8.), at(-6., 8.)],
-                s,
-            ));
-            p.add(egui::Shape::line(vec![at(2., -8.), at(2., -4.), at(6., -4.)], s));
-            p.line_segment([at(-3., 2.), at(3., 2.)], s);
-            p.line_segment([at(0., -1.), at(0., 5.)], s);
-        }
-        "open" => {
-            p.add(egui::Shape::line(
-                vec![at(-8., 6.), at(-8., -6.), at(-2., -6.), at(0., -3.), at(7., -3.), at(7., 0.)],
-                s,
-            ));
-            p.add(egui::Shape::closed_line(
-                vec![at(-8., 6.), at(-5., -1.), at(9., -1.), at(6., 6.)],
-                s,
-            ));
-        }
-        "save" => {
-            p.add(egui::Shape::closed_line(
-                vec![at(-7., -8.), at(4., -8.), at(8., -4.), at(8., 8.), at(-7., 8.)],
-                s,
-            ));
-            for (min, max) in [(at(-4., -8.), at(3., -2.)), (at(-4., 2.), at(5., 8.))] {
-                p.rect_stroke(Rect::from_min_max(min, max), 0, s, egui::StrokeKind::Middle);
-            }
-        }
-        "import" | "export" => {
-            p.add(egui::Shape::line(
-                vec![at(-8., 2.), at(-8., 7.), at(8., 7.), at(8., 2.)],
-                s,
-            ));
-            let (tail, tip) = if kind == "import" { (-8., 2.) } else { (2., -8.) };
-            let wing = if kind == "import" { tip - 4. } else { tip + 4. };
-            p.line_segment([at(0., tail), at(0., tip)], s);
-            p.add(egui::Shape::line(vec![at(-4., wing), at(0., tip), at(4., wing)], s));
-        }
-        "cut" => {
-            for x in [-4.5, 4.5] {
-                p.circle_stroke(at(x, 5.), 2.8, s);
-            }
-            p.line_segment([at(-3., 2.5), at(6., -8.)], s);
-            p.line_segment([at(3., 2.5), at(-6., -8.)], s);
-        }
-        "copy" => {
-            p.add(egui::Shape::line(
-                vec![at(-4., 4.), at(-8., 4.), at(-8., -8.), at(3., -8.), at(3., -5.)],
-                s,
-            ));
-            p.rect_stroke(Rect::from_min_max(at(-4., -4.), at(7., 8.)), 1, s, egui::StrokeKind::Middle);
-        }
-        "duplicate" => {
-            p.add(egui::Shape::line(
-                vec![at(-8., 3.), at(-8., -8.), at(3., -8.)],
-                s,
-            ));
-            p.rect_stroke(Rect::from_min_max(at(-4., -4.), at(8., 8.)), 1, s, egui::StrokeKind::Middle);
-            p.line_segment([at(-1., 2.), at(5., 2.)], s);
-            p.line_segment([at(2., -1.), at(2., 5.)], s);
-        }
-        "paste" => {
-            p.add(egui::Shape::line(
-                vec![at(-3., -6.), at(-7., -6.), at(-7., 8.), at(7., 8.), at(7., -6.), at(3., -6.)],
-                s,
-            ));
-            p.rect_stroke(Rect::from_min_max(at(-3., -8.), at(3., -4.)), 1, s, egui::StrokeKind::Middle);
-            for y in [0., 4.] {
-                p.line_segment([at(-3., y), at(3., y)], s);
-            }
-        }
-        "delete" => {
-            p.line_segment([at(-8., -5.), at(8., -5.)], s);
-            p.add(egui::Shape::line(vec![at(-3., -5.), at(-3., -8.), at(3., -8.), at(3., -5.)], s));
-            p.add(egui::Shape::line(vec![at(-6., -5.), at(-5., 8.), at(5., 8.), at(6., -5.)], s));
-            for x in [-2., 2.] {
-                p.line_segment([at(x, -2.), at(x, 5.)], s);
-            }
-        }
-        "rename" => {
-            p.add(egui::Shape::closed_line(
-                vec![at(-7., 7.), at(-6., 2.), at(4., -8.), at(8., -4.), at(-2., 6.)],
-                s,
-            ));
-            p.line_segment([at(1., -5.), at(5., -1.)], s);
-        }
-        "lock" | "unlock" => {
-            p.rect_stroke(Rect::from_min_max(at(-6., -1.), at(6., 8.)), 1, s, egui::StrokeKind::Middle);
-            let right_y = if kind == "unlock" { -4. } else { -1. };
-            p.add(egui::Shape::line(
-                vec![at(-4., -1.), at(-4., -5.), at(-2., -8.), at(2., -8.), at(4., -5.), at(4., right_y)],
-                s,
-            ));
-            p.circle_filled(at(0., 3.), 1.3, color);
-            p.line_segment([at(0., 3.), at(0., 5.)], s);
-        }
-        "screenshot" => {
-            p.add(egui::Shape::closed_line(
-                vec![at(-8., -4.), at(-4., -4.), at(-2., -7.), at(3., -7.), at(5., -4.), at(8., -4.), at(8., 7.), at(-8., 7.)],
-                s,
-            ));
-            p.circle_stroke(at(0., 1.), 3.5, s);
-        }
-        "share" => {
-            for y in [-6., 6.] {
-                p.line_segment([at(-4., 0.), at(4., y)], s);
-                p.circle_stroke(at(6., y), 2.5, s);
-            }
-            p.circle_stroke(at(-6., 0.), 2.5, s);
-        }
-        "info" => {
-            p.circle_stroke(c, 8., s);
-            p.circle_filled(at(0., -4.), 1., color);
-            p.line_segment([at(0., -1.), at(0., 4.)], s);
-        }
-        "connections/fasteners" => {
-            // Screw head, shaft and thread marks.
-            p.line_segment([c + egui::vec2(-6., -7.), c + egui::vec2(6., -7.)], s);
-            p.line_segment([c + egui::vec2(-6., -7.), c + egui::vec2(-3., -3.)], s);
-            p.line_segment([c + egui::vec2(6., -7.), c + egui::vec2(3., -3.)], s);
-            p.line_segment([c + egui::vec2(-3., -3.), c + egui::vec2(0., 8.)], s);
-            p.line_segment([c + egui::vec2(3., -3.), c + egui::vec2(0., 8.)], s);
-            for y in [-2., 1., 4.] {
-                p.line_segment([c + egui::vec2(-3., y + 1.), c + egui::vec2(3., y - 1.)], s);
-            }
-        }
-        "connections/wood_joinery" => {
-            // Two boards with a stepped mating joint.
-            p.rect_stroke(Rect::from_center_size(c, egui::vec2(18., 14.)), 1, s, egui::StrokeKind::Middle);
-            p.add(egui::Shape::line(
-                [(-2., -7.), (-2., -3.), (3., -3.), (3., 3.), (-2., 3.), (-2., 7.)]
-                    .map(|(x, y)| c + egui::vec2(x, y)).to_vec(),
-                s,
-            ));
-        }
-        "fullscreen" | "exit_fullscreen" => {
-            let (corner, end) = if kind == "fullscreen" { (7., 2.) } else { (3., 8.) };
-            for x in [-1., 1.] {
-                for y in [-1., 1.] {
-                    p.add(egui::Shape::line(
-                        vec![at(x * end, y * corner), at(x * corner, y * corner), at(x * corner, y * end)],
-                        s,
-                    ));
-                }
-            }
-        }
-        "suggest_feature" => {
-            p.circle_stroke(c + egui::vec2(0., -2.), 4.5, s);
-            p.line_segment([c + egui::vec2(-2.5, 2.), c + egui::vec2(-2.5, 5.)], s);
-            p.line_segment([c + egui::vec2(2.5, 2.), c + egui::vec2(2.5, 5.)], s);
-            p.line_segment([c + egui::vec2(-2.5, 5.), c + egui::vec2(2.5, 5.)], s);
-            p.line_segment([c + egui::vec2(-1.5, 7.5), c + egui::vec2(1.5, 7.5)], s);
-            for direction in [egui::vec2(-1., 0.), egui::vec2(1., 0.), egui::vec2(0., -1.)] {
-                let center = c + egui::vec2(0., -2.);
-                p.line_segment([center + direction * 6.5, center + direction * 8.], s);
-            }
-        }
-        "export_pdf" => {
-            p.rect_stroke(
-                Rect::from_center_size(c, egui::vec2(14., 18.)),
-                1,
-                s,
-                egui::StrokeKind::Inside,
-            );
-            p.line_segment([c + egui::vec2(-4., -4.), c + egui::vec2(4., -4.)], s);
-            p.line_segment([c + egui::vec2(-4., 0.), c + egui::vec2(4., 0.)], s);
-            p.line_segment([c + egui::vec2(-4., 4.), c + egui::vec2(2., 4.)], s);
-        }
-        "settings" => {
-            let points = (0..32)
-                .map(|index| {
-                    let angle = index as f32 * std::f32::consts::TAU / 32.;
-                    let radius = if matches!(index % 4, 1 | 2) { 9. } else { 6.5 };
-                    c + egui::vec2(angle.cos(), angle.sin()) * radius
-                })
-                .collect();
-            p.add(egui::Shape::closed_line(points, s));
-            p.circle_stroke(c, 3., s);
-        }
-        "settings_stock" | "settings/stock/wood" | "materials" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            for y in [-4., 3.] {
-                let rect = Rect::from_center_size(at(0., y), egui::vec2(18., 5.));
-                p.rect_stroke(rect, 1, s, egui::StrokeKind::Inside);
-                p.line_segment([at(-5., y), at(4., y)], s);
-            }
-        }
-        "material_drop" => {
-            // The prototype's Assign icon uses a semicircle at the base.
-            let at = |x: f32, y: f32| c + egui::vec2(x - 12., y - 12.) * 0.75;
-            let tip = at(12., 3.);
-            let right = at(18., 14.);
-            let bottom = at(12., 20.);
-            let left = at(6., 14.);
-            let mut outline = vec![tip];
-            for points in [
-                [tip, tip, at(18., 9.5), right],
-                [right, at(18., 17.31), at(15.31, 20.), bottom],
-                [bottom, at(8.69, 20.), at(6., 17.31), left],
-                [left, at(6., 9.5), tip, tip],
-            ] {
-                let segment = egui::epaint::CubicBezierShape::from_points_stroke(
-                    points,
-                    false,
-                    Color32::TRANSPARENT,
-                    Stroke::NONE,
-                );
-                outline.extend(segment.flatten(Some(0.08)).into_iter().skip(1));
-            }
-            outline.pop();
-            p.add(egui::Shape::closed_line(outline, Stroke::new(1.2, color)));
-        }
-        "settings_colors" | "entity_appearance" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.line_segment([at(-6., 6.), at(7., 6.)], s);
-            p.line_segment([at(-6., 6.), at(-6., -7.)], s);
-            p.line_segment([at(-6., 6.), at(4., -4.)], s);
-            for point in [at(7., 6.), at(-6., -7.), at(4., -4.)] {
-                p.circle_filled(point, 2.2, color);
-            }
-        }
-        "account" => {
-            p.circle_stroke(c + egui::vec2(0., -4.), 3.5, s);
-            p.add(egui::Shape::line(vec![c + egui::vec2(-7., 7.), c + egui::vec2(-6., 3.),
-                c + egui::vec2(-3., 1.), c + egui::vec2(3., 1.),
-                c + egui::vec2(6., 3.), c + egui::vec2(7., 7.)], s));
-        }
-        "diagnostics" => {
-            p.add(egui::Shape::line(vec![
-                c + egui::vec2(-8., 3.), c + egui::vec2(-4., 3.),
-                c + egui::vec2(-1., -6.), c + egui::vec2(2., 7.),
-                c + egui::vec2(5., -2.), c + egui::vec2(8., -2.),
-            ], s));
-        }
-        "settings_navigation" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.circle_stroke(c, 3., s);
-            for (x, y) in [(0., -1.), (1., 0.), (0., 1.), (-1., 0.)] {
-                let tip = at(x * 8., y * 8.);
-                p.line_segment([at(x * 4., y * 4.), tip], s);
-                p.add(egui::Shape::line(
-                    vec![
-                        tip + egui::vec2(-x * 3. - y * 2.5, -y * 3. + x * 2.5),
-                        tip,
-                        tip + egui::vec2(-x * 3. + y * 2.5, -y * 3. - x * 2.5),
-                    ],
-                    s,
-                ));
-            }
-        }
-        "settings_shortcuts" => {
-            p.rect_stroke(
-                Rect::from_center_size(c, egui::vec2(19., 14.)),
-                2,
-                s,
-                egui::StrokeKind::Inside,
-            );
-            for y in [-3., 1.] {
-                for x in [-5., 0., 5.] {
-                    p.line_segment([c + egui::vec2(x - 1., y), c + egui::vec2(x + 1., y)], s);
-                }
-            }
-            p.line_segment([c + egui::vec2(-4., 4.), c + egui::vec2(4., 4.)], s);
-        }
-        "grid" => {
-            for offset in [-7., 0., 7.] {
-                p.line_segment([c + egui::vec2(offset, -7.), c + egui::vec2(offset, 7.)], s);
-                p.line_segment([c + egui::vec2(-7., offset), c + egui::vec2(7., offset)], s);
-            }
-        }
-        "search" => {
-            p.circle_stroke(c + egui::vec2(-2., -2.), 5., s);
-            p.line_segment([c + egui::vec2(2., 2.), c + egui::vec2(7., 7.)], s);
-        }
-        "magnet" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            let mut points = vec![at(-7., -3.)];
-            points.extend((0..=16).map(|i| {
-                let angle = std::f32::consts::PI * (1. - i as f32 / 16.);
-                at(7. * angle.cos(), 7. * angle.sin())
-            }));
-            points.extend([at(7., -3.), at(3., -3.)]);
-            points.extend((0..=16).map(|i| {
-                let angle = std::f32::consts::PI * i as f32 / 16.;
-                at(3. * angle.cos(), 3. * angle.sin())
-            }));
-            points.push(at(-3., -3.));
-            p.add(egui::Shape::closed_line(points, s));
-            let tip_stroke = Stroke::new(1.5, color);
-            for sign in [-1., 1.] {
-                p.add(egui::Shape::convex_polygon(
-                    vec![
-                        at(sign * 3., -3.),
-                        at(sign * 3., -7.),
-                        at(sign * 7., -7.),
-                        at(sign * 7., -3.),
-                    ],
-                    tip_stroke.color,
-                    tip_stroke,
-                ));
-            }
-        }
-        "eye_closed" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.add(egui::Shape::line(
-                vec![
-                    at(-8., -2.),
-                    at(-4., 1.),
-                    at(0., 2.),
-                    at(4., 1.),
-                    at(8., -2.),
-                ],
-                s,
-            ));
-            for (x, y, tip_x, tip_y) in [
-                (-6., -0.5, -8., 2.5),
-                (-3., 1.25, -4., 5.),
-                (0., 2., 0., 6.),
-                (3., 1.25, 4., 5.),
-                (6., -0.5, 8., 2.5),
-            ] {
-                p.line_segment([at(x, y), at(tip_x, tip_y)], s);
-            }
-        }
-        "eye" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.add(egui::Shape::closed_line(
-                vec![
-                    at(-8., 0.),
-                    at(-4., -4.),
-                    at(0., -5.),
-                    at(4., -4.),
-                    at(8., 0.),
-                    at(4., 4.),
-                    at(0., 5.),
-                    at(-4., 4.),
-                ],
-                s,
-            ));
-            p.circle_stroke(c, 2.5, s);
-        }
-        "outliner" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.add(egui::Shape::line(
-                vec![at(-6., -6.), at(-6., 6.), at(-2., 6.)],
-                s,
-            ));
-            p.line_segment([at(-6., 0.), at(-2., 0.)], s);
-            for (x, y) in [(-3., -6.), (3., 0.), (3., 6.)] {
-                p.rect_stroke(
-                    Rect::from_center_size(at(x, y), egui::vec2(7., 4.)),
-                    1,
-                    s,
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
-        "time_estimates_sanding" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.add(egui::Shape::closed_line(
-                vec![at(-7., -2.), at(3., -6.), at(8., -2.), at(-2., 3.)],
-                s,
-            ));
-            p.add(egui::Shape::line(
-                vec![
-                    at(-7., -2.),
-                    at(-7., 3.),
-                    at(-2., 7.),
-                    at(8., 2.),
-                    at(8., -2.),
-                ],
-                s,
-            ));
-            p.line_segment([at(-2., 3.), at(-2., 7.)], s);
-            for x in [-3., 0., 3.] {
-                p.circle_filled(at(x, -1.), 0.65, color);
-            }
-        }
-        "time_estimates_finishing" | "settings/stock/finishes" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.rect_stroke(
-                Rect::from_min_max(at(-2., -8.), at(2., 0.)),
-                1,
-                s,
-                egui::StrokeKind::Inside,
-            );
-            p.rect_stroke(
-                Rect::from_min_max(at(-6., -1.), at(6., 8.)),
-                1,
-                s,
-                egui::StrokeKind::Inside,
-            );
-            p.line_segment([at(-6., 2.), at(6., 2.)], s);
-            for x in [-3., 0., 3.] {
-                p.line_segment([at(x, 5.), at(x, 7.)], s);
-            }
-        }
-        "time_estimates_pre_stain" | "time_estimates_stain" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.add(egui::Shape::closed_line(
-                vec![
-                    at(0., -8.),
-                    at(4.5, -1.),
-                    at(5., 2.),
-                    at(3., 5.),
-                    at(0., 6.),
-                    at(-3., 5.),
-                    at(-5., 2.),
-                    at(-4.5, -1.),
-                ],
-                s,
-            ));
-            if kind == "time_estimates_stain" {
-                p.circle_filled(at(0., 2.), 1.7, color);
+        "sheet_layout" | "title_block" => {
+            p.rect_stroke(Rect::from_min_max(at(-9., -7.), at(9., 7.)), 2, s, egui::StrokeKind::Inside);
+            if kind == "sheet_layout" {
+                p.line_segment([at(-2., -6.), at(-2., 6.)], s);
+                p.line_segment([at(-2., 0.), at(8., 0.)], s);
             } else {
-                p.line_segment([at(-2., 2.), at(2., 2.)], s);
+                // The stamp sits in the bottom right of the printed sheet.
+                p.add(egui::Shape::line(vec![at(-3., 6.), at(-3., 1.), at(8., 1.)], s));
+                p.line_segment([at(3., 1.), at(3., 6.)], s);
             }
-            p.line_segment([at(-7., 8.), at(7., 8.)], s);
         }
-        "time_estimates_varnish" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
+        "parts_schedule" => {
+            p.rect_stroke(Rect::from_min_max(at(-7., -7.), at(7., 9.)), 2, s, egui::StrokeKind::Inside);
+            p.rect_filled(Rect::from_min_max(at(-3.5, -9.), at(3.5, -5.)), 1, color);
+            for y in [-2., 2., 6.] {
+                p.circle_filled(at(-3.5, y), 1., color);
+                p.line_segment([at(-1., y), at(4., y)], s);
+            }
+        }
+        "assembly_sequence" => {
+            for y in [-6., 0., 6.] {
+                p.circle_stroke(at(-6., y), 2., s);
+                p.line_segment([at(-1., y), at(8., y)], s);
+            }
+            for y in [-4., 2.] {
+                p.line_segment([at(-6., y), at(-6., y + 2.)], s);
+            }
+        }
+        "sheet_note" => {
             p.add(egui::Shape::closed_line(
-                vec![
-                    at(0., -8.),
-                    at(7., -5.),
-                    at(6., 2.),
-                    at(3., 6.),
-                    at(0., 8.),
-                    at(-3., 6.),
-                    at(-6., 2.),
-                    at(-7., -5.),
-                ],
-                s,
+                vec![at(-7., -8.), at(7., -8.), at(7., 2.), at(1., 8.), at(-7., 8.)], s,
             ));
-            p.add(egui::Shape::line(
-                vec![at(-3., 0.), at(-0.5, 2.5), at(3.5, -2.5)],
-                s,
-            ));
-        }
-        "time_cost_estimates" => {
-            p.circle_stroke(c, 7., s);
-            p.add(egui::Shape::line(
-                vec![c + egui::vec2(0., -4.), c, c + egui::vec2(3.5, 2.)],
-                s,
-            ));
-        }
-        "entity_info" => {
-            p.circle_stroke(c, 7., s);
-            p.circle_filled(c + egui::vec2(0., -3.5), 1., color);
-            p.line_segment([c + egui::vec2(0., -0.5), c + egui::vec2(0., 4.)], s);
-        }
-        "group" | "group_filled" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            if kind == "group_filled" {
-                p.rect_filled(Rect::from_min_max(at(-8., -3.), at(8., 6.)), 0, color);
-                p.add(egui::Shape::convex_polygon(
-                    vec![at(-8., -6.), at(-3., -6.), at(-1., -3.), at(-8., -3.)],
-                    color,
-                    Stroke::NONE,
-                ));
-            } else {
-                p.add(egui::Shape::closed_line(
-                    vec![
-                        at(-8., -6.),
-                        at(-3., -6.),
-                        at(-1., -3.),
-                        at(8., -3.),
-                        at(8., 6.),
-                        at(-8., 6.),
-                    ],
-                    s,
-                ));
+            p.add(egui::Shape::line(vec![at(7., 2.), at(1., 2.), at(1., 8.)], s));
+            for (y, end) in [(-4., 4.), (0., 0.)] {
+                p.line_segment([at(-4., y), at(end, y)], s);
             }
         }
-        "components" | "component" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.add(egui::Shape::closed_line(
-                vec![
-                    at(0., -8.),
-                    at(7., -4.),
-                    at(7., 4.),
-                    at(0., 8.),
-                    at(-7., 4.),
-                    at(-7., -4.),
-                ],
-                s,
-            ));
-            for point in [at(-7., -4.), at(7., -4.), at(0., 8.)] {
-                p.line_segment([c, point], s);
-            }
+        "part_indicator" => {
+            p.line_segment([at(-8., 8.), at(-1., 1.)], s);
+            p.circle_stroke(at(3., -3.), 6., s);
+            p.add(egui::Shape::line(vec![at(1., -4.), at(3., -6.), at(3., 0.)], s));
         }
-        "geometry" => {
-            let points = [(-7., 5.), (-2., -6.), (7., 4.)].map(|(x, y)| c + egui::vec2(x, y));
+        "group_filled" => {
+            p.rect_filled(Rect::from_min_max(at(-8., -3.), at(8., 6.)), 0, color);
             p.add(egui::Shape::convex_polygon(
-                points.to_vec(),
-                color.gamma_multiply(0.15),
-                s,
-            ));
-            for point in points {
-                p.circle_filled(point, 2., color);
-            }
-        }
-        "edge" => {
-            let ends = [c + egui::vec2(-6., 6.), c + egui::vec2(6., -6.)];
-            p.line_segment(ends, s);
-            for end in ends {
-                p.circle_filled(end, 2., color);
-            }
-        }
-        "face" => {
-            face_icon(p, c, color.gamma_multiply(0.15), color);
-        }
-        "text" => {
-            // Cached icons are tessellated without a font atlas.
-            p.line_segment([c + egui::vec2(-5., -6.), c + egui::vec2(5., -6.)], s);
-            p.line_segment([c + egui::vec2(0., -6.), c + egui::vec2(0., 6.)], s);
-            p.line_segment([c + egui::vec2(-3., 6.), c + egui::vec2(3., 6.)], s);
-        }
-        "units" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.rect_stroke(
-                Rect::from_min_max(at(-8., -4.5), at(8., 4.5)),
-                1.5,
-                s,
-                egui::StrokeKind::Inside,
-            );
-            for (x, end) in [(-4., 0.), (0., 2.), (4., 0.)] {
-                p.line_segment([at(x, -4.), at(x, end)], s);
-            }
-        }
-        "dimension" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.line_segment([at(-6., 0.), at(6., 0.)], s);
-            for x in [-6., 6.] {
-                p.line_segment([at(x, -6.), at(x, 6.)], s);
-                p.line_segment([at(x - 2., 2.), at(x + 2., -2.)], s);
-            }
-        }
-        "tags" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.add(egui::Shape::closed_line(
-                vec![
-                    at(-7., -7.),
-                    at(0., -7.),
-                    at(8., 1.),
-                    at(1., 8.),
-                    at(-7., 0.),
-                ],
-                s,
-            ));
-            p.circle_stroke(at(-3., -3.), 1.5, s);
-        }
-        "view" | "view_camera" => {
-            p.rect_stroke(
-                Rect::from_center_size(c, egui::vec2(13., 10.)),
-                2,
-                s,
-                egui::StrokeKind::Inside,
-            );
-            p.circle_stroke(c, 3., s);
-            p.line_segment([c + egui::vec2(-4., -6.), c + egui::vec2(1., -6.)], s);
-        }
-        "display" => {
-            p.rect_stroke(
-                Rect::from_center_size(c + egui::vec2(0., -2.), egui::vec2(16., 11.)),
-                2,
-                s,
-                egui::StrokeKind::Inside,
-            );
-            p.line_segment([c + egui::vec2(0., 3.), c + egui::vec2(0., 7.)], s);
-            p.line_segment([c + egui::vec2(-4., 7.), c + egui::vec2(4., 7.)], s);
-        }
-        "edge_style" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.add(egui::Shape::line(
-                vec![at(-7., 6.), at(-7., -6.), at(7., -6.)],
-                s,
-            ));
-            p.line_segment([at(-2., 6.), at(7., -3.)], Stroke::new(2.5, color));
-            for point in [at(-7., 6.), at(-7., -6.), at(7., -6.)] {
-                p.circle_filled(point, 2., color);
-            }
-        }
-        "sections" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.rect_stroke(
-                Rect::from_center_size(c, egui::vec2(12., 14.)),
-                0,
-                s,
-                egui::StrokeKind::Inside,
-            );
-            p.line_segment([at(-9., 0.), at(9., 0.)], Stroke::new(2., color));
-            for x in [-4., 0., 4.] {
-                p.line_segment([at(x, 5.), at(x + 3., 2.)], Stroke::new(1., color));
-            }
-        }
-        "fog" => {
-            for (y, half_width) in [(-6., 5.), (-2., 8.), (2., 6.), (6., 8.)] {
-                p.line_segment(
-                    [
-                        c + egui::vec2(-half_width, y),
-                        c + egui::vec2(half_width, y),
-                    ],
-                    s,
-                );
-            }
-        }
-        "display_environment" => {
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            p.circle_stroke(at(4., -4.), 2.5, s);
-            p.add(egui::Shape::line(
-                vec![at(-8., 6.), at(-2., -3.), at(3., 6.)],
-                s,
-            ));
-            p.add(egui::Shape::line(
-                vec![at(1., 3.), at(5., -1.), at(9., 6.), at(-8., 6.)],
-                s,
+                vec![at(-8., -6.), at(-3., -6.), at(-1., -3.), at(-8., -3.)],
+                color,
+                Stroke::NONE,
             ));
         }
         "minimize" => {
@@ -1556,103 +872,6 @@ fn paint_line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Color32) {
             p.line_segment([c + egui::vec2(-5., -5.), c + egui::vec2(5., 5.)], s);
             p.line_segment([c + egui::vec2(-5., 5.), c + egui::vec2(5., -5.)], s);
         }
-        "history" => {
-            p.circle_stroke(c, 8., s);
-            p.line_segment([c, c + egui::vec2(0., -5.)], s);
-            p.line_segment([c, c + egui::vec2(4., 2.)], s);
-            p.line_segment([c + egui::vec2(-9., -7.), c + egui::vec2(-9., -2.)], s);
-            p.line_segment([c + egui::vec2(-9., -2.), c + egui::vec2(-4., -2.)], s);
-        }
-        "apply" => {
-            p.add(egui::Shape::line(
-                vec![c + egui::vec2(-8., 0.), c + egui::vec2(-2., 6.), c + egui::vec2(9., -6.)],
-                s,
-            ));
-        }
-        "undo" | "redo" => {
-            let sign = if kind == "undo" { 1. } else { -1. };
-            let at = |x: f32, y: f32| c + egui::vec2(x * sign, y) * 0.84;
-            p.add(egui::Shape::line(
-                vec![at(-3., 2.5), at(-8., -2.5), at(-3., -7.5)],
-                s,
-            ));
-            p.line_segment([at(-8., -2.5), at(3., -2.5)], s);
-            for points in [
-                [at(3., -2.5), at(5.76, -2.5), at(8., -0.26), at(8., 2.5)],
-                [at(8., 2.5), at(8., 5.26), at(5.76, 7.5), at(3., 7.5)],
-            ] {
-                p.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                    points,
-                    false,
-                    Color32::TRANSPARENT,
-                    s,
-                ));
-            }
-            p.line_segment([at(3., 7.5), at(0., 7.5)], s);
-        }
-        "origin" => {
-            // Three axes meet at the world origin.
-            for tip in [egui::vec2(0., -7.), egui::vec2(-6., 4.), egui::vec2(6., 4.)] {
-                p.line_segment([c, c + tip], s);
-            }
-            p.circle_filled(c, 2., color);
-        }
-        "fit" | "fit_selection" => {
-            // Frame a 3D model so this reads as zoom extents, not fullscreen.
-            for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
-                let corner = c + egui::vec2(x * 8., y * 8.);
-                p.line_segment([corner, corner - egui::vec2(x * 4., 0.)], s);
-                p.line_segment([corner, corner - egui::vec2(0., y * 4.)], s);
-            }
-            let at = |x: f32, y: f32| c + egui::vec2(x, y);
-            if kind == "fit_selection" {
-                // A simple pointer stays readable inside the framing corners.
-                p.add(egui::Shape::convex_polygon(
-                    vec![at(-3.5, -4.5), at(-3.5, 3.), at(4., 0.)],
-                    color,
-                    Stroke::NONE,
-                ));
-                p.line_segment([at(-1., 0.), at(2., 4.)], Stroke::new(2., color));
-                return;
-            }
-            p.add(egui::Shape::closed_line(
-                vec![
-                    at(0., -4.5),
-                    at(4., -2.5),
-                    at(4., 2.5),
-                    at(0., 4.5),
-                    at(-4., 2.5),
-                    at(-4., -2.5),
-                ],
-                s,
-            ));
-            for point in [at(-4., -2.5), at(4., -2.5), at(0., 4.5)] {
-                p.line_segment([at(0., -0.5), point], s);
-            }
-        }
-        "sun" | "shadows" => {
-            p.circle_stroke(c, 3.5, s);
-            for i in 0..8 {
-                let angle = i as f32 * std::f32::consts::TAU / 8.;
-                let direction = egui::vec2(angle.cos(), angle.sin());
-                p.line_segment([c + direction * 6., c + direction * 8.], s);
-            }
-        }
-        "moon" => {
-            // The arcs span -7..0 horizontally; center their visible bounds.
-            let c = c + egui::vec2(3.5, 0.);
-            // Separate open arcs avoid long miter spikes at the crescent's tips.
-            for width in [7., 4.] {
-                let points = (0..=24)
-                    .map(|i| {
-                        let angle =
-                            std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 24.;
-                        c + egui::vec2(angle.cos() * width, angle.sin() * 7.)
-                    })
-                    .collect();
-                p.add(egui::Shape::line(points, s));
-            }
-        }
         "sidebar_open" | "sidebar_closed" => {
             p.rect_stroke(
                 Rect::from_center_size(c, egui::vec2(18., 15.)),
@@ -1665,25 +884,6 @@ fn paint_line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Color32) {
                 p.rect_filled(Rect::from_min_max(at(3., -6.), at(8., 6.)), 0, color);
             }
         }
-        "home" => {
-            p.add(egui::Shape::line(
-                vec![
-                    c + egui::vec2(-8., 0.),
-                    c + egui::vec2(0., -7.),
-                    c + egui::vec2(8., 0.),
-                ],
-                s,
-            ));
-            p.add(egui::Shape::line(
-                vec![
-                    c + egui::vec2(-5., -2.),
-                    c + egui::vec2(-5., 7.),
-                    c + egui::vec2(5., 7.),
-                    c + egui::vec2(5., -2.),
-                ],
-                s,
-            ));
-        }
         "warning" => {
             p.add(egui::Shape::convex_polygon(
                 vec![at(0., -9.), at(9., 7.), at(-9., 7.)],
@@ -1694,29 +894,149 @@ fn paint_line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Color32) {
             p.line_segment([at(0., -3.5), at(0., 1.)], Stroke::new(1.8, ink));
             p.circle_filled(at(0., 4.), 1., ink);
         }
-        "reference_volume" => {
-            // Isometric box for the fixed reference volume.
-            let front = [
-                at(-8., 2.),
-                at(-2., 2.),
-                at(-2., 8.),
-                at(-8., 8.),
-            ];
-            let back = [
-                at(-3., -3.),
-                at(3., -3.),
-                at(3., 3.),
-                at(-3., 3.),
-            ];
-            p.add(egui::Shape::closed_line(front.to_vec(), s));
-            p.add(egui::Shape::closed_line(back.to_vec(), s));
-            for corner in 0..4 {
-                p.line_segment([front[corner], back[corner]], s);
-            }
-        }
         _ => {}
     }
 }
+
+/// Every icon of the interface, for tests and visual review.
+#[cfg(test)]
+pub(crate) const ALL_TOOLS: [Tool; 32] = [
+    Tool::Select,
+    Tool::Line,
+    Tool::Rectangle,
+    Tool::Sketch,
+    Tool::Image,
+    Tool::Circle,
+    Tool::Polygon,
+    Tool::Freehand,
+    Tool::Arc,
+    Tool::PushPull,
+    Tool::Flip,
+    Tool::OuterShell,
+    Tool::Union,
+    Tool::Intersect,
+    Tool::Trim,
+    Tool::Split,
+    Tool::Scale,
+    Tool::Offset,
+    Tool::Move,
+    Tool::Rotate,
+    Tool::Paint,
+    Tool::TapeMeasure,
+    Tool::Protractor,
+    Tool::Dimensions,
+    Tool::Text,
+    Tool::Erase,
+    Tool::Orbit,
+    Tool::GrainDirection,
+    Tool::Walk,
+    Tool::WoodGlue,
+    Tool::Router,
+    Tool::Clean,
+];
+#[cfg(test)]
+pub(crate) const LINE_ICONS: [&str; 100] = [
+    "cut_list",
+    "receipt",
+    "plan_list",
+    "printer",
+    "router",
+    "clean_aligned",
+    "new",
+    "open",
+    "save",
+    "import",
+    "export",
+    "cut",
+    "copy",
+    "duplicate",
+    "paste",
+    "delete",
+    "rename",
+    "lock",
+    "unlock",
+    "screenshot",
+    "share",
+    "info",
+    "connections/fasteners",
+    "connections/wood_joinery",
+    "fullscreen",
+    "exit_fullscreen",
+    "suggest_feature",
+    "export_pdf",
+    "settings",
+    "settings_general",
+    "settings_mouse",
+    "settings_monitor",
+    "settings_cube",
+    "settings_plug",
+    "settings_tools",
+    "settings_brush",
+    "settings_palette",
+    "settings_language",
+    "settings_saved",
+    "settings_stock",
+    "settings/stock/wood",
+    "materials",
+    "material_drop",
+    "settings_colors",
+    "entity_appearance",
+    "account",
+    "diagnostics",
+    "settings_navigation",
+    "settings_shortcuts",
+    "grid",
+    "search",
+    "magnet",
+    "eye_closed",
+    "eye",
+    "outliner",
+    "time_estimates_sanding",
+    "time_estimates_finishing",
+    "settings/stock/finishes",
+    "time_estimates_pre_stain",
+    "time_estimates_stain",
+    "time_estimates_varnish",
+    "time_cost_estimates",
+    "entity_info",
+    "group",
+    "group_filled",
+    "components",
+    "component",
+    "geometry",
+    "edge",
+    "face",
+    "text",
+    "units",
+    "dimension",
+    "tags",
+    "view",
+    "view_camera",
+    "display",
+    "edge_style",
+    "sections",
+    "fog",
+    "display_environment",
+    "minimize",
+    "maximize",
+    "restore",
+    "close",
+    "history",
+    "apply",
+    "undo",
+    "redo",
+    "origin",
+    "fit",
+    "fit_selection",
+    "sun",
+    "shadows",
+    "moon",
+    "sidebar_open",
+    "sidebar_closed",
+    "home",
+    "warning",
+    "reference_volume",
+];
 
 #[cfg(test)]
 mod tool_mesh_tests {

@@ -59,7 +59,7 @@ impl Default for Settings {
             kerf_mm: 3.,
             allow_rotation: true,
             respect_grain: true,
-            show_joinery: true,
+            show_joinery: false,
             strategy: Strategy::Fewest,
             edge_trim_mm: 0.,
         }

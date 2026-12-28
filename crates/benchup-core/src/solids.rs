@@ -1,6 +1,6 @@
 //! Group/component operands, BSP booleans, surface intersections, and planar output.
 use crate::{
-    DVec2, DVec3, Face, Model, Object, ObjectKind, Vertex,
+    DVec2, DVec3, Edge, Face, Model, Object, ObjectKind, Vertex,
     csg::{self, Boolean, Polygon},
     faces,
 };
@@ -73,16 +73,22 @@ impl Pool {
     }
     fn add(&mut self, p: DVec3) -> usize {
         let key = self.key(p);
+        // Most points repeat a corner already added. Points kept here are more
+        // than the tolerance apart, so an exact repeat has no other match.
+        if let Some(&id) = self.bins.get(&key)
+            .and_then(|ids| ids.iter().find(|&&id| self.points[id] == p))
+        {
+            return id;
+        }
         for x in -1..=1 {
             for y in -1..=1 {
-                for z in -1..=1 {
-                    if let Some(ids) = self.bins.get(&[key[0] + x, key[1] + y, key[2] + z]) {
-                        if let Some(&id) = ids
-                            .iter()
-                            .find(|&&id| self.points[id].distance(p) <= self.epsilon)
-                        {
-                            return id;
-                        }
+                let (x, y) = (key[0] + x, key[1] + y);
+                for (_, ids) in self.bins.range([x, y, key[2] - 1]..=[x, y, key[2] + 1]) {
+                    if let Some(&id) = ids
+                        .iter()
+                        .find(|&&id| self.points[id].distance(p) <= self.epsilon)
+                    {
+                        return id;
                     }
                 }
             }
@@ -93,12 +99,71 @@ impl Pool {
         id
     }
 }
+/// Points sorted along each axis, so an edge is only compared with the points
+/// beside it instead of every point of the solid.
+struct PointIndex<'a> {
+    points: &'a [DVec3],
+    axes: [Vec<(f64, usize)>; 3],
+}
+impl<'a> PointIndex<'a> {
+    fn new(points: &'a [DVec3]) -> Self {
+        let axes = std::array::from_fn(|axis| {
+            let mut sorted: Vec<_> = points.iter().enumerate().map(|(id, p)| (p[axis], id)).collect();
+            sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+            sorted
+        });
+        Self { points, axes }
+    }
+    /// Points lying inside the edge from `a` to `b`, ordered along it.
+    fn splits(&self, a: usize, b: usize, epsilon: f64) -> Vec<(f64, usize)> {
+        let (start, end) = (self.points[a], self.points[b]);
+        let delta = end - start;
+        let length = delta.length_squared();
+        // Twice the tolerance leaves room for rounding. The exact distance
+        // below still decides which points split the edge.
+        let lo = start.min(end) - 2. * epsilon;
+        let hi = start.max(end) + 2. * epsilon;
+        let nearby = (0..3)
+            .map(|axis| {
+                let sorted = &self.axes[axis];
+                let first = sorted.partition_point(|(v, _)| *v < lo[axis]);
+                let last = sorted.partition_point(|(v, _)| *v <= hi[axis]);
+                &sorted[first..last]
+            })
+            .min_by_key(|points| points.len())
+            .unwrap();
+        let mut splits = vec![];
+        for &(_, id) in nearby {
+            let p = self.points[id];
+            if id == a || id == b || p.cmplt(lo).any() || p.cmpgt(hi).any() {
+                continue;
+            }
+            let t = (p - start).dot(delta) / length;
+            if t > 0. && t < 1. && (start + delta * t).distance(p) <= epsilon {
+                splits.push((t, id));
+            }
+        }
+        splits.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        splits
+    }
+}
 fn indexed(
     polygons: &[Polygon],
     extras: impl IntoIterator<Item = DVec3>,
     epsilon: f64,
 ) -> Result<Indexed, &'static str> {
-    if polygons.len() > 12_000 {
+    indexed_with_bores(polygons, extras, epsilon, 0)
+}
+
+fn indexed_with_bores(
+    polygons: &[Polygon],
+    extras: impl IntoIterator<Item = DVec3>,
+    epsilon: f64,
+    bores: usize,
+) -> Result<Indexed, &'static str> {
+    // Each 32-sided through hole adds 64 wall triangles and 34
+    // triangles on each pierced face.
+    if polygons.len() > 12_000 + 132 * bores {
         return Err(tr!("core.solids.the_result_has_too_many_surface_fragments"));
     }
     let mut pool = Pool {
@@ -118,10 +183,11 @@ fn indexed(
     for point in extras {
         pool.add(point);
     }
-    if pool.points.len() > 4096 {
+    if pool.points.len() > 4096 + 64 * bores {
         return Err(tr!("core.solids.these_solids_have_too_many_vertices_for_this"));
     }
     // Split T-junctions introduced by clipping or by collinear triangulation vertices.
+    let index = PointIndex::new(&pool.points);
     for (ring, _) in &mut rings {
         let original = ring.clone();
         ring.clear();
@@ -130,44 +196,12 @@ fn indexed(
             if a == b {
                 continue;
             }
-            let delta = pool.points[b] - pool.points[a];
-            let length = delta.length_squared();
-            let mut splits = vec![(0., a)];
-            for (id, p) in pool.points.iter().enumerate() {
-                if id == a || id == b {
-                    continue;
-                }
-                let t = (*p - pool.points[a]).dot(delta) / length;
-                if t > 0. && t < 1. && (pool.points[a] + delta * t).distance(*p) <= epsilon {
-                    splits.push((t, id));
-                }
-            }
-            splits.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, id) in splits {
-                // A point within tolerance of two edges can make the stitched
-                // ring walk out and back along the same segment.
-                if ring.len() >= 2 && ring[ring.len() - 2] == id {
-                    ring.pop();
-                } else if ring.last() != Some(&id) {
-                    ring.push(id);
-                }
+            let splits = index.splits(a, b, epsilon);
+            for id in std::iter::once(a).chain(splits.into_iter().map(|(_, id)| id)) {
+                push_ring_vertex(ring, id);
             }
         }
-        // Remove the same retracing when it straddles the ring's start.
-        let (mut start, mut end) = (0, ring.len());
-        while end - start >= 2 {
-            if ring[start] == ring[end - 1] {
-                end -= 1;
-            } else if end - start >= 3 && ring[start] == ring[end - 2] {
-                end -= 2;
-            } else if end - start >= 3 && ring[start + 1] == ring[end - 1] {
-                start += 2;
-            } else {
-                break;
-            }
-        }
-        ring.truncate(end);
-        ring.drain(..start);
+        close_ring(ring);
     }
     rings.retain(|(r, _)| r.len() >= 3);
     Ok(Indexed {
@@ -175,6 +209,63 @@ fn indexed(
         polygons: rings,
     })
 }
+
+fn push_ring_vertex(ring: &mut Vec<usize>, id: usize) {
+    // A point within tolerance of two edges can make the stitched
+    // ring walk out and back along the same segment.
+    if ring.len() >= 2 && ring[ring.len() - 2] == id {
+        ring.pop();
+    } else if ring.last() != Some(&id) {
+        ring.push(id);
+    }
+}
+
+fn close_ring(ring: &mut Vec<usize>) {
+    // Remove the same retracing when it straddles the ring's start.
+    let (mut start, mut end) = (0, ring.len());
+    while end - start >= 2 {
+        if ring[start] == ring[end - 1] {
+            end -= 1;
+        } else if end - start >= 3 && ring[start] == ring[end - 2] {
+            end -= 2;
+        } else if end - start >= 3 && ring[start + 1] == ring[end - 1] {
+            start += 2;
+        } else {
+            break;
+        }
+    }
+    ring.truncate(end);
+    ring.drain(..start);
+}
+
+/// At document precision a narrow clipping fragment can cover two nearby
+/// seams. Welding first may split just one side and leave an open triangle.
+/// Stitch at clipping precision, then collapse each shared vertex identically
+/// on all incident faces. Never fill a gap or relax the closure requirement.
+fn stitch_before_welding(
+    surfaces: &[Polygon],
+    epsilon: f64,
+    weld: f64,
+) -> Result<Indexed, &'static str> {
+    let fine = indexed(surfaces, [], epsilon)?;
+    components(&fine, &edges(&fine))?;
+    let mut pool = Pool { points: vec![], bins: BTreeMap::new(), epsilon: weld };
+    let ids: Vec<_> = fine.points.into_iter().map(|p| pool.add(p)).collect();
+    let mut polygons = Vec::with_capacity(fine.polygons.len());
+    for (vertices, color) in fine.polygons {
+        let mut ring = Vec::with_capacity(vertices.len());
+        for index in vertices {
+            let id = ids[index];
+            push_ring_vertex(&mut ring, id);
+        }
+        close_ring(&mut ring);
+        if ring.len() >= 3 {
+            polygons.push((ring, color));
+        }
+    }
+    Ok(Indexed { points: pool.points, polygons })
+}
+
 fn polygons(mesh: &Indexed, epsilon: f64) -> Result<Vec<Polygon>, &'static str> {
     mesh.polygons
         .iter()
@@ -198,8 +289,7 @@ fn edges(mesh: &Indexed) -> EdgeMap {
     }
     edges
 }
-fn components(mesh: &Indexed) -> Result<Vec<Vec<usize>>, &'static str> {
-    let edges = edges(mesh);
+fn components(mesh: &Indexed, edges: &EdgeMap) -> Result<Vec<Vec<usize>>, &'static str> {
     if edges.values().any(|v| v.len() != 2) {
         return Err(
             tr!("core.solids.each_body_must_be_a_closed_solid_fill"),
@@ -232,7 +322,7 @@ fn components(mesh: &Indexed) -> Result<Vec<Vec<usize>>, &'static str> {
 pub(crate) fn material_shells(surfaces: &[Polygon], frame: Frame) -> Result<Vec<Vec<Polygon>>, &'static str> {
     let mesh = indexed(surfaces, [], frame.epsilon)?;
     let surfaces = polygons(&mesh, frame.epsilon)?;
-    let mut shells = components(&mesh)?.into_iter().map(|indices| {
+    let mut shells = components(&mesh, &edges(&mesh))?.into_iter().map(|indices| {
         let shell: Vec<_> = indices.into_iter().map(|i| surfaces[i].clone()).collect();
         (csg::volume(&shell), shell)
     }).filter(|(volume, _)| *volume > 1e-15).collect::<Vec<_>>();
@@ -259,10 +349,14 @@ pub(crate) fn inside(point: DVec3, surfaces: &[Polygon]) -> bool {
     angle.abs() > std::f64::consts::TAU
 }
 fn import_surfaces(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'static str> {
+    import_surfaces_with_bores(model, frame, 0)
+}
+
+fn import_surfaces_with_bores(model: &Model, frame: Frame, bores: usize) -> Result<Vec<Polygon>, &'static str> {
     if model.faces.is_empty() {
         return Err(tr!("core.solids.the_body_needs_filled_faces_to_form_a"));
     }
-    if model.faces.len() > 4096 {
+    if model.faces.len() > 4096 + 33 * bores {
         return Err(tr!("core.solids.this_solid_has_too_many_faces_for_this"));
     }
     let boundary: BTreeSet<_> = model
@@ -343,14 +437,53 @@ pub(crate) fn import(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'stat
     Ok(surfaces)
 }
 fn import_mesh(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'static str> {
-    let surfaces = import_surfaces(model, frame)?;
-    let mut mesh = indexed(
+    // Credit only recognized bores, bounded by one full drill grid.
+    // Preserve the existing limits on ordinary meshes and boolean output.
+    let bores = if model.vertices.len() > 4096 || model.faces.len() > 4096 {
+        model.drills().len().min(crate::drill_grid::MAX_COUNT.pow(2))
+    } else {
+        0
+    };
+    let surfaces = import_surfaces_with_bores(model, frame, bores)?;
+    let mut mesh = indexed_with_bores(
         &surfaces,
         model.vertices.values().map(|v| frame.local(v.position)),
         frame.epsilon,
+        bores,
     )?;
-    let edge_map = edges(&mesh);
-    let groups = components(&mesh)?;
+    let mut edge_map = edges(&mesh);
+    if edge_map.values().any(|uses| uses.len() == 4) {
+        // Two adjacent clipped faces may triangulate the same sub-tolerance
+        // sliver in opposite directions. Cancel only exact reversed triangles
+        // on a four-use edge. Still require a closed, consistently oriented
+        // shell below. Do not weld unrelated vertices or fill open edges.
+        let mut remove = BTreeSet::new();
+        for uses in edge_map.values().filter(|uses| uses.len() == 4) {
+            for &(i, forward) in uses {
+                let [a, b, c] = mesh.polygons[i].0.as_slice() else { continue };
+                if remove.contains(&i) || faces::min_altitude(
+                    mesh.points[*a], mesh.points[*b], mesh.points[*c],
+                ) * frame.scale > crate::document::EPS {
+                    continue;
+                }
+                if let Some(&(j, _)) = uses.iter().find(|&&(j, direction)| {
+                    let other = &mesh.polygons[j].0;
+                    i < j && direction != forward && !remove.contains(&j)
+                        && other.len() == 3 && other.contains(a)
+                        && other.contains(b) && other.contains(c)
+                }) {
+                    remove.extend([i, j]);
+                }
+            }
+        }
+        if !remove.is_empty() {
+            mesh.polygons = mesh.polygons.into_iter().enumerate()
+                .filter_map(|(i, face)| (!remove.contains(&i)).then_some(face))
+                .collect();
+            edge_map = edges(&mesh);
+        }
+    }
+    let groups = components(&mesh, &edge_map)?;
     let mut adjacency = vec![vec![]; mesh.polygons.len()];
     for pair in edge_map.values() {
         let ((a, da), (b, db)) = (pair[0], pair[1]);
@@ -634,7 +767,14 @@ pub(crate) fn output(
     let weld = frame.epsilon.max(crate::document::EPS / frame.scale);
     let mut mesh = indexed(&surfaces, [], weld)?;
     let groups = if closed {
-        components(&mesh).map_err(|_| tr!("core.solids.the_result_cannot_form_a_closed_solid_at"))?
+        let groups = components(&mesh, &edges(&mesh)).or_else(|error| {
+            if weld <= frame.epsilon {
+                return Err(error);
+            }
+            mesh = stitch_before_welding(&surfaces, frame.epsilon, weld)?;
+            components(&mesh, &edges(&mesh))
+        });
+        groups.map_err(|_| tr!("core.solids.the_result_cannot_form_a_closed_solid_at"))?
     } else {
         vec![]
     };
@@ -668,6 +808,8 @@ pub(crate) fn output(
     }
     let surfaces = merged_surfaces(&mesh, frame.epsilon)?;
     let (mut vertices, mut entities) = (BTreeMap::new(), BTreeSet::new());
+    // Every vertex below is new, so an edge can only repeat one added here.
+    let mut edges = BTreeMap::new();
     for surface in surfaces {
         let mut rings = vec![];
         for ring in std::iter::once(surface.vertices).chain(surface.holes) {
@@ -687,7 +829,13 @@ pub(crate) fn output(
                 ids.push(id);
             }
             for i in 0..ids.len() {
-                entities.insert(model.insert_edge(ids[i], ids[(i + 1) % ids.len()]));
+                let (a, b) = (ids[i], ids[(i + 1) % ids.len()]);
+                let edge = *edges.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    let id = model.id();
+                    model.edges.insert(id, Edge { id, a, b });
+                    id
+                });
+                entities.insert(edge);
             }
             rings.push(ids);
         }
@@ -697,7 +845,8 @@ pub(crate) fn output(
             vertices: rings.remove(0),
             holes: rings,
         };
-        if model.face_area(&face) <= crate::document::EPS {
+        // Match document validation. EPS is in metres and face area in m².
+        if model.face_area(&face) <= crate::document::EPS * crate::document::EPS {
             return Err(tr!("core.solids.the_result_contains_details_smaller_than_the_model"));
         }
         model.faces.insert(id, face);
@@ -721,6 +870,7 @@ pub(crate) fn output(
             kind: ObjectKind::Group,
             transform: Some(Default::default()),
             grain_axis: None,
+            joinery_axes: None,
             definition_entities: BTreeMap::new(),
             entities,
         },
@@ -1078,5 +1228,86 @@ impl Model {
         }
         *self = next;
         Ok((result, replacements))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Compare every point with the edge, as a plain search would.
+    fn every_split(points: &[DVec3], a: usize, b: usize, epsilon: f64) -> Vec<(f64, usize)> {
+        let delta = points[b] - points[a];
+        let mut splits: Vec<_> = points.iter().enumerate().filter_map(|(id, p)| {
+            let t = (*p - points[a]).dot(delta) / delta.length_squared();
+            (id != a && id != b && t > 0. && t < 1.
+                && (points[a] + delta * t).distance(*p) <= epsilon).then_some((t, id))
+        }).collect();
+        splits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        splits
+    }
+
+    #[test]
+    fn edges_find_the_same_split_points_as_a_search_of_every_point() {
+        let epsilon = 1e-6;
+        // Aligned rows as on a drilled board, points just inside and just
+        // outside the tolerance, and two points at the same place on an edge.
+        let mut points = vec![];
+        for x in 0..5 {
+            for y in 0..5 {
+                for z in 0..3 {
+                    let p = DVec3::new(x as f64 * 0.1, y as f64 * 0.07, z as f64 * 0.018);
+                    points.push(p);
+                    if (x + y + z) % 3 == 0 {
+                        points.push(p + DVec3::new(0.05, 0., 0.9 * epsilon));
+                        points.push(p + DVec3::new(0.05, 0., -0.9 * epsilon));
+                        points.push(p + DVec3::new(0.05, 1.1 * epsilon, 0.));
+                    }
+                }
+            }
+        }
+        let turned: Vec<_> = points.iter()
+            .map(|p| glam::DQuat::from_euler(glam::EulerRot::XYZ, 0.4, 0.3, 0.7) * *p).collect();
+        for points in [points, turned] {
+            let index = PointIndex::new(&points);
+            let mut found = 0;
+            for a in 0..points.len() {
+                for b in 0..points.len() {
+                    if a == b { continue; }
+                    let splits = index.splits(a, b, epsilon);
+                    assert_eq!(splits, every_split(&points, a, b, epsilon), "edge {a} to {b}");
+                    found += splits.len();
+                }
+            }
+            assert!(found > 1000, "the edges must contain points to split at");
+        }
+    }
+}
+
+/// Oriented boundary of a closed body, in world metres. Finish colours do not
+/// split machining surfaces. The winding of the outer loop faces outwards.
+pub struct SolidSurface {
+    pub outer: Vec<DVec3>,
+    pub holes: Vec<Vec<DVec3>>,
+}
+
+impl Model {
+    pub fn solid_surfaces(&self) -> Result<Vec<SolidSurface>, &'static str> {
+        let frame = Frame::new(&[self])?;
+        let mut polygons = import_mesh(self, frame)?;
+        for polygon in &mut polygons {
+            polygon.color = None;
+        }
+        let mesh = indexed(&polygons, [], frame.epsilon)?;
+        let world = |ring: Vec<usize>| {
+            ring.into_iter().map(|i| frame.world(mesh.points[i])).collect()
+        };
+        Ok(merged_surfaces(&mesh, frame.epsilon)?
+            .into_iter()
+            .map(|surface| SolidSurface {
+                outer: world(surface.vertices),
+                holes: surface.holes.into_iter().map(world).collect(),
+            })
+            .collect())
     }
 }

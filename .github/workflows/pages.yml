@@ -1,6 +1,8 @@
 name: Deploy GitHub Pages
 
 on:
+  # The Pages environment accepts main. A reusable workflow would inherit
+  # the caller's tag and be rejected after the release was already published.
   workflow_run:
     workflows: ['Build releases']
     types: [completed]
@@ -24,19 +26,44 @@ env:
   TRUNK_SHA256: 'f78c1989240c56592d8cfc4df5cc27399a3ff66a3f9cc819e16f1e3d809ce7c2'
 
 jobs:
-  build:
-    name: Package website and browser app
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+  release_site:
+    name: Prepare the staged release site
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.path == '.github/workflows/build.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
       actions: read
     steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Download staged site from the completed release run
+        uses: actions/download-artifact@v8
+        with:
+          name: pages-site
+          path: dist/site
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist/site
+
+  build:
+    name: Package website and browser app manually
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
       - uses: actions/checkout@v7
         with:
-          # workflow_run defaults to the default branch; use the release commit.
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
       - name: Install Node.js for browser input tests
@@ -54,38 +81,21 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Download browser app from the completed release run
-        if: github.event_name == 'workflow_run'
-        uses: actions/download-artifact@v8
-        with:
-          name: benchup-wasm
-          path: dist/release-wasm
-          github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
-
-      - name: Extract released browser app
-        if: github.event_name == 'workflow_run'
-        run: python3 -m zipfile -e dist/release-wasm/benchup-v*-wasm.zip dist/site/play
-
       - name: Install Rust and WebAssembly target
-        if: github.event_name == 'workflow_dispatch'
         uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: wasm32-unknown-unknown
 
       - name: Set up compiler cache
-        if: github.event_name == 'workflow_dispatch'
         uses: ./.github/actions/setup-compiler-cache
 
       - name: Cache Rust dependencies
-        if: github.event_name == 'workflow_dispatch'
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-wasm
           save-if: 'false'
 
       - name: Install pinned prebuilt Trunk
-        if: github.event_name == 'workflow_dispatch'
         run: |
           archive="$RUNNER_TEMP/trunk.tar.gz"
           curl --fail --location --retry 3 --output "$archive" \
@@ -97,17 +107,15 @@ jobs:
           "$RUNNER_TEMP/benchup-trunk/trunk" --version
 
       - name: Build browser app
-        if: github.event_name == 'workflow_dispatch'
         run: trunk build --release --locked --dist dist/site/play --public-url ./
 
       - name: Verify loader and report browser download sizes
-        if: github.event_name == 'workflow_dispatch'
         run: |
           python3 -m unittest discover -s scripts -p 'test_finalize_web_build.py'
           python3 scripts/finalize_web_build.py dist/site/play | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Compare WebAssembly optimizer levels
-        if: github.event_name == 'workflow_dispatch' && inputs.compare_wasm_opt
+        if: inputs.compare_wasm_opt
         run: |
           variants="$RUNNER_TEMP/benchup-wasm-variants"
           target=$(mktemp --suffix=.html .benchup-wasm-opt.XXXXXX)
@@ -123,10 +131,10 @@ jobs:
           tee -a "$GITHUB_STEP_SUMMARY" < "$variants/sizes.md"
 
       - name: Upload size-optimized browser variants for performance testing
-        if: github.event_name == 'workflow_dispatch' && inputs.compare_wasm_opt
+        if: inputs.compare_wasm_opt
         uses: actions/upload-artifact@v7
         with:
-          name: benchup-wasm-size-comparison
+          name: pages-site-size-comparison
           path: ${{ runner.temp }}/benchup-wasm-variants
           retention-days: 7
 
@@ -147,10 +155,11 @@ jobs:
 
   deploy:
     name: Publish GitHub Pages
-    needs: build
-    if: >
-      ${{ !(github.event_name == 'workflow_dispatch' && inputs.compare_wasm_opt) &&
-          (github.event_name == 'workflow_run' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    needs: [release_site, build]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.release_site.result == 'success' ||
+       (needs.build.result == 'success' && !inputs.compare_wasm_opt))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

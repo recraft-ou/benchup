@@ -27,6 +27,9 @@ fn assert_offset_edge_at(base: &Model, preview: &Model, point: DVec3) {
 fn offset_preview_and_committed_edges_follow_the_cursor_from_interior_clicks() {
     for start_y in [0.25, 0.75] {
         let mut h = Harness::new();
+        // Pointer positions are f32. This window keeps the drawing area whose
+        // pixels resolve these points to the tolerance checked below.
+        h.size.y = 892.;
         modeling_rectangle(&mut h);
         h.app.set_tool(Tool::Offset);
         h.app.doc.snap_to_geometry = false;
@@ -60,6 +63,9 @@ fn offset_preview_and_committed_edges_follow_the_cursor_from_interior_clicks() {
 #[test]
 fn offset_switches_boundaries_and_tracks_diagonal_outside_corners() {
     let mut h = Harness::new();
+    // Pointer positions are f32. This window keeps the drawing area whose
+    // pixels resolve these points to the tolerance checked below.
+    h.size.y = 892.;
     begin_offset(&mut h);
     h.app.doc.snap_to_geometry = false;
     h.app.doc.snap_to_axes = false;

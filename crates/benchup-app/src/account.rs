@@ -2,6 +2,7 @@ use benchup_core::tr;
 use crate::{
     modal::{Modal, primary_button},
     natural_text::TextUi as _,
+    theme::{TextWeight as _, text_size},
 };
 use eframe::egui::{self, TextureHandle};
 use std::sync::mpsc::{self, Receiver};
@@ -298,14 +299,13 @@ impl Account {
         }
         let mut open = self.menu_open;
         let mut logout = false;
-        egui::Popup::menu(avatar)
-            .style(crate::app::BenchUpApp::menu_style)
+        crate::menu::popup(avatar)
             .id(egui::Id::unique("account_menu"))
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 if let Some(user) = &self.user {
-                    let name = egui::WidgetText::from(egui::RichText::new(&user.name).strong())
+                    let name = egui::WidgetText::from(egui::RichText::new(&user.name).semibold())
                         .into_galley(
                             ui,
                             Some(egui::TextWrapMode::Wrap),
@@ -346,7 +346,7 @@ impl Account {
                                 rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 initial,
-                                egui::FontId::proportional(22.),
+                                egui::FontId::proportional(text_size::FIGURE),
                                 ui.visuals().text_color(),
                             );
                         }

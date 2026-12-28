@@ -2,8 +2,8 @@ use super::*;
 use benchup_core::DisplaySettings;
 
 /// Resolve scene appearance once for interactive and offscreen viewports.
-pub(super) fn effective_display(display: &DisplaySettings, model: &Model, dark: bool) -> DisplaySettings {
-    let mut effective = crate::environment::for_theme(display, dark);
+pub(super) fn effective_display(display: &DisplaySettings, model: &Model, appearance: impl Into<Appearance>) -> DisplaySettings {
+    let mut effective = crate::environment::for_theme(display, appearance);
     // Keep the user's overlay preference, but do not route an unassigned
     // imported scene through the precision renderer for an empty overlay.
     effective.grain_direction = effective.grain_direction

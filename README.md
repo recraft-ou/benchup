@@ -26,7 +26,7 @@ Assign wood stock, set grain direction, and preview procedural grain and the app
 
 ### Joinery
 
-Create mortise-and-tenon, half-lap, dovetail, finger, dowel, pocket screw, biscuit, and loose-tenon joints, along with rabbets, grooves, and tongue-and-groove joints. Inspect an exploded view of the connection, adjust dimensions with live previews, and apply changes to one joint or to matching joints. Dynamic joints update automatically when either board moves.
+Create mortise-and-tenon, half-lap, dovetail, finger, dowel, screw, pocket screw, biscuit, and loose-tenon joints, along with rabbets, grooves, and tongue-and-groove joints. Inspect an exploded view of the connection, adjust dimensions with live previews, and apply changes to one joint or to matching joints. Dynamic joints update automatically when either board moves.
 
 ![Joinery showing an exploded mortise-and-tenon joint between the armchair’s seat rail and front leg](assets/screenshots/joinery.jpg)
 
@@ -68,6 +68,7 @@ Start with the [CLI installation and setup](docs/cli.md), then have your agent r
 
 This README covers developer installation, building, verification, and deployment.
 For instructions on using BenchUp, see the [user documentation](docs/README.md).
+For maintainer commands and automatic issue triage or PR review, see the [BenchUp GitHub assistant](.github/codex/README.md).
 For supported versions and instructions for reporting vulnerabilities, see the
 [security policy](SECURITY.md).
 
@@ -178,6 +179,12 @@ tests, and packages the desktop app with Velopack and the browser app with Trunk
 | `benchup-macos-x64` | macOS Intel (x64) | `*-osx-x64-Setup.pkg` or the portable `.app` zip |
 | `benchup-linux-x64` | Linux x64 (built on Ubuntu 22.04) | `*-linux-x64.AppImage` |
 | `benchup-wasm` | Desktop browsers (WebAssembly) | Extract `benchup-vX.Y.Z-wasm.zip` and serve it with a static web server |
+
+Each desktop package also carries the `benchup` command-line tool
+(`crates/benchup-cli`) in the same directory as the app executable, where the
+app looks for it. The tool is built separately from the app so that it keeps the
+dependency features its own tests use, packaging fails if it is missing, and
+Velopack signs it together with the app when signing is configured.
 
 The macOS builds run natively on `macos-15` (Apple Silicon) and
 `macos-15-intel` (Intel). Both target macOS 11.0 or newer and use the same

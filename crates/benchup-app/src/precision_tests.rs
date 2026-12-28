@@ -151,13 +151,14 @@ fn space_text_cancels_empty_input_regardless_of_key_event_order() {
         let before = h.app.doc.model.clone();
         let mut events = vec![egui::Event::Text(" ".into())];
         if !text_only {
-            events.push(egui::Event::Key {
+            // A quick press and release; holding Space pans instead.
+            events.extend([true, false].map(|pressed| egui::Event::Key {
                 key: Key::Space,
                 physical_key: None,
-                pressed: true,
+                pressed,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
-            });
+            }));
         }
         h.frame(events, egui::Modifiers::NONE);
 

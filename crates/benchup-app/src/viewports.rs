@@ -3,6 +3,8 @@ use super::*;
 use benchup_core::tr;
 use std::collections::BTreeMap;
 
+#[path = "inspection.rs"]
+mod inspection;
 #[path = "quick_views.rs"]
 pub(super) mod quick_views;
 pub(super) use quick_views::ViewTransition;
@@ -273,6 +275,10 @@ impl BenchUpApp {
         if rect.width() <= 1. || rect.height() <= 1. {
             return;
         }
+        if self.design_exploded() {
+            self.inspection_viewport(ui, &response);
+            return;
+        }
         let views = self.quick_view_bar(ui, rect);
         let (view_bar, rail) = if self.main_section == MainSection::Joinery {
             let overlays = self.stage_view_controls(ui, rect, views);
@@ -286,6 +292,11 @@ impl BenchUpApp {
                 .map_or(views, |bar| views.union(bar));
             (view_bar, rail)
         };
+        if self.design_exploded() {
+            // The activation click belongs to the button, never to a modeling tool.
+            ui.ctx().request_discard("Switch to inspection controls");
+            return;
+        }
         if self.main_section == MainSection::Shaping {
             // On narrow panes the orbit and surface controls wrap below the views.
             self.shaping_section_card(ui, rect, view_bar);
@@ -293,6 +304,11 @@ impl BenchUpApp {
         let shaping_bar = (self.main_section == MainSection::Shaping)
             .then(|| self.shaping_options_bar(ui, rect, rail, view_bar))
             .flatten();
+        self.router_editor.adjusting_drill = self.drilling() && ctx.input(|i| {
+            let controls = |pos| shaping_bar.is_some_and(|bar| bar.contains(pos))
+                || self.router.grid.dynamic && !rect.contains(pos);
+            i.pointer.hover_pos().is_some_and(controls) || i.pointer.press_origin().is_some_and(controls)
+        });
         let axis_lock_bar = shaping_bar
             .is_none()
             .then(|| self.axis_lock_bar(ui, rect, rail, view_bar))
@@ -342,8 +358,13 @@ impl BenchUpApp {
             && self.tool != Tool::Walk
         {
             match self.main_section {
-                MainSection::Joinery => { response.context_menu(|ui| self.joinery_viewport_menu(ui)); }
-                MainSection::Shaping => { response.context_menu(|ui| self.shaping_viewport_menu(ui)); }
+                MainSection::Joinery => crate::menu::context(&response, |ui| self.joinery_viewport_menu(ui)),
+                MainSection::Shaping => crate::menu::context(&response, |ui| self.shaping_viewport_menu(ui)),
+                MainSection::Design if self.pending_relation.is_some() => {
+                    if response.secondary_clicked() {
+                        self.cancel_relation(&ctx);
+                    }
+                }
                 _ => self.context_menu(&response),
             }
         }
@@ -370,7 +391,7 @@ impl BenchUpApp {
                 rect.center(),
                 Align2::CENTER_CENTER,
                 tr!("viewports.a_compatible_gpu_renderer_is_required_try_updating"),
-                FontId::proportional(15.),
+                FontId::proportional(text_size::SUBTITLE),
                 ACCENT,
             );
         }
@@ -461,7 +482,7 @@ impl BenchUpApp {
         let colors = Palette::for_ui(ui);
         let title = ui.painter().layout_no_wrap(
             tr!("viewports.axis_lock").into(),
-            sidebar_title_font(ui.style()),
+            semibold(text_size::BODY),
             colors.ink,
         );
         let status_color = if self.lock.is_some() {
@@ -471,7 +492,7 @@ impl BenchUpApp {
         };
         let status = ui.painter().layout(
             self.axis_lock_status(),
-            sidebar_title_font(ui.style()),
+            FontId::proportional(text_size::BODY),
             status_color,
             inner_width,
         );
@@ -486,7 +507,11 @@ impl BenchUpApp {
         let clear = tr!("common.clear");
         let clear_width = ui
             .painter()
-            .layout_no_wrap(clear.into(), FontId::proportional(13.), colors.ink)
+            .layout_no_wrap(
+                clear.into(),
+                FontId::proportional(text_size::BODY),
+                colors.ink,
+            )
             .size()
             .x;
         let columns = if inner_width >= 4. * (clear_width + 32.).max(44.) + 3. * TOOL_PANEL_GAP {
@@ -637,9 +662,9 @@ impl BenchUpApp {
                 colors.muted
             };
             let font = if axis.is_some() {
-                sidebar_title_font(ui.style())
+                medium(text_size::BODY)
             } else {
-                FontId::proportional(13.)
+                FontId::proportional(text_size::BODY)
             };
             let label =
                 ui.painter()
@@ -673,7 +698,7 @@ impl BenchUpApp {
                 keycap.center(),
                 Align2::CENTER_CENTER,
                 shortcut,
-                FontId::proportional(12.),
+                FontId::proportional(text_size::SECONDARY),
                 ink,
             );
             if exposed {
@@ -695,15 +720,24 @@ impl BenchUpApp {
     }
 
     fn paint_viewport_notice(&self, ui: &egui::Ui, rect: Rect, view_bar: Rect) -> Option<Rect> {
-        let notice = self.notice.as_ref()?;
-        if ui.input(|input| input.time) >= notice.until {
+        let prompt;
+        let notice = if let Some(notice) = self.notice.as_ref().filter(|n|ui.input(|i| i.time) < n.until) {
+            notice
+        } else if let Some(text) = self.relation_prompt() {
+            prompt = ViewportNotice {
+                text,
+                until: f64::INFINITY,
+                placement: NoticePlacement::BelowControls,
+            };
+            &prompt
+        } else {
             return None;
-        }
+        };
         let colors = Palette::for_ui(ui);
         let painter = ui.painter().with_clip_rect(rect);
         let galley = painter.layout(
             notice.text.clone(),
-            FontId::proportional(12.),
+            FontId::proportional(text_size::SECONDARY),
             colors.ink,
             (rect.width() - 64.).clamp(1., 600.),
         );

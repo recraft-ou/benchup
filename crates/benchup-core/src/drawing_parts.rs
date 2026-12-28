@@ -7,6 +7,12 @@ impl Model {
     /// Detached copies of shared vertices keep touching boards rigid. This is
     /// a terminal rendering model, built only for an exploded sheet.
     pub fn exploded_drawing(&self) -> Option<Self> {
+        self.exploded_layout().map(|(model, _)| model)
+    }
+
+    /// Rigid displacements indexed by the immediate owning part. The viewport
+    /// interpolates them while retaining the same geometry as the shop drawing.
+    pub fn exploded_layout(&self) -> Option<(Self, BTreeMap<u64, DVec3>)> {
         let mut centers = BTreeMap::new();
         let mut owners = BTreeMap::new();
         let mut hidden = self.hidden.clone();
@@ -92,7 +98,7 @@ impl Model {
         model.connections.clear();
         model.reference_images.clear();
         model.edit_context = None;
-        Some(model)
+        Some((model, centers))
     }
 }
 

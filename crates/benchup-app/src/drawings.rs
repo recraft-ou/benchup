@@ -1,5 +1,5 @@
 //! Project-owned assembly and part sheets. Preview and print use the same
-//! offscreen GPU scene, orthographic cameras and physical paper composition.
+//! vector geometry, orthographic cameras and physical paper composition.
 use super::*;
 
 pub(super) const SEARCH_ID: &str = "drawings/search";
@@ -9,28 +9,93 @@ use crate::{
     screenshots::{self, Format, Paper, Settings},
 };
 use benchup_core::{DrawingMachining, DrawingSet, DrawingSheet, connections::ConnectionOperation};
-use eframe::wgpu;
-use screenshot_dialog::Capture;
-use sidebar::{DockSection, InspectorSide, SectionContents};
+#[cfg(all(test,not(target_arch="wasm32")))]
+use {eframe::wgpu,screenshot_dialog::Capture};
+use benchup_core::document::{DrawingBlock,DrawingContent,DrawingEdge,DrawingPlacement,DrawingTarget};
+#[path = "drawing_projection.rs"]
+mod projection;
+#[path = "drawing_page.rs"]
+mod page;
+#[path = "drawing_canvas.rs"]
+mod canvas;
+#[path = "drawing_angle.rs"]
+mod angle;
+#[path = "drawing_tolerance.rs"]
+mod tolerance;
+#[path = "drawing_tools.rs"]
+mod tools;
+use sidebar::{DockSection, InspectorHeaderAction, InspectorSide, SectionContents};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 #[path = "drawing_machining.rs"]
 mod machining;
 use machining::MachiningNotes;
+#[path = "drawing_layout.rs"]
+pub(crate) mod layout;
+#[cfg(test)]
+use benchup_core::document::DrawingSection;
+use benchup_core::document::{DrawingTool, DrawingTolerance, DrawingTolerances};
 #[path = "drawing_part_groups.rs"]
 mod part_groups;
 use part_groups::PartGroups;
+#[path = "drawings_agent.rs"]
+mod agent;
+pub(super) use agent::{AgentSet, call as agent_call, geometry as agent_geometry};
 
 // Screenshot view indices in DrawingSheet field order (views, then additional_views).
 const VIEWS: [usize; 7] = [1, 2, 5, 7, 3, 4, 6];
 const MIN_PREVIEW_ZOOM: f32 = 50.;
-const MAX_PREVIEW_ZOOM: f32 = 300.;
+const MAX_PREVIEW_ZOOM: f32 = 1200.;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ExportScope {
+    Current,
+    #[default]
+    All,
+}
+
+fn exportable(sheet: &DrawingSheet, model: &Model) -> bool {
+    sheet.object.is_none_or(|id| model.objects.contains_key(&id))
+}
+
+impl ExportScope {
+    fn sheets(self, set: &DrawingSet, current: usize) -> impl Iterator<Item = &DrawingSheet> {
+        set.sheets.iter().enumerate().filter_map(move |(i, sheet)| {
+            let export = match self {
+                Self::Current => i == current,
+                Self::All => sheet.included,
+            };
+            export.then_some(sheet)
+        })
+    }
+
+    fn available(self, set: &DrawingSet, current: usize, model: &Model) -> bool {
+        let mut sheets = self.sheets(set, current).peekable();
+        sheets.peek().is_some() && sheets.all(|sheet| exportable(sheet, model))
+    }
+
+    fn snapshot(self, set: &DrawingSet, current: usize) -> DrawingSet {
+        DrawingSet {
+            // An explicit single-sheet export is independent of the saved inclusion checkbox.
+            sheets: self.sheets(set, current).cloned().map(|mut sheet| {
+                sheet.included = true;
+                sheet
+            }).collect(),
+            tolerances: set.tolerances,
+            designer: set.designer.clone(),
+            client: set.client.clone(),
+            revision: set.revision.clone(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
     sheet_filter: String,
+    export_scope: ExportScope,
     paper: Paper,
     landscape: bool,
     current: usize,
@@ -40,11 +105,21 @@ pub(super) struct Preferences {
     filter: String,
     units: Option<benchup_core::LengthUnit>,
     fraction: benchup_core::LengthFormat,
+    fractional_precision: Option<u8>,
+    length_precision: Option<u8>,
+    angle_precision: Option<u8>,
+    drawing_tool: DrawingTool,
+    #[serde(skip_serializing)]
+    last_annotation: DrawingTool,
+    edit_view: u8,
+    grid_mm: f32,
+    grid_snap: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             sheet_filter: String::new(),
+            export_scope: ExportScope::default(),
             paper: Paper::A3,
             landscape: true,
             current: 0,
@@ -53,11 +128,31 @@ impl Default for Preferences {
             filter: String::new(),
             units: None,
             fraction: Default::default(),
+            fractional_precision: None,
+            length_precision: None,
+            angle_precision: None,
+            drawing_tool: DrawingTool::Select,
+            last_annotation: DrawingTool::Edge,
+            edit_view: 1,
+            grid_mm: DrawingSheet::DEFAULT_GRID_MM,
+            grid_snap: true,
         }
     }
 }
 
 impl Preferences {
+    fn grid_step(&self) -> f32 {
+        page::grid_step(self.grid_mm)
+    }
+
+    pub(super) fn initialize_sheets(&self, sheets: &mut [DrawingSheet]) {
+        for sheet in sheets {
+            if sheet.blocks.is_none() && sheet.view_layout.is_empty() {
+                sheet.template_grid_mm = Some(self.grid_mm);
+            }
+        }
+    }
+
     fn zoom_at(&mut self, anchor: Vec2, fit: Vec2, scroll: f32) {
         let old = self.zoom;
         self.zoom = (old * (scroll * 0.003).exp()).clamp(MIN_PREVIEW_ZOOM, MAX_PREVIEW_ZOOM);
@@ -65,6 +160,43 @@ impl Preferences {
             // Keep the same point on the sheet under the cursor.
             self.pan += anchor / fit * (100. / self.zoom - 100. / old);
         }
+    }
+
+    fn scroll_paper(&mut self, ui: &egui::Ui, canvas: Rect, fit: Vec2, cursor: Pos2, speed: f32) {
+        let line = ui.ctx().options(|options| options.input_options.line_scroll_speed);
+        let anchor = cursor - canvas.center();
+        // Use each event's modifiers. Smoothed deltas can outlive a key
+        // release, and egui consumes Ctrl-wheel as zoom on most platforms.
+        ui.input_mut(|input| {
+            input.smooth_scroll_delta = Vec2::ZERO;
+            for event in &input.events {
+                match *event {
+                    egui::Event::MouseWheel { unit, delta, modifiers, .. } if delta.is_finite() => {
+                        let delta = delta * match unit {
+                            egui::MouseWheelUnit::Point => 1.,
+                            egui::MouseWheelUnit::Line => line,
+                            egui::MouseWheelUnit::Page => canvas.height(),
+                        };
+                        if modifiers.ctrl {
+                            self.zoom_at(anchor, fit, (delta.y + delta.x) * speed);
+                        } else {
+                            // Some platforms already redirect Shift-wheel to X.
+                            let pan = if modifiers.shift {
+                                egui::vec2(delta.y + delta.x, 0.)
+                            } else {
+                                delta
+                            };
+                            self.paper_rect(canvas, fit, pan);
+                        }
+                    }
+                    // Browsers may report Ctrl-wheel as a pinch gesture.
+                    egui::Event::Zoom(factor) if factor.is_finite() && factor > 0. => {
+                        self.zoom_at(anchor, fit, factor.ln() / 0.003 * speed);
+                    }
+                    _ => {}
+                }
+            }
+        });
     }
 
     fn paper_rect(&mut self, canvas: Rect, fit: Vec2, drag: Vec2) -> Rect {
@@ -85,10 +217,12 @@ pub(super) enum Section {
     Views,
     Set,
     TitleBlock,
+    Annotations,
+    Tolerances,
 }
 impl DockSection for Section {
     type Visibility = ();
-    const SECTIONS: &'static [Self] = &[Self::Sheets, Self::Views, Self::Set, Self::TitleBlock];
+    const SECTIONS: &'static [Self] = &[Self::Sheets, Self::Views, Self::Set, Self::TitleBlock, Self::Tolerances, Self::Annotations];
     const ID_SALT: &'static str = "drawings";
     fn index(self) -> usize {
         self as usize
@@ -99,6 +233,8 @@ impl DockSection for Section {
             Self::Views => "drawings_views",
             Self::Set => "drawings_set",
             Self::TitleBlock => "drawings_title_block",
+            Self::Annotations => "drawings_annotations",
+            Self::Tolerances => "drawings_tolerances",
         }
     }
     fn title(self) -> &'static str {
@@ -107,13 +243,24 @@ impl DockSection for Section {
             Self::Views => tr!("drawings.this_sheet"),
             Self::TitleBlock => tr!("drawings.title_block"),
             Self::Set => tr!("drawings.set"),
+            Self::Annotations => tr!("drawings.annotations"),
+            Self::Tolerances => tr!("drawings.general_tolerances"),
         }
+    }
+    fn visible(self, _: ()) -> bool {
+        true
     }
     fn default_open(self) -> bool {
         true
     }
     fn compact(self) -> bool {
         true
+    }
+    fn header_action(self) -> InspectorHeaderAction {
+        match self {
+            Self::Sheets => InspectorHeaderAction::AddAtRight,
+            _ => InspectorHeaderAction::None,
+        }
     }
     fn header_divider(self, count: Option<usize>) -> bool {
         self != Self::Sheets && count.is_some()
@@ -133,9 +280,10 @@ impl DockSection for Section {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct PreviewKey {
     revision: u64,
+    tolerances: DrawingTolerances,
     sheet: DrawingSheet,
     settings: Settings,
     display: benchup_core::DisplaySettings,
@@ -143,108 +291,11 @@ struct PreviewKey {
     language: benchup_core::i18n::Language,
     units: benchup_core::UnitSettings,
     sheet_info: Option<DrawingSheetInfo>,
+    marks_respect_grain: bool,
+    editable: bool,
 }
 
-#[derive(Default)]
-struct SheetThumbnails {
-    stamp: Option<(
-        u64,
-        benchup_core::DisplaySettings,
-        Settings,
-        benchup_core::UnitSettings,
-        DrawingSet,
-        benchup_core::i18n::Language,
-    )>,
-    pages: BTreeMap<usize, Option<egui::TextureHandle>>,
-    pending: Option<(usize, Capture)>,
-}
-
-impl SheetThumbnails {
-    fn update(
-        &mut self,
-        ctx: &egui::Context,
-        scene: &Scene,
-        set: &DrawingSet,
-        prefs: &Preferences,
-        units: benchup_core::UnitSettings,
-        revision: u64,
-        visible: &[usize],
-        gpu: Option<&(wgpu::Device, wgpu::Queue)>,
-    ) {
-        let base = settings(&DrawingSheet::default(), prefs);
-        let language = benchup_core::i18n::current_language();
-        if !self.stamp.as_ref().is_some_and(|(r, d, s, u, p, l)| {
-            *r == revision
-                && d == &scene.display
-                && s == &base
-                && *u == units
-                && p == set
-                && *l == language
-        }) {
-            self.pages.clear();
-            self.pending = None;
-            self.stamp = Some((
-                revision,
-                scene.display.clone(),
-                base,
-                units,
-                set.clone(),
-                language,
-            ));
-        }
-        let Some((device, queue)) = gpu else { return };
-        self.pages.retain(|i, _| visible.contains(i));
-        if let Some((index, capture)) = &mut self.pending {
-            match capture.poll_sheet(ctx) {
-                Ok(None) => {
-                    ctx.request_repaint_after(Duration::from_millis(16));
-                    return;
-                }
-                result => {
-                    let texture = result.ok().flatten().map(|im| {
-                        ctx.load_texture(
-                            "sheet-thumbnail",
-                            egui::ColorImage::from_rgba_unmultiplied(
-                                [im.width() as usize, im.height() as usize],
-                                im.as_raw(),
-                            ),
-                            egui::TextureOptions::LINEAR,
-                        )
-                    });
-                    self.pages.insert(*index, texture);
-                    self.pending = None;
-                    ctx.request_repaint();
-                }
-            }
-        }
-        if let Some(&i) = visible.iter().find(|i| !self.pages.contains_key(i)) {
-            let Some(sheet) = set.sheets.get(i) else { return };
-            if !sheet.has_views() {
-                self.pages.insert(i, None);
-                ctx.request_repaint();
-                return;
-            }
-            let job = scene.capture_sheet(set, i, units).and_then(|(doc, details)| {
-                Capture::thumbnail(
-                    device,
-                    queue,
-                    ctx,
-                    doc,
-                    &settings(sheet, prefs),
-                    sheet.scale,
-                    details,
-                )
-            });
-            match job {
-                Ok(capture) => self.pending = Some((i, capture)),
-                Err(_) => {
-                    self.pages.insert(i, None);
-                }
-            }
-            ctx.request_repaint();
-        }
-    }
-}
+type SheetThumbnails = BTreeMap<usize,(PreviewKey,Arc<page::Page>)>;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -252,76 +303,45 @@ pub(super) struct State {
     thumbnails: SheetThumbnails,
     geometry: Option<(u64, benchup_core::i18n::Language, Arc<SheetGeometry>)>,
     key: Option<PreviewKey>,
-    preview: Option<egui::TextureHandle>,
-    capture: Option<Capture>,
-    requested_extent: u32,
-    refinement: Option<(u32, f64)>,
+    source: Option<page::Source>,
+    preview: Option<Arc<page::Page>>,
     error: Option<String>,
     export: Option<Export>,
+    rename_sheet: Option<(usize, String)>,
+    editor: layout::Editor,
+    canvas: canvas::Canvas,
+    history: canvas::History,
 }
 impl State {
+    pub(super) fn header_title(&self) -> Option<&str> {
+        self.preview.as_ref().map(|page| page.header_title.as_str())
+    }
+
     pub(super) fn export_progress(&self) -> Option<(usize, usize)> {
-        self.export
-            .as_ref()
-            .map(|job| (job.pages.len() + 1, job.set.sheets.len()))
+        self.export.as_ref().map(|job| (job.sheet_index + 1, job.set.sheets.len()))
     }
     pub(super) fn reset_document(&mut self) {
-        self.thumbnails = Default::default();
+        self.thumbnails.clear();
+        self.rename_sheet = None;
         self.geometry = None;
+        self.editor = Default::default();
+        self.canvas = Default::default();
+        self.history = Default::default();
+        self.source = None;
         self.clear_preview();
     }
     fn clear_preview(&mut self) {
         self.key = None;
         self.preview = None;
-        self.capture = None;
-        self.requested_extent = 0;
-        self.refinement = None;
         self.error = None;
     }
-
-    fn request_preview(&mut self, ctx: &egui::Context, extent: u32) -> bool {
-        if extent <= self.requested_extent {
-            self.refinement = None;
-            return false;
-        }
-        if self.requested_extent != 0 {
-            // Coalesce scroll and resize events while the current sheet stays visible.
-            let now = ctx.input(|i| i.time);
-            let refinement = self.refinement.get_or_insert((extent, now + 0.15));
-            if refinement.0 != extent {
-                *refinement = (extent, now + 0.15);
-            }
-            if now < refinement.1 {
-                ctx.request_repaint_after(Duration::from_secs_f64(refinement.1 - now));
-                return false;
-            }
-        }
-        if self.capture.is_some() {
-            return false;
-        }
-        self.requested_extent = extent;
-        self.refinement = None;
-        true
-    }
-}
-
-fn preview_extent(paper: Vec2, pixels_per_point: f32, texture_limit: u32) -> u32 {
-    const MAX_EXTENT: u32 = 4096;
-    let pixels = (paper.max_elem() * pixels_per_point).ceil() as u32;
-    // Round up in steps to reuse a preview across nearby zoom levels. Bound
-    // the full-sheet texture and the readback used by the shared compositor.
-    let extent = if pixels <= 900 {
-        900
-    } else {
-        pixels.min(MAX_EXTENT).div_ceil(512) * 512
-    };
-    extent.min(texture_limit)
 }
 
 fn title<'a>(sheet: &'a DrawingSheet, model: &'a Model) -> &'a str {
     if !sheet.title.trim().is_empty() {
         return sheet.title.trim();
     }
+    if sheet.blank {return tr!("drawings.blank");}
     if sheet.exploded {
         return tr!("drawings.exploded");
     }
@@ -333,9 +353,18 @@ fn title<'a>(sheet: &'a DrawingSheet, model: &'a Model) -> &'a str {
             .map_or(tr!("drawings.missing"), |o| o.name.as_str()),
     }
 }
+
+fn sheet_heading(project: &str, sheet: &str) -> String {
+    match (project.trim(), sheet.trim()) {
+        ("", name) | (name, "") => name.to_owned(),
+        (project, sheet) => [sheet, project].join(tr!("app.selection_separator")),
+    }
+}
+
 fn settings(sheet: &DrawingSheet, prefs: &Preferences) -> Settings {
     let mut views = [false; 8];
     let enabled = sheet.views.into_iter().chain(sheet.additional_views);
+    views[0] = sheet.section.is_some();
     for (view, on) in VIEWS.into_iter().zip(enabled) {
         views[view] = on;
     }
@@ -351,6 +380,14 @@ fn settings(sheet: &DrawingSheet, prefs: &Preferences) -> Settings {
 
 pub(super) fn selected_views(settings: &Settings) -> Vec<usize> {
     VIEWS.into_iter().filter(|&view| settings.views[view]).collect()
+}
+
+pub(super) fn sheet_views(settings: &Settings, sheet: &DrawingSheet) -> Vec<usize> {
+    let mut views = selected_views(settings);
+    if sheet.section.is_some() {
+        views.push(layout::SECTION);
+    }
+    views
 }
 
 fn caption(
@@ -372,7 +409,7 @@ fn caption(
     {
         fields.push(material.name.clone());
     }
-    if let Some(scale) = sheet.scale {
+    if let Some(scale) = uniform_scale(sheet) {
         fields.push(format!("1:{scale}"));
     }
     for (label, value) in [
@@ -403,6 +440,28 @@ pub(super) struct SheetDetails {
     pub(super) sheet_info: Option<DrawingSheetInfo>,
     pub(super) machining: MachiningNotes,
     pub(super) quantity: Option<usize>,
+    pub(super) drawing: DrawingSheet,
+    pub(super) tolerances: DrawingTolerances,
+    pub(super) bores: layout::Bores,
+    pub(super) part: Option<PartInfo>,
+    pub(super) marks: BTreeMap<u64, String>,
+    pub(super) omitted_design_dimensions: bool,
+}
+
+pub(super) struct PartInfo {
+    blank: DVec3,
+    finished: DVec3,
+    grain: Option<DVec3>,
+}
+
+fn view_grid(count: usize, landscape: bool) -> [u32; 2] {
+    match (count, landscape) {
+        (0..=1, _) => [1, 1],
+        (2, _) => [2, 1],
+        (3..=4, _) => [2, 2],
+        (_, true) => [4, 2],
+        (_, false) => [2, 4],
+    }
 }
 
 /// Divide the drawing area into one or two 2×2 blocks in reading order.
@@ -415,13 +474,7 @@ pub(super) fn sheet_view_tile(
     // A single row of views can span the height of its grid.
     let block = (index / 4) as u32;
     let cell = (index % 4) as u32;
-    let [cols, rows] = match (count, landscape) {
-        (0..=1, _) => [1, 1],
-        (2, _) => [2, 1],
-        (3..=4, _) => [2, 2],
-        (_, true) => [4, 2],
-        (_, false) => [2, 4],
-    };
+    let [cols, rows] = view_grid(count, landscape);
     let col = cell % 2 + if landscape { 2 * block } else { 0 };
     let row = cell / 2 + if landscape { 0 } else { 2 * block };
     let offset = [col * size[0] / cols, row * size[1] / rows];
@@ -450,6 +503,61 @@ impl DrawingSheetInfo {
     }
 }
 
+enum SheetAction {
+    Export,
+    Rename,
+    Delete,
+}
+
+fn sheet_context_menu(
+    ui: &mut egui::Ui,
+    card: &egui::Response,
+    index: usize,
+    sheet: &mut DrawingSheet,
+    model: &Model,
+) -> Option<SheetAction> {
+    // The frame owns the popup, including clicks on its thumbnail, caption and controls.
+    let id = ui.make_persistent_id(("drawings/sheet_menu", index));
+    let open = card.enabled() && card.container_secondary_clicked();
+    if !open && !egui::Popup::is_id_open(ui.ctx(), id) {
+        return None;
+    }
+    let popup = egui::Popup::context_menu(card)
+        .id(id)
+        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
+        .show(|ui| {
+            crate::menu::style(ui.style_mut());
+            ui.set_width(230.);
+            canvas::menu_group(ui, "sheet_layout", title(sheet, model));
+            let item = |label, icon| BenchUpApp::menu_item_button(ui, label, Some(icon));
+            let export = item(tr!("drawings.export_sheet"), "export_pdf");
+            let rename = item(tr!("context_menu.rename"), "rename");
+            let delete = item(tr!("common.delete"), "delete");
+            if ui.add_enabled(exportable(sheet, model), export).clicked() {
+                ui.close();
+                return Some(SheetAction::Export);
+            }
+            BenchUpApp::menu_checkbox(ui, &mut sheet.included, tr!("drawings.include"));
+            ui.separator();
+            if ui.add(rename).clicked() {
+                ui.close();
+                return Some(SheetAction::Rename);
+            }
+            if ui.add(delete).clicked() {
+                ui.close();
+                return Some(SheetAction::Delete);
+            }
+            None
+        })?;
+    ui.painter().rect_stroke(
+        card.rect,
+        10,
+        Stroke::new(1.5, ControlPalette::for_ui(ui).focus),
+        egui::StrokeKind::Inside,
+    );
+    popup.inner
+}
+
 struct Sections<'a> {
     visible: Vec<usize>,
     thumbnails: &'a SheetThumbnails,
@@ -457,8 +565,12 @@ struct Sections<'a> {
     geometry: &'a SheetGeometry,
     prefs: &'a mut Preferences,
     cut_layout: crate::cutting_layout::Settings,
-    export: bool,
-    gpu: bool,
+    export: Option<(ExportScope, usize)>,
+    rename_sheet: &'a mut Option<(usize, String)>,
+    canvas: &'a mut canvas::Canvas,
+    editor: &'a mut layout::Editor,
+    page: Option<&'a page::Page>,
+    review: &'a [String],
 }
 impl SectionContents<Section> for Sections<'_> {
     fn sidebar_list(&self, section: Section) -> Option<sidebar::SidebarList<Self>> {
@@ -469,176 +581,209 @@ impl SectionContents<Section> for Sections<'_> {
         ))
     }
 
-    fn has_footer(&self, _side: InspectorSide) -> bool {
-        true
-    }
-
-    fn section_footer(&mut self, ui: &mut egui::Ui, side: InspectorSide) {
+    fn section_header_action(&mut self, ui: &mut egui::Ui, section: Section, rect: Rect) {
+        if section != Section::Sheets {
+            return;
+        }
+        let label = tr!("drawings.add");
+        let button = sidebar::header_add_button(ui, rect, "drawings/add", label, false);
+        if !button.enabled() {
+            return;
+        }
         let model = &self.doc.model;
         let set = &mut self.doc.drawings;
-        match side {
-            InspectorSide::Left => {
-                egui::containers::menu::MenuButton::from_button(
-                    egui::Button::new(tr!("drawings.add")).min_size(egui::vec2(
-                        ui.available_width(),
-                        ui.spacing().interact_size.y,
-                    )),
-                )
-                .config(
-                    egui::containers::menu::MenuConfig::new()
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-                )
-                .ui(ui, |ui| {
-                    let has_assembly = set
-                        .sheets
-                        .iter()
-                        .any(|sheet| !sheet.exploded && sheet.object.is_none());
-                    let can_add_exploded = model.objects.len() >= 2
-                        && !set.sheets.iter().any(|sheet| sheet.exploded);
-                    let exploded_sheet = || DrawingSheet {
-                        exploded: true,
-                        views: [false, false, false, true],
-                        dimensions: false,
+        let first_new = set.sheets.len();
+        let width = (ui.ctx().content_rect().width() - 36.).clamp(1., 336.);
+        egui::Popup::menu(&button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .gap(5.)
+            .width(width + 24.)
+            .frame(egui::Frame::popup(ui.style()).inner_margin(12).corner_radius(10))
+            .accessible_name(label)
+            .show(|ui| {
+                ui.set_width(width);
+                let has_assembly = set
+                    .sheets
+                    .iter()
+                    .any(|sheet| !sheet.blank && !sheet.exploded && sheet.object.is_none());
+                let can_add_exploded = model.objects.len() >= 2
+                    && !set.sheets.iter().any(|sheet| sheet.exploded);
+                let groups = self.geometry.part_groups();
+                let existing = part_sheet_representatives(set, groups);
+                let marks = self.geometry.cut_list_marks(self.cut_layout);
+                let part_title = |representative, name: &str| {
+                    marks
+                        .get(&representative)
+                        .map(|mark| marked_part_name(mark, name))
+                };
+                let mut missing_parts = model
+                    .objects
+                    .values()
+                    .filter(|obj| !model.is_hidden(obj.id))
+                    .map(|obj| (groups.representative(obj.id), obj))
+                    .filter(|(representative, _)| !existing.contains(representative))
+                    .peekable();
+                if ui.button(tr!("drawings.blank")).clicked() {
+                    set.sheets.push(DrawingSheet {
+                        blank: true,
+                        views: [false; 4],
+                        blocks: Some(Vec::new()),
                         ..Default::default()
-                    };
-                    if ui
-                        .add_enabled(!has_assembly, egui::Button::new(tr!("drawings.assembly")))
-                        .clicked()
-                    {
+                    });
+                    self.prefs.current = set.sheets.len() - 1;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !has_assembly || can_add_exploded || missing_parts.peek().is_some(),
+                        egui::Button::new(tr!("drawings.add_all")),
+                    )
+                    .clicked()
+                {
+                    if !has_assembly {
                         set.sheets.push(DrawingSheet::default());
-                        self.prefs.current = set.sheets.len() - 1;
-                        ui.close();
                     }
-                    if ui
-                        .add_enabled(
-                            can_add_exploded,
-                            egui::Button::new(tr!("drawings.exploded")),
-                        )
-                        .clicked()
-                    {
+                    if can_add_exploded {
                         set.sheets.push(exploded_sheet());
-                        self.prefs.current = set.sheets.len() - 1;
-                        ui.close();
                     }
-                    if model.objects.is_empty() {
-                        ui.label(tr!("drawings.no_parts"));
-                    }
-                    ui.separator();
-                    let groups = self.geometry.part_groups();
-                    let existing = part_sheet_representatives(set, groups);
-                    let marks = self.geometry.cut_list_marks(self.cut_layout);
-                    let part_title = |representative, name: &str| {
-                        marks
-                            .get(&representative)
-                            .map(|mark| marked_part_name(mark, name))
-                    };
-                    sidebar::ListSearch::new(
-                        "drawings/add/search", tr!("outliner.search_objects"), &mut self.prefs.filter,
-                    ).show(ui);
-                    let term = self.prefs.filter.to_lowercase();
-                    let area = sidebar::restored_scroll_area(
-                        ui,
-                        "drawings/parts",
-                        egui::ScrollArea::vertical()
-                            .id_salt("drawings/parts")
-                            .max_height(300.),
+                    let mut added = BTreeSet::new();
+                    set.sheets.extend(
+                        missing_parts
+                            .filter(|(representative, _)| added.insert(*representative))
+                            .map(|(representative, obj)| DrawingSheet {
+                                title: part_title(representative, &obj.name).unwrap_or_default(),
+                                object: Some(obj.id),
+                                ..Default::default()
+                            }),
                     );
-                    let output =
-                        area.show(ui, |ui| {
-                            let mut listed = BTreeSet::new();
-                            for obj in model.objects.values().filter(|o| !model.is_hidden(o.id)) {
-                                let representative = groups.representative(obj.id);
-                                let title = part_title(representative, &obj.name);
-                                let name = title.as_deref().unwrap_or(&obj.name);
-                                if !term.is_empty() && !name.to_lowercase().contains(&term) {
-                                    continue;
-                                }
-                                if !listed.insert(representative) {
-                                    continue;
-                                }
-                                let count = groups.quantity(obj.id);
-                                let label = if count > 1 {
-                                    format!("{name} · {}", tr!("common.pieces", count = count))
-                                } else {
-                                    name.to_owned()
-                                };
-                                if ui
-                                    .add_enabled(
-                                        !existing.contains(&representative),
-                                        egui::Button::new(label),
-                                    )
-                                    .clicked()
-                                {
-                                    set.sheets.push(DrawingSheet {
-                                        title: title.unwrap_or_default(),
-                                        object: Some(obj.id),
-                                        ..Default::default()
-                                    });
-                                    self.prefs.current = set.sheets.len() - 1;
-                                    ui.close();
-                                }
+                    self.prefs.current = set.sheets.len() - 1;
+                    ui.close();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(!has_assembly, egui::Button::new(tr!("drawings.assembly")))
+                    .clicked()
+                {
+                    set.sheets.push(DrawingSheet::default());
+                    self.prefs.current = set.sheets.len() - 1;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        can_add_exploded,
+                        egui::Button::new(tr!("drawings.exploded")),
+                    )
+                    .clicked()
+                {
+                    set.sheets.push(exploded_sheet());
+                    self.prefs.current = set.sheets.len() - 1;
+                    ui.close();
+                }
+                if model.objects.is_empty() {
+                    ui.label(tr!("drawings.no_parts"));
+                }
+                ui.separator();
+                sidebar::ListSearch::new(
+                    "drawings/add/search", tr!("outliner.search_objects"), &mut self.prefs.filter,
+                ).show(ui);
+                let term = self.prefs.filter.to_lowercase();
+                let area = sidebar::restored_scroll_area(
+                    ui,
+                    "drawings/parts",
+                    egui::ScrollArea::vertical()
+                        .id_salt("drawings/parts")
+                        .max_height(300.),
+                );
+                let output =
+                    area.show(ui, |ui| {
+                        let mut listed = BTreeSet::new();
+                        for obj in model.objects.values().filter(|o| !model.is_hidden(o.id)) {
+                            let representative = groups.representative(obj.id);
+                            let title = part_title(representative, &obj.name);
+                            let name = title.as_deref().unwrap_or(&obj.name);
+                            if !term.is_empty() && !name.to_lowercase().contains(&term) {
+                                continue;
                             }
-                        });
-                    sidebar::remember_scroll(
-                        ui.ctx(),
-                        "drawings/parts",
-                        output.state.clamped_offset(),
-                    );
-                    let mut missing_parts = model
-                        .objects
-                        .values()
-                        .filter(|obj| !model.is_hidden(obj.id))
-                        .map(|obj| (groups.representative(obj.id), obj))
-                        .filter(|(representative, _)| !existing.contains(representative))
-                        .peekable();
-                    ui.separator();
-                    if ui
-                        .add_enabled(
-                            !has_assembly || can_add_exploded || missing_parts.peek().is_some(),
-                            egui::Button::new(tr!("drawings.add_all")),
-                        )
-                        .clicked()
-                    {
-                        if !has_assembly {
-                            set.sheets.push(DrawingSheet::default());
-                        }
-                        if can_add_exploded {
-                            set.sheets.push(exploded_sheet());
-                        }
-                        let mut added = BTreeSet::new();
-                        set.sheets.extend(
-                            missing_parts
-                                .filter(|(representative, _)| added.insert(*representative))
-                                .map(|(representative, obj)| DrawingSheet {
-                                    title: part_title(representative, &obj.name).unwrap_or_default(),
+                            if !listed.insert(representative) {
+                                continue;
+                            }
+                            let count = groups.quantity(obj.id);
+                            let label = if count > 1 {
+                                format!("{name} · {}", tr!("common.pieces", count = count))
+                            } else {
+                                name.to_owned()
+                            };
+                            if ui
+                                .add_enabled(
+                                    !existing.contains(&representative),
+                                    egui::Button::new(label),
+                                )
+                                .clicked()
+                            {
+                                set.sheets.push(DrawingSheet {
+                                    title: title.unwrap_or_default(),
                                     object: Some(obj.id),
                                     ..Default::default()
-                                }),
-                        );
-                        self.prefs.current = set.sheets.len() - 1;
+                                });
+                                self.prefs.current = set.sheets.len() - 1;
+                                ui.close();
+                            }
+                        }
+                    });
+                sidebar::remember_scroll(
+                    ui.ctx(),
+                    "drawings/parts",
+                    output.state.clamped_offset(),
+                );
+            });
+        self.prefs.initialize_sheets(&mut set.sheets[first_new..]);
+    }
+
+    fn has_footer(&self, side: InspectorSide) -> bool {
+        side == InspectorSide::Right
+    }
+
+    fn section_footer(&mut self, ui: &mut egui::Ui, _side: InspectorSide) {
+        let model = &self.doc.model;
+        let set = &self.doc.drawings;
+        let current = ExportScope::Current.available(set, self.prefs.current, model);
+        let all = ExportScope::All.available(set, self.prefs.current, model);
+        let button = workshop_controls::export_pdf_button(ui, current || all);
+        egui::Popup::menu(&button)
+            .align(egui::RectAlign::TOP_START)
+            .gap(4.)
+            .width(button.rect.width())
+            .style(crate::menu::style)
+            .show(|ui| {
+                let ink = Palette::for_ui(ui).ink;
+                for (scope, enabled, icon, label) in [
+                    (ExportScope::Current, current, "export_pdf", tr!("drawings.current_sheet")),
+                    (ExportScope::All, all, "copy", tr!("drawings.all_sheets")),
+                ] {
+                    let item = icons::labeled_button(icon, label, ink)
+                        .selected(self.prefs.export_scope == scope);
+                    if ui.add_enabled(enabled, item).clicked() {
+                        self.prefs.export_scope = scope;
+                        self.export = Some((scope, self.prefs.current));
                         ui.close();
                     }
-                });
-            }
-            InspectorSide::Right => {
-                let mut included = set.sheets.iter().filter(|s| s.included).peekable();
-                let valid = included.peek().is_some()
-                    && included.all(|s| {
-                        s.has_views()
-                            && s.object.is_none_or(|id| model.objects.contains_key(&id))
-                    });
-                self.export |= workshop_controls::export_pdf_button(ui, self.gpu && valid).clicked();
-            }
-        }
+                }
+            });
     }
 
     fn section_count(&self, section: Section) -> Option<usize> {
-        (section == Section::Set)
-            .then_some(self.doc.drawings.sheets.len())
+        match section {
+            Section::Set => Some(self.doc.drawings.sheets.len()),
+            Section::Annotations => self.page.map(|page| {
+                page.layers.iter().map(|layer| layer.ink.annotations().len()).sum()
+            }),
+            _ => None,
+        }
     }
     fn section_contents(&mut self, ui: &mut egui::Ui, section: Section, _: bool) {
         workshop_controls::controls(ui);
         let model = &self.doc.model;
+        let units = drawing_units(self.doc, self.prefs);
         let set = &mut self.doc.drawings;
         match section {
             Section::Sheets => {
@@ -650,7 +795,8 @@ impl SectionContents<Section> for Sections<'_> {
                     }
                     let selected = i == self.prefs.current;
                     let colors = Palette::for_ui(ui);
-                    egui::Frame::new()
+                    let rename_id = ui.make_persistent_id(("drawings/rename", i));
+                    let card = egui::Frame::new()
                         .fill(if selected {
                             ControlPalette::for_ui(ui).subtle
                         } else {
@@ -668,24 +814,16 @@ impl SectionContents<Section> for Sections<'_> {
                             if ui.is_rect_visible(r) {
                                 self.visible.push(i);
                                 ui.painter().rect_filled(r, 3, Color32::WHITE);
-                                if let Some(Some(tex)) = self.thumbnails.pages.get(&i) {
-                                    ui.painter().image(
-                                        tex.id(),
-                                        r.shrink(4.),
-                                        Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
-                                        Color32::WHITE,
-                                    );
+                                if let Some((_,page)) = self.thumbnails.get(&i) {
+                                    let body=screenshot_dialog::drawing_body_rect(r,&settings(sheet,self.prefs),&page.header_title,page.size);
+                                    page.paint(&ui.painter().with_clip_rect(r.intersect(ui.clip_rect())),body);
                                 }
                                 ui.painter().rect_stroke(
                                     r,
                                     3,
                                     Stroke::new(
                                         1.,
-                                        if selected {
-                                            colors.accent
-                                        } else {
-                                            colors.border
-                                        },
+                                        if selected { colors.ink } else { colors.border },
                                     ),
                                     egui::StrokeKind::Inside,
                                 );
@@ -708,6 +846,17 @@ impl SectionContents<Section> for Sections<'_> {
                                         .on_hover_text(tr!("drawings.include"));
                                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                         ui.label(RichText::new((i + 1).to_string()).weak());
+                                        if let Some((_, draft)) = self.rename_sheet.as_mut().filter(|(idx, _)| *idx == i) {
+                                            let input = BenchUpApp::name_input(ui, draft, rename_id)
+                                                .accessible_name(tr!("tag_menu.rename", name));
+                                            if input.lost_focus() {
+                                                if !ui.input(|input| input.key_pressed(Key::Escape)) && draft != &name {
+                                                    sheet.title = draft.trim().to_owned();
+                                                }
+                                                *self.rename_sheet = None;
+                                            }
+                                            return;
+                                        }
                                         let response = ui.add(egui::Label::new(&name)
                                             .selectable(false).truncate().sense(Sense::click()));
                                         response.widget_info(|| egui::WidgetInfo::selected(
@@ -721,8 +870,19 @@ impl SectionContents<Section> for Sections<'_> {
                                 },
                             );
                         });
+                    match sheet_context_menu(ui, &card.response, i, sheet, model) {
+                        Some(SheetAction::Export) => self.export = Some((ExportScope::Current, i)),
+                        Some(SheetAction::Rename) => {
+                            *self.rename_sheet = Some((i, title(sheet, model).to_owned()));
+                            BenchUpApp::request_name_input_focus(ui.ctx(), rename_id);
+                            ui.ctx().request_repaint();
+                        }
+                        Some(SheetAction::Delete) => remove = Some(i),
+                        None => {}
+                    }
                 }
                 if let Some(index) = remove {
+                    *self.rename_sheet = None;
                     set.sheets.remove(index);
                     if index < self.prefs.current {
                         self.prefs.current -= 1;
@@ -732,7 +892,9 @@ impl SectionContents<Section> for Sections<'_> {
             }
             Section::Views => {
                 if let Some(sheet) = set.sheets.get_mut(self.prefs.current) {
-                    let hint = if sheet.exploded {
+                    let hint = if sheet.blank {
+                        tr!("drawings.blank")
+                    } else if sheet.exploded {
                         tr!("drawings.exploded")
                     } else {
                         sheet
@@ -757,20 +919,9 @@ impl SectionContents<Section> for Sections<'_> {
                             tr!("drawings.include_shaping"),
                         );
                     }
-                    ui.label(RichText::new(tr!("screenshot_dialog.views")).weak());
-                    use crate::inspector_table::{Column, InspectorTable};
-                    let mut table =
-                        InspectorTable::new(ui.available_width(), [Column::flex(1.); 2]);
-                    let labels = screenshots::view_labels();
-                    let mut views = VIEWS
-                        .into_iter()
-                        .zip(sheet.views.iter_mut().chain(&mut sheet.additional_views));
-                    for row in 0..VIEWS.len().div_ceil(2) {
-                        table.row(ui, ("projection", row), |_, ui| {
-                            if let Some((view, enabled)) = views.next() {
-                                ui.control_checkbox(enabled, labels[view]);
-                            }
-                        });
+                    self.canvas.controls(ui, sheet, self.page);
+                    for warning in self.review {
+                        ui.label(warning);
                     }
                     ui.separator();
                     ui.label(RichText::new(tr!("tools.scale")).small().weak());
@@ -783,7 +934,7 @@ impl SectionContents<Section> for Sections<'_> {
                             Some(n) if ![2, 5, 10].contains(&n) => format!("1:{n}"),
                             _ => "…".to_owned(),
                         };
-                        ui.menu_button(label, |ui| {
+                        crate::menu::button(ui, egui::Button::new(label), egui::PopupCloseBehavior::CloseOnClick, |ui| {
                             for n in [1, 20, 50, 100] {
                                 if ui
                                     .selectable_value(
@@ -797,13 +948,21 @@ impl SectionContents<Section> for Sections<'_> {
                                 }
                             }
                         })
-                        .response
                         .accessible_name(tr!("tools.scale"));
                     });
                     if !sheet.exploded {
-                        ui.control_checkbox(&mut sheet.dimensions, tr!("sidebar.dimensions"));
+                        if let Some(section) = &mut sheet.section {
+                            ui.horizontal(|ui| {
+                                for (axis, label) in [(Axis::X, "X"), (Axis::Y, "Y"), (Axis::Z, "Z")] {
+                                    ui.selectable_value(&mut section.axis, axis, label);
+                                }
+                                ui.control_slider(egui::Slider::new(&mut section.position, 0.01..=0.99)
+                                    .custom_formatter(|value, _| format!("{:.0}%", value * 100.))
+                                    .text(tr!("drawings.cut_position")));
+                            });
+                        }
+
                     }
-                    ui.control_checkbox(&mut sheet.back_edges, tr!("sidebar.back_edges"));
                     if sheet.exploded {
                         ui.separator();
                         ui.label(tr!("drawings.assembly_sequence"));
@@ -818,10 +977,10 @@ impl SectionContents<Section> for Sections<'_> {
                 }
             }
             Section::Set => {
-                ui.control_checkbox(
-                    &mut self.doc.display.drawing_part_indicators,
-                    tr!("drawings.part_indicators"),
-                );
+                ui.control_checkbox(&mut self.prefs.grid_snap,tr!("settings.snap_to_grid"));
+                ui.control_slider(egui::Slider::new(&mut self.prefs.grid_mm,1.0..=50.0).step_by(1.)
+                    .suffix(" mm").text(tr!("drawings.grid_spacing")));
+                ui.separator();
                 ui.label(
                     RichText::new(tr!("screenshot_dialog.paper_size"))
                         .small()
@@ -840,7 +999,7 @@ impl SectionContents<Section> for Sections<'_> {
                         Paper::A5 | Paper::Legal => self.prefs.paper.label(),
                         _ => "…",
                     };
-                    ui.menu_button(label, |ui| {
+                    crate::menu::button(ui, egui::Button::new(label), egui::PopupCloseBehavior::CloseOnClick, |ui| {
                         for p in [Paper::A5, Paper::Legal] {
                             if ui
                                 .selectable_value(&mut self.prefs.paper, p, p.label())
@@ -850,7 +1009,6 @@ impl SectionContents<Section> for Sections<'_> {
                             }
                         }
                     })
-                    .response
                     .accessible_name(tr!("screenshot_dialog.paper_size"));
                 });
                 workshop_controls::group(ui, |ui| {
@@ -907,6 +1065,23 @@ impl SectionContents<Section> for Sections<'_> {
                         }
                     });
                 }
+                precision_control(ui, "drawings/length_precision", tr!("sidebar.length_precision"),
+                    &mut self.prefs.length_precision, &[0, 1, 2, 3, 4, 5, 6], false);
+                precision_control(ui, "drawings/angle_precision", tr!("sidebar.angle_precision"),
+                    &mut self.prefs.angle_precision, &[0, 1, 2, 3, 4, 5, 6], false);
+                let unit = self.prefs.units.unwrap_or(self.doc.display.units.length);
+                if matches!(unit, benchup_core::LengthUnit::Inches | benchup_core::LengthUnit::Feet) {
+                    precision_control(ui, "drawings/fractional_precision", tr!("drawings.fraction_precision"),
+                        &mut self.prefs.fractional_precision, &[2, 4, 8, 16, 32, 64], true);
+                }
+            }
+            Section::Tolerances => tolerance::sidebar(ui, &mut set.tolerances, units),
+            Section::Annotations => {
+                if let Some(page) = self.page
+                    && let Some(sheet) = set.sheets.get_mut(self.prefs.current)
+                {
+                    self.canvas.annotation_list(ui, sheet, page, self.prefs, self.editor);
+                }
             }
             Section::TitleBlock => {
                 for (label, field) in [
@@ -933,11 +1108,29 @@ impl SectionContents<Section> for Sections<'_> {
     }
 }
 
+fn precision_control(ui: &mut egui::Ui, id: &str, title: &str, value: &mut Option<u8>, choices: &[u8], fraction: bool) {
+    crate::inspector_table::inspector_field(ui, id, title, |ui| {
+        let label = |n| if fraction { format!("1/{n}") } else { format!("{n}") };
+        egui::ComboBox::from_id_salt(id)
+            .width(ui.available_width())
+            .selected_text(value.map_or_else(|| tr!("drawings.use_project").into(), label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(value, None, tr!("drawings.use_project"));
+                for &n in choices { ui.selectable_value(value, Some(n), label(n)); }
+            }).response
+    });
+}
+
 fn drawing_units(doc: &Document, prefs: &Preferences) -> benchup_core::UnitSettings {
     let mut units = doc.display.units;
     if let Some(unit) = prefs.units {
         units.length = unit;
         units.length_format = prefs.fraction;
+    }
+    units.precision.length = prefs.length_precision.or(units.precision.length);
+    units.precision.angle = prefs.angle_precision.or(units.precision.angle);
+    if let Some(denominator) = prefs.fractional_precision {
+        units.fraction_denominator = denominator;
     }
     units
 }
@@ -983,6 +1176,16 @@ fn consolidate_part_sheets(set: &mut DrawingSet, groups: &PartGroups, current: &
     });
 }
 
+/// A new exploded sheet shows the isometric view without dimensions.
+fn exploded_sheet() -> DrawingSheet {
+    DrawingSheet {
+        exploded: true,
+        views: [false, false, false, true],
+        dimensions: false,
+        ..Default::default()
+    }
+}
+
 fn marked_part_name(mark: &str, name: &str) -> String {
     let name = name.trim();
     if name.is_empty() {
@@ -995,11 +1198,12 @@ fn marked_part_name(mark: &str, name: &str) -> String {
 #[derive(Clone)]
 struct Scene {
     name: String,
+    cut_layout: crate::cutting_layout::Settings,
     display: benchup_core::DisplaySettings,
     geometry: Arc<SheetGeometry>,
 }
 
-struct SheetGeometry {
+pub(super) struct SheetGeometry {
     stock: Arc<Model>,
     evaluated: [OnceLock<benchup_core::joinery::GeometryEvaluation>; 3],
     part_groups: OnceLock<PartGroups>,
@@ -1089,7 +1293,7 @@ impl SheetGeometry {
 impl Scene {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     fn new(name: String, display: benchup_core::DisplaySettings, model: Model) -> Self {
-        Self { name, display, geometry: Arc::new(SheetGeometry::new(Arc::new(model))) }
+        Self { name, display, geometry: Arc::new(SheetGeometry::new(Arc::new(model))), cut_layout: Default::default() }
     }
 
     fn capture_sheet(
@@ -1100,12 +1304,57 @@ impl Scene {
     ) -> Result<(Document, SheetDetails), String> {
         let sheet = &set.sheets[index];
         let (model, errors) = self.geometry.model_for(sheet);
-        let document = source(self, model, sheet, units)?;
-        let machining = MachiningNotes::for_sheet(&self.geometry.stock, &document.model, sheet, units, errors);
+        let mut document = source(self, model, sheet, units)?;
+        let stock = &self.geometry.stock;
+        let frame = sheet.object.filter(|_| !sheet.exploded)
+            .and_then(|part| layout::PartFrame::new(stock, part));
+        let mut machining = MachiningNotes::for_sheet(stock, &document.model, sheet, units, errors);
+        let part = frame.as_ref().and_then(|frame| {
+            let id = sheet.object?;
+            let finished_sheet = DrawingSheet { machining: DrawingMachining::default(), ..sheet.clone() };
+            let (finished, _) = self.geometry.model_for(&finished_sheet);
+            let vertices = finished.selection_vertices(&BTreeSet::from([id]));
+            let mut points = vertices.iter().map(|id| frame.point(finished.vertices[id].position));
+            let first = points.next()?;
+            let (lo, hi) = points.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)));
+            Some(PartInfo {
+                blank: frame.size,
+                finished: hi - lo,
+                grain: stock.objects[&id].world_grain_axis().map(|axis| frame.vector(axis)),
+            })
+        });
+        let omitted_design_dimensions = frame.as_ref().is_some_and(|frame| {
+            let omitted = frame.apply(&mut document.model);
+            machining.transform(frame, units);
+            omitted
+        });
+        let bores = if !sheet.exploded && (sheet.object.is_some() || !sheet.annotations.is_empty()) {
+            layout::bores(stock, sheet.object, frame.as_ref())
+        } else {
+            Default::default()
+        };
+        if let Some(part) = &part {
+            // Drilled bores are already part of the board topology. The
+            // shaping toggle controls the separate, non-destructive routes.
+            machining.add_bores(&bores, part.blank, units);
+        }
+        let cut_list = self.geometry.cut_list_marks(self.cut_layout);
+        let marks = if cut_list.is_empty() { BTreeMap::new() } else {
+            let groups = self.geometry.part_groups();
+            document.model.objects.keys().filter_map(|&id| {
+                cut_list.get(&groups.representative(id)).cloned().map(|mark| (id, mark))
+            }).collect()
+        };
         let details = SheetDetails {
-            sheet_info: Some(DrawingSheetInfo::for_sheet(set, index, &self.geometry.stock)),
+            sheet_info: Some(DrawingSheetInfo::for_sheet(set, index, stock)),
             machining,
             quantity: self.geometry.quantity(sheet),
+            drawing: sheet.clone(),
+            tolerances: set.tolerances,
+            bores,
+            part,
+            marks,
+            omitted_design_dimensions,
         };
         Ok((document, details))
     }
@@ -1152,6 +1401,8 @@ fn source(
     display.drawing_part_indicators &= sheet.object.is_none();
     display.edges = true;
     display.grain_direction = false;
+    display.section_planes = false;
+    display.section_cuts = false;
     display.x_ray = false;
     display.hidden_geometry = false;
     display.hidden_objects = false;
@@ -1184,11 +1435,19 @@ fn listed_parts(rect: Rect, count: usize) -> usize {
 
 /// Group visible parts by their printed description, dimensions and material.
 /// A row and its balloon share an item number, even for repeated instances.
+#[cfg(test)]
 pub(super) fn sheet_parts(
     model: &Model,
     units: benchup_core::UnitSettings,
     entities: &renderer::EntityCache,
     inline_units: bool,
+) -> Vec<SheetPart> {
+    sheet_parts_with_marks(model, units, entities, inline_units, &BTreeMap::new())
+}
+
+pub(super) fn sheet_parts_with_marks(
+    model: &Model, units: benchup_core::UnitSettings, entities: &renderer::EntityCache,
+    inline_units: bool, marks: &BTreeMap<u64, String>,
 ) -> Vec<SheetPart> {
     let mut rows = BTreeMap::<_, (usize, Vec<u64>)>::new();
     // Exploded drawings state the units in their title block. Mixed
@@ -1229,8 +1488,9 @@ pub(super) fn sheet_parts(
         let material = model
             .object_stock_material(object)
             .map_or_else(String::new, |m| m.name.clone());
+        let name = marks.get(&id).map_or_else(|| object.name.clone(), |mark| marked_part_name(mark, &object.name));
         let (quantity, members) = rows
-            .entry((object.name.clone(), dimensions, material))
+            .entry((name, dimensions, material))
             .or_default();
         *quantity += 1;
         members.extend(faces);
@@ -1246,25 +1506,31 @@ pub(super) fn sheet_parts(
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn paint_parts(
     ui: &egui::Ui,
     rect: Rect,
     parts: &[SheetPart],
     numbered: bool,
 ) -> usize {
+    parts_table(ui, rect, parts, numbered, &mut layout::Ink::default(), true).0
+}
+
+fn parts_table(
+    ui: &egui::Ui, rect: Rect, parts: &[SheetPart], numbered: bool, vector: &mut layout::Ink,
+    paint: bool,
+) -> (usize, bool) {
     let ink = Color32::from_rgb(41, 46, 48);
     let left = rect.left() + 16.;
     let right = rect.right() - 16.;
     let width = right - left;
     let mut y = rect.top();
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    p.text(
-        egui::pos2(left, y),
-        Align2::LEFT_TOP,
-        tr!("drawings.parts_schedule").to_uppercase(),
-        FontId::proportional(13.),
-        ink,
-    );
+    let title = tr!("drawings.parts_schedule").to_uppercase();
+    if paint {
+        p.text(egui::pos2(left, y), Align2::LEFT_TOP, &title, FontId::proportional(13.), ink);
+    }
+    vector.label(egui::pos2(left, y + 7.), title, 13., false);
     y += PARTS_HEADING;
     let limit = listed_parts(rect, parts.len());
     let font = FontId::proportional(11.);
@@ -1283,20 +1549,35 @@ pub(super) fn paint_parts(
     let dimensions_end = quantity_end + remaining * if numbered { 0.425 } else { 0.40 };
     let columns = [0., item_width, name_end, quantity_end, dimensions_end, width];
     let first = usize::from(!numbered);
-    let row = |y: f32, values: [&str; 5]| {
-        p.hline(left..=right, y, Stroke::new(0.7, Color32::GRAY));
+    let mut clipped = false;
+    let mut row = |y: f32, values: [&str; 5]| {
+        if paint {
+            p.hline(left..=right, y, Stroke::new(0.7, Color32::GRAY));
+        }
+        vector.line(egui::pos2(left, y), egui::pos2(right, y), 0.7);
         for (column, value) in columns[first..].windows(2).zip(&values[first..]) {
             let cell = Rect::from_min_max(
                 egui::pos2(left + column[0], y),
                 egui::pos2(left + column[1] - 3., y + PARTS_ROW),
             );
-            p.with_clip_rect(cell.intersect(p.clip_rect())).text(
-                cell.left_center() + egui::vec2(3., 0.),
-                Align2::LEFT_CENTER,
-                *value,
-                font.clone(),
-                ink,
-            );
+            let anchor = cell.left_center() + egui::vec2(3., 0.);
+            if paint {
+                p.with_clip_rect(cell.intersect(p.clip_rect())).text(
+                    anchor, Align2::LEFT_CENTER, *value, font.clone(), ink,
+                );
+            }
+            let available = f64::from(cell.width() - 4.);
+            let mut shown = String::new();
+            let mut width = 0.;
+            for ch in value.chars() {
+                width += crate::pdf_header::paper_width(ch.encode_utf8(&mut [0; 4]), 11.);
+                if width > available {
+                    clipped = true;
+                    break;
+                }
+                shown.push(ch);
+            }
+            vector.label(anchor, shown, 11., false);
         }
     };
     row(
@@ -1323,17 +1604,33 @@ pub(super) fn paint_parts(
         );
         y += PARTS_ROW;
     }
-    p.hline(left..=right, y, Stroke::new(0.7, Color32::GRAY));
+    if paint { p.hline(left..=right, y, Stroke::new(0.7, Color32::GRAY)); }
+    vector.line(egui::pos2(left, y), egui::pos2(right, y), 0.7);
     if limit < parts.len() {
-        p.text(
-            egui::pos2(left, y + 3.),
-            Align2::LEFT_TOP,
-            format!("+{}", parts.len() - limit),
-            FontId::proportional(11.),
-            ink,
-        );
+        let rest = format!("+{}", parts.len() - limit);
+        if paint {
+            p.text(egui::pos2(left, y + 3.), Align2::LEFT_TOP, &rest, FontId::proportional(11.), ink);
+        }
+        vector.label(egui::pos2(left, y + 10.), rest, 11., false);
     }
-    limit
+    (limit, clipped)
+
+}
+
+pub(super) fn uniform_scale(sheet: &DrawingSheet) -> Option<u16> {
+    if let Some(blocks)=&sheet.blocks {
+        let mut views=blocks.iter().filter_map(|block| match block.content {
+            DrawingContent::View {orientation,scale,..}=>Some(page::scale(sheet,orientation,scale)),
+            _=>None,
+        });
+        let first=views.next()??;
+        return views.all(|s|s==Some(first)).then_some(first);
+    }
+    let mut views = VIEWS.into_iter().zip(sheet.views.into_iter().chain(sheet.additional_views))
+        .filter_map(|(view, enabled)| enabled.then_some(view))
+        .chain(sheet.section.map(|_| layout::SECTION));
+    let scale = layout::view_scale(sheet, views.next()?)?;
+    views.all(|view| layout::view_scale(sheet, view) == Some(scale)).then_some(scale)
 }
 
 pub(super) fn sheet_scale(denominator: Option<u16>) -> String {
@@ -1348,13 +1645,28 @@ pub(super) struct SheetFooter {
     parts: Option<Rect>,
     notes: Option<Rect>,
     title: Rect,
+    #[cfg(test)]
     pub(super) listed: usize,
 }
 
 impl SheetDetails {
+    pub(super) fn part_header(&self, units: benchup_core::UnitSettings) -> Option<String> {
+        let part = self.part.as_ref()?;
+        let sizes = |v: DVec3| v.to_array().map(|length| units.format_length(length)).join(" × ");
+        let blank = sizes(part.blank);
+        let finished = sizes(part.finished);
+        let mut text = tr!("drawings.stock_finished", blank = blank, finished = finished);
+        if let Some(grain) = part.grain {
+            let axis = ["X", "Y", "Z"][grain.abs().max_position()];
+            text.push_str(&format!("   ·   {}", tr!("drawings.grain_axis", axis = axis)));
+        }
+        Some(text)
+    }
+
     pub(super) fn footer(&self, size: Vec2, part_count: usize) -> Option<SheetFooter> {
         let info = self.sheet_info.as_ref()?;
         const GAP: f32 = 12.;
+        let heading = if self.part.is_some() { 32. } else { 0. };
         let parts_height = if part_count == 0 {
             0.
         } else {
@@ -1371,53 +1683,65 @@ impl SheetDetails {
 
         // Leave at least half the space above the title block for the views.
         // Notes and the schedule share the remaining height when both are present.
-        let budget = (size.y - DrawingSheetInfo::TITLE_BAND_HEIGHT).max(0.) * 0.5;
+        let budget = (size.y - DrawingSheetInfo::TITLE_BAND_HEIGHT - heading).max(0.) * 0.5;
         let notes_limit = budget - parts_height.min(budget * 0.45);
         let notes_height = notes_height.min(notes_limit);
         let parts_height = parts_height.min(budget - notes_height);
         let parts = (part_count > 0).then(|| {
-            Rect::from_min_max(egui::pos2(0., GAP), egui::pos2(size.x, parts_height))
+            Rect::from_min_max(egui::pos2(0., GAP + heading), egui::pos2(size.x, parts_height + heading))
         });
         let notes = (notes_height > 0.).then(|| {
             let inset = if info.exploded { 16. } else { 0. };
             Rect::from_min_max(
-                egui::pos2(inset, parts_height + GAP),
-                egui::pos2(size.x - inset, parts_height + notes_height),
+                egui::pos2(inset, parts_height + GAP + heading),
+                egui::pos2(size.x - inset, parts_height + notes_height + heading),
             )
         });
-        let height = parts_height + notes_height + DrawingSheetInfo::TITLE_BAND_HEIGHT;
+        let height = heading + parts_height + notes_height + DrawingSheetInfo::TITLE_BAND_HEIGHT;
         Some(SheetFooter {
             height,
             parts,
             notes,
             title: DrawingSheetInfo::title_rect(egui::vec2(size.x, height)),
+            #[cfg(test)]
             listed: parts.map_or(0, |rect| listed_parts(rect, part_count)),
         })
     }
 
     pub(super) fn paint_footer(
-        &self,
-        ui: &egui::Ui,
-        footer: &SheetFooter,
-        parts: &[SheetPart],
-        numbered: bool,
-        project: &str,
-        units: benchup_core::UnitSettings,
-        denominator: Option<u16>,
-    ) {
-        let Some(info) = &self.sheet_info else { return };
+        &self, ui: &egui::Ui, footer: &SheetFooter, parts: &[SheetPart], numbered: bool,
+        project: &str, units: benchup_core::UnitSettings, denominator: Option<u16>,
+        vector: &mut layout::Ink,
+    ) -> Vec<String> {
+        let Some(info) = &self.sheet_info else { return Vec::new() };
+        let mut rows = Vec::new();
         if let Some(rect) = footer.parts {
-            paint_parts(ui, rect, parts, numbered);
+            let (shown, clipped) = parts_table(ui, rect, parts, numbered, vector, false);
+            if shown < parts.len() || clipped {
+                rows.push(tr!("drawings.parts_schedule").into());
+                rows.extend(parts.iter().enumerate().skip(if clipped { 0 } else { shown }).map(|(i, part)| {
+                    format!("{}. {}  ·  ×{}  ·  {}  ·  {}", i + 1, part.name, part.quantity, part.dimensions, part.material)
+                }));
+            }
         }
-        if let Some(rect) = footer.notes {
-            if info.exploded {
-                info.paint_sequence(ui, rect);
-            } else {
-                self.machining.paint(ui, rect);
+        if info.exploded {
+            let total = info.steps().count();
+            let displayed = footer.notes.map_or(0, |rect| info.paint_sequence(ui, rect));
+            if displayed < total {
+                rows.push(tr!("drawings.assembly_sequence").into());
+                rows.extend(info.steps().enumerate().skip(displayed).map(|(i, step)| format!("{}. {step}", i + 1)));
+            }
+        } else if !self.machining.is_empty() {
+            let overflow = footer.notes.is_none_or(|rect| self.machining.paint(ui, rect));
+            if overflow {
+                rows.push(tr!("drawings.machining").into());
+                rows.extend(self.machining.entries());
             }
         }
         info.paint_title_block(ui, footer.title, project, units, denominator);
+        rows
     }
+
 }
 
 impl DrawingSheetInfo {
@@ -1425,9 +1749,9 @@ impl DrawingSheetInfo {
         self.sequence.lines().map(str::trim).filter(|line| !line.is_empty())
     }
 
-    fn paint_sequence(&self, ui: &egui::Ui, rect: Rect) {
+    fn paint_sequence(&self, ui: &egui::Ui, rect: Rect) -> usize {
         if self.steps().next().is_none() {
-            return;
+            return 0;
         }
         let ink = Color32::from_rgb(41, 46, 48);
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -1457,7 +1781,7 @@ impl DrawingSheetInfo {
                     FontId::proportional(11.),
                     ink,
                 );
-                break;
+                return index;
             }
             painter.text(
                 egui::pos2(rect.left(), y),
@@ -1470,6 +1794,7 @@ impl DrawingSheetInfo {
             painter.galley(egui::pos2(rect.left() + margin, y), text, ink);
             y += height + 3.;
         }
+        self.steps().count()
     }
 
     const TITLE_BAND_HEIGHT: f32 = 72.;
@@ -1498,7 +1823,7 @@ impl DrawingSheetInfo {
             painter.vline(rect.left() + column as f32 * cell.x, rect.y_range(), rule);
         }
         painter.hline(rect.x_range(), rect.center().y, rule);
-        let scale = sheet_scale(denominator);
+        let scale = denominator.map_or_else(|| tr!("drawings.see_view_scales").to_owned(), |denominator| sheet_scale(Some(denominator)));
         let fields = [
             (tr!("drawings.project"), project),
             (tr!("drawings.drawing"), self.title.as_str()),
@@ -1527,6 +1852,8 @@ impl DrawingSheetInfo {
 }
 
 const INDICATOR_RADIUS: f32 = 14.;
+const DRAWING_INK: Color32 = Color32::from_rgb(38, 51, 43);
+const ANNOTATION_INK: Color32 = Color32::from_rgb(25, 91, 200);
 const INDICATOR_INK: Color32 = Color32::from_rgb(211, 49, 42);
 
 fn indicator_position(scene: Rect, anchor: Pos2, occupied: &[Pos2]) -> Option<Pos2> {
@@ -1644,6 +1971,7 @@ pub(super) fn paint_extents(
     camera: &Camera,
     (lo, hi): (DVec3, DVec3),
     units: benchup_core::UnitSettings,
+    ink: &mut layout::Ink,
 ) -> Vec<Rect> {
     let mut bounds = Rect::NOTHING;
     for x in [lo.x, hi.x] {
@@ -1655,65 +1983,51 @@ pub(super) fn paint_extents(
             }
         }
     }
-    // A fixed print scale can deliberately crop a large part. Never dimension
-    // cropped endpoints as though they were the full part.
     if !bounds.is_finite() || !scene.expand(1.).contains_rect(bounds) {
         return Vec::new();
     }
     let span = hi - lo;
-    let ink = Color32::from_rgb(52, 68, 59);
-    let stroke = Stroke::new(1.1, ink);
-    let extension = Stroke::new(0.7, Color32::GRAY);
-    let font = FontId::proportional(15.);
-    let painter = ui.painter();
-    let tick = egui::vec2(3., -3.);
     let mut labels = Vec::with_capacity(2);
-    let width = span.dot(camera.right().abs());
-    if width > 1e-7 {
-        let y = bounds.bottom() + 15.;
-        painter.hline(bounds.x_range(), y, stroke);
-        for x in [bounds.left(), bounds.right()] {
-            painter.vline(x, bounds.bottom() + 3. ..=y + 4., extension);
-            let p = egui::pos2(x, y);
-            painter.line_segment([p - tick, p + tick], stroke);
+    let painter = ui.painter();
+    let mut dimension = |horizontal: bool, value: f64| {
+        if value < 1e-7 { return; }
+        let (a, b, label) = if horizontal {
+            let y = bounds.bottom() + 15.;
+            (egui::pos2(bounds.left(), y), egui::pos2(bounds.right(), y),
+             egui::pos2(bounds.center().x, y + 12.))
+        } else {
+            let x = bounds.right() + 15.;
+            (egui::pos2(x, bounds.top()), egui::pos2(x, bounds.bottom()),
+             egui::pos2(x + 5., bounds.center().y))
+        };
+        let side = if horizontal { Vec2::Y } else { Vec2::X };
+        let tick = egui::vec2(3., -3.);
+        ink.line(a, b, 1.1);
+        for p in [a, b] {
+            ink.line(p - 12. * side, p + side * 4., 0.7);
+            ink.line(p - tick, p + tick, 1.1);
         }
-        labels.push(painter.text(
-            egui::pos2(bounds.center().x, y + 3.),
-            Align2::CENTER_TOP,
-            units.format_length(width),
-            font.clone(),
-            ink,
-        ));
-    }
-    let height = span.dot(camera.up().abs());
-    if height > 1e-7 {
-        let x = bounds.right() + 15.;
-        painter.vline(x, bounds.y_range(), stroke);
-        for y in [bounds.top(), bounds.bottom()] {
-            painter.hline(bounds.right() + 3. ..=x + 4., y, extension);
-            let p = egui::pos2(x, y);
-            painter.line_segment([p - tick, p + tick], stroke);
-        }
-        labels.push(painter.text(
-            egui::pos2(x + 5., bounds.center().y),
-            Align2::LEFT_CENTER,
-            units.format_length(height),
-            font,
-            ink,
-        ));
-    }
+        let text = units.format_length(value);
+        let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(15.), Color32::BLACK);
+        ink.label(label, text, 15., horizontal);
+        labels.push(if horizontal { Rect::from_center_size(label, galley.size()) } else {
+            Rect::from_min_size(label - Vec2::Y * galley.size().y * 0.5, galley.size())
+        });
+    };
+    dimension(true, span.dot(camera.right().abs()));
+    dimension(false, span.dot(camera.up().abs()));
     labels
 }
 
 fn preview_controls(ui: &mut egui::Ui, doc: &Document, prefs: &mut Preferences) {
     let stacked = ui.available_width() < 450.;
     egui::Panel::top("drawings_preview_controls")
-        .exact_size(if stacked { 100. } else { 58. })
+        .exact_size(if stacked { 84. } else { 47. })
         .show_separator_line(true)
         .frame(
             egui::Frame::new()
                 .fill(Palette::sidebar_fill(ui))
-                .inner_margin(egui::Margin::symmetric(12, 10)),
+                .inner_margin(egui::Margin::symmetric(12, 7)),
         )
         .show(ui, |ui| {
             workshop_controls::controls(ui);
@@ -1757,11 +2071,11 @@ fn sheet_navigation(ui: &mut egui::Ui, doc: &Document, current: &mut usize) {
         title = current_title
     );
     let selector_width = (ui.available_width() - 74.).max(40.);
-    crate::theme::segment_group_sized(ui, 2, 32., egui::vec2(7., 3.), |ui| {
+    crate::theme::segment_group(ui, |ui| {
         if ui
             .add_enabled(
                 index > 0,
-                egui::Button::new("‹").min_size(egui::vec2(30., 32.)),
+                egui::Button::new("‹").min_size(egui::vec2(30., 26.)),
             )
             .accessible_name(tr!("drawings.previous"))
             .on_hover_text(tr!("drawings.previous"))
@@ -1770,7 +2084,7 @@ fn sheet_navigation(ui: &mut egui::Ui, doc: &Document, current: &mut usize) {
             *current = index - 1;
         }
         ui.allocate_ui_with_layout(
-            egui::vec2(selector_width, 32.),
+            egui::vec2(selector_width, 26.),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 crate::theme::borderless_select_box("drawings_sheet_picker")
@@ -1794,7 +2108,7 @@ fn sheet_navigation(ui: &mut egui::Ui, doc: &Document, current: &mut usize) {
         if ui
             .add_enabled(
                 index + 1 < count,
-                egui::Button::new("›").min_size(egui::vec2(30., 32.)),
+                egui::Button::new("›").min_size(egui::vec2(30., 26.)),
             )
             .accessible_name(tr!("drawings.next"))
             .on_hover_text(tr!("drawings.next"))
@@ -1810,7 +2124,7 @@ fn preview_zoom_controls(ui: &mut egui::Ui, prefs: &mut Preferences) {
     if ui
         .add(
             icons::labeled_button("fit", tr!("drawings.fit_page"), color)
-                .min_size(egui::vec2(0., 36.))
+                .min_size(egui::vec2(0., 32.))
                 .selected(prefs.zoom == 100. && prefs.pan == Vec2::ZERO),
         )
         .clicked()
@@ -1819,11 +2133,11 @@ fn preview_zoom_controls(ui: &mut egui::Ui, prefs: &mut Preferences) {
         prefs.pan = Vec2::ZERO;
     }
     ui.allocate_ui_with_layout(
-        egui::vec2(142., 38.),
+        egui::vec2(152., 32.),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            crate::theme::segment_group_sized(ui, 2, 32., egui::vec2(7., 3.), |ui| {
-                let button_size = egui::vec2(30., 32.);
+            crate::theme::segment_group(ui, |ui| {
+                let button_size = egui::vec2(30., 26.);
                 if ui
                     .add_enabled(
                         prefs.zoom > MIN_PREVIEW_ZOOM,
@@ -1847,6 +2161,10 @@ fn preview_zoom_controls(ui: &mut egui::Ui, prefs: &mut Preferences) {
                             150.,
                             200.,
                             250.,
+                            300.,
+                            400.,
+                            600.,
+                            800.,
                             MAX_PREVIEW_ZOOM,
                         ] {
                             ui.selectable_value(&mut prefs.zoom, zoom, format!("{zoom:.0}%"));
@@ -1875,6 +2193,8 @@ impl BenchUpApp {
     pub(super) fn drawings_stage(&mut self, ui: &mut egui::Ui) {
         self.viewport = Rect::NOTHING;
         let ctx = ui.ctx().clone();
+        // Reserve canvas shortcuts only if no editor or menu owned the keyboard before the sidebar pass.
+        let canvas_keys = !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(&ctx);
         let revision = self.document_revision(&ctx);
         let language = benchup_core::i18n::current_language();
         if self
@@ -1893,6 +2213,8 @@ impl BenchUpApp {
             .current
             .min(self.doc.drawings.sheets.len().saturating_sub(1));
         let before = self.doc.drawings.clone();
+        let before_index = self.drawings.preferences.current;
+        self.drawings.canvas.activate(before_index);
         if self.doc.drawings.sheets.iter()
             .filter(|sheet| !sheet.exploded && sheet.object.is_some())
             .nth(1)
@@ -1912,18 +2234,20 @@ impl BenchUpApp {
             geometry: &geometry,
             prefs: &mut self.drawings.preferences,
             cut_layout: self.project.cutting_plan_layout,
-            export: false,
-            gpu: self.screenshot_gpu.is_some(),
+            export: None,
+            rename_sheet: &mut self.drawings.rename_sheet,
+            canvas: &mut self.drawings.canvas,
+            editor: &mut self.drawings.editor,
+            page: self.drawings.preview.as_deref(),
+            review: self.drawings.preview.as_ref().map_or(&[],|page|page.review.as_slice()),
         };
         self.drawings_sidebar
             .show_stage_sidebars(ui, &mut widths, 340., &mut sections);
         let visible = sections.visible;
         let export = sections.export;
         [self.left_inspector_width, self.inspector_width] = widths;
-        if self.doc.drawings != before {
-            self.changed_without_geometry(&ctx);
-        }
         if self.doc.drawings.sheets.is_empty() {
+            self.finish_sheet_edit(&ctx,before,before_index);
             self.drawings.clear_preview();
             self.drawings.thumbnails = SheetThumbnails::default();
             egui::CentralPanel::default().show(ui, |ui| {
@@ -1945,80 +2269,69 @@ impl BenchUpApp {
         preview_controls(ui, &self.doc, &mut self.drawings.preferences);
         let scene = Scene {
             name: self.doc.name.clone(),
+            cut_layout: self.project.cutting_plan_layout,
             geometry,
             display: self.doc.display.clone(),
         };
-        self.drawings.thumbnails.update(
-            &ctx,
-            &scene,
-            &self.doc.drawings,
-            &self.drawings.preferences,
-            drawing_units(&self.doc, &self.drawings.preferences),
-            revision,
-            &visible,
-            self.screenshot_gpu.as_ref(),
-        );
-        if export {
-            self.start_drawing_export(&ctx, scene.clone());
+        if let Some((scope, index)) = export {
+            self.start_drawing_export(&ctx, scene.clone(), scope, index);
         }
-        let prefs = &self.drawings.preferences;
+        if ui.is_enabled() && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(&ctx)
+            && ctx.input(|input| input.key_pressed(Key::Escape))
+        {
+            self.drawings.editor.cancel();
+            self.drawings.canvas = Default::default();
+            self.drawings.preferences.drawing_tool = DrawingTool::Select;
+        }
+        let prefs = &self.drawings.preferences.clone();
         let index = prefs.current;
-        let sheet = &self.doc.drawings.sheets[index];
-        let settings = settings(sheet, prefs);
+        self.drawings.canvas.activate(index);
+        let set = &self.doc.drawings;
+        let sheet = &set.sheets[index];
         let units = drawing_units(&self.doc, prefs);
-        let sheet_info = Some(DrawingSheetInfo::for_sheet(&self.doc.drawings, index, &scene.geometry.stock));
-        let key = PreviewKey {
-            revision,
-            settings: settings.clone(),
-            sheet: DrawingSheet {
-                included: true,
-                ..sheet.clone()
-            },
-            display: self.doc.display.clone(),
-            name: self.doc.name.clone(),
-            language,
-            units,
-            sheet_info,
+        // Build the active sheet's pick index once, independent of tool choice.
+        let editing = !sheet.exploded && sheet.blocks.as_ref().is_none_or(|blocks|
+            blocks.iter().any(|b| matches!(b.content, DrawingContent::View { .. })));
+        let make_key=|i:usize,editable|PreviewKey {
+            tolerances: set.tolerances,
+            revision,settings:settings(&set.sheets[i],prefs),sheet:set.sheets[i].clone(),
+            display:scene.display.clone(),name:scene.name.clone(),language,units,
+            sheet_info:Some(DrawingSheetInfo::for_sheet(set,i,&scene.geometry.stock)),
+            marks_respect_grain:scene.cut_layout.respect_grain,editable,
         };
-        if self.drawings.key.as_ref() != Some(&key) {
+        let key=make_key(index,editing);
+        let settings=key.settings.clone();
+        if self.drawings.key.as_ref()!=Some(&key) {
             self.drawings.clear_preview();
-            self.drawings.key = Some(key);
+            match page::Source::update(&mut self.drawings.source,&scene,set,index,units,revision,editing) {
+                Ok(())=>{
+                    let page=Arc::new(page::Page::build(self.drawings.source.as_mut().unwrap(),&scene,set,index,&settings,editing));
+                    self.drawings.preview=Some(page.clone());
+                    self.drawings.thumbnails.insert(index,(key.clone(),page));
+                }
+                Err(e)=>self.drawings.error=Some(e),
+            }
+            self.drawings.key=Some(key);
+            ctx.request_repaint();
         }
-        if let Some(capture) = &mut self.drawings.capture {
-            match capture.poll_sheet(&ctx) {
-                Ok(Some(page)) => {
-                    self.drawings.preview = Some(ctx.load_texture(
-                        "drawing_sheet",
-                        egui::ColorImage::from_rgba_unmultiplied(
-                            [page.width() as usize, page.height() as usize],
-                            page.as_raw(),
-                        ),
-                        egui::TextureOptions::LINEAR,
-                    ));
-                    self.drawings.capture = None;
-                }
-                Ok(None) => ctx.request_repaint_after(Duration::from_millis(16)),
-                Err(e) => {
-                    if self.drawings.preview.is_none() {
-                        self.drawings.error = Some(e);
-                    }
-                    self.drawings.capture = None;
-                }
+        let tool = prefs.effective_tool(self.drawings.preview.as_deref());
+        self.drawings.editor.activate(index, tool);
+        self.drawings.thumbnails.retain(|i,_|visible.contains(i)&&*i<set.sheets.len());
+        for i in visible.into_iter().filter(|&i|i!=index && i<set.sheets.len()) {
+            let key=make_key(i,false);
+            if self.drawings.thumbnails.get(&i).is_some_and(|(k,_)|k==&key) {continue;}
+            let mut source=None;
+            if page::Source::update(&mut source,&scene,set,i,units,revision,false).is_ok() {
+                let page=page::Page::build(source.as_mut().unwrap(),&scene,set,i,&key.settings,false);
+                self.drawings.thumbnails.insert(i,(key,Arc::new(page)));
+                ctx.request_repaint();
+                break;
             }
         }
-        let colors = Palette::for_ui(ui);
-        let desk = if ui.visuals().dark_mode {
-            colors.canvas
-        } else {
-            Color32::from_rgb(232, 229, 224)
-        };
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(desk).inner_margin(0))
-            .show(ui, |ui| {
-                workshop_controls::controls(ui);
-                if let Some(error) = &self.drawings.error {
-                    ui.label(error);
-                }
+        let desk = Surfaces::for_ui(ui).desk;
+        let rail_height = if self.doc.display.tool_tooltips || sheet.exploded { 122_f32 } else { 92. };
+        let mut added_annotation = None;
+        let footer = {
                 let sheets = &self.doc.drawings.sheets;
                 let footer = if sheet.included && sheet.exploded {
                     String::new()
@@ -2041,80 +2354,95 @@ impl BenchUpApp {
                         |count| format!("{excluded}   ·   {}", tr!("common.pieces", count = count)),
                     )
                 };
-                let (canvas, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
+            footer
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(desk).inner_margin(0))
+            .show(ui, |ui| {
+                workshop_controls::controls(ui);
+                if let Some(error) = &self.drawings.error {
+                    ui.label(error);
+                }
+                let (viewport, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+                // Keep the sheet clear of the tool rail and its optional hint.
+                let mut canvas = viewport;
+                canvas.max.y -= rail_height.min(viewport.height() * 0.45);
                 let fit = screenshot_dialog::preview_paper_rect(canvas, &settings);
                 let prefs = &mut self.drawings.preferences;
                 if response.hovered() && let Some(cursor) = response.hover_pos() {
-                    let scroll = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta).y);
-                    let speed = self.general_settings.mouse_zoom_speed() as f32;
-                    prefs.zoom_at(cursor - canvas.center(), fit.size(), scroll * speed);
+                    prefs.scroll_paper(ui, canvas, fit.size(), cursor,
+                        self.general_settings.mouse_zoom_speed() as f32);
                 }
-                let dragging = response.dragged_by(egui::PointerButton::Primary);
-                let delta = if dragging {
-                    response.drag_delta()
-                } else {
-                    Vec2::ZERO
-                };
-                response.on_hover_cursor(if dragging {
-                    egui::CursorIcon::Grabbing
-                } else {
-                    egui::CursorIcon::Grab
-                });
-                let paper = prefs.paper_rect(canvas, fit.size(), delta);
-                if settings.views.contains(&true) {
-                    let gpu = self.screenshot_gpu.as_ref();
-                    let ui_limit = ctx.input(|i| i.max_texture_side) as u32;
-                    let texture_limit = gpu.map_or(ui_limit, |(device, _)| {
-                        ui_limit.min(device.limits().max_texture_dimension_2d)
-                    });
-                    let extent = preview_extent(paper.size(), ctx.pixels_per_point(), texture_limit);
-                    if self.drawings.request_preview(&ctx, extent) {
-                        let result = (|| {
-                            let (device, queue) = gpu.ok_or(tr!(
-                                "screenshot_dialog.a_compatible_gpu_renderer_is_required_for_screenshots"
-                            ))?;
-                            let (document, details) = scene.capture_sheet(
-                                &self.doc.drawings,
-                                index,
-                                units,
-                            )?;
-                            Capture::drawing(
-                                device,
-                                queue,
-                                &ctx,
-                                document,
-                                &settings,
-                                Some(extent),
-                                sheet.scale,
-                                details,
-                            )
-                        })();
-                        match result {
-                            Ok(capture) => {
-                                self.drawings.capture = Some(capture);
-                                self.drawings.error = None;
-                            }
-                            Err(e) if self.drawings.preview.is_none() => {
-                                self.drawings.error = Some(e);
-                            }
-                            Err(_) => {}
+                let mut paper = prefs.paper_rect(canvas, fit.size(), Vec2::ZERO);
+                if let Some(point) = self.drawings.canvas.reveal.take()
+                    && let Some(page) = &self.drawings.preview
+                {
+                    let body = screenshot_dialog::drawing_body_rect(paper, &settings, &page.header_title, page.size);
+                    let screen = body.min + point.to_vec2() * (body.width() / page.size.x);
+                    if !canvas.shrink(24.).contains(screen) {
+                        paper = prefs.paper_rect(canvas, fit.size(), canvas.center() - screen);
+                    }
+                }
+                let heading = self.drawings.preview.as_ref()
+                    .map_or(self.doc.name.as_str(), |page| page.header_title.as_str());
+                screenshot_dialog::paint_paper(ui, viewport, paper, &settings, None, false, false,
+                    heading,
+                    tr!("app.main_section.drawings"), &footer, true);
+                if let Some(page) = &self.drawings.preview {
+                    let body = screenshot_dialog::drawing_body_rect(paper, &settings, &page.header_title, page.size);
+                    let delta = self.drawings.canvas.show(ui, &response, canvas_keys, body, page,
+                        &mut self.doc.drawings.sheets[index], prefs, units, &mut self.drawings.editor);
+                    if (tool == DrawingTool::Angle || (editing && !matches!(tool, DrawingTool::Select | DrawingTool::PartIndicator))) && let Some(source) = &self.drawings.source {
+                        if response.secondary_clicked() {
+                            self.drawings.editor.cancel();
                         }
+                        if !egui::Popup::is_any_open(&ctx)
+                            && (!response.clicked() || !self.drawings.canvas.annotation_selected())
+                        {
+                            added_annotation = self.drawings.editor.interact(ui, page, source, body, &response, units);
+                        }
+                    }
+                    if delta != Vec2::ZERO {
+                        prefs.paper_rect(canvas, fit.size(), delta);
                         ctx.request_repaint();
                     }
                 }
-                screenshot_dialog::paint_paper(
-                    ui,
-                    canvas,
-                    paper,
-                    &settings,
-                    self.drawings.preview.as_ref(),
-                    self.drawings.capture.is_some(),
-                    false,
-                    &self.doc.name,
-                    tr!("app.main_section.drawings"),
-                    &footer,
-                );
+                self.drawings.annotation_options(ui, viewport,
+                    &mut self.doc.drawings.sheets[index], self.doc.display.tool_tooltips);
             });
+        if let Some(mut annotation) = added_annotation {
+            let annotations = &mut self.doc.drawings.sheets[index].annotations;
+            if let Some(previous) = self.drawings.editor.repair.take().and_then(|(i, _)| annotations.get_mut(i)) {
+                if !previous.text.is_empty() { annotation.text.clone_from(&previous.text); }
+                annotation.tolerance = previous.tolerance;
+                *previous = annotation;
+            } else {
+                annotations.push(annotation);
+            }
+        }
+        self.finish_sheet_edit(&ctx,before,before_index);
+    }
+
+    fn finish_sheet_edit(&mut self,ctx:&egui::Context,before:DrawingSet,index:usize) {
+        let changed=self.doc.drawings!=before;
+        let active=ctx.input(|i|i.pointer.primary_down());
+        self.drawings.history.record(before,index,changed,active);
+        if changed {self.changed_without_geometry(ctx);ctx.request_repaint();}
+    }
+
+    pub(super) fn drawing_history_label(&self,redo:bool)->Option<String> {
+        self.drawings.history.available(redo).then(||tr!("app.main_section.drawings").to_owned())
+    }
+
+    pub(super) fn undo_drawing(&mut self,ctx:&egui::Context,redo:bool) {
+        if !self.shared_edit_allowed(ctx) {self.say(ctx,self.shared_edit_block_reason(ctx));return;}
+        if self.drawings.history.restore(&mut self.doc.drawings,&mut self.drawings.preferences.current,redo) {
+            self.drawings.canvas=Default::default();
+            self.drawings.rename_sheet = None;
+            self.drawings.editor.cancel();
+            self.changed_without_geometry(ctx);
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -2124,33 +2452,30 @@ struct Export {
     set: DrawingSet,
     pages: Vec<screenshots::PdfImage>,
     captions: Vec<String>,
-    capture: Option<Capture>,
+    sheet_index: usize,
+    source: Option<page::Source>,
     prefs: Preferences,
     sender: std::sync::mpsc::Sender<Result<project_files::Outcome, String>>,
 }
 
 impl BenchUpApp {
-    fn start_drawing_export(&mut self, ctx: &egui::Context, scene: Scene) {
+    fn start_drawing_export(
+        &mut self,
+        ctx: &egui::Context,
+        scene: Scene,
+        scope: ExportScope,
+        index: usize,
+    ) {
         if self.project.blocked() {
             return;
         }
-        let mut set = self.doc.drawings.clone();
-        set.sheets.retain(|sheet| sheet.included);
+        let set = scope.snapshot(&self.doc.drawings, index);
         if set.sheets.is_empty() {
             return;
         }
-        let prefs = self.drawings.preferences.clone();
-        let captions = set.sheets
-            .iter()
-            .enumerate()
-            .map(|(i, sheet)| {
-                if sheet.exploded {
-                    String::new()
-                } else {
-                    caption(sheet, &self.doc.model, &set, i + 1, set.sheets.len(), scene.geometry.quantity(sheet))
-                }
-            })
-            .collect();
+        // A sheet's context menu does not change the footer's remembered choice.
+        let mut prefs = self.drawings.preferences.clone();
+        prefs.export_scope = scope;
         let (sender, receiver) = std::sync::mpsc::channel();
         self.project.operation = projects::Operation::DrawingsPdf;
         self.project.pending = Some(receiver);
@@ -2159,8 +2484,9 @@ impl BenchUpApp {
             units: drawing_units(&self.doc, &prefs),
             set,
             pages: Vec::new(),
-            captions,
-            capture: None,
+            captions: Vec::new(),
+            sheet_index: 0,
+            source: None,
             prefs,
             sender,
         });
@@ -2170,54 +2496,49 @@ impl BenchUpApp {
         let Some(mut job) = self.drawings.export.take() else {
             return;
         };
-        let index = job.pages.len();
+        let index = job.sheet_index;
         let sheet = &job.set.sheets[index];
         let settings = settings(sheet, &job.prefs);
-        let result = (|| {
-            if job.capture.is_none() {
-                let (device, queue) = self.screenshot_gpu.as_ref().ok_or(tr!(
-                    "screenshot_dialog.a_compatible_gpu_renderer_is_required_for_screenshots"
-                ))?;
-                let (document, details) = job.scene.capture_sheet(&job.set, index, job.units)?;
-                job.capture = Some(Capture::drawing(
-                    device,
-                    queue,
-                    ctx,
-                    document,
-                    &settings,
-                    None,
-                    sheet.scale,
-                    details,
-                )?);
-            }
-            job.capture.as_mut().unwrap().poll_sheet(ctx)
-        })();
-        match result {
-            Err(error) => {
-                let _ = job.sender.send(Err(error));
-                return;
-            }
-            Ok(Some(page)) => {
-                job.pages
-                    .push(screenshots::PdfImage::encode(&page, job.pages.len()));
-                job.capture = None;
-            }
-            Ok(None) => {}
+        if let Err(error)=page::Source::update(&mut job.source,&job.scene,&job.set,index,job.units,0,false) {
+            let _=job.sender.send(Err(error));
+            return;
         }
-        if job.pages.len() < job.set.sheets.len() {
+        let page=page::Page::build(job.source.as_mut().unwrap(),&job.scene,&job.set,index,&settings,false);
+        let sheet_title=title(sheet,&job.scene.geometry.stock);
+        if let Some(issue)=&page.issue {
+            let _=job.sender.send(Err(tr!("drawings.review_export",title=sheet_title,issue=issue)));
+            return;
+        }
+        job.captions.push(if sheet.exploded {String::new()} else {
+            caption(sheet,&job.scene.geometry.stock,&job.set,index+1,job.set.sheets.len(),job.scene.geometry.quantity(sheet))
+        });
+        for (i, image) in page.into_pdf_pages(settings.paper_mm(), sheet_title).enumerate() {
+            if i > 0 {
+                job.captions.push(tr!("drawings.continuation_caption", title = sheet_title));
+            }
+            job.pages.push(image);
+        }
+        job.sheet_index+=1;
+        if job.sheet_index < job.set.sheets.len() {
             self.drawings.export = Some(job);
             ctx.request_repaint_after(Duration::from_millis(16));
         } else {
             let name = job.scene.name;
+            let report = tr!("app.main_section.drawings");
+            let suffix = match job.prefs.export_scope {
+                ExportScope::Current => sheet_title,
+                ExportScope::All => report,
+            };
+            let file_name = tr!("project_files.report_name", name = name, suffix = suffix);
             #[cfg(target_arch = "wasm32")]
             let font_text = std::iter::once(name.as_str())
                 .chain(job.captions.iter().map(String::as_str))
+                .chain(job.pages.iter().flat_map(screenshots::PdfImage::texts))
                 .collect::<Vec<_>>()
                 .join("\n");
             #[cfg(target_arch = "wasm32")]
             let chinese = benchup_core::i18n::is_chinese();
             let finish = move || {
-                let report = tr!("app.main_section.drawings");
                 let bytes = screenshots::pdf_book(
                     settings.paper_mm(),
                     job.pages,
@@ -2227,18 +2548,11 @@ impl BenchUpApp {
                 );
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    project_files::save_named_pdf(
-                        report,
-                        &tr!("project_files.report_name", name = name, suffix = report),
-                        &bytes,
-                    )
+                    project_files::save_named_pdf(report, &file_name, &bytes)
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
-                    project_files::download_pdf(
-                        &tr!("project_files.report_name", name = name, suffix = report),
-                        &bytes,
-                    )
+                    project_files::download_pdf(&file_name, &bytes)
                 }
             };
             #[cfg(not(target_arch = "wasm32"))]
@@ -2264,6 +2578,217 @@ impl BenchUpApp {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    fn drawing_board(size: DVec3) -> (Model, u64) {
+        let mut model = Model::default();
+        let corners = [DVec3::ZERO, DVec3::X * size.x, size.with_z(0.), DVec3::Y * size.y, DVec3::ZERO];
+        model.draw_polyline(&corners, false).unwrap();
+        let face = *model.faces.keys().next().unwrap();
+        let normal = benchup_core::faces::plane(&model, &model.faces[&face].vertices).unwrap().normal;
+        model.push_pull(face, size.z / normal.z).unwrap();
+        let part = model.make_object(&model.root_entities(), false, "Rail").unwrap();
+        (model, part)
+    }
+
+    #[test]
+    fn drawings_pocket_rims_come_from_finished_joinery() {
+        use benchup_core::connections::{Connection, ConnectionOperation};
+        use benchup_core::joinery::{JointKind, JointSettings};
+        let (mut model, first) = drawing_board(DVec3::new(0.3, 0.1, 0.04));
+        let copy = model.clone();
+        model.paste_entities(&copy, DVec3::X * 0.25);
+        let second = *model.objects.keys().find(|&&id| id != first).unwrap();
+        let settings = JointSettings { kind: JointKind::PocketScrew, depth_axis: 0, width_axis: 1,
+            pocket_count: 2, ..Default::default() };
+        let diameter = settings.pocket_thickness;
+        model.add_connection(Connection { members: [first, second], entry_face: None,
+            operation: ConnectionOperation::Joinery(settings) }).unwrap();
+        let cut = model.evaluate_joinery();
+        assert!(cut.errors.is_empty(), "{:?}", cut.errors);
+        let mut entities = renderer::EntityCache::default();
+        entities.update(&cut.model);
+        let mut bores = layout::Bores::new();
+        layout::finished_rims(&cut.model, &entities, &mut bores);
+        for expected in [diameter, diameter * 2.2] {
+            assert!(bores.values().filter(|b| (b.settings.diameter - expected).abs() < 1e-6).count() >= 2,
+                "missing {expected}, found {:?}", bores.values().map(|b| b.settings.diameter).collect::<Vec<_>>());
+        }
+        let scene = Scene::new("Pocket screws".into(), Default::default(), model);
+        let mut set = DrawingSet::default();
+        set.sheets[0].blocks = Some(vec![DrawingBlock {
+            id: 1, frame: [0., 0., 1., 1.],
+            content: DrawingContent::View { orientation: 1, scale: None, back_edges: None,
+                dimensions: Default::default() },
+        }]);
+        let mut cache = None;
+        page::Source::update(&mut cache, &scene, &set, 0, Default::default(), 1, true).unwrap();
+        let prefs = self::settings(&set.sheets[0], &Preferences::default());
+        let page = page::Page::build(cache.as_mut().unwrap(), &scene, &set, 0, &prefs, true);
+        let view = page.layers[0].view.as_ref().unwrap();
+        let camera = &view.projection.camera;
+        let mut mouths = 0;
+        for bore in bores.values().filter(|b| b.normal.z.abs()>0.999 && (b.settings.diameter-diameter*2.2).abs()<1e-6) {
+            let d = bore.center-camera.target;
+            let point = view.origin + egui::vec2(d.dot(camera.right()) as f32, -d.dot(camera.up()) as f32)*view.factor;
+            assert!(page.picks[0].has_rim(1, point, 0.01));
+            mouths += 1;
+        }
+        assert_eq!(mouths, 2);
+    }
+
+    #[test]
+    fn drawings_orient_stock_locate_bores_and_retain_the_source_model() {
+        let size = DVec3::new(0.6, 0.1, 0.03);
+        let (mut model, part) = drawing_board(size);
+        model.rotate_selection(&BTreeSet::from([part]), DVec3::ZERO, DVec3::Z, 30.).unwrap();
+        let rotation = glam::DQuat::from_rotation_z(30_f64.to_radians());
+        let top = model.faces.values().find(|face|
+            model.face_contains(face, rotation * DVec3::new(0.12, 0.03, 0.03), false)).unwrap().id;
+        model.drill(top, rotation * DVec3::new(0.12, 0.03, 0.03), 0.008, Some(0.012)).unwrap();
+        model.drill(top, rotation * DVec3::new(0.30, 0.05, 0.03), 0.010, None).unwrap();
+
+        let units = benchup_core::UnitSettings { length: benchup_core::LengthUnit::Millimeters, ..Default::default() };
+        let scene = Scene::new("Rail".into(), Default::default(), model.clone());
+        let set = DrawingSet { sheets: vec![DrawingSheet { object: Some(part), ..Default::default() }], ..Default::default() };
+        let (document, details) = scene.capture_sheet(&set, 0, units).unwrap();
+        let bounds = document.model.joinery_frame(part).unwrap().bounds(&document.model, part).unwrap();
+        assert!((bounds.1 - bounds.0 - size).length() < 1e-6);
+        let part = details.part.unwrap();
+        assert!((part.blank - size).length() < 1e-6);
+        assert!((part.finished - size).length() < 1e-6);
+        assert_eq!(details.bores.len(), 2);
+        let rows: Vec<_> = details.machining.entries().collect();
+        assert!(rows.iter().any(|row| row.contains("Ø8.000 mm") && row.contains("12.000 mm")
+            && row.contains("X 120.000 mm") && row.contains("Y 30.000 mm") && row.contains("Z+")));
+        assert!(rows.iter().any(|row| row.contains("Ø10.000 mm") && row.contains(tr!("drawings.through"))));
+        assert_eq!(scene.geometry.stock.as_ref(), &model);
+    }
+
+    #[test]
+    fn drawings_save_view_frames_sections_annotations_and_resolve_section_edges() {
+        use benchup_core::document::{DrawingAnchor, DrawingAnnotation, DrawingView};
+        let (mut model, part) = drawing_board(DVec3::new(0.6, 0.1, 0.03));
+        let mut sheet = DrawingSheet {
+            object: Some(part),
+            section: Some(DrawingSection { axis: Axis::Y, position: 0.5 }),
+            ..Default::default()
+        };
+        sheet.view_layout.insert(8, DrawingView { scale: Some(2), frame: Some([0.5, 0.1, 0.5, 0.5]) });
+        let edge = model.edges.values().find(|edge| {
+            let (a, b) = model.points(edge);
+            (a.y - b.y).abs() > 0.09
+        }).unwrap().id;
+        sheet.annotations.push(DrawingAnnotation {
+            view: 8, kind: DrawingTool::Center, tolerance: None, anchors: vec![DrawingAnchor::SectionEdge(edge)],
+            label: [0.4, 0.5], text: String::new(),
+        });
+        let restored: DrawingSheet = serde_json::from_str(&serde_json::to_string(&sheet).unwrap()).unwrap();
+        assert_eq!(restored, sheet);
+        assert_eq!(layout::view_scale(&restored, 8), Some(2));
+        assert_eq!(layout::view_rect(&restored, 8, [1000, 500], ([0, 0], [10, 10])),
+            ([500, 50], [500, 250]));
+        let plane = layout::cut_plane(restored.section.unwrap(), (DVec3::ZERO, DVec3::new(0.6, 0.1, 0.03))).unwrap();
+        let outline = layout::section_outline(&model, plane);
+        assert!(!outline.is_empty());
+        assert!(outline.iter().flatten().all(|p| (p.y - 0.05).abs() < 1e-8));
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400., 200.));
+        let camera = screenshots::fitted_camera(&[DVec3::ZERO, DVec3::new(0.6, 0.1, 0.03)],
+            &Camera::default(), 3, [400, 200]);
+        let mut ink = layout::Ink::default();
+        let annotation = &restored.annotations[0];
+        let units = benchup_core::UnitSettings::default();
+        assert!(layout::annotation_ink(annotation, &model, &Default::default(), Some(plane),
+            &camera, rect, rect, units, None, &mut ink).is_some());
+        model.edges.remove(&edge);
+        assert!(layout::annotation_ink(annotation, &model, &Default::default(), Some(plane),
+            &camera, rect, rect, units, None, &mut ink).is_none());
+    }
+
+    #[test]
+    fn drawings_bookshelf_section_has_independent_scale_and_cut_geometry() {
+        let doc = project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
+        let scene = Scene::new(doc.name, doc.display, doc.model);
+        let mut sheet = DrawingSheet {
+            views: [true, true, false, false],
+            scale: Some(10),
+            section: Some(DrawingSection::default()),
+            ..Default::default()
+        };
+        sheet.view_layout.insert(8, benchup_core::document::DrawingView { scale: Some(5), ..Default::default() });
+        let prefs = Preferences { paper: Paper::Letter, ..Default::default() };
+        let settings = settings(&sheet, &prefs);
+        assert_eq!(sheet_views(&settings, &sheet), [1, 2, 8]);
+        assert_eq!(uniform_scale(&sheet), None);
+        assert_eq!(layout::view_scale(&sheet, 2), Some(10));
+        assert_eq!(layout::view_scale(&sheet, 8), Some(5));
+        let set = DrawingSet { sheets: vec![sheet], ..Default::default() };
+        let (drawing, details) = scene.capture_sheet(&set, 0, Default::default()).unwrap();
+        let mut entities = renderer::EntityCache::default();
+        entities.update(&drawing.model);
+        let (_, bounds) = screenshots::capture_points(&drawing.model, &entities);
+        let plane = layout::cut_plane(details.drawing.section.unwrap(), bounds.unwrap()).unwrap();
+        let cut = layout::section_outline(&drawing.model, plane);
+        assert!(!cut.is_empty());
+        assert!(cut.iter().flatten().all(|p| (p.y - plane.1).abs() < 1e-8));
+        assert!(sheet_parts(&drawing.model, Default::default(), &entities, true).len() > 1);
+    }
+
+    #[test]
+    fn drawings_export_scope_respects_inclusion_without_editing_the_current_sheet() {
+        let mut set = DrawingSet {
+            sheets: ["Assembly", "Detail", "Top"].map(|title| DrawingSheet {
+                title: title.into(),
+                included: title != "Detail",
+                ..Default::default()
+            }).to_vec(),
+            designer: "Ada".into(),
+            ..Default::default()
+        };
+        let model = Model::default();
+        let current = ExportScope::Current.snapshot(&set, 1);
+        assert_eq!(current.designer, "Ada");
+        assert_eq!(current.sheets.len(), 1);
+        assert_eq!(current.sheets[0].title, "Detail");
+        assert_eq!(DrawingSheetInfo::for_sheet(&current, 0, &model).page, "1 / 1");
+        assert!(!set.sheets[1].included);
+        let all = ExportScope::All.snapshot(&set, 1);
+        assert_eq!(all.sheets, [set.sheets[0].clone(), set.sheets[2].clone()]);
+
+        set.sheets[0].object = Some(999);
+        assert!(ExportScope::Current.available(&set, 1, &model));
+        assert!(!ExportScope::Current.available(&set, 0, &model));
+        assert!(!ExportScope::All.available(&set, 1, &model));
+        set.sheets[0].included = false;
+        assert!(ExportScope::All.available(&set, 1, &model));
+        set.sheets[2].included = false;
+        assert!(!ExportScope::All.available(&set, 1, &model));
+        assert!(ExportScope::Current.available(&set, 1, &model));
+        set.sheets.clear();
+        assert!(!ExportScope::Current.available(&set, 0, &model));
+        assert!(!ExportScope::All.available(&set, 0, &model));
+    }
+
+    #[test]
+    fn drawings_pdf_keeps_continuation_rows_and_vector_annotations() {
+        let mut ink = layout::Ink::default();
+        ink.line(egui::pos2(10., 10.), egui::pos2(50., 10.), 1.);
+        ink.label(egui::pos2(30., 15.), "520 mm", 12., true);
+        let mut pages = vec![screenshots::PdfImage::encode(&image::RgbaImage::new(100, 100), 0).drawing(ink)];
+        let paper = [210., 297.];
+        let rows: Vec<_> = (0..150).map(|i| format!("Machining item {i:03}")).collect();
+        let header = sheet_heading("Bookcase", "Section");
+        let continuation = screenshots::drawing_continuation(paper, &header, "Section", &rows);
+        assert!(continuation.len() > 2);
+        for lines in continuation { pages.push(screenshots::PdfImage::continuation(&header, lines)); }
+        let count = pages.len();
+        let result = String::from_utf8_lossy(&screenshots::pdf_book(paper, pages, "Bookcase", "Drawings", &[])).into_owned();
+        assert_eq!(result.matches("/Type /Page ").count(), count);
+        assert_eq!(result.matches("/Logo Do").count(), count);
+        assert_eq!(result.matches(r"(Section \267 Bookcase) Tj").count(), count - 1);
+        assert!(result.contains("(Bookcase) Tj"));
+        assert!(result.contains("(520 mm) Tj"));
+        for item in rows { assert!(result.contains(&format!("({item}) Tj"))); }
+    }
 
     #[test]
     fn drawings_wine_rack_groups_both_neck_cradles() {
@@ -2527,13 +3052,34 @@ mod tests {
     }
 
     #[test]
-    fn drawing_preview_resolution_tracks_zoom_and_display_density() {
-        let fit = egui::vec2(800., 566.);
-        assert_eq!(preview_extent(fit, 1., 8192), 900);
-        assert_eq!(preview_extent(fit * 2., 1., 8192), 2048);
-        assert_eq!(preview_extent(fit, 2., 8192), 2048);
-        assert_eq!(preview_extent(fit * 3., 2., 8192), 4096);
-        assert_eq!(preview_extent(fit * 3., 2., 2048), 2048);
+    fn preview_controls_share_one_height() {
+        use crate::test_ui::ContextExt as _;
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut doc = Document::default();
+        doc.drawings.sheets.push(Default::default());
+        let mut prefs = Preferences { zoom: 125., ..Default::default() };
+        let mut heights = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 400.))),
+                ..Default::default()
+            };
+            let output = ctx.run_test_ui(input, |ui| preview_controls(ui, &doc, &mut prefs));
+            heights.clear();
+            for shape in &output.shapes {
+                if let egui::Shape::Rect(rect) = &shape.shape
+                    && rect.stroke.width > 0.
+                    && rect.stroke.color.a() > 0
+                {
+                    heights.push(rect.rect.height());
+                }
+            }
+        }
+        // The sheet picker, the zoom group and Fit page.
+        assert_eq!(heights.len(), 3, "{heights:?}");
+        assert!(heights.iter().all(|height| (height - heights[0]).abs() <= 2.), "{heights:?}");
+        assert!(heights.iter().all(|height| (30. ..=32.).contains(height)), "{heights:?}");
     }
 
     #[test]
@@ -2972,7 +3518,7 @@ mod tests {
                 .unwrap();
             let page = capture.poll_sheet(&ctx).unwrap().unwrap();
             assert!(page.pixels().filter(|p| p[3] > 0).count() > 1000);
-            pages.push(page);
+            pages.push(screenshots::PdfImage::encode(&page, pages.len()).drawing(capture.drawing_ink));
             captions.push(caption(
                 sheet,
                 &scene.geometry.stock,
@@ -2983,16 +3529,17 @@ mod tests {
             ));
         }
         let settings = settings(&doc.drawings.sheets[0], &prefs);
-        let pdf = screenshots::pdf_pages(
+        let page_count = pages.len();
+        let pdf = screenshots::pdf_book(
             settings.paper_mm(),
-            &pages,
+            pages,
             &doc.name,
             tr!("app.main_section.drawings"),
             &captions,
         );
         let raw = String::from_utf8_lossy(&pdf);
-        assert_eq!(raw.matches("/Type /Page ").count(), pages.len());
-        assert_eq!(raw.matches("/Logo Do").count(), pages.len());
+        assert_eq!(raw.matches("/Type /Page ").count(), page_count);
+        assert_eq!(raw.matches("/Logo Do").count(), page_count);
         if let Some(dir) = std::env::var_os("BENCHUP_PDF_QA_DIR") {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(std::path::Path::new(&dir).join("drawings.pdf"), pdf).unwrap();

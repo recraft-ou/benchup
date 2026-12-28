@@ -34,6 +34,23 @@ fn volume(model: &Model, ids: &BTreeSet<u64>) -> f64 {
     ids.iter().map(|id| model.solid_volume(*id).unwrap()).sum()
 }
 #[test]
+fn intersect_keeps_submillimeter_faces_above_document_precision() {
+    // Two 10 mm blocks overlap by 0.25 mm along each axis. Each face
+    // of the result measures 0.0625 mm² and is well above EPS².
+    let mut model = Model::default();
+    let a = add_box(&mut model, DVec3::ZERO, DVec3::splat(0.010));
+    let b = add_box(&mut model, DVec3::splat(0.00975), DVec3::splat(0.01975));
+    let result = model.boolean_solids(a, b, SolidOperation::Intersect).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(model.faces.len(), 6);
+    assert!((volume(&model, &result) - 0.00025_f64.powi(3)).abs() < 1e-16);
+    for face in model.faces.values() {
+        assert!((model.face_area(face) - 0.00025_f64.powi(2)).abs() < 1e-13);
+    }
+    model.validate().unwrap();
+}
+
+#[test]
 fn overlapping_boxes_union_intersection_trim_and_split_have_correct_volumes() {
     for (operation, expected, pieces) in [
         (SolidOperation::Union, 12., 1),
@@ -111,6 +128,46 @@ fn booleans_are_undoable_and_invalid_or_locked_operands_do_not_mutate() {
     assert_eq!(model, before);
 }
 #[test]
+fn disjoint_lines_skip_face_search_but_still_close_and_split() {
+    let mut m = Model::default();
+    crate::faces::FACE_SEARCHES.set(0);
+    for i in 0..32 {
+        let a = DVec3::Y * i as f64;
+        m.add_edge(a, a + DVec3::X).unwrap();
+    }
+    let searches = crate::faces::FACE_SEARCHES.get();
+    assert_eq!(m.vertices.len(), 64);
+    assert_eq!(m.edges.len(), 32);
+    m.add_edge(DVec3::ZERO, DVec3::Y).unwrap();
+    m.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
+    assert_eq!(m.faces.len(), 1);
+    m.add_edge(0.5 * DVec3::X, 0.5 * DVec3::X - DVec3::Y).unwrap();
+    assert_eq!(m.faces.values().next().unwrap().vertices.len(), 5);
+    m.validate().unwrap();
+    assert_eq!(searches, 0, "isolated lines cannot close a face");
+}
+
+#[test]
+#[ignore = "Manual drawing throughput measurement"]
+fn disjoint_drawing_timing() {
+    for n in [128, 512, 1024] {
+        for trial in 0..3 {
+            let mut m = Model::default();
+            let start = std::time::Instant::now();
+            for i in 0..n {
+                let a = DVec3::Y * i as f64;
+                m.add_edge(a, a + DVec3::X).unwrap();
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            m.validate().unwrap();
+            assert_eq!(m.edges.len(), n);
+            assert_eq!(m.vertices.len(), 2 * n);
+            eprintln!("DISJOINT {n} {trial} {ms:.3}");
+        }
+    }
+}
+
+#[test]
 fn disjoint_touching_and_nested_solids() {
     for (min, max, union) in [
         (DVec3::new(3., 0., 0.), DVec3::new(4., 1., 1.), 9.),
@@ -125,6 +182,39 @@ fn disjoint_touching_and_nested_solids() {
         model.validate().unwrap();
     }
 }
+#[test]
+fn qa_constrained_move_preview_matches_commit() {
+    let mut m = Model::default();
+    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let vertex = m.edges[&edge].a;
+    m.constrain(vertex, m.fixed_constraint(vertex).unwrap()).unwrap();
+    let selection = BTreeSet::from([edge]);
+    let plan = crate::modeling::MovePreview::new(&m, &selection).unwrap();
+    let mut preview = m.clone();
+    assert!(m.move_selection(&selection, DVec3::Y).is_err());
+    assert!(plan.update(&mut preview, DVec3::Y).is_err());
+    plan.update(&mut preview, DVec3::ZERO).unwrap();
+    assert_eq!(preview, m);
+}
+
+#[test]
+fn qa_constrained_move_checks_shared_vertices_and_valid_translation() {
+    let mut m = Model::default();
+    let a = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let b = m.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
+    m.constrain(b, crate::Constraint::Length(1.)).unwrap();
+    let mut preview = m.clone();
+    let one = BTreeSet::from([a]);
+    let plan = crate::modeling::MovePreview::new(&m, &one).unwrap();
+    assert!(plan.update(&mut preview, DVec3::X).is_err());
+    assert!(m.move_selection(&one, DVec3::X).is_err());
+    let both = BTreeSet::from([a, b]);
+    let plan = crate::modeling::MovePreview::new(&m, &both).unwrap();
+    plan.update(&mut preview, DVec3::Z).unwrap();
+    m.move_selection(&both, DVec3::Z).unwrap();
+    assert_eq!(preview, m);
+}
+
 #[test]
 fn flip_preserves_component_links_and_reflected_frames_when_editing_and_copying() {
     let mut model = box_model(DVec3::ZERO, DVec3::new(4., 2., 1.));
@@ -176,6 +266,35 @@ fn flip_preserves_component_links_and_reflected_frames_when_editing_and_copying(
     let pasted = model.paste_entities(&copy, DVec3::Y * 5.);
     assert_eq!(pasted.len(), 1);
     model.validate().unwrap();
+}
+
+#[test]
+fn qa_constrained_scale_preview_matches_commit() {
+    let mut m = Model::default();
+    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    m.define_length(None, "Rail", 1.).unwrap();
+    m.constrain(edge, crate::Constraint::Variable("Rail".into())).unwrap();
+    let selection = BTreeSet::from([edge]);
+    let plan = crate::modeling::ScalePreview::new(&m, &selection).unwrap();
+    let mut preview = m.clone();
+    assert!(m.scale_selection(&selection, DVec3::ZERO, 2.).is_err());
+    assert!(plan.update(&mut preview, DVec3::ZERO, 2., None).is_err());
+    assert!(plan.gpu_factors(DVec3::ZERO, 2., None).is_none());
+}
+
+#[test]
+fn qa_constrained_scale_unrelated_edge_can_still_use_gpu() {
+    let mut m = Model::default();
+    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let other = m.add_edge(DVec3::Y, DVec3::Y + DVec3::X).unwrap();
+    m.constrain(edge, crate::Constraint::Length(1.)).unwrap();
+    let selection = BTreeSet::from([other]);
+    let plan = crate::modeling::ScalePreview::new(&m, &selection).unwrap();
+    let mut preview = m.clone();
+    assert!(plan.gpu_factors(DVec3::ZERO, 2., None).is_some());
+    plan.update(&mut preview, DVec3::ZERO, 2., None).unwrap();
+    m.scale_selection(&selection, DVec3::ZERO, 2.).unwrap();
+    assert_eq!(preview, m);
 }
 
 #[test]
@@ -604,6 +723,65 @@ fn surface_intersections_preserve_holes_and_follow_component_edit_contexts() {
 }
 
 #[test]
+fn qa_shrink_past_bore_is_atomic() {
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    m.drill(face, point, 0.01, None).unwrap();
+    let edge = *m.objects[&board].entities.iter().find(|id| {
+        m.edges.get(id).is_some_and(|e| (m.edge_length(e) - 0.3).abs() < 1e-7)
+    }).unwrap();
+    m.define_length(None, "Width", 0.3).unwrap();
+    m.constrain(edge, crate::Constraint::Variable("Width".into())).unwrap();
+    let before = m.clone();
+    let result = m.define_length(Some("Width"), "Width", 0.09);
+    eprintln!("SHRINK {result:?} validation={:?} volume={:?}", m.validate(), m.solid_volume(board));
+    if result.is_ok() {
+        let entry = &m.faces[&face];
+        let plane = crate::faces::plane(&m, &entry.vertices).unwrap();
+        let ring: Vec<_> = entry.vertices.iter().map(|v| plane.project(m.vertices[v].position)).collect();
+        for id in entry.holes.iter().flatten() {
+            assert!(crate::faces::in_polygon(plane.project(m.vertices[id].position), &ring, false));
+        }
+        assert!(m.solid_volume(board).is_ok());
+    } else {
+        assert_eq!(m, before);
+    }
+}
+
+#[test]
+fn resizing_stock_checks_the_bore_plane_and_keeps_safe_width_edits() {
+    for depth in [None, Some(0.008)] {
+        for (start, end) in [(0.3, 0.28), (0.3, 0.1), (0.02, 0.012)] {
+            let mut m = Model::default();
+            let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+            let point = DVec3::new(0.15, 0.1, 0.02);
+            let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+            m.drill(face, point, 0.01, depth).unwrap();
+            let edge = *m.objects[&board].entities.iter().find(|id| {
+                m.edges.get(id).is_some_and(|e| (m.edge_length(e) - start).abs() < 1e-7)
+            }).unwrap();
+            m.define_length(None, "Panel", start).unwrap();
+            m.constrain(edge, crate::Constraint::Variable("Panel".into())).unwrap();
+            let original = m.clone();
+            let result = m.define_length(Some("Panel"), "Panel", end);
+            eprintln!("STOCK {depth:?} {start} -> {end} {result:?}");
+            if result.is_ok() {
+                assert_ne!(end, 0.1);
+                assert_eq!(m.drills().len(), 1);
+                assert!((m.edge_length(&m.edges[&edge]) - end).abs() < 1e-7);
+            } else {
+                assert_ne!(end, 0.28);
+                assert!(m == original);
+            }
+            m.validate().unwrap();
+            assert!(m.solid_volume(board).unwrap() > 0.);
+        }
+    }
+}
+
+#[test]
 fn drill_is_local_to_group_and_rejects_invalid_cuts_atomically() {
     let mut m = Model::default();
     let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
@@ -674,4 +852,510 @@ fn drill_edit_and_clean_heal_only_the_selected_hole() {
     assert_eq!(m.edges, before.edges);
     assert_eq!(m.vertices, before.vertices);
     assert_eq!(m.hidden, before.hidden);
+}
+
+#[test]
+fn qa_scaled_grid_noop_layout_preserves_centers() {
+    use crate::drill::{DrillEdit, DrillSettings};
+    use crate::drill_grid::{Align, Grid};
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    grid.columns.align = Align::Pointer;
+    grid.rows.align = Align::Pointer;
+    let settings = DrillSettings { diameter: 0.006, depth: None };
+    let key = m.drill_grid(face, point, grid, settings).unwrap();
+    let selected = BTreeSet::from([board]);
+    let plan = crate::modeling::ScalePreview::new(&m, &selected).unwrap();
+    let mut preview = m.clone();
+    plan.update(&mut preview, DVec3::ZERO, 1.5, None).unwrap();
+    plan.update(&mut preview, DVec3::ZERO, 2., None).unwrap();
+    let original = m.clone();
+    assert!(m.scale_selection(&selected, DVec3::ZERO, 0.001).is_err());
+    assert_eq!(m, original);
+    assert!(plan.gpu_factors(DVec3::ZERO, 0.001, None).is_none());
+    m.scale_selection(&selected, DVec3::ZERO, 2.).unwrap();
+    assert_eq!(preview.drill_patterns, m.drill_patterns);
+    let mut history = History::default();
+    history.record("Scale", original.clone(), &m);
+    assert!(history.undo(&mut m));
+    assert_eq!(m, original);
+    assert!(history.redo(&mut m));
+    let before = m.drills();
+    assert_eq!(before.len(), 4);
+    let current = m.drill_patterns[&key].grid;
+    m.edit_drill(key, DrillEdit::Layout(current, before[&key].settings)).unwrap();
+    let after = m.drills();
+    for hole in before.values() {
+        assert!(after.values().any(|h| h.center.distance(hole.center) < 1e-7), "missing {:?}", hole.center);
+    }
+}
+
+#[test]
+fn plane_scaled_grid_keeps_in_plane_offsets_on_relayout() {
+    use crate::drill::{DrillEdit, DrillSettings};
+    use crate::drill_grid::{Align, Grid};
+    use crate::inference::{Axis, AxisConstraint};
+    let mut model = Model::default();
+    let board = add_box(&mut model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = model.faces.values().find(|f| model.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    grid.columns.align = Align::Pointer;
+    grid.rows.align = Align::Pointer;
+    let settings = DrillSettings { diameter: 0.006, depth: None };
+    let key = model.drill_grid(face, point, grid, settings).unwrap();
+    let selected = BTreeSet::from([board]);
+    let plan = crate::modeling::ScalePreview::new(&model, &selected).unwrap();
+    let mut preview = model.clone();
+    for (lock, pitch) in [
+        (AxisConstraint::Plane(Axis::Z), 0.064),
+        (AxisConstraint::Axis(Axis::Z), 0.032),
+    ] {
+        let mut m = model.clone();
+        plan.update(&mut preview, DVec3::ZERO, 2., Some(lock)).unwrap();
+        m.scale_selection_constrained(&selected, DVec3::ZERO, 2., Some(lock)).unwrap();
+        assert_eq!(preview.drill_patterns, m.drill_patterns);
+        let before = m.drills();
+        let current = m.drill_patterns[&key].grid;
+        assert!((current.columns.pitch - pitch).abs() < 1e-9, "grid pitch after {lock:?}");
+        m.edit_drill(key, DrillEdit::Layout(current, before[&key].settings)).unwrap();
+        let after = m.drills();
+        assert_eq!(after.len(), 4);
+        for hole in before.values() {
+            assert!(after.values().any(|h| h.center.distance(hole.center) < 1e-7));
+        }
+    }
+    model.rotate_selection(&selected, DVec3::ZERO, DVec3::X, 37.).unwrap();
+    let basis = glam::DMat3::from_rotation_x(37_f64.to_radians());
+    model.scale_selection_in_basis(&selected, DVec3::ZERO, basis, DVec3::new(2., 2., 0.75)).unwrap();
+    assert!((model.drill_patterns[&key].grid.columns.pitch - 0.064).abs() < 1e-9);
+}
+
+#[test]
+fn drill_pattern_history_geometry_and_conversion() {
+    use crate::drill::{DrillEdit, DrillSettings};
+    use crate::drill_grid::{Align, Axis, Grid};
+    let mut doc = crate::Document::default();
+    let m = &mut doc.model;
+    let board = add_box(m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.13, 0.09, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    m.drill(face, DVec3::new(0.025, 0.025, 0.02), 0.008, None).unwrap();
+    let stock = m.clone();
+    m.drill(face, point, 0.008, None).unwrap();
+    let single = m.clone();
+    let id = *m.drills().keys().last().unwrap();
+    let mut grid = Grid { dynamic: true, axis: Axis::X, ..Default::default() };
+    grid.rows.align = Align::Pointer;
+    grid.columns.align = Align::Pointer;
+    let mut settings = DrillSettings { diameter: 0.008, depth: None };
+    let leader = m.edit_drill(id, DrillEdit::Layout(grid, settings)).unwrap().unwrap();
+    doc.history.record("Pattern", single.clone(), m);
+    let mut loaded = crate::Document::from_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let m = &mut loaded.model;
+    assert_eq!(m, &doc.model);
+    assert!(loaded.history.undo(m));
+    assert_eq!(m, &single);
+    assert!(loaded.history.redo(m));
+    let member = m.drill_patterns[&leader].members[3];
+    assert_eq!(m.drill_leader(member), leader);
+    grid.columns.count = 3;
+    grid.columns.pitch = 0.04;
+    grid.angle = 30.;
+    settings.depth = Some(0.007);
+    settings.diameter = 0.01;
+    let new = m.edit_drill(member, DrillEdit::Layout(grid, settings)).unwrap().unwrap();
+    assert_eq!(m.drills().len(), 7);
+    assert_eq!(m.drill_patterns[&new].grid, grid);
+    assert!(m.solid_volume(board).unwrap() < stock.solid_volume(board).unwrap());
+    let edited = m.clone();
+    let mut bad = grid;
+    bad.columns.pitch = 0.001;
+    assert!(m.edit_drill(new, DrillEdit::Layout(bad, settings)).is_err());
+    assert_eq!(m, &edited);
+    m.edit_drill(new, DrillEdit::Unlink).unwrap();
+    assert!(m.drill_patterns.is_empty());
+    assert_eq!(m.faces, edited.faces);
+    m.change_drill(new, None).unwrap();
+    assert_eq!(m.drills().len(), 6);
+    let mut restored = edited;
+    restored.change_drill(new, None).unwrap();
+    assert_eq!(restored.faces, stock.faces);
+    assert_eq!(restored.edges, stock.edges);
+    assert!(restored.drill_patterns.is_empty());
+}
+
+#[test]
+fn full_size_drill_grids_are_editable_solids() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::{Grid, MAX_COUNT};
+    let mut stock = Model::default();
+    let board = add_box(&mut stock, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = stock.faces.values().find(|f| stock.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    for (n, depth) in [(8, None), (MAX_COUNT, Some(0.01)), (MAX_COUNT, None)] {
+        let mut m = stock.clone();
+        grid.rows.count = n;
+        grid.columns.count = n;
+        let begin = std::time::Instant::now();
+        let key = m.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth }).unwrap();
+        eprintln!("LARGE {n} {depth:?} {:?}", begin.elapsed());
+        assert_eq!(m.drills().len(), n*n);
+        let bore_area = 16. * 0.003_f64.powi(2) * (std::f64::consts::TAU / 32.).sin();
+        let expected = 0.005 - bore_area * depth.unwrap_or(0.02) * (n*n) as f64;
+        assert!((m.solid_volume(board).unwrap() - expected).abs() < 1e-9);
+        let mut doc = crate::Document { model: m, ..Default::default() };
+        doc = crate::Document::from_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let member = doc.model.drill_patterns[&key].members[n*n-1];
+        doc.model.change_drill(member, None).unwrap();
+        assert_eq!(doc.model.faces, stock.faces);
+        assert_eq!(doc.model.edges, stock.edges);
+    }
+}
+
+#[test]
+fn drill_legacy_grid_requires_explicit_complete_match() {
+    use crate::drill::DrillEdit;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    let plane = crate::faces::plane(&m, &m.faces[&face].vertices).unwrap();
+    let centers: Vec<_> = grid.layout(&m, face, plane, point).centers().collect();
+    m.drill_pattern(face, &centers, 0.008, None).unwrap();
+    let id = *m.drills().keys().last().unwrap();
+    let old = m.clone();
+    grid.rows.count = 3;
+    assert!(m.edit_drill(id, DrillEdit::Link(grid)).is_err());
+    assert_eq!(m, old);
+    grid.rows.count = 2;
+    let key = m.edit_drill(id, DrillEdit::Link(grid)).unwrap().unwrap();
+    assert_eq!(m.faces, old.faces);
+    assert_eq!(m.drill_leader(id), key);
+    let copy = m.copy_entities(&std::collections::BTreeSet::from([board]));
+    m.paste_entities(&copy, DVec3::X);
+    assert_eq!(m.drill_patterns.len(), 2);
+    m.change_drill(id, None).unwrap();
+    assert_eq!(m.drills().len(), 4);
+    assert_eq!(m.drill_patterns.len(), 1);
+}
+
+#[test]
+fn qa_grid_axis_scale_keeps_pattern_operations_reachable() {
+    use crate::drill::{DrillEdit, DrillSettings};
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let grid = Grid { dynamic: true, ..Default::default() };
+    let settings = DrillSettings { diameter: 0.006, depth: None };
+    let key = m.drill_grid(face, point, grid, settings).unwrap();
+    let original = m.clone();
+    for factors in [DVec3::new(1.,1.,2.), DVec3::new(1.5,1.,1.)] {
+        let mut scaled = original.clone();
+        let result = scaled.scale_selection_in_basis(&[board].into(), DVec3::ZERO, glam::DMat3::IDENTITY, factors);
+        if result.is_err() {
+            assert!(scaled == original);
+            assert_ne!(factors, DVec3::new(1.,1.,2.));
+            continue;
+        }
+        scaled.validate().unwrap();
+        let persisted = serde_json::from_str::<Model>(&serde_json::to_string(&scaled).unwrap()).unwrap();
+        assert!(persisted == scaled);
+        let count = scaled.drills().len();
+        let edit = scaled.edit_drill(key, DrillEdit::Remove);
+        eprintln!("AXES {factors:?} recognized={count} patterns={} removal={edit:?}",persisted.drill_patterns.len());
+        assert!(count == 4 && edit.is_ok(), "grid survives as unusable metadata");
+    }
+}
+
+#[test]
+fn constrained_grid_scale_matches_preview_and_accepts_the_local_bore_axis() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    use crate::inference::{Axis, AxisConstraint};
+    use crate::modeling::ScalePreview;
+    let mut model = Model::default();
+    let board = add_box(&mut model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = model.faces.values().find(|f| model.face_contains(f, point, false)).unwrap().id;
+    let grid = Grid { dynamic: true, ..Default::default() };
+    let settings = DrillSettings { diameter: 0.006, depth: Some(0.008) };
+    model.drill_grid(face, point, grid, settings).unwrap();
+    let selected = [board].into();
+    let plan = ScalePreview::new(&model, &selected).unwrap();
+    for (lock, allowed) in [
+        (AxisConstraint::Axis(Axis::X), false),
+        (AxisConstraint::Axis(Axis::Z), true),
+        (AxisConstraint::Plane(Axis::Z), true),
+        (AxisConstraint::Plane(Axis::Y), false),
+    ] {
+        let mut preview = model.clone();
+        let mut committed = model.clone();
+        assert_eq!(plan.update(&mut preview, DVec3::ZERO, 1.5, Some(lock)).is_ok(), allowed);
+        if !allowed {
+            assert!(plan.gpu_factors(DVec3::ZERO, 1.5, Some(lock)).is_none());
+        }
+        let result = committed.scale_selection_constrained(&selected, DVec3::ZERO, 1.5, Some(lock));
+        assert_eq!(result.is_ok(), allowed);
+        if allowed {
+            assert_eq!(committed.drills().len(), 4);
+            assert_eq!(preview.vertices, committed.vertices);
+        } else {
+            assert!(committed == model);
+        }
+    }
+    model.rotate_selection(&selected, DVec3::ZERO, DVec3::X, 37.).unwrap();
+    let basis = glam::DMat3::from_rotation_x(37_f64.to_radians());
+    model.scale_selection_in_basis(&selected, DVec3::ZERO, basis, DVec3::new(1., 1., 1.5)).unwrap();
+    assert_eq!(model.drills().len(), 4);
+    let saved = model.clone();
+    assert!(model.scale_selection_in_basis(&selected, DVec3::ZERO, basis, DVec3::new(1., 1.5, 1.)).is_err());
+    assert!(model == saved);
+}
+
+#[test]
+fn qa_peer_driver_survives_drill() {
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let piece = m.objects.get_mut(&board).unwrap();
+    piece.kind = crate::ObjectKind::Component { definition: uuid::Uuid::new_v4() };
+    piece.definition_entities = piece.entities.iter().map(|&id| (id,id)).collect();
+    let copy = m.copy_entities(&BTreeSet::from([board]));
+    let peer = *m.paste_entities(&copy,DVec3::X).first().unwrap();
+    let edge = *m.objects[&peer].entities.iter().find(|id| {
+        m.edges.get(id).is_some_and(|e| (m.edge_length(e) - 0.3).abs() < 1e-7)
+    }).unwrap();
+    m.define_length(None,"Span",0.3).unwrap();
+    m.constrain(edge,crate::Constraint::Variable("Span".into())).unwrap();
+    m.drill(face,point,0.008,None).unwrap();
+    m.validate().unwrap();
+    assert_eq!(m.drills().len(),2);
+    assert_eq!(m.constraints.len(),1,"peer lost length constraint");
+    m.define_length(Some("Span"),"Span",0.35).unwrap();
+    let edge = *m.constraints.keys().next().unwrap();
+    assert_eq!(m.parent(edge),Some(peer));
+    assert!((m.edge_length(&m.edges[&edge])-0.35).abs()<1e-7);
+}
+
+#[test]
+fn drilling_an_instance_preserves_both_ends_of_a_rigid_peer_chain() {
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let piece = m.objects.get_mut(&board).unwrap();
+    piece.kind = crate::ObjectKind::Component { definition: uuid::Uuid::new_v4() };
+    piece.definition_entities = piece.entities.iter().map(|&id| (id, id)).collect();
+    let copy = m.copy_entities(&[board].into());
+    let left = *m.paste_entities(&copy, DVec3::Y).first().unwrap();
+    let right = *m.paste_entities(&copy, DVec3::Y * 2.).first().unwrap();
+    let edge = |m: &Model, id| {
+        *m.objects[&id].entities.iter().find(|e| {
+            m.edges.get(e).is_some_and(|e| (m.edge_length(e) - 0.3).abs() < 1e-7)
+        }).unwrap()
+    };
+    m.relate_edges(edge(&m, left), edge(&m, board), crate::RelationKind::Rigid).unwrap();
+    m.relate_edges(edge(&m, right), edge(&m, left), crate::RelationKind::Rigid).unwrap();
+    let check = |m: &Model| {
+        m.validate().unwrap();
+        assert_eq!(m.relations.len(), 2);
+        for (source, reference) in [(left, board), (right, left)] {
+            assert!(m.relations.iter().any(|(&key, link)| {
+                m.parent(key) == Some(source) && m.parent(link.reference) == Some(reference)
+            }));
+        }
+    };
+    m.drill(face, point, 0.008, None).unwrap();
+    check(&m);
+    assert_eq!(m.drills().len(), 3);
+    let mut m: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    m.move_selection(&[board].into(), DVec3::Z).unwrap();
+    check(&m);
+    assert!(m.drills().values().all(|hole| (hole.center.z - 1.02).abs() < 1e-7));
+    let id = *m.drills().keys().find(|&&id| m.parent(id) == Some(right)).unwrap();
+    m.change_drill(id, None).unwrap();
+    assert!(m.drills().is_empty());
+    check(&m);
+}
+
+#[test]
+fn drill_grid_component_peers_keep_separate_member_ids() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let piece = m.objects.get_mut(&board).unwrap();
+    piece.kind = crate::ObjectKind::Component { definition: uuid::Uuid::new_v4() };
+    piece.definition_entities = piece.entities.iter().map(|&id| (id, id)).collect();
+    let copy = m.copy_entities(&BTreeSet::from([board]));
+    m.paste_entities(&copy, DVec3::X);
+    let grid = Grid { dynamic: true, ..Default::default() };
+    let mut settings = DrillSettings { diameter: 0.006, depth: None };
+    let leader = m.drill_grid(face, point, grid, settings).unwrap();
+    assert_eq!(m.drill_patterns.len(), 2);
+    let peer = *m.drill_patterns.keys().find(|&&key| key != leader).unwrap();
+    assert_ne!(m.parent(peer), m.parent(leader));
+    settings.depth = Some(0.005);
+    let resized = m.change_drill(peer, Some(settings)).unwrap().unwrap();
+    assert_eq!(m.drill_patterns.len(), 2);
+    assert_eq!(m.drills().len(), 8);
+    assert!(m.drills().values().all(|h| h.settings.depth.is_some()));
+    m.change_drill(resized, None).unwrap();
+    assert!(m.drill_patterns.is_empty());
+    assert!(m.drills().is_empty());
+}
+
+#[test]
+fn drill_grid_new_walls_avoid_global_face_scans() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    grid.rows.count = 3;
+    grid.columns.count = 3;
+    for depth in [Some(0.008), None] {
+        let mut copy = m.clone();
+        crate::faces::RING_CALLS.set(0);
+        let key = copy.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth }).unwrap();
+        let calls = crate::faces::RING_CALLS.get();
+        assert_eq!(copy.drill_patterns[&key].members.len(), 9);
+        assert_eq!(copy.drills().len(), 9);
+        assert_eq!(copy.edges.len(), m.edges.len() + 9 * 96);
+        assert_eq!(copy.hidden.len(), m.hidden.len() + 9 * 32);
+        assert!(copy.solid_volume(board).unwrap() < m.solid_volume(board).unwrap());
+        assert!(calls < 16 * copy.faces.len(), "{calls} ring canonicalizations for {} faces", copy.faces.len());
+        copy.change_drill(key, None).unwrap();
+        assert_eq!(copy.faces, m.faces);
+        assert_eq!(copy.edges, m.edges);
+    }
+}
+
+#[test]
+#[ignore = "Manual grid construction timing"]
+fn drill_grid_construction_timing() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    let mut m = Model::default();
+    add_box(&mut m, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    for n in [1, 2, 4, 6] {
+        let mut grid = Grid { dynamic: true, ..Default::default() };
+        grid.rows.count = n;
+        grid.columns.count = n;
+        for rep in 0..3 {
+            let mut copy = m.clone();
+            crate::faces::RING_CALLS.set(0);
+            let start = std::time::Instant::now();
+            copy.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth: None }).unwrap();
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            let calls = crate::faces::RING_CALLS.get();
+            assert_eq!(copy.drills().len(), n * n);
+            let json = serde_json::to_vec(&copy).unwrap();
+            let mut digest = 0u64;
+            for b in json { digest = digest.wrapping_mul(31).wrapping_add(b as u64); }
+            eprintln!("GRID {n} {rep} {ms:.3} {calls} {digest}");
+        }
+    }
+}
+
+#[test]
+fn resize_grid_preserves_rim_ids_for_through_and_blind_drills() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::Grid;
+    for depth in [Some(0.008), None] {
+        let mut m = Model::default();
+        let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+        let point = DVec3::new(0.15, 0.1, 0.02);
+        let face = m
+            .faces
+            .values()
+            .find(|f| m.face_contains(f, point, false))
+            .unwrap()
+            .id;
+        let grid = Grid {
+            dynamic: true,
+            ..Default::default()
+        };
+        let settings = DrillSettings {
+            diameter: 0.006,
+            depth,
+        };
+        let key = m.drill_grid(face, point, grid, settings).unwrap();
+        m.rotate_selection(&[board].into(), DVec3::ZERO, DVec3::new(3., 1., 2.), 37.)
+            .unwrap();
+        let before = m.drills();
+        let last = m.drill_patterns[&key].members[3];
+        let edited = DrillSettings {
+            diameter: 0.009,
+            depth: depth.map(|_| 0.01),
+        };
+        let new = m.change_drill(last, Some(edited)).unwrap().unwrap();
+        let after = m.drills();
+        assert_eq!(after.len(), 4);
+        for (a, b) in before.values().zip(after.values()) {
+            assert_eq!(a.top, b.top);
+            assert_eq!(a.bottom, b.bottom);
+            assert!(a.center.distance(b.center) < 1e-7);
+            assert!((b.settings.diameter - edited.diameter).abs() < 1e-7);
+        }
+        m.change_drill(new, None).unwrap();
+        assert!(m.drills().is_empty());
+        m.validate().unwrap();
+    }
+}
+
+#[test]
+fn resize_grid_preserves_an_oblique_exit_after_rotation() {
+    let mut m = box_model(DVec3::ZERO, DVec3::new(0.2, 0.1, 0.03));
+    let center = DVec3::new(0.1, 0.05, 0.03);
+    let face = m
+        .faces
+        .values()
+        .find(|f| m.face_contains(f, center, false))
+        .unwrap()
+        .id;
+    for v in m.vertices.values_mut().filter(|v| v.position.z < 0.001) {
+        v.position.z += v.position.x * 0.05;
+    }
+    let stock = m.solid_volume(face).unwrap();
+    m.drill(face, center, 0.006, None).unwrap();
+    let (id, hole) = m.drills().into_iter().next().unwrap();
+    let exit = hole.exit.unwrap();
+    m.rotate_selection(&m.root_entities(), center, DVec3::new(2., -4., 3.), 39.)
+        .unwrap();
+    let p = crate::faces::plane(&m, &m.faces[&exit].vertices).unwrap();
+    for diameter in [0.01, 0.004, 0.006] {
+        let edit = crate::drill::DrillSettings {
+            diameter,
+            depth: None,
+        };
+        assert_eq!(m.change_drill(id, Some(edit)).unwrap(), Some(id));
+        let actual = m.drills()[&id].clone();
+        assert_eq!(actual.bottom, hole.bottom);
+        assert_eq!(actual.edges, hole.edges);
+        for vertex in &actual.bottom {
+            let v = m.vertices[vertex].position;
+            assert!((v - p.origin).dot(p.normal).abs() < 1e-8);
+        }
+        // Area of a regular 32-gon times the thickness at its center.
+        let area = 16. * (std::f64::consts::TAU / 32.).sin() * (diameter / 2.).powi(2);
+        let removed = stock - m.solid_volume(face).unwrap();
+        assert!((removed - area * 0.025).abs() < 1e-10);
+    }
 }

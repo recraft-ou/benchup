@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>BenchUp prototype A · Assistant sign-in</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<script src="shared/theme.js"></script>
+<link rel="stylesheet" href="shared/workshop.css" />
+<style>
+  /* The app sits above a guide strip that belongs to the prototype, not to BenchUp. */
+  .shell { display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100vh; }
+  .app { height: auto; min-height: 0; }
+  .hdr-mid { display: flex; align-items: center; gap: 10px; }
+  .stage.plain { padding: 0 12px; }
+  .btn.on { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+  .tagpill { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--ok-bg); color: var(--ok-ink); margin-left: 6px; }
+  .tagpill.moved { background: var(--info-bg); color: var(--info-ink); }
+
+  /* Assistant panel */
+  aside.right { overflow: hidden; position: relative; }
+  .insp { overflow: auto; height: 100%; }
+  .asst { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .asst-head { display: flex; align-items: center; gap: 6px; padding: 10px 8px 10px 16px; border-bottom: 1px solid var(--line); }
+  .asst-head h2 { margin: 0; font-size: 14px; font-weight: 600; flex: 1; }
+  .acct { height: 26px; padding: 0 8px 0 10px; border-radius: 999px; border: 1px solid var(--line-strong); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+  .acct:hover { background: var(--hover); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; flex: none; }
+  .asst-body { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .asst-body p { margin: 0; line-height: 1.5; }
+  .asst-body h3 { margin: 0; font-size: 15px; font-weight: 600; }
+  .lead { color: var(--muted); }
+  .eyebrow { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; font-weight: 600; margin-top: 4px; }
+  .opt { border: 1px solid var(--line-strong); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .opt b { font-size: 14px; font-weight: 600; }
+  .opt p { color: var(--muted); font-size: 12.5px; }
+  .opt .btn { justify-content: center; width: 100%; height: 34px; margin-top: 4px; }
+  .fine { color: var(--faint); font-size: 12px; line-height: 1.45; }
+  .links { display: flex; flex-direction: column; border-top: 1px solid var(--line); margin-top: auto; padding-top: 4px; }
+  .linkrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 2px; text-align: left; width: 100%; }
+  .linkrow small { display: block; color: var(--muted); font-size: 12px; margin-top: 1px; }
+  .linkrow:hover { color: var(--accent); }
+  .linkrow + .linkrow { border-top: 1px solid var(--line); }
+  .links.inline { margin-top: -8px; border-top: 0; padding-top: 0; }
+  .wait { margin: auto 0; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; padding: 0 8px; }
+  .wait .btnrow { display: flex; gap: 8px; margin-top: 4px; }
+  .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
+  .spin.big { width: 22px; height: 22px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .bar { height: 6px; border-radius: 3px; background: var(--bg); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); transition: width .35s linear; }
+  .acts { display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+  .act { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  .act .st { width: 14px; height: 14px; display: grid; place-items: center; flex: none; color: var(--ok-ink); }
+  .act.now { color: var(--ink); font-weight: 500; }
+  .act.todo { color: var(--faint); }
+  .act.todo .st::after { content: ""; width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--line-strong); }
+
+  /* Conversation */
+  .msg-user { align-self: flex-end; max-width: 90%; background: var(--bg); border-radius: 12px 12px 4px 12px; padding: 9px 12px; line-height: 1.45; }
+  .msg-ai { line-height: 1.55; }
+  .change { border: 1px solid var(--line); border-radius: 10px; padding: 8px 8px 8px 12px; display: flex; align-items: center; gap: 10px; }
+  .change span { flex: 1; color: var(--muted); font-size: 12.5px; }
+  .change .btn { height: 28px; }
+  .notice { border: 1px solid var(--line-strong); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; background: var(--warn-bg); border-color: transparent; }
+  .notice b { color: var(--warn-ink); }
+  .notice .btnrow { display: flex; gap: 8px; margin-top: 4px; }
+  .notice .btn { background: var(--panel); }
+  .sugg { display: flex; flex-direction: column; gap: 6px; }
+  .sugg button { text-align: left; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); line-height: 1.4; }
+  .sugg button:hover { background: var(--hover); }
+  .asst-foot { border-top: 1px solid var(--line); padding: 12px; }
+  .composer { border: 1px solid var(--line-strong); border-radius: 12px; padding: 10px 8px 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .composer .ph { color: var(--faint); min-height: 34px; line-height: 1.45; }
+  .composer .row2 { display: flex; align-items: center; justify-content: space-between; color: var(--faint); font-size: 11.5px; }
+  .send { width: 28px; height: 28px; border-radius: 8px; background: var(--primary); color: var(--primary-ink); display: grid; place-items: center; }
+  .send.idle { background: var(--bg); color: var(--faint); }
+  .menu { position: absolute; top: 44px; right: 10px; width: 250px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--pop-shadow); padding: 6px; z-index: 5; }
+  .menu .who { padding: 8px 10px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; line-height: 1.4; }
+  .menu .who small { display: block; color: var(--muted); }
+  .menu button { display: block; width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; }
+  .menu button:hover { background: var(--hover); }
+  .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+
+  /* Live-editing feedback that BenchUp already has: status chip and markers. */
+  .agentchip { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 12px; border-radius: 999px; background: var(--glass-strong); border: 1px solid var(--line); box-shadow: var(--card-shadow); font-size: 12px; color: var(--accent); white-space: nowrap; }
+  .agentchip button { height: 24px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--ink); background: var(--panel); font-size: 12px; }
+  .marker { position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--card-shadow); display: grid; place-items: center; color: var(--accent); pointer-events: none; }
+
+  /* In-app dialog (shared Modal shell: least impactful action on the right). */
+  .modal-back { position: fixed; inset: 0; background: rgba(20,18,14,.38); display: grid; place-items: center; z-index: 30; }
+  .modal { width: 480px; display: flex; flex-direction: column; background: var(--panel); border-radius: 14px; box-shadow: var(--pop-shadow); border: 1px solid var(--line); }
+  .modal-body { padding: 20px 22px 6px; }
+  .modal h2 { margin: 0 0 8px; font-size: 17px; }
+  .modal p { margin: 0 0 12px; line-height: 1.5; }
+  .modal ol { margin: 0 0 14px; padding-left: 20px; line-height: 1.5; display: flex; flex-direction: column; gap: 6px; }
+  .modal .fine { margin-bottom: 8px; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px 18px; border-top: 1px solid var(--line); margin-top: 8px; }
+
+  /* The system browser: another program, so it keeps its own light look. */
+  .veil { position: fixed; inset: 0; background: rgba(20,18,14,.24); z-index: 40; }
+  .oswin { position: fixed; z-index: 41; left: 50%; top: 58px; transform: translateX(-50%); width: 600px; background: #fff; color: #1d2126; border-radius: 12px; box-shadow: 0 30px 80px rgba(0,0,0,.35), 0 0 0 1px rgba(0,0,0,.14); overflow: hidden; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .os-bar { display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 12px; background: #ecebe8; border-bottom: 1px solid #d9d6d0; }
+  .os-dots { display: flex; gap: 6px; }
+  .os-dots i { width: 11px; height: 11px; border-radius: 50%; background: #c9c6bf; }
+  .os-url { flex: 1; height: 26px; border-radius: 13px; background: #fff; border: 1px solid #d9d6d0; display: flex; align-items: center; gap: 6px; padding: 0 12px; font-size: 12px; color: #4a4f55; }
+  .os-sketch { background: #f6f5f2; color: #6f747b; font-size: 11.5px; padding: 7px 14px; border-bottom: 1px solid #e8e5df; }
+  .os-page { padding: 34px 64px 38px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 14px; }
+  .os-page .site { font-size: 13px; font-weight: 600; color: #6f747b; letter-spacing: .02em; }
+  .os-page h3 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; }
+  .os-page .as { color: #6f747b; font-size: 13px; }
+  .os-page ul { margin: 4px 0; padding: 14px 18px; list-style: none; text-align: left; display: flex; flex-direction: column; gap: 9px; color: #3d4248; font-size: 13.5px; background: #f6f5f2; border-radius: 10px; width: 100%; }
+  .os-page li { display: flex; gap: 8px; align-items: flex-start; line-height: 1.4; }
+  .os-page li .ic { margin-top: 2px; color: #3e7a52; }
+  .os-actions { display: flex; gap: 10px; margin-top: 4px; }
+  .os-btn { height: 38px; padding: 0 22px; border-radius: 10px; border: 1px solid #cfccc5; font-size: 14px; background: #fff; color: #1d2126; }
+  .os-btn.go { background: #1d2126; color: #fff; border-color: #1d2126; }
+
+  /* Prototype guide */
+  .guide { position: relative; z-index: 50; background: #1d2126; color: #cfd2d6; display: grid; grid-template-columns: 1fr auto; row-gap: 8px; column-gap: 16px; padding: 10px 16px 12px; font-size: 12.5px; }
+  .g-rail { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .g-title { color: #fff; font-weight: 600; margin-right: 6px; }
+  .g-group { color: #8b9096; font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; margin: 0 2px 0 12px; }
+  .g-step { height: 24px; min-width: 24px; padding: 0 7px; border-radius: 7px; color: #b9bcc1; font-size: 12px; }
+  .g-step:hover { background: #2b3037; color: #fff; }
+  .g-step.on { background: #fff; color: #1d2126; font-weight: 600; }
+  .g-nav { display: flex; gap: 6px; }
+  .g-nav button { height: 26px; padding: 0 12px; border-radius: 7px; border: 1px solid #3a4048; color: #fff; }
+  .g-nav button:hover { background: #2b3037; }
+  /* Two lines are always reserved, so the app keeps its size from step to step. */
+  .g-note { grid-column: 1 / -1; line-height: 1.5; max-width: 1240px; min-height: 3em; }
+  .g-note b { color: #fff; margin-right: 6px; }
+</style>
+</head>
+<body>
+<div class="shell">
+<div class="app">
+  <header>
+    <div class="brand">
+      <span class="mark">B</span>
+      <div class="project"><b>Bookcase</b><span>Modified · saved locally</span></div>
+      <button class="iconbtn" title="Undo"><i data-icon="undo"></i></button>
+      <button class="iconbtn" title="Redo"><i data-icon="redo"></i></button>
+    </div>
+    <div class="hdr-mid">
+      <nav class="stages">
+        <button class="stage active"><span class="n">1</span>Design</button>
+        <button class="stage"><span class="n">2</span>Joinery</button>
+        <button class="stage"><span class="n">3</span>Shaping</button>
+      </nav>
+      <nav class="stages">
+        <button class="stage plain"><i data-icon="cutlist" data-size="15"></i>Cut list</button>
+        <button class="stage plain"><i data-icon="estimate" data-size="15"></i>Estimate</button>
+        <button class="stage plain"><i data-icon="print" data-size="15"></i>Drawings</button>
+      </nav>
+    </div>
+    <div class="hdr-actions">
+      <button class="btn" id="asstBtn" title="Open the assistant"></button>
+      <button class="iconbtn" data-theme-toggle title="Dark mode"></button>
+      <button class="btn">Suggest a feature</button>
+    </div>
+  </header>
+
+  <div class="body">
+    <aside class="left">
+      <div class="aside-head"><h2>Parts<span class="count" id="partCount"></span></h2><button class="iconbtn" title="Add part"><i data-icon="plus" data-size="16"></i></button></div>
+      <div class="search"><i data-icon="search" data-size="15"></i><input placeholder="Find a part" /></div>
+      <div class="parts" id="parts"></div>
+    </aside>
+
+    <main id="main">
+      <svg class="vp" id="vp"></svg>
+      <div class="overlay" style="left:16px;top:16px">
+        <div class="seg"><button class="on"><i data-icon="cube" data-size="15"></i>3D</button><button>Front</button><button>Side</button><button>Top</button></div>
+      </div>
+      <div class="overlay" style="right:16px;top:16px">
+        <div class="seg"><button class="on">Wood</button><button>Grain</button><button>X-Ray</button></div>
+      </div>
+      <div id="live"></div>
+      <div class="toolstrip">
+        <div class="hint">Click an edge or face · Double-click a face for its edges · Drag to box select</div>
+        <div class="tools" id="tools"></div>
+      </div>
+    </main>
+
+    <aside class="right" id="right"></aside>
+  </div>
+</div>
+
+<div class="guide">
+  <div class="g-rail" id="rail"></div>
+  <div class="g-nav"><button id="prev">Back</button><button id="next">Next</button></div>
+  <div class="g-note" id="note"></div>
+</div>
+</div>
+<div id="overlays"></div>
+
+<script src="shared/icons.js"></script>
+<script src="shared/model.js"></script>
+<script>
+  const { BenchView, fmtDims } = BenchModel;
+  const STATIC = new URLSearchParams(location.search).has("static");
+
+  // Extra icons this screen needs (same 24 × 24 stroke style as shared/icons.js).
+  const X = {
+    chat: '<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    bot: '<rect x="5" y="8" width="14" height="10" rx="2.5"/><path d="M12 4v4M9.5 12.5v1.5M14.5 12.5v1.5"/>',
+    padlock: '<rect x="6" y="11" width="12" height="9" rx="2"/><path d="M9 11V8a3 3 0 0 1 6 0v3"/>',
+    arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+    stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
+    external: '<path d="M14 5h5v5M19 5l-8 8M11 7H6a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-5"/>',
+  };
+  const xi = (name, size = 16) => `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${X[name]}</svg>`;
+
+  // A bookcase, in centimetres. The front faces +y in this renderer.
+  const P = (id, name, material, min, max, tag) => ({ id, name, kind: material, material, min, max, tag });
+  const shelf = (id, z, tag) => P(id, "Shelf", "birch", [1.8, 0.8, z], [78.2, 29.8, z + 1.8], tag);
+  const CARCASS = [
+    P("side-l", "Side", "birch", [0, 0, 0], [1.8, 30, 121.8]),
+    P("side-r", "Side", "birch", [78.2, 0, 0], [80, 30, 121.8]),
+    P("top", "Top", "birch", [1.8, 0, 120], [78.2, 30, 121.8]),
+    P("bottom", "Bottom", "birch", [1.8, 0, 6], [78.2, 30, 7.8]),
+    P("plinth", "Plinth", "oak", [1.8, 26, 0], [78.2, 27.8, 6]),
+    P("back", "Back", "hardboard", [1.8, 0, 7.8], [78.2, 0.6, 120]),
+  ];
+  // Two shelves leave three openings of 362 mm; four leave five of 210 mm.
+  const BEFORE = [...CARCASS, shelf("shelf-a", 44), shelf("shelf-b", 82)];
+  const AFTER = [...CARCASS, shelf("shelf-a", 28.8, "moved"), shelf("shelf-c", 51.6, "new"), shelf("shelf-b", 74.4, "moved"), shelf("shelf-d", 97.2, "new")];
+  const MATERIALS = { birch: ["Birch plywood", "#e6d3a8"], oak: ["White oak", "#cfa771"], hardboard: ["Hardboard", "#b99b6b"] };
+  const COLORS = Object.fromEntries(Object.entries(MATERIALS).map(([k, v]) => [k, v[1]]));
+
+  const PROVIDERS = {
+    chatgpt: { name: "ChatGPT", plan: "ChatGPT plan" },
+    claude: { name: "Claude Code", plan: "Claude plan" },
+  };
+
+  const STEPS = [
+    { id: "entry", group: "Start", label: "Entry point", note: "The only new control is an Assistant button in the header. Everything else on this screen is the app as it is today." },
+    { id: "choose", group: "Start", label: "Choose an account", note: "The panel leads with the two subscriptions people already pay for. API keys and today’s terminal setup (Settings → Agent connection) stay available below as secondary routes." },
+    { id: "gpt-browser", group: "ChatGPT", label: "Sign in", note: "BenchUp opens the system browser on OpenAI’s page (Sign in with ChatGPT: public client, PKCE, redirect to 127.0.0.1). Nothing is installed. After approval BenchUp calls the Responses API itself, with its own tools." },
+    { id: "gpt-ready", group: "ChatGPT", label: "Connected", note: "Back in BenchUp the chat is ready. Requests count against the user’s ChatGPT plan; BenchUp holds no API key and pays for nothing." },
+    { id: "claude-consent", group: "Claude", label: "Consent", note: "Anthropic only allows a Claude plan inside its own unmodified program, so BenchUp runs Claude Code. It asks first, names who makes it, and says what it will and will not be able to do." },
+    { id: "claude-download", group: "Claude", label: "Download", note: "BenchUp runs Anthropic’s official installer in the background and checks the download against Anthropic’s signed manifest. No terminal appears. If Claude Code is already installed and signed in, steps 5 to 7 are skipped." },
+    { id: "claude-browser", group: "Claude", label: "Sign in", note: "Claude Code’s own sign-in opens in the browser. The page names Claude Code, not BenchUp: BenchUp never sees or stores the credentials, it only asks Claude Code whether it is signed in." },
+    { id: "claude-ready", group: "Claude", label: "Connected", note: "BenchUp starts Claude Code with BenchUp’s tools only (no shell, no file access) and connects it through the existing agent bridge, with a pairing token it creates itself. The user never copies a token or a command." },
+    { id: "working", group: "Chat", label: "Working", note: "Live-editing feedback is what BenchUp already shows for terminal agents: activity text, markers on the parts being changed, and Take control. Only the conversation in the panel is new." },
+    { id: "done", group: "Chat", label: "Result", note: "One request is one undo step, as with the bridge today (“Agent: …” in the history). Undo sits next to the answer, and the parts list marks what was added or moved." },
+    { id: "limit", group: "Edge cases", label: "Plan limit", note: "When the plan has no usage left, BenchUp stops and says so. It never switches to paid usage on its own; the user can wait, or pick another account." },
+    { id: "account", group: "Edge cases", label: "Account", note: "The account chip signs out or switches account. With Claude it also removes Claude Code from the computer. “What the assistant can do” repeats the limits from the consent dialog." },
+    { id: "web", group: "Edge cases", label: "Web editor", note: "A browser tab cannot receive the 127.0.0.1 redirect or run Claude Code, so signing in with a plan is desktop-only for now. The web editor says so and keeps the routes that do work there." },
+  ];
+
+  let step = "entry";
+  let provider = "chatgpt";
+  let undone = false;
+  let progress = 64;
+  let activity = 2;
+  let timers = [];
+  const later = (fn, ms) => { if (!STATIC) timers.push(setTimeout(fn, ms)); };
+
+  const chatSteps = ["working", "done", "limit"];
+  const parts = () => (chatSteps.includes(step) && !undone ? AFTER : BEFORE);
+
+  let view = null;
+  view = new BenchView(document.getElementById("vp"), {
+    parts: BEFORE,
+    dims: false,
+    theme: {
+      colors: COLORS,
+      stroke: "rgba(60,45,30,0.5)",
+      strokeWidth: 0.7,
+      selectedStroke: "#d63b32",
+      grid: { minor: "rgba(40,40,40,.06)", major: "rgba(40,40,40,.12)" },
+      shadow: "rgba(60,50,40,.22)",
+    },
+    view: { azimuth: 62, elevation: 16, pan: [0, -22] },
+    onRender: () => placeMarkers(),
+  });
+  view.center = [40, 15, 60];
+  view.radius = 90;
+  benchTheme.bind(view);
+
+  function placeMarkers() {
+    if (!view) return;
+    document.querySelectorAll(".marker").forEach((m) => {
+      const at = view.partCenterScreen(m.dataset.id);
+      if (!at) return;
+      m.style.left = at[0] + "px";
+      m.style.top = at[1] + "px";
+    });
+  }
+
+  function renderParts() {
+    const list = parts();
+    document.getElementById("partCount").textContent = list.length;
+    document.getElementById("parts").innerHTML = Object.entries(MATERIALS).map(([key, [name, color]]) => {
+      const items = list.filter((p) => p.material === key);
+      return `<div class="group-h"><span class="sw" style="width:10px;height:10px;border-radius:3px;background:${color}"></span>${name}<span class="count">${items.length}</span></div>` +
+        items.map((p) => `<div class="row"><span class="sw" style="background:${color}"></span>
+          <span class="nm">${p.name}${p.tag && step !== "working" ? `<span class="tagpill ${p.tag}">${p.tag === "new" ? "New" : "Moved"}</span>` : ""}</span><span class="dm">${fmtDims(p)}</span></div>`).join("");
+    }).join("");
+  }
+
+  function renderTools() {
+    const tools = [["select", "Select"], ["draw", "Sketch"], ["orbit", "Orbit"], ["pushpull", "Extrude"], ["layers", "Advanced"], ["move", "Move"], ["rotate", "Rotate"], ["measure", "Measure"]];
+    document.getElementById("tools").innerHTML = tools.map((t, i) => `<button class="tool ${i === 0 ? "on" : ""}">${icon(t[0], 20)}<span>${t[1]}</span></button>`).join("");
+  }
+
+  const ACTIVITIES = ["Reading the project", "Creating geometry", "Updating joints and profiles", "Checking the model"];
+
+  function renderLive() {
+    const host = document.getElementById("live");
+    if (step !== "working") { host.innerHTML = ""; return; }
+    host.innerHTML = `<div class="agentchip"><span class="dot"></span>AI: ${ACTIVITIES[activity]}…<button>Take control</button></div>` +
+      ["shelf-c", "shelf-d"].map((id) => `<span class="marker" data-id="${id}">${xi("bot", 15)}</span>`).join("");
+    placeMarkers();
+  }
+
+  const head = (connected) => `<div class="asst-head"><h2>Assistant</h2>
+      ${connected ? `<button class="acct" data-go="account"><span class="dot"></span>${PROVIDERS[provider].name}${icon("chevronDown", 12)}</button>` : ""}
+      <button class="iconbtn" data-go="entry" title="Close the assistant">${xi("close", 15)}</button></div>`;
+
+  const composer = (text, busy) => `<div class="asst-foot"><div class="composer">
+      <div class="ph" ${text ? 'style="color:var(--ink)"' : ""}>${text || "Describe a change…"}</div>
+      <div class="row2"><span>${busy ? "Working in your project" : "Enter to send"}</span>
+      <button class="send ${busy || text ? "" : "idle"}" ${busy ? 'data-go="done" title="Stop"' : 'title="Send"'}>${xi(busy ? "stop" : "arrowUp", 15)}</button></div></div></div>`;
+
+  const otherWays = (web) => `<div class="links ${web ? "inline" : ""}">
+      <button class="linkrow"><span>Use an API key<small>From OpenAI, Anthropic or another provider</small></span>${icon("chevronRight", 14)}</button>
+      <button class="linkrow"><span>Connect an agent from a terminal<small>${web ? "Works in the browser too · Settings → Agent connection" : "Claude Code, Codex and other MCP clients · Settings → Agent connection"}</small></span>${icon("chevronRight", 14)}</button>
+    </div>`;
+
+  const PANELS = {
+    choose: () => head(false) + `<div class="asst-body">
+        <p class="lead">Describe what you want to build or change. The assistant edits this project while you watch, and every change is one undo step.</p>
+        <div class="eyebrow">Use an account you already have</div>
+        <div class="opt"><b>ChatGPT</b><p>Uses your ChatGPT plan. Nothing to install.</p>
+          <button class="btn primary" data-go="gpt-browser">Sign in with ChatGPT</button></div>
+        <div class="opt"><b>Claude</b><p>Uses your Claude plan through Claude Code, a program made by Anthropic. BenchUp downloads it for you.</p>
+          <button class="btn primary" data-go="claude-consent">Set up Claude Code</button></div>
+        <p class="fine">You sign in on the provider’s own page. BenchUp never sees your password, and usage counts against your own plan.</p>
+        ${otherWays(false)}</div>`,
+
+    web: () => head(false) + `<div class="asst-body">
+        <p class="lead">Describe what you want to build or change. The assistant edits this project while you watch, and every change is one undo step.</p>
+        <div class="opt"><b>Use your ChatGPT or Claude plan</b><p>Signing in with a plan needs the BenchUp desktop app for now. Your projects open there as they are.</p>
+          <button class="btn primary">${xi("external", 15)}Get BenchUp for desktop</button></div>
+        <div class="eyebrow">Available in the browser</div>
+        ${otherWays(true)}</div>`,
+
+    wait: () => head(false) + `<div class="asst-body"><div class="wait">
+        <span class="spin big"></span>
+        <h3>Finish signing in in your browser</h3>
+        <p class="lead">${provider === "claude" ? "Claude Code opened Anthropic’s sign-in page." : "BenchUp opened OpenAI’s sign-in page."} Come back here when you are done.</p>
+        <div class="btnrow"><button class="btn">Open the page again</button><button class="btn" data-go="choose">Cancel</button></div>
+      </div></div>`,
+
+    download: () => {
+      const rows = [["Download from Anthropic", progress >= 100], ["Check the signature", false], ["Sign in to Claude in your browser", false]];
+      const now = rows.findIndex((r) => !r[1]);
+      return head(false) + `<div class="asst-body">
+        <h3>Setting up Claude Code</h3>
+        <div class="bar"><i style="width:${progress}%"></i></div>
+        <div class="acts">${rows.map((r, i) => `<div class="act ${i < now ? "" : i === now ? "now" : "todo"}"><span class="st">${i < now ? icon("check", 13) : i === now ? '<span class="spin"></span>' : ""}</span>${r[0]}${i === 0 && now === 0 ? ` · ${progress}%` : ""}</div>`).join("")}</div>
+        <p class="fine">This happens once. BenchUp keeps Claude Code up to date afterwards.</p>
+        <div><button class="btn" data-go="choose">Cancel</button></div></div>`;
+    },
+
+    ready: () => head(true) + `<div class="asst-body">
+        <h3>What do you want to build?</h3>
+        <p class="lead">Signed in with ${provider === "claude" ? "your Claude plan, through Claude Code" : "your ChatGPT plan"}. Changes appear in the model as they are made, and Undo works as usual.</p>
+        <div class="eyebrow">Try</div>
+        <div class="sugg">
+          <button data-go="working">Add two more shelves and space all of them evenly</button>
+          <button>Make the bookcase 10 cm wider</button>
+          <button>What do I need to buy for this?</button>
+        </div></div>` + composer("", false),
+
+    working: () => head(true) + `<div class="asst-body">
+        <div class="msg-user">Add two more shelves and space all of them evenly</div>
+        <div class="acts">${ACTIVITIES.map((a, i) => `<div class="act ${i < activity ? "" : i === activity ? "now" : "todo"}"><span class="st">${i < activity ? icon("check", 13) : i === activity ? '<span class="spin"></span>' : ""}</span>${a}</div>`).join("")}</div>
+      </div>` + composer("", true),
+
+    done: () => head(true) + `<div class="asst-body">
+        <div class="msg-user">Add two more shelves and space all of them evenly</div>
+        <div class="msg-ai">I added two shelves and moved the two existing ones, so all five openings are 210 mm high. The new shelves are 764 × 290 × 18 mm in birch plywood and sit in grooves in both sides, like the others. All 8 shelf joints pass the check.</div>
+        ${undone
+          ? `<div class="change"><span>Change undone</span><button class="btn" data-undo>${icon("redo", 14)}Redo</button></div>`
+          : `<div class="change"><span>2 added · 2 moved · 4 joints</span><button class="btn" data-undo>${icon("undo", 14)}Undo</button></div>`}
+      </div>` + composer("", false),
+
+    limit: () => head(true) + `<div class="asst-body">
+        <div class="msg-user">Add two more shelves and space all of them evenly</div>
+        <div class="msg-ai">I added two shelves and moved the two existing ones, so all five openings are 210 mm high.</div>
+        <div class="msg-user">Now make the whole bookcase 10 cm wider</div>
+        <div class="notice"><b>Your ${PROVIDERS[provider].plan} has no usage left for now</b>
+          <p>Nothing was changed. BenchUp stops here and never switches to paid usage on its own.${provider === "chatgpt" ? " You can change how much of your plan BenchUp may use in ChatGPT’s settings." : ""}</p>
+          <div class="btnrow"><button class="btn">Try again</button><button class="btn" data-go="choose">Use another account</button></div></div>
+      </div>` + composer("", false),
+  };
+
+  const menu = () => `<div class="menu">
+      <div class="who">Signed in with ${provider === "claude" ? "Claude, through Claude Code" : "ChatGPT"}<small>dana@example.com</small></div>
+      <button>What the assistant can do</button>
+      <button>Assistant settings…</button>
+      <hr />
+      <button data-go="choose">Switch account</button>
+      <button data-go="choose">Sign out</button>
+      ${provider === "claude" ? "<hr /><button>Remove Claude Code from this computer</button>" : ""}
+    </div>`;
+
+  const inspector = () => `<div class="insp"><div class="empty" style="padding-bottom:12px"><b>Nothing selected.</b><br>Click a part in the model or in the list to edit its size, material and joints.</div>
+      <div class="card"><h3>Materials in this project</h3>
+      ${Object.entries(MATERIALS).map(([k, [name, color]]) => `<div class="mat"><span class="big" style="background-color:${color}"></span>
+        <div>${name}<small>${k === "hardboard" ? "Sheet 6 mm" : k === "oak" ? "Hardwood 18 mm" : "Sheet 18 mm"}</small></div><small>${((n) => `${n} part${n === 1 ? "" : "s"}`)(BEFORE.filter((q) => q.material === k).length)}</small></div>`).join("")}</div></div>`;
+
+  function panelHtml() {
+    switch (step) {
+      case "choose":
+      case "claude-consent": return PANELS.choose();
+      case "web": return PANELS.web();
+      case "gpt-browser":
+      case "claude-browser": return PANELS.wait();
+      case "claude-download": return PANELS.download();
+      case "gpt-ready":
+      case "claude-ready": return PANELS.ready();
+      case "account": return PANELS.ready() + menu();
+      case "working": return PANELS.working();
+      case "done": return PANELS.done();
+      case "limit": return PANELS.limit();
+      default: return inspector();
+    }
+  }
+
+  function renderRight() {
+    document.getElementById("right").innerHTML = panelHtml();
+  }
+
+  const browser = () => {
+    const gpt = provider === "chatgpt";
+    const tick = icon("check", 15);
+    return `<div class="veil"></div><div class="oswin" role="dialog" aria-label="System browser">
+      <div class="os-bar"><span class="os-dots"><i></i><i></i><i></i></span>
+        <span class="os-url">${xi("padlock", 13)}${gpt ? "auth.openai.com" : "claude.ai"}</span></div>
+      <div class="os-sketch">Your own browser, on ${gpt ? "OpenAI" : "Anthropic"}’s page. This is a sketch of its content, not its real design.</div>
+      <div class="os-page">
+        <span class="site">${gpt ? "ChatGPT" : "Claude"}</span>
+        <h3>${gpt ? "BenchUp wants to use your ChatGPT plan" : "Claude Code would like to connect to your Claude account"}</h3>
+        <span class="as">Signed in as dana@example.com</span>
+        <ul>${(gpt
+          ? ["See your name and email address", "Send requests that count against your plan’s usage", "You can limit or remove BenchUp at any time in ChatGPT’s settings"]
+          : ["Use your Claude plan from Claude Code on this computer", "Usage counts against your plan’s limits"]
+        ).map((t) => `<li>${tick}<span>${t}</span></li>`).join("")}</ul>
+        <div class="os-actions"><button class="os-btn" data-go="choose">Cancel</button><button class="os-btn go" data-go="${gpt ? "gpt-ready" : "claude-ready"}">${gpt ? "Allow" : "Authorize"}</button></div>
+      </div></div>`;
+  };
+
+  const consent = () => `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
+      <div class="modal-body"><h2 id="consentTitle">Set up Claude Code?</h2>
+        <p>To use your Claude plan, BenchUp runs Claude Code, a program made by Anthropic. BenchUp will:</p>
+        <ol>
+          <li>Download Claude Code from Anthropic and check its signature.</li>
+          <li>Open your browser so you can sign in to Claude on Anthropic’s page.</li>
+          <li>Start Claude Code with BenchUp’s tools only. It cannot run commands or open other files on this computer.</li>
+        </ol>
+        <p class="fine">Claude Code is covered by Anthropic’s terms. You can remove it at any time from the assistant’s account menu.</p></div>
+      <div class="modal-foot"><button class="btn primary" data-go="claude-download">Download and continue</button><button class="btn" data-go="choose">Cancel</button></div></div></div>`;
+
+  function renderOverlays() {
+    document.getElementById("overlays").innerHTML =
+      step === "claude-consent" ? consent() : step === "gpt-browser" || step === "claude-browser" ? browser() : "";
+  }
+
+  function renderGuide() {
+    const index = STEPS.findIndex((s) => s.id === step);
+    let group = "";
+    document.getElementById("rail").innerHTML = '<span class="g-title">Prototype · Assistant sign-in</span>' + STEPS.map((s, i) => {
+      const label = s.group !== group ? `<span class="g-group">${s.group}</span>` : "";
+      group = s.group;
+      return `${label}<button class="g-step ${s.id === step ? "on" : ""}" data-go="${s.id}" title="${s.label}">${s.id === step ? `${i + 1} · ${s.label}` : i + 1}</button>`;
+    }).join("");
+    document.getElementById("note").innerHTML = `<b>Behind this step</b>${STEPS[index].note}`;
+    document.getElementById("prev").onclick = () => go(STEPS[Math.max(0, index - 1)].id);
+    document.getElementById("next").onclick = () => go(STEPS[Math.min(STEPS.length - 1, index + 1)].id);
+  }
+
+  function render() {
+    const button = document.getElementById("asstBtn");
+    button.innerHTML = xi("chat", 16) + "Assistant";
+    button.classList.toggle("on", step !== "entry");
+    view.parts = parts();
+    view.render();
+    renderParts();
+    renderRight();
+    renderLive();
+    renderOverlays();
+    renderGuide();
+  }
+
+  function go(requestedId) {
+    const id = STEPS.find((s) => s.id === requestedId)?.id ?? "entry";
+    timers.forEach(clearTimeout);
+    timers = [];
+    if (id.startsWith("gpt")) provider = "chatgpt";
+    if (id.startsWith("claude")) provider = "claude";
+    step = id;
+    undone = false;
+    history.replaceState(null, "", "#" + id);
+    // The two steps that move by themselves: a download and a request in progress.
+    if (id === "claude-download") {
+      progress = STATIC ? 64 : 12;
+      const tick = () => { progress = Math.min(100, progress + 11); if (step === id) { renderRight(); progress < 100 ? later(tick, 260) : later(() => go("claude-browser"), 900); } };
+      later(tick, 260);
+    }
+    if (id === "working") {
+      activity = STATIC ? 2 : 0;
+      const tick = () => { if (step !== id) return; if (activity < ACTIVITIES.length - 1) { activity++; renderRight(); renderLive(); later(tick, 1100); } else go("done"); };
+      later(tick, 1100);
+    }
+    render();
+  }
+
+  document.addEventListener("click", (event) => {
+    const target = event.target.closest("[data-go], [data-undo], #asstBtn");
+    if (!target) return;
+    if (target.id === "asstBtn") return go(step === "entry" ? "choose" : "entry");
+    if (target.dataset.undo !== undefined) { undone = !undone; view.parts = parts(); view.render(); renderParts(); renderRight(); return; }
+    go(target.dataset.go);
+  });
+  document.addEventListener("keydown", (event) => {
+    const index = STEPS.findIndex((s) => s.id === step);
+    if (event.key === "ArrowRight") go(STEPS[Math.min(STEPS.length - 1, index + 1)].id);
+    if (event.key === "ArrowLeft") go(STEPS[Math.max(0, index - 1)].id);
+  });
+
+  hydrateIcons();
+  renderTools();
+  go(location.hash.slice(1));
+</script>
+</body>
+</html>

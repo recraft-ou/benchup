@@ -1630,7 +1630,11 @@ impl BenchUpApp {
                     },
                     name = name,
                 );
-                let galley = painter.layout_no_wrap(label, FontId::proportional(12.), colors.ink);
+                let galley = painter.layout_no_wrap(
+                    label,
+                    FontId::proportional(text_size::SECONDARY),
+                    colors.ink,
+                );
                 let size = egui::vec2((galley.size().x + 46.).min(rect.width() - 8.).max(40.), 32.);
                 let mut origin = point + egui::vec2(12., -44.);
                 origin.x = origin.x.clamp(
@@ -1678,7 +1682,7 @@ impl BenchUpApp {
                         avatar.center(),
                         Align2::CENTER_CENTER,
                         if initials.is_empty() { "?" } else { &initials },
-                        FontId::proportional(10.),
+                        FontId::proportional(text_size::TINY),
                         colors.paper,
                     );
                 }

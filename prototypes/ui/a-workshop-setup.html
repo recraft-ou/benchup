@@ -234,7 +234,7 @@
     { id: "experienced", name: "Experienced", note: "Keep instructions short and the times tight." },
   ];
 
-  const have = (id) => shop.owned[id] || 0;
+  const have = (id) => Number(shop.owned[id]) || 0;
   let recent = []; // tools added in this session, newest first, for the footer strip
   const count = () => Object.keys(shop.owned).length;
   function persist() {
@@ -349,14 +349,21 @@
           <div class="panel"><h4>What you can do</h4>${caps}
             <div class="proj"><span class="num">${BP.fmtH(plan.minutes)}</span><p>To build Hall bench with your workshop. ${projectMsg}</p></div></div>
         </div>
-        <div class="cta"><a class="btn primary" href="${from.href}" data-finish>${icon(from.key === "start" ? "chevronRight" : "list", 16)}${from.done}</a><a class="btn" href="${BP.withFrom("a-workshop.html")}" data-finish>Review all tools</a></div>`;
+        <div class="cta"><a class="btn primary" data-finish>${icon(from.key === "start" ? "chevronRight" : "list", 16)}</a><a class="btn" data-finish>Review all tools</a></div>`;
     },
   };
 
   function render() {
     const cur = STEPS[index];
     $("bar").innerHTML = STEPS.slice(0, 6).map((s, i) => `<button class="${i < index ? "done" : i === index ? "cur" : ""}" data-goto="${i}" ${i > index || !shop.preset ? "disabled" : ""}><i></i>${s.label}</button>`).join("");
-    $("step").innerHTML = `<div class="step">${VIEWS[cur.id]()}</div>`;
+    const step = $("step");
+    step.innerHTML = `<div class="step">${VIEWS[cur.id]()}</div>`;
+    if (cur.id === "done") {
+      const [finish, review] = step.querySelectorAll("[data-finish]");
+      finish.href = from.href;
+      finish.append(from.done);
+      review.href = BP.withFrom("a-workshop.html");
+    }
     const order = [...recent, ...MACHINES, ...POWER, ...HAND].filter((id, i, a) => have(id) && a.indexOf(id) === i);
     const strip = order.slice(0, 5).map((id) => `<span title="${BP.TOOL[id].name}">${toolArt(id, 30)}</span>`).join("");
     $("count").innerHTML = shop.preset ? `<span class="strip">${strip}</span><span><b>${count()}</b> tools in your workshop</span>` : `<span>Choose a shop type to start</span>`;

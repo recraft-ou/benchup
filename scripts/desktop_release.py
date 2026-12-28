@@ -14,6 +14,7 @@ import re
 import subprocess
 import tempfile
 import tomllib
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "io.github.BenchUp3D.BenchUp"
@@ -26,6 +27,20 @@ PLATFORMS = {
     "macos-x64": ("osx-x64", "benchup-app", "benchup.icns", ".pkg"),
     "linux-x64": ("linux-x64", "benchup-app", "icon-256.png", ".AppImage"),
 }
+TOOL = "benchup"  # Command-line tool shipped in the same directory as the app.
+
+
+def tool_name(platform):
+    return TOOL + (".exe" if platform.startswith("windows") else "")
+
+
+def packaged_tool(platform):
+    """Path of the tool inside a full update package, where the package shows it."""
+    if platform.startswith("windows"):
+        return f"lib/app/{tool_name(platform)}"
+    if platform.startswith("macos"):
+        return f"lib/app/Contents/MacOS/{tool_name(platform)}"
+    return None  # The Linux package wraps the AppImage; see validate_appimage_tool.
 
 
 def version(tag):
@@ -101,6 +116,10 @@ def package(platform, tag, pack_dir, output_dir):
     runtime, executable, icon, _ = PLATFORMS[platform]
     if not (pack_dir / executable).is_file():
         raise ValueError(f"Missing staged executable: {pack_dir / executable}")
+    # The app starts this tool from its own directory, so every package needs it.
+    tool = pack_dir / tool_name(platform)
+    if not tool.is_file():
+        raise ValueError(f"Missing staged command-line tool: {tool}")
     args = [
         "vpk", "pack", "--packId", APP_ID, "--packTitle", "BenchUp",
         "--packAuthors", "BenchUp", "--packVersion", current,
@@ -148,6 +167,8 @@ def package(platform, tag, pack_dir, output_dir):
                 raise ValueError("macOS signing is required but signing secrets are missing.")
         subprocess.run(args, check=True)
     validate_assets(output_dir, current, [platform])
+    if platform == "linux-x64":
+        validate_appimage_tool(output_dir, runtime)
 
 
 def validate_assets(directory, current, platforms):
@@ -171,9 +192,35 @@ def validate_assets(directory, current, platforms):
             checksum = hashlib.file_digest(stream, "sha256").hexdigest()
         if checksum.lower() != asset["SHA256"].lower():
             raise ValueError(f"SHA256 mismatch for {filename}.")
+        member = packaged_tool(platform)
+        if member:
+            try:
+                with zipfile.ZipFile(file) as archive:
+                    size = archive.getinfo(member).file_size
+            except (KeyError, zipfile.BadZipFile):
+                size = 0
+            if not size:
+                raise ValueError(f"{filename} does not contain the {TOOL} command-line tool ({member}).")
         installers = list(directory.glob(f"*{channel}*{installer_suffix}"))
         if not installers or not all(file.stat().st_size for file in installers):
             raise ValueError(f"Missing installer/AppImage for {channel}.")
+
+
+def validate_appimage_tool(directory, channel):
+    """Extract the tool from the built AppImage, which hides it from the feed checks.
+
+    Run this on Linux. Extraction needs neither FUSE nor a display, and the
+    runtime also exits successfully when nothing matches.
+    """
+    for image in directory.glob(f"*{channel}*.AppImage"):
+        with tempfile.TemporaryDirectory(prefix="benchup-appimage-") as temporary:
+            subprocess.run(
+                [str(image.resolve()), "--appimage-extract", f"usr/bin/{TOOL}"],
+                cwd=temporary, check=True, stdout=subprocess.DEVNULL,
+            )
+            tool = Path(temporary) / "squashfs-root/usr/bin" / TOOL
+            if not tool.is_file() or not tool.stat().st_size or not os.access(tool, os.X_OK):
+                raise ValueError(f"{image.name} does not contain an executable {TOOL} command-line tool.")
 
 
 def remove_packaging_metadata(directory):

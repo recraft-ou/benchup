@@ -521,15 +521,20 @@ fn authenticate(
                         hello = Some((role, name));
                     }
                     (Some((role, name)), Some("prove")) => {
-                        let peer_nonce = frame.get("nonce").and_then(Value::as_str).unwrap_or("");
+                        let Some(peer_nonce) = frame
+                            .get("nonce")
+                            .and_then(Value::as_str)
+                            .filter(|nonce| pairing::valid_nonce(nonce))
+                        else {
+                            reject(ws, TOKEN_MISMATCH);
+                            return None;
+                        };
                         let proof = frame.get("proof").and_then(Value::as_str).unwrap_or("");
                         let expected = match role {
                             Role::App => pairing::app_proof(token, &bridge_nonce, peer_nonce),
                             Role::Client => pairing::client_proof(token, &bridge_nonce, peer_nonce),
                         };
-                        if !pairing::valid_nonce(peer_nonce)
-                            || !pairing::proofs_match(proof, &expected)
-                        {
+                        if !pairing::proofs_match(proof, &expected) {
                             reject(ws, TOKEN_MISMATCH);
                             return None;
                         }
@@ -1092,7 +1097,8 @@ Begin each task with agent_activity {phase: \"analyzing\"}; use phase: \"prepari
 Always send agent_activity {phase: \"finished\"} after the final check and before your reply, including when stopping after an error. \
 The robot remains visible throughout the task, including pauses between tool calls. \
 Lengths are millimetres, Z is up. Call get_scene first to see the model. Project edits are one undo step per call or run_batch, \
-labelled \"Agent: …\" in BenchUp's history. Catalog edits persist in device settings outside project history. \
+labelled \"Agent: …\" in BenchUp's history. Catalog, cutting, estimate, drawing and plan options persist in device settings, and drawing sheets and quote texts in the project, \
+all outside project history; set_plan_progress is an undo step. \
 Every call starts in the scope the designer is in, so put enter_object and \
 the calls that need it in one run_batch. The current selection is what the designer has selected, so \"this\" usually means \
 get_selection. When the designer is in the middle of a tool or has taken control, they are asked to grant access first; a \

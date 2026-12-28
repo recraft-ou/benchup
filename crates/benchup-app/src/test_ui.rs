@@ -22,6 +22,11 @@ impl ContextExt for egui::Context {
         input: egui::RawInput,
         ui: impl FnMut(&mut egui::Ui),
     ) -> egui::FullOutput {
+        // Weighted text needs the bundled fonts, even without the full theme.
+        let fonts = egui::Id::unique("test_fonts");
+        if !self.data_mut(|data| std::mem::replace(data.get_temp_mut_or_default(fonts), true)) {
+            crate::theme::install_fonts(self);
+        }
         let mut output = self.run_ui(input, ui);
         // GPU integration tests use run_ui directly and apply their own deltas.
         output.textures_delta.clear();

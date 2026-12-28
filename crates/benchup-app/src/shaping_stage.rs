@@ -10,6 +10,7 @@ pub(super) const SHARP_EDGES_SEARCH_ID: &str = "shaping_stage/sharp_edges/search
 pub(super) struct ShapingLists {
     revision: Option<u64>,
     groups: Vec<BTreeSet<u64>>,
+    leaders: std::collections::BTreeMap<u64, u64>,
     drill_revision: Option<u64>,
     drill_geometry: benchup_core::drill::DrillGeometry,
     pub(super) drills: std::collections::BTreeMap<u64, benchup_core::drill::Drill>,
@@ -23,7 +24,15 @@ impl ShapingLists {
         }
         // Bore ownership comes from the saved topology, including older projects.
         (self.drills, self.drill_geometry) = model.drills_with_geometry();
+        self.leaders.clear();
+        for (&leader, pattern) in &model.drill_patterns {
+            self.leaders.extend(pattern.members.iter().map(|&id| (id, leader)));
+        }
         self.drill_revision = Some(revision);
+    }
+
+    pub(super) fn drill_leader(&self, id: u64) -> u64 {
+        self.leaders.get(&id).copied().unwrap_or(id)
     }
 
     pub(super) fn owns_drill_geometry(&self, id: u64) -> bool {
@@ -58,7 +67,7 @@ impl ShapingLists {
         }
         self.groups = groups.into_values().collect();
         self.update_drills(model, revision);
-        self.groups.extend(self.drills.keys().map(|&id| BTreeSet::from([id])));
+        self.groups.extend(self.drills.keys().filter(|id| self.leaders.get(id).is_none_or(|leader| leader == *id)).map(|&id| BTreeSet::from([id])));
 
         let mut sides = std::collections::BTreeMap::new();
         for face in model.faces.values().filter(|face| {
@@ -389,7 +398,7 @@ impl BenchUpApp {
             if row.hovered() && ui.input(|i| i.pointer.hover_pos().is_some()) {
                 self.outliner_hover.extend(edges);
             }
-            row.context_menu(|ui| {
+            crate::menu::context(&row, |ui| {
                 if let Some(action) = self.shaping_edge_menu(ui, edges) {
                     menu_action = Some((edges.clone(), action));
                 }
@@ -403,8 +412,13 @@ impl BenchUpApp {
             workshop_controls::group_heading(ui, tr!("drill.holes"), None);
         }
         for (&id, hole) in &self.shaping_lists.drills {
+            if self.shaping_lists.drill_leader(id) != id { continue; }
             let diameter = router::shaping_length(hole.settings.diameter);
-            let title = format!("{} · Ø {diameter}", tr!("drill.tool"));
+            let title = if let Some(p) = model.drill_patterns.get(&id) {
+                format!("{} {} × {} · Ø {diameter}", tr!("drill.dynamic"), p.grid.columns.count, p.grid.rows.count)
+            } else {
+                format!("{} · Ø {diameter}", tr!("drill.tool"))
+            };
             let depth = hole.settings.depth.map(router::shaping_length)
                 .unwrap_or_else(|| tr!("drill.through").into());
             let part = entities.parent(id).and_then(|p| model.objects.get(&p))
@@ -426,9 +440,15 @@ impl BenchUpApp {
                 drill::drill_icon(ui.painter(), icon, workshop_controls::muted(ui));
                 row
             }).inner;
-            if row.hovered() && ui.input(|i| i.pointer.hover_pos().is_some()) { self.outliner_hover.extend(&hole.walls); }
+            if row.hovered() && ui.input(|i| i.pointer.hover_pos().is_some()) {
+                for key in model.drill_members(&id) {
+                    if let Some(member) = self.shaping_lists.drills.get(key) {
+                        self.outliner_hover.extend(&member.walls);
+                    }
+                }
+            }
             if row.clicked() { drill_action = Some((id, false)); }
-            row.context_menu(|ui| {
+            crate::menu::context(&row, |ui| {
                 if let Some(remove) = drill::menu(ui) { drill_action = Some((id, remove)); }
             });
         }
@@ -497,7 +517,7 @@ impl BenchUpApp {
             if row.hovered() && ui.input(|i| i.pointer.hover_pos().is_some()) {
                 self.outliner_hover.insert(id);
             }
-            row.context_menu(|ui| {
+            crate::menu::context(&row, |ui| {
                 if let Some(action) = self.shaping_edge_menu(ui, &edges) {
                     menu_action = Some((edges.clone(), action));
                 }

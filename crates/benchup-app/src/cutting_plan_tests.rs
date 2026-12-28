@@ -150,7 +150,8 @@ fn cutting_plan_draws_actual_joinery_only_on_the_machined_pieces() {
         model.set_grain_direction(board, Some(DVec3::X)).unwrap();
     }
     let before = model.clone();
-    let plan = CuttingPlan::collect(&model, &BTreeSet::new()).unwrap();
+    let options = LayoutSettings { show_joinery: true, ..Default::default() };
+    let plan = CuttingPlan::collect_with_layout(&model, &BTreeSet::new(), options).unwrap();
     assert_eq!(plan.groups.len(), 1);
     let group = &plan.groups[0];
     assert_eq!(group.parts, ["Tenon", "Mortise", "Plain"]);
@@ -158,15 +159,14 @@ fn cutting_plan_draws_actual_joinery_only_on_the_machined_pieces() {
     assert!(!plan.joinery_omitted);
     assert!(group.joinery.values().flatten().flatten().all(|[x, y]| *x <= 3000 && *y <= 1000));
 
-    let pdf = plan.pdf("Workshop joinery", false, true);
+    let pdf = plan.pdf_with_layout("Workshop joinery", false, true, options);
     let text = std::str::from_utf8(&pdf).unwrap();
     assert_eq!(text.matches("[1.6 1.4] 0 d").count(), 2);
     assert!(text.contains("Dashed outlines show joinery"));
     assert!(text.contains("Assigned grain follows the length of the stock"));
-    let options = LayoutSettings { show_joinery: false, ..Default::default() };
-    let hidden = CuttingPlan::collect_with_layout(&model, &BTreeSet::new(), options).unwrap();
+    let hidden = CuttingPlan::collect(&model, &BTreeSet::new()).unwrap();
     assert!(hidden.groups[0].joinery.is_empty());
-    let hidden = String::from_utf8(hidden.pdf_with_layout("Workshop joinery", false, true, options)).unwrap();
+    let hidden = String::from_utf8(hidden.pdf("Workshop joinery", false, true)).unwrap();
     assert!(!hidden.contains("[1.6 1.4] 0 d"));
     assert_eq!(model, before);
     if let Some(dir) = std::env::var_os("BENCHUP_PDF_QA_DIR") {

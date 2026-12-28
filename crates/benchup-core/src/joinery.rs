@@ -23,6 +23,8 @@ mod validation;
 pub use validation::{JointDefect, JointFault};
 #[path = "joinery_slots.rs"]
 mod slots;
+#[path = "joinery_screws.rs"]
+mod screws;
 #[cfg(test)]
 #[path = "joinery_angle_tests.rs"]
 mod angle_tests;
@@ -43,9 +45,11 @@ pub enum JointKind {
     LooseTongue,
     Dowel,
     PocketScrew,
+    /// Straight, countersunk screws through the face of the first board.
+    Screw,
 }
 impl JointKind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::MortiseTenon,
         Self::HalfLap,
         Self::TongueGroove,
@@ -58,12 +62,13 @@ impl JointKind {
         Self::LooseTongue,
         Self::Dowel,
         Self::PocketScrew,
+        Self::Screw,
     ];
     pub fn uses_pockets(self) -> bool {
-        matches!(self, Self::PocketScrew | Self::Dowel | Self::Biscuit | Self::Domino | Self::Groove | Self::LooseTongue)
+        matches!(self, Self::Screw | Self::PocketScrew | Self::Dowel | Self::Biscuit | Self::Domino | Self::Groove | Self::LooseTongue)
     }
     pub fn supports_face_contact(self) -> bool {
-        matches!(self, Self::Dowel | Self::Biscuit | Self::Domino | Self::Groove | Self::LooseTongue)
+        matches!(self, Self::Screw | Self::Dowel | Self::Biscuit | Self::Domino | Self::Groove | Self::LooseTongue)
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -75,6 +80,7 @@ impl JointKind {
             Self::Finger => tr!("core.joinery.finger_joint"),
             Self::Biscuit => tr!("core.joinery.biscuit"),
             Self::PocketScrew => tr!("joinery.pocket_screws"),
+            Self::Screw => tr!("joinery.tool_screws"),
             Self::Dowel => tr!("joinery.dowels"),
             Self::Domino => tr!("core.joinery.domino"),
             Self::Groove => tr!("core.joinery.groove"),
@@ -135,6 +141,13 @@ pub struct JointSettings {
     pub pocket_depth: f64,
     /// Evenly spaced biscuits or loose tenons; grooves are continuous.
     pub pocket_count: u32,
+    /// Overall screw length in metres, measured from the entry face.
+    /// Straight screws use `pocket_thickness` as their diameter.
+    pub screw_length: f64,
+    /// Diameter of the countersink where it meets the entry face.
+    pub screw_head: f64,
+    /// Distance from each end of the joint to the nearest screw. One screw is centered.
+    pub screw_end_distance: f64,
     /// Number of evenly spaced dovetail tails across the joint width.
     pub dovetails: u32,
     /// Tail width in metres; absent for legacy count-based joints.
@@ -173,6 +186,9 @@ impl Default for JointSettings {
             pocket_thickness: 0.004,
             pocket_depth: 0.01,
             pocket_count: 1,
+            screw_length: 0.05,
+            screw_head: 0.008,
+            screw_end_distance: 0.04,
             dovetails: 1,
             dovetail_width: None,
             dovetail_length: None,
@@ -219,6 +235,9 @@ impl JointSettings {
             && [self.pocket_width, self.pocket_thickness, self.pocket_depth]
                 .into_iter().all(|value| value.is_finite() && value > EPS * 10.)
             && (1..=16).contains(&self.pocket_count)
+            && [self.screw_length, self.screw_head]
+                .into_iter().all(|value| value.is_finite() && value > EPS * 10.)
+            && self.screw_end_distance.is_finite() && self.screw_end_distance >= 0.
             && (2..=16).contains(&self.fingers)
             && (1..=16).contains(&self.dovetails)
             && self.dovetail_width.is_none_or(|width| width.is_finite() && width > 0.)
@@ -328,6 +347,12 @@ impl JoineryOptions {
         let (lo,hi) = self.geometry.bounds;
         joint_direction(a,b,lo,hi,axis).unwrap_or(a.0[axis]+a.1[axis] <= b.0[axis]+b.1[axis])
     }
+    pub fn requires_swapped_boards(&self, kind: JointKind) -> bool {
+        // Insertion profiles must follow the stem into the crossbar.
+        self.tee.is_some_and(|tee| tee.stem != 0)
+            && matches!(kind, JointKind::MortiseTenon | JointKind::Dovetail | JointKind::TongueGroove)
+    }
+
     pub fn validate_contact(&self, settings: &JointSettings) -> Result<(), &'static str> {
         if let Some(axis) = self.contact_axis {
             if !settings.kind.supports_face_contact() {
@@ -337,18 +362,14 @@ impl JoineryOptions {
                 return Err(tr!("joinery.no_supported_orientation"));
             }
         }
+        if self.requires_swapped_boards(settings.kind) {
+            return Err(tr!("joinery.tee_swap_boards"));
+        }
         if let Some(tee) = self.tee
             && !matches!(settings.kind, JointKind::HalfLap | JointKind::Rabbet)
+            && settings.depth_axis != tee.axis
         {
-            // Insertion profiles must follow the stem into the crossbar.
-            if tee.stem != 0 && matches!(settings.kind,
-                JointKind::MortiseTenon | JointKind::Dovetail | JointKind::TongueGroove)
-            {
-                return Err(tr!("joinery.tee_swap_boards"));
-            }
-            if settings.depth_axis != tee.axis {
-                return Err(tr!("joinery.tee_depth_axis"));
-            }
+            return Err(tr!("joinery.tee_depth_axis"));
         }
         let (depth, width) = (settings.depth_axis, settings.width_axis);
         if settings.kind == JointKind::PocketScrew && depth < 3 && width < 3 && depth != width {
@@ -373,7 +394,7 @@ impl JoineryOptions {
         let pegged = settings.kind == JointKind::MortiseTenon && settings.pegged;
         if !settings.valid() || self.validate_contact(settings).is_err()
             || !(pegged || matches!(settings.kind, JointKind::Biscuit | JointKind::Domino
-                | JointKind::Dowel | JointKind::LooseTongue | JointKind::PocketScrew))
+                | JointKind::Dowel | JointKind::LooseTongue | JointKind::PocketScrew | JointKind::Screw))
         {
             return Ok(parts);
         }
@@ -383,7 +404,7 @@ impl JoineryOptions {
         } else {
             slots::loose_connectors(*self, frame, settings)?
         };
-        let color = if settings.kind == JointKind::PocketScrew { [159, 168, 177] } else { [180, 135, 86] };
+        let color = if matches!(settings.kind, JointKind::PocketScrew | JointKind::Screw) { [159, 168, 177] } else { [180, 135, 86] };
         for mut part in polygons {
             for face in &mut part { face.color = Some(color); }
             solids::output(&mut parts, part, frame, settings.kind.label(), false, true)?;
@@ -766,7 +787,7 @@ impl Model {
                     JointKind::Rabbet => {
                         h[u] = lo[u] + size[u] * settings.width_ratio;
                     }
-                    JointKind::PocketScrew | JointKind::Dowel | JointKind::Biscuit | JointKind::Domino | JointKind::Groove | JointKind::LooseTongue => unreachable!(),
+                    JointKind::Screw | JointKind::PocketScrew | JointKind::Dowel | JointKind::Biscuit | JointKind::Domino | JointKind::Groove | JointKind::LooseTongue => unreachable!(),
                     JointKind::Finger => {
                         l[u] = lo[u] + size[u] * i as f64 / count as f64;
                         h[u] = lo[u] + size[u] * (i + 1) as f64 / count as f64;
@@ -872,12 +893,12 @@ impl Model {
             solids[index] = trim_excess(source, members, index, settings,
                 &stock.solids[1 - index], &overlap, solids[index].clone(), frame)?;
         }
-        // Output and validate both members before replacing any live document data.
+        // Output and validate both members before replacing any live document
+        // data. The volume check reads each board back as it will be saved.
         let mut next = self.clone();
         for (id, polygons) in members.into_iter().zip(solids) {
             let temp = solids::output(&mut next, polygons, frame, tr!("core.joinery.joint_result"), false, true)?
                 .ok_or(tr!("core.joinery.the_joint_would_remove_an_entire_board"))?;
-            next.solid_volume(temp)?;
             let mut contents = next
                 .object_contents(temp)
                 .ok_or(tr!("core.joinery.cannot_read_joint_result"))?;
@@ -888,6 +909,7 @@ impl Model {
             }
             next.objects.remove(&temp);
             next.replace_contents(id, &contents)?;
+            next.copy_entities(&BTreeSet::from([id])).solid_volume(id)?;
             let object = next.objects.get_mut(&id).unwrap();
             if matches!(object.kind, ObjectKind::Component { .. }) {
                 object.kind = ObjectKind::Component {
@@ -931,9 +953,6 @@ impl Model {
 
         next.validate()
             .map_err(|_| tr!("core.joinery.the_joint_cannot_be_represented_as_valid_solid"))?;
-        for id in members {
-            next.copy_entities(&BTreeSet::from([id])).solid_volume(id)?;
-        }
         *self = next;
         Ok(())
     }
@@ -947,6 +966,29 @@ pub struct GeometryEvaluation {
     pub errors: Vec<(u64, String)>,
 }
 
+impl GeometryEvaluation {
+    /// Reuse the assembly when pulling loose geometry (None) or a freestanding
+    /// root group. Edits inside components and on joined boards need normal evaluation.
+    pub fn update_pull_preview(&mut self, before: &Model, after: &Model, group: Option<u64>) -> bool {
+        if before.edit_context.is_some() || after.edit_context.is_some()
+            || !before.routes.is_empty() || !self.errors.is_empty()
+            || machining_base(before.next_id) != machining_base(after.next_id)
+            || self.model.next_id < machining_base(after.next_id)
+        {
+            return false;
+        }
+        if let Some(id) = group
+            && (before.parent(id).is_some() || after.parent(id).is_some()
+                || before.objects.get(&id).is_none_or(|o| o.kind != crate::ObjectKind::Group)
+                || before.connections.values().any(|c| c.members.contains(&id)))
+        {
+            return false;
+        }
+        crate::history::ModelChange::between(before, after)
+            .apply_pull_geometry(before, after, &mut self.model, group)
+    }
+}
+
 /// Reuse each cut while its stock, incoming machined boards and allocation
 /// preconditions remain unchanged. Checked deltas preserve unrelated edits and
 /// naturally invalidate downstream cuts that share a changed board.
@@ -958,6 +1000,7 @@ pub struct EvaluationCache {
 }
 
 struct CachedCut {
+    start: u64,
     members: [u64; 2],
     settings: JointSettings,
     stock: BoardSnapshot,
@@ -970,7 +1013,6 @@ struct CachedCut {
 /// constructing a key never clones unrelated objects or their preferences.
 #[derive(PartialEq)]
 pub struct BoardSnapshot {
-    next_id: u64,
     vertices: Vec<crate::Vertex>,
     edges: Vec<crate::Edge>,
     faces: Vec<crate::Face>,
@@ -990,7 +1032,6 @@ impl BoardSnapshot {
         let edges: Vec<_> = ids.iter().filter_map(|id| model.edges.get(id).cloned()).collect();
         let vertices: BTreeSet<_> = edges.iter().flat_map(|edge| [edge.a, edge.b]).collect();
         Self {
-            next_id: model.next_id,
             vertices: vertices.iter().filter_map(|id| model.vertices.get(id).cloned()).collect(),
             edges,
             faces: ids.iter().filter_map(|id| model.faces.get(id).cloned()).collect(),
@@ -1012,6 +1053,15 @@ impl BoardSnapshot {
 
 }
 
+// Leave room for new source geometry before the first derived vertex. Drawing
+// and extruding unrelated parts must not renumber every machined board. Once
+// the source grows past the boundary, move the ranges and invalidate the cuts.
+fn machining_base(next_id: u64) -> u64 {
+    next_id.checked_next_multiple_of(65_536)
+        .filter(|base| *base <= u64::MAX - 4_000_000)
+        .unwrap_or(next_id)
+}
+
 impl EvaluationCache {
     pub fn evaluate(&mut self, source: &Model) -> GeometryEvaluation {
         self.evaluate_view(source, source)
@@ -1027,9 +1077,10 @@ impl EvaluationCache {
         // allocation ranges so a changed upstream cut cannot invalidate every
         // later cached cut merely by allocating a different number of faces.
         const STRIDE: u64 = 2_000_000;
+        let base = machining_base(source.next_id.max(view.next_id));
         let count = self.cuts.len().max(source.connections.len()) as u64;
         if count.checked_add(2).and_then(|n| n.checked_mul(STRIDE))
-            .and_then(|n| source.next_id.checked_add(n)).is_none()
+            .and_then(|n| base.checked_add(n)).is_none()
         { return view.evaluate_joinery(); }
         let mut model = view.clone();
         model.routes.clear();
@@ -1038,14 +1089,14 @@ impl EvaluationCache {
         let mut slot = 0;
         for (&id, connection) in &source.connections {
             let ConnectionOperation::Joinery(settings) = &connection.operation else { continue };
-            let start = source.next_id + slot * STRIDE;
+            let start = base + slot * STRIDE;
             slot += 1;
             if !view.connections.contains_key(&id) { continue; }
             model.next_id = start;
             let stock = BoardSnapshot::new(view, connection.members);
             let input = BoardSnapshot::new(&model, connection.members);
             if let Some(cut) = self.cuts.get(&id) {
-                if cut.members == connection.members && cut.settings == *settings
+                if cut.start == start && cut.members == connection.members && cut.settings == *settings
                     && cut.stock == stock && cut.input == input
                     && cut.change.apply_checked(&mut model, true)
                 {
@@ -1063,14 +1114,16 @@ impl EvaluationCache {
             if let Some(error) = &error { errors.push((id, error.clone())); }
             #[cfg(test)] { self.evaluations += 1; }
             self.cuts.insert(id, CachedCut {
-                members: connection.members, settings: settings.clone(), stock, input,
+                start, members: connection.members, settings: settings.clone(), stock, input,
                 change: crate::history::ModelChange::between(&before, &model), error,
             });
         }
         if !view.routes.is_empty() {
             // Route IDs are keyed to original stock. Allocate after all joint
             // ranges so routing cannot collide with derived joinery geometry.
-            model.next_id = model.next_id.max(source.next_id + slot * STRIDE);
+            if slot > 0 {
+                model.next_id = model.next_id.max(base + slot * STRIDE);
+            }
             crate::router::evaluate(view, &mut model, &mut errors);
         }
         model.edit_context = context;
@@ -1085,8 +1138,12 @@ impl Model {
         model.routes.clear();
         let context = model.edit_context.take();
         let mut errors = Vec::new();
+        let mut base = Some(machining_base(self.next_id));
         for (id, connection) in &self.connections {
             if let ConnectionOperation::Joinery(settings) = &connection.operation {
+                if let Some(start) = base.take() {
+                    model.next_id = start;
+                }
                 if let Err(error) = model.cut_joint(connection.members, settings, self) {
                     errors.push((*id, error.into()));
                 }
@@ -1159,6 +1216,12 @@ mod tests {
             false,
         );
         (model, [a, b])
+    }
+    /// Default settings that can cut `pair`. Straight screws enter the far end
+    /// of its first board, so they have to be longer than that board.
+    pub(super) fn pair_settings(kind: JointKind) -> JointSettings {
+        let screw_length = if kind == JointKind::Screw { 0.3 } else { JointSettings::default().screw_length };
+        JointSettings { kind, screw_length, ..Default::default() }
     }
     #[test]
     fn incremental_joinery_reuses_unaffected_cuts_and_matches_fresh_evaluation() {
@@ -1408,6 +1471,83 @@ mod tests {
     }
 
     #[test]
+    fn drawing_and_extruding_a_separate_rectangle_reuses_existing_cuts() {
+        let (mut source, members) = pair();
+        joint(&mut source, members);
+        let mut cache = EvaluationCache::default();
+        let initial = cache.evaluate(&source);
+        assert!(initial.errors.is_empty());
+
+        let mut rectangle = Model::default();
+        let a = DVec3::X;
+        let b = a + DVec3::X;
+        rectangle.draw_polyline(&[a, b, b + DVec3::Y, a + DVec3::Y, a], true).unwrap();
+        let ids = source.paste_entities(&rectangle, DVec3::ZERO);
+        let group = source.make_object(&ids, false, "Rectangle").unwrap();
+        let face = *source.objects[&group].entities.iter().find(|id| source.faces.contains_key(id)).unwrap();
+        let mut displayed = cache.evaluate(&source);
+        let mut previous = source.clone();
+        for distance in [0., 0.1, 0.2, 0.] {
+            let mut preview = source.clone();
+            if distance != 0. {
+                preview.edit_context = Some(group);
+                preview.push_pull(face, distance).unwrap();
+                preview.edit_context = None;
+            }
+            let result = cache.evaluate(&preview);
+            assert_eq!(cache.evaluations, 1);
+            assert!(displayed.update_pull_preview(&previous, &preview, Some(group)));
+            assert_eq!(displayed.model, result.model);
+            assert_eq!(result.model, preview.evaluate_joinery().model);
+            previous = preview;
+            result.model.validate().unwrap();
+        }
+
+        let mut moved = source.clone();
+        moved.move_selection(&BTreeSet::from([members[0]]), DVec3::Z).unwrap();
+        assert!(!displayed.update_pull_preview(&source, &moved, Some(members[0])));
+        assert!(!displayed.update_pull_preview(&source, &moved, Some(group)));
+        assert_eq!(displayed.model, cache.evaluate(&source).model);
+
+        // Occupying the first derived ID must force a new disjoint range.
+        source.next_id = machining_base(source.next_id);
+        source.add_edge(DVec3::Z, DVec3::Z + DVec3::Y).unwrap();
+        assert!(!displayed.update_pull_preview(&previous, &source, Some(group)));
+        let result = cache.evaluate(&source);
+        assert_eq!(cache.evaluations, 2);
+        assert_eq!(result.model, source.evaluate_joinery().model);
+        result.model.validate().unwrap();
+    }
+
+    #[test]
+    fn loose_pull_matches_full_evaluation_and_rejects_changes_to_joined_stock() {
+        let (mut source, members) = pair();
+        joint(&mut source, members);
+        let a = DVec3::X;
+        let b = a + DVec3::X;
+        source.draw_polyline(&[a, b, b + DVec3::Y, a + DVec3::Y, a], true).unwrap();
+        let face = *source.faces.keys().find(|&&id| source.parent(id).is_none()).unwrap();
+        let mut cache = EvaluationCache::default();
+        let mut displayed = cache.evaluate(&source);
+        assert!(displayed.errors.is_empty());
+        let mut previous = source.clone();
+        for distance in [0.1, 0.2, -0.1, 0.] {
+            let mut preview = source.clone();
+            if distance != 0. {
+                preview.push_pull(face, distance).unwrap();
+            }
+            assert!(displayed.update_pull_preview(&previous, &preview, None));
+            assert_eq!(displayed.model, cache.evaluate(&preview).model);
+            previous = preview;
+        }
+        let mut changed = source.clone();
+        let vertex = *source.selection_vertices(&BTreeSet::from([members[0]])).first().unwrap();
+        changed.vertices.get_mut(&vertex).unwrap().position.z += 0.01;
+        assert!(!displayed.update_pull_preview(&source, &changed, None));
+        assert_eq!(displayed.model, cache.evaluate(&source).model);
+    }
+
+    #[test]
     fn editing_scope_keeps_suspended_cuts_and_allocation_ranges() {
         let (mut source, first) = pair();
         let second = [
@@ -1570,20 +1710,13 @@ mod tests {
                 .test_cut_joint(
                     members,
                     &JointSettings {
-                        kind,
                         clearance: 0.,
-                        ..Default::default()
+                        ..pair_settings(kind)
                     },
                 )
                 .unwrap();
             loose
-                .test_cut_joint(
-                    members,
-                    &JointSettings {
-                        kind,
-                        ..Default::default()
-                    },
-                )
+                .test_cut_joint(members, &pair_settings(kind))
                 .unwrap();
             assert!(
                 (tight.solid_volume(members[0]).unwrap() - loose.solid_volume(members[0]).unwrap())
@@ -2036,7 +2169,7 @@ mod tests {
     fn supported_orientations_match_stock_and_profile_limits() {
         let (model, members) = pair();
         for kind in JointKind::ALL {
-            let settings = JointSettings { kind, ..Default::default() };
+            let settings = pair_settings(kind);
             let supported = model.supported_joinery_axes(members, &settings);
             assert!(!supported.is_empty());
             for (depth_axis, width_axis) in supported {
@@ -2134,9 +2267,8 @@ mod dynamic_tests {
                 members,
                 entry_face: None,
                 operation: ConnectionOperation::Joinery(JointSettings {
-                    kind,
                     clearance: 0.,
-                    ..Default::default()
+                    ..super::tests::pair_settings(kind)
                 }),
             })
             .unwrap()

@@ -23,6 +23,11 @@ const MAX_COORDINATE_MM: f64 = 1.0e5;
 const MAX_RESULT_M: f64 = 1000.;
 /// Longest tag name core accepts (`Model::add_tag` counts bytes).
 const MAX_TAG_BYTES: usize = 128;
+/// Longest quote text `set_estimate_settings` accepts, in characters. The
+/// title block of the Drawings set and an assembly sequence share the limit.
+pub const MAX_QUOTE_TEXT: usize = 2000;
+/// Longest title `set_drawing_sheet` accepts, in characters.
+pub const MAX_SHEET_TITLE: usize = 200;
 const MIN_SCALE: f64 = 1.0e-3;
 const MAX_SCALE: f64 = 1.0e3;
 
@@ -118,6 +123,18 @@ const TOOLS: &[(&str, bool)] = &[
     ("get_cut_list", false),
     ("get_guide", false),
     ("get_estimate", false),
+    ("get_cutting_plan", false),
+    ("set_cutting_options", false),
+    ("get_estimate_settings", false),
+    ("set_estimate_settings", false),
+    ("get_drawings", false),
+    ("set_drawing_options", false),
+    ("add_drawing_sheet", false),
+    ("set_drawing_sheet", false),
+    ("remove_drawing_sheet", false),
+    ("get_plan", false),
+    ("set_plan_options", false),
+    ("set_plan_progress", true),
     ("measure_space", false),
     ("find_surfaces", false),
     ("create_stock_material", true),
@@ -190,6 +207,52 @@ pub fn changes_catalog(name: &str) -> bool {
 
 pub fn is_catalog_tool(name: &str) -> bool {
     name == "list_stock_catalog" || changes_catalog(name)
+}
+
+/// Workshop stage options that are not part of the project's undo history:
+/// Cut list and Estimate options, the Plan's workshop tools and the Drawings
+/// set. They are saved with the catalog in the app's settings, except the quote
+/// texts, the drawing sheets and the title block, which belong to the open project.
+pub fn changes_workshop_settings(name: &str) -> bool {
+    matches!(
+        name,
+        "set_cutting_options" | "set_estimate_settings" | "set_plan_options" | "set_drawing_options"
+    ) || changes_drawing_sheets(name)
+}
+
+/// The sheets of the Drawings set, saved in the open project.
+fn changes_drawing_sheets(name: &str) -> bool {
+    matches!(name, "add_drawing_sheet" | "set_drawing_sheet" | "remove_drawing_sheet")
+}
+
+/// The Drawings stage: its sheet set, title block and paper options.
+pub fn is_drawing_tool(name: &str) -> bool {
+    matches!(name, "get_drawings" | "set_drawing_options") || changes_drawing_sheets(name)
+}
+
+/// The Plan stage: its steps, workshop options and progress. Progress is the
+/// one live-only change recorded in the project's undo history.
+pub fn is_plan_tool(name: &str) -> bool {
+    matches!(name, "get_plan" | "set_plan_options" | "set_plan_progress")
+}
+
+/// The Cut list, Estimate, Drawings and Plan stages as the open app computes them.
+pub fn is_workshop_tool(name: &str) -> bool {
+    matches!(name, "get_cutting_plan" | "get_estimate_settings")
+        || changes_workshop_settings(name)
+        || is_drawing_tool(name)
+        || is_plan_tool(name)
+}
+
+/// Tools the open app answers from its own settings; a project file cannot.
+pub fn is_live_only(name: &str) -> bool {
+    is_catalog_tool(name) || is_workshop_tool(name)
+}
+
+/// Live-only tools that change settings. They need the designer's grant like
+/// an edit, although the model and its undo history stay as they are.
+pub fn changes_settings(name: &str) -> bool {
+    changes_catalog(name) || changes_workshop_settings(name)
 }
 
 // ---------------------------------------------------------------- schemas
@@ -302,9 +365,9 @@ pub fn mcp_tools() -> Vec<Value> {
         .into_iter()
         .map(|d| {
             let mut tool = json!({"name": d.name, "description": d.description, "inputSchema": d.input_schema});
-            if is_catalog_tool(&d.name) {
+            if is_live_only(&d.name) {
                 tool["annotations"] = json!({
-                    "readOnlyHint": !changes_catalog(&d.name),
+                    "readOnlyHint": !changes_settings(&d.name) && !is_mutating(&d.name),
                     "openWorldHint": false,
                 });
             }
@@ -316,7 +379,7 @@ pub fn mcp_tools() -> Vec<Value> {
 fn joint_kind_schema() -> Value {
     json!({"type": "string", "enum": [
         "mortise_tenon", "half_lap", "tongue_groove", "rabbet", "dovetail", "finger",
-        "biscuit", "domino", "groove", "loose_tongue"
+        "biscuit", "domino", "groove", "loose_tongue", "screw"
     ]})
 }
 
@@ -326,9 +389,12 @@ fn joint_params_schema() -> Value {
         "fingers": {"type": "integer"}, "dovetails": {"type": "integer"},
         "taper_degrees": number(), "clearance_mm": number(),
         "pocket_width_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Insert width along width_axis for biscuit and domino."},
-        "pocket_thickness_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Slot thickness for biscuit, domino, groove and loose_tongue."},
+        "pocket_thickness_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Slot thickness for biscuit, domino, groove and loose_tongue; screw diameter for screw."},
         "pocket_depth_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Slot depth into each machined board along depth_axis, measured from the contact face or the middle of an overlap."},
-        "pocket_count": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Number of evenly spaced inserts for biscuit and domino."},
+        "pocket_count": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Number of evenly spaced inserts for biscuit and domino, or of screws."},
+        "screw_length_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Overall screw length, from a's outer face to the tip."},
+        "screw_head_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Head diameter, as wide as the countersink on a's outer face."},
+        "screw_end_distance_mm": {"type": "number", "minimum": 0, "description": "Distance from each end of the contact to the nearest screw, along width_axis. A single screw is centered."},
         "depth_axis": {"type": "integer", "minimum": 0, "maximum": 2},
         "width_axis": {"type": "integer", "minimum": 0, "maximum": 2},
         "trim": {"type": "string", "enum": ["none", "a", "b"]},
@@ -551,7 +617,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "add_joint",
-            "Add a wood joint where two boards overlap. Biscuit, domino, groove and loose_tongue also accept rectangular boards that meet face-to-face. \
+            "Add a wood joint where two boards overlap. Biscuit, domino, groove, loose_tongue and screw also accept rectangular boards that meet face-to-face. \
              a is the board that goes into b (shelf, apron, drawer side). b receives the mortise, groove or sockets (side, leg, drawer front). \
              params.depth_axis is the direction a goes into b. width_axis is the direction across which the profile or pockets are spread. \
              The third axis is the height or thickness. Axes are 0=x, 1=y, 2=z (a's own axes if it is rotated). Omit them to pick an orientation that can be cut. \
@@ -560,6 +626,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
              biscuit and domino cut both boards and use pocket_width_mm (default 30) and pocket_count (1-16, default 1). \
              They also use pocket_thickness_mm (default 4) and pocket_depth_mm (default 10). groove uses these dimensions for a continuous slot in b. \
              loose_tongue uses them for continuous slots in both boards. Pocket depth is measured from the contact face or the middle of an overlap into each machined board. \
+             screw is the simplest fixing: straight screws through a into b, for boards that only touch. Here a is the board the heads sit in (side, top, back) and b the one they bite into (shelf). \
+             a gets countersunk holes and b narrower pilot holes. It uses pocket_count, pocket_thickness_mm as the diameter (default 4), screw_length_mm (50), screw_head_mm (8) and screw_end_distance_mm (40). \
              All joint kinds use clearance_mm. Ratios range from 0.1-0.9 (default 0.5), fingers 2-16 (4), dovetails 1-16 (1), \
              taper_degrees 0-30 (8) and clearance_mm 0-5 (0.1). The joint must be cuttable or the call fails. \
              Joints on one board must not cross, touch or end in the same plane. Both boards must be at the same group level. \
@@ -577,7 +645,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "flip_joint",
-            "Swap a joint's a and b (the board that carries the tenon or tongue and the one that receives it), keeping its kind and settings and re-picking the orientation. Use it when check_model reports joint_roles_reversed.",
+            "Swap a joint's a and b (the board that carries the tenon, tongue or screw heads and the one that receives it), keeping its kind and settings and re-picking the orientation. Use it when check_model reports joint_roles_reversed.",
             json!({"ids": ids()}),
             &["ids"],
         ),
@@ -688,6 +756,7 @@ enum JointArg {
     Domino,
     Groove,
     LooseTongue,
+    Screw,
 }
 impl JointArg {
     fn kind(&self) -> JointKind {
@@ -702,6 +771,7 @@ impl JointArg {
             Self::Domino => JointKind::Domino,
             Self::Groove => JointKind::Groove,
             Self::LooseTongue => JointKind::LooseTongue,
+            Self::Screw => JointKind::Screw,
         }
     }
 }
@@ -858,6 +928,9 @@ struct JointParams {
     pocket_thickness_mm: Option<f64>,
     pocket_depth_mm: Option<f64>,
     pocket_count: Option<u32>,
+    screw_length_mm: Option<f64>,
+    screw_head_mm: Option<f64>,
+    screw_end_distance_mm: Option<f64>,
     depth_axis: Option<usize>,
     width_axis: Option<usize>,
     trim: Option<TrimArg>,
@@ -1824,6 +1897,7 @@ fn preferred_axes(
         JointKind::Dovetail
         | JointKind::Finger
         | JointKind::HalfLap
+        | JointKind::Screw
         | JointKind::PocketScrew
         | JointKind::Dowel
         | JointKind::Biscuit
@@ -1872,6 +1946,8 @@ fn apply_joint_params(settings: &mut JointSettings, p: JointParams) -> Result<bo
         (p.pocket_width_mm, &mut settings.pocket_width, "pocket_width_mm"),
         (p.pocket_thickness_mm, &mut settings.pocket_thickness, "pocket_thickness_mm"),
         (p.pocket_depth_mm, &mut settings.pocket_depth, "pocket_depth_mm"),
+        (p.screw_length_mm, &mut settings.screw_length, "screw_length_mm"),
+        (p.screw_head_mm, &mut settings.screw_head, "screw_head_mm"),
     ] {
         if let Some(value) = value {
             if finite(value, name)? <= 0. {
@@ -1879,6 +1955,12 @@ fn apply_joint_params(settings: &mut JointSettings, p: JointParams) -> Result<bo
             }
             *slot = from_mm(value);
         }
+    }
+    if let Some(distance) = p.screw_end_distance_mm {
+        if finite(distance, "screw_end_distance_mm")? < 0. {
+            return Err("screw_end_distance_mm must not be negative".into());
+        }
+        settings.screw_end_distance = from_mm(distance);
     }
     if let Some(count) = p.pocket_count {
         if !(1..=16).contains(&count) {
@@ -2031,6 +2113,13 @@ fn commit_joint(
                 ));
             }
             None => {
+                if let Some(reason) = model.prepare_joinery(members).ok().and_then(|stock| stock.screw_error(&settings)) {
+                    return Err(fail(
+                        reason,
+                        "a is the board the screw heads sit in and b the one the screws bite into. \
+                         Change screw_length_mm, screw_head_mm, screw_end_distance_mm or pocket_count.",
+                    ));
+                }
                 return Err(fail(
                     "no orientation of this joint fits these boards",
                     "Check the overlap and the params (a smaller clearance, fewer dovetails), or choose another kind.",
@@ -2646,6 +2735,16 @@ pub fn execute(model: &mut Model, call: &Call, env: &mut ToolEnv) -> ToolOutcome
         return error_outcome(
             format!("{name} is only available in live mode"),
             Some("The purchasing catalog is stored in BenchUp's device settings. Connect to the open app with --live.".into()),
+        );
+    }
+    if is_workshop_tool(name) {
+        return error_outcome(
+            format!("{name} is only available in live mode"),
+            Some(if is_drawing_tool(name) || is_plan_tool(name) {
+                "BenchUp builds the Drawings set and the Plan steps in the open app, with the options saved in its settings. Connect to the open app with --live.".into()
+            } else {
+                "BenchUp computes the cutting plan and the Estimate breakdown with the options saved in its settings. Connect to the open app with --live; in a file, get_cut_list and get_estimate report sizes and default time allowances.".into()
+            }),
         );
     }
     if name == "agent_activity" {

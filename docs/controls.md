@@ -10,7 +10,7 @@
 | Save project as | File → Save As; Ctrl/Command Shift S |
 | Import SketchUp geometry | File → Import/Export → Import SketchUp (.skp) |
 | Export OBJ geometry | File → Import/Export → Export Wavefront OBJ (.obj) |
-| Select | Space; click an edge or filled face, Shift-click toggles |
+| Select | Tap Space; click an edge or filled face, Shift-click toggles |
 | Box selection | Drag in any direction; selects only fully enclosed edges, faces, dimensions, and groups/components |
 | Select all visible entities | Ctrl/Command A, outside text fields |
 | Object actions | Right-click geometry or empty model space |
@@ -48,7 +48,7 @@
 | Delete selection | Delete or Backspace; a selected face leaves its outline, a selected boundary edge also removes dependent faces |
 | Orbit | O + left-drag, or middle-drag from any tool |
 | Orbit while drawing | Hold Ctrl/Command and move the cursor; release Ctrl/Command to resume drawing |
-| Pan | **Hold Shift while orbiting**, including middle-drag |
+| Pan | **Hold Space + left-drag** from any tool, or hold Shift while orbiting, including middle-drag |
 | Zoom | Mouse wheel, anchored at the pointer on the camera target plane; **+** / **-** zoom about the view centre (about 15 % a press). The keys act only when no length can be typed, so **+** and **-** always go to a length or formula being entered |
 | Fit selection | **Z** (fits the model when nothing is selected), or the Fit selection button in the Camera section |
 | Fit all geometry | **Shift Z**, or the Fit view button. Like **Z**, it does not act while a length can be typed |
@@ -60,7 +60,7 @@
 | Redo | Ctrl/Command Shift Z, or Ctrl Y |
 | Shortcuts | F1, or Help → Keyboard shortcuts |
 
-The orbit pivot is set in the Orbit tool's toolbar: visible model center (default), selection center, world origin, view center, a focus point you pick with **Set focus**, or **Point under cursor**, which pivots on the surface under the pointer when the drag starts (empty space and the compass fall back to the model center). The pivot stays fixed for the whole drag. Orbiting preserves the current framing and zoom after panning or zooming; the model center stays at its current viewport position. Shift may be pressed or released during an orbit gesture. Panning changes the camera position and target together without changing camera orientation. Temporary middle-button navigation preserves the active tool and unfinished line. While using Line, Rectangle, Circle, Polygon, or Freehand, holding Ctrl or Command makes cursor movement orbit without holding a mouse button. Releasing the modifier restores drawing without placing a point; unfinished geometry, axis locks, and typed lengths are preserved. Holding Shift also pans during this temporary orbit.
+The orbit pivot is set in the Orbit tool's toolbar: visible model center (default), selection center, world origin, view center, a focus point you pick with **Set focus**, or **Point under cursor**, which pivots on the surface under the pointer when the drag starts (empty space and the compass fall back to the model center). The pivot stays fixed for the whole drag. Orbiting preserves the current framing and zoom after panning or zooming; the model center stays at its current viewport position. Shift may be pressed or released during an orbit gesture. Panning changes the camera position and target together without changing camera orientation. Temporary middle-button navigation and holding Space to pan preserve the active tool and unfinished line. Holding Space without dragging changes nothing. Turn off **Hold Space and drag to pan** in Settings → Navigation to use Space only as a shortcut. While using Line, Rectangle, Circle, Polygon, or Freehand, holding Ctrl or Command makes cursor movement orbit without holding a mouse button. Releasing the modifier restores drawing without placing a point; unfinished geometry, axis locks, and typed lengths are preserved. Holding Shift also pans during this temporary orbit.
 
 ## Views and cameras
 

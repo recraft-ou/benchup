@@ -1,5 +1,7 @@
 //! Woodworking cut lists. Geometry is already in world metres, including instances.
 //! Measure blanks, orient them to stock grain, and project joinery onto layouts.
+#[path = "cnc.rs"]
+pub(crate) mod cnc;
 use benchup_core::tr;
 use crate::cutting_layout::{self, Settings as LayoutSettings};
 use benchup_core::{DVec3, Model};

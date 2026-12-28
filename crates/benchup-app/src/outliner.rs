@@ -7,6 +7,9 @@ use egui::{AtomExt as _, collapsing_header::CollapsingState};
 use std::collections::BTreeMap;
 
 const MATERIAL_SWATCH_SIZE: f32 = 12.;
+// Rows in the parts tree repeat every 29 points, one of which separates highlights.
+const PART_ROW_HEIGHT: f32 = 28.;
+const PART_ROW_GAP: f32 = 1.;
 const ROOT_GEOMETRY_SECTION: &str = "outliner_geometry/None";
 
 #[derive(Clone, Copy)]
@@ -445,7 +448,7 @@ impl OutlinerCache {
     }
 }
 
-fn format_part_size(
+pub(in crate::app) fn format_part_size(
     lengths: [f64; 3],
     units: benchup_core::UnitSettings,
 ) -> String {
@@ -457,7 +460,15 @@ fn format_part_size(
 fn format_compact_length(length: f64, mut units: benchup_core::UnitSettings) -> String {
     // Keep each value compact and unambiguous without unit markers.
     units.length_format = benchup_core::LengthFormat::Decimal;
-    units.precision.length = Some(units.precision.length.unwrap_or(1).min(1));
+    let precision = units.precision.length.unwrap_or(1).min(1);
+    let magnitude = length.abs() / units.length.factor();
+    // Preserve compact rows unless rounding would turn actual stock into
+    // zero thickness. Use extra places only for the affected dimension.
+    units.precision.length = Some(if magnitude > 0. && magnitude <= 0.5 * 0.1_f64.powi(precision.into()) {
+        if magnitude < 0.0005 { 6 } else { 3 }
+    } else {
+        precision
+    });
     let formatted = units.format_length(length);
     let value = formatted
         .strip_suffix(units.length.symbol())
@@ -889,9 +900,7 @@ fn matching_outliner_objects(model: &Model, query: &str) -> Option<BTreeSet<u64>
     }
     let mut visible = BTreeSet::new();
     for object in model.objects.values() {
-        if !object.name.to_lowercase().contains(&query)
-            && !format!("#{}", object.id).contains(&query)
-        {
+        if !super::matches_part(&object.name, Some(object.id), &query) {
             continue;
         }
         let mut current = Some(object.id);
@@ -1131,7 +1140,7 @@ impl Outliner<'_> {
                     let dimensions = measurement.map(|value| {
                         egui::WidgetText::from(
                             RichText::new(value)
-                                .size(12.)
+                                .size(text_size::SECONDARY)
                                 .color(dim_color),
                         )
                         .into_galley(
@@ -1203,16 +1212,28 @@ impl Outliner<'_> {
                     minimum_height,
                 ));
                 let row = Rect::from_x_y_ranges(row_left..=row_right, row.y_range());
-                ui.place(
-                    row,
-                    egui::Button::selectable(selected, contents)
-                        .min_size(row.size())
-                        .gap(column_gap)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(8)
-                        .truncate()
-                        .sense(sense),
-                )
+                let mut button = egui::Button::selectable(selected, contents)
+                    .min_size(row.size())
+                    .gap(column_gap)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(8)
+                    .truncate()
+                    .sense(sense);
+                if selected {
+                    button = button.fill(crate::theme::ControlPalette::for_ui(ui).selected);
+                }
+                let response = ui.place(row, button);
+                // The button already has the focus ring. Rows only lack the border.
+                if response.has_focus() || response.is_pointer_button_down_on() {
+                    let focus = crate::theme::ControlPalette::for_ui(ui).focus;
+                    ui.painter().rect_stroke(
+                        response.rect,
+                        8,
+                        Stroke::new(1., focus),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                response
             })
             .inner;
         if response.secondary_clicked()
@@ -1520,17 +1541,18 @@ impl Outliner<'_> {
             let faint = PartsTextColors::for_ui(ui).faint;
             let heading = if self.grouping != PartsGrouping::Shape {
                 RichText::new(label)
-                    .font(crate::theme::sidebar_title_font(ui.style()))
-                    .variation(b"wght", 700.)
-                    .color(faint)
+                    .semibold()
+                    .color(crate::theme::ControlPalette::for_ui(ui).muted)
             } else {
-                RichText::new(label.to_uppercase())
-                    .size(11.)
-                    .strong()
-                    .color(faint)
+                section_label(ui, label)
             };
             ui.add(egui::Label::new(heading).truncate());
-            ui.label(RichText::new(count.to_string()).size(11.).color(faint));
+            ui.label(
+                RichText::new(count.to_string())
+                    .size(text_size::SMALL)
+                    .medium()
+                    .color(faint),
+            );
         });
         let id = ui.make_persistent_id(&key);
         let header = heading.response.rect;
@@ -2851,7 +2873,8 @@ mod tests {
         };
         let (output, mut previous_height) = frame(&mut app, 0., vec![]);
         let pos = text_position(&output, "Geometry").unwrap();
-        let selected_fill = ctx.global_style().visuals.selection.bg_fill;
+        let selected_fill =
+            crate::theme::ControlPalette::new(ctx.global_style().visuals.dark_mode).selected;
         let row_highlighted = |output: &egui::FullOutput| {
             output.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Rect(rect)
@@ -3044,12 +3067,7 @@ fn component_library_row(
         painter.rect_filled(rect, 8, colors.hover);
     }
     if response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            8,
-            Stroke::new(1., colors.focus),
-            egui::StrokeKind::Inside,
-        );
+        colors.paint_focus_at(painter, rect, 8);
     }
 
     let center = egui::pos2(rect.left() + 23., rect.center().y);
@@ -3060,7 +3078,7 @@ fn component_library_row(
         egui::WidgetText::from(label).into_galley(ui, Some(egui::TextWrapMode::Truncate), width, style)
     };
     let action = text(
-        RichText::new(tr!("sidebar.place_instance")).strong(),
+        RichText::new(tr!("sidebar.place_instance")).semibold(),
         egui::TextStyle::Small,
         rect.width() * 0.3,
     );
@@ -3070,7 +3088,11 @@ fn component_library_row(
     );
     let x = rect.left() + 46.;
     let name_width = (action_rect.left() - x - 8.).max(0.);
-    let title = text(RichText::new(name).strong(), egui::TextStyle::Body, name_width);
+    let title = text(
+        RichText::new(name).semibold(),
+        egui::TextStyle::Body,
+        name_width,
+    );
     let truncated = title.elided;
     let detail = text(RichText::new(instances), egui::TextStyle::Small, name_width);
     let y = center.y - (title.size().y + detail.size().y + 2.) * 0.5;
@@ -3088,11 +3110,53 @@ fn component_library_row(
     }
 }
 
+// The outer option records a click. Clearing removes only direct assignments,
+// so a nested part resumes inheriting its parent's tag or stock.
+fn assignment_choices<T: Copy + Ord>(
+    ui: &mut egui::Ui,
+    key: &'static str,
+    mut choices: Vec<(T, String, Color32)>,
+    current: Option<T>,
+    can_clear: bool,
+) -> Option<Option<T>> {
+    ui.set_min_width(230.);
+    ui.set_max_width(360.);
+    let mut action = None;
+    if ui
+        .add_enabled(can_clear, egui::Button::new(tr!("common.clear")))
+        .menu_activated()
+    {
+        action = Some(None);
+        ui.close();
+    }
+    ui.separator();
+    choices.sort_unstable_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
+    let height = (ui.ctx().content_rect().height() * 0.5).min(320.);
+    let list = restored_scroll_area(
+        ui,
+        key,
+        egui::ScrollArea::vertical().id_salt(key).max_height(height),
+    )
+    .show(ui, |ui| {
+        for (id, label, color) in choices {
+            let button = egui::Button::new((stock_settings::wood_swatch(color), label))
+                .selected(current == Some(id))
+                .wrap();
+            if ui.add(button).menu_activated() {
+                action = Some(Some(id));
+                ui.close();
+            }
+        }
+    });
+    remember_scroll(ui.ctx(), key, list.state.clamped_offset());
+    action
+}
+
 impl BenchUpApp {
     pub(super) fn parts_header_controls(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let mut toggle = Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 30.));
         if self.main_section == MainSection::Design {
-            let add = Rect::from_min_max(egui::pos2(rect.right() - 32., rect.top()), rect.max);
+            let add = Rect::from_min_max(egui::pos2(rect.right() - HEADER_ACTION_SIZE, rect.top()), rect.max);
             toggle.max.x = add.left() - 4.;
             self.parts_add_menu(ui, add);
         }
@@ -3116,22 +3180,7 @@ impl BenchUpApp {
 
     pub(super) fn parts_add_menu(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let label = tr!("outliner.place_component");
-        let button = ui.interact(rect, ui.make_persistent_id("parts_add"), Sense::click_and_drag())
-            .accessible_name(label)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(label);
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, button.enabled(), label));
-        let colors = Palette::for_ui(ui);
-        let highlighted = button.hovered() || button.has_focus() || self.component_library_open;
-        if highlighted {
-            ui.painter().rect_filled(rect, 8, colors.hovered);
-        }
-        let stroke = Stroke::new(1.3, if highlighted { colors.ink } else { colors.muted });
-        let center = rect.center();
-        // The prototype uses a 16-point icon with a 14/24-em cross.
-        for axis in [egui::vec2(4.67, 0.), egui::vec2(0., 4.67)] {
-            ui.painter().line_segment([center - axis, center + axis], stroke);
-        }
+        let button = header_add_button(ui, rect, "parts_add", label, self.component_library_open);
         if !button.enabled() {
             return;
         }
@@ -3139,12 +3188,12 @@ impl BenchUpApp {
         let focus_search = button.clicked() && open && !ui.input(|i| i.has_touch_screen());
         let screen = ui.ctx().content_rect();
         let width = (screen.width() - 36.).clamp(1., 336.);
-        egui::Popup::menu(&button)
+        crate::menu::popup(&button)
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .gap(5.)
             .width(width + 24.)
-            .frame(egui::Frame::popup(ui.style()).inner_margin(12).corner_radius(10))
+            .frame(crate::menu::frame(ui, 12))
             .accessible_name(label)
             .show(|ui| {
                 ui.set_width(width);
@@ -3156,7 +3205,11 @@ impl BenchUpApp {
     fn component_library(&mut self, ui: &mut egui::Ui, list_height: f32, focus_search: bool) {
         const SCROLL_KEY: &str = "parts/component_library";
         let colors = crate::theme::ControlPalette::for_ui(ui);
-        ui.text_label(RichText::new(tr!("outliner.place_component")).size(18.).strong());
+        ui.text_label(
+            RichText::new(tr!("outliner.place_component"))
+                .size(text_size::TITLE)
+                .semibold(),
+        );
 
         let mut definitions = BTreeMap::new();
         for object in self.doc.model.objects.values() {
@@ -3343,18 +3396,45 @@ impl BenchUpApp {
             } else {
                 tr!("design.parts_selected", count = selected)
             };
-            ui.text_label(RichText::new(summary).color(text_colors.muted));
+            let action = tr!("design.select_identical");
+            let text_width = |ui: &egui::Ui, text: &str| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(text.into(), font, Color32::WHITE);
+                galley.size().x.ceil()
+            };
+            // Both texts share the row. The count gives way only beyond half of it,
+            // and the action elides in whatever remains.
+            let available = (ui.available_width() - ui.spacing().item_spacing.x).max(0.);
+            let action_width = text_width(ui, action);
+            let summary_width =
+                text_width(ui, &summary).min((available - action_width).max(available * 0.5));
+            ui.scope(|ui| {
+                ui.set_max_width(summary_width);
+                ui.add(
+                    crate::natural_text::Label::new(
+                        RichText::new(summary).color(text_colors.muted),
+                    )
+                    .truncate(),
+                );
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                let elided = ui.available_width() < action_width;
                 let enabled = !identical.is_empty();
                 ui.visuals_mut().hyperlink_color = if enabled {
                     colors.accent
                 } else {
                     text_colors.muted
                 };
-                if ui
-                    .add_enabled(enabled, egui::Link::new(tr!("design.select_identical")))
-                    .clicked()
-                {
+                let mut response = ui.add_enabled(enabled, egui::Link::new(action));
+                if elided {
+                    response = response
+                        .on_hover_text(action)
+                        .on_disabled_hover_text(action);
+                }
+                if response.clicked() {
                     self.selected.extend(identical);
                     self.hover = None;
                 }
@@ -3420,7 +3500,10 @@ impl BenchUpApp {
         )
         .horizontal_scroll_offset(0.)
         .show(ui, |ui| {
-            ui.spacing_mut().indent = 20.;
+            let spacing = ui.spacing_mut();
+            spacing.indent = 20.;
+            spacing.interact_size.y = PART_ROW_HEIGHT;
+            spacing.item_spacing.y = PART_ROW_GAP;
             ui.visuals_mut().indent_has_left_vline = true;
             let right_edge = ui.max_rect().right().min(ui.clip_rect().right());
             tree.level(ui, roots, None, right_edge);
@@ -3475,7 +3558,11 @@ impl BenchUpApp {
             ));
             let colors = Palette::for_ui(ui);
             let label = tr!("outliner.drag_move_objects", count = payload.ids.len());
-            let text = painter.layout_no_wrap(label, FontId::proportional(12.), colors.ink);
+            let text = painter.layout_no_wrap(
+                label,
+                FontId::proportional(text_size::SECONDARY),
+                colors.ink,
+            );
             let rect = Rect::from_min_size(
                 pointer + egui::vec2(16., 16.),
                 text.size() + egui::vec2(16., 10.),
@@ -3510,14 +3597,26 @@ impl BenchUpApp {
                 self.context_position = None;
             }
             self.context_menu_with(&response, |app, ui| {
+                let cut_list = app.main_section == MainSection::CutList;
                 if let OutlinerMenuTarget::Entity(id) = target {
-                    app.outliner_joint_delete_items(ui, id);
+                    if matches!(app.main_section, MainSection::Design | MainSection::CutList)
+                        && app.doc.model.objects.contains_key(&id)
+                        && app.selected.contains(&id)
+                    {
+                        app.part_assignment_menus(ui);
+                    }
+                    if !cut_list {
+                        app.outliner_joint_delete_items(ui, id);
+                    }
                 }
                 let geometry = matches!(target, OutlinerMenuTarget::RootGeometry);
                 let has_children = geometry
                     || app.selected.iter().any(|&id| {
                         has_outliner_children(&app.doc.model, id, show_geometry)
                     });
+                if cut_list && (!has_children || app.outliner_cache.filtered_objects.is_some()) {
+                    return;
+                }
                 ui.separator();
                 for (label, open) in [
                     (tr!("outliner.expand_children"), true),
@@ -3535,6 +3634,111 @@ impl BenchUpApp {
                     }
                 }
             });
+        }
+    }
+
+    fn assignment_submenu(
+        ui: &mut egui::Ui,
+        label: &str,
+        icon: &'static str,
+        editable: bool,
+        empty_hint: Option<&str>,
+        contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        if editable && empty_hint.is_none() {
+            Self::menu_submenu(ui, label, Some(icon), contents);
+        } else {
+            let button = Self::menu_item_button(ui, label, Some(icon))
+                .right_text(crate::menu::submenu_arrow());
+            let response = ui.add_enabled(false, button);
+            if let Some(hint) = empty_hint {
+                response.on_disabled_hover_text(hint);
+            }
+        }
+    }
+
+    pub(in crate::app) fn part_assignment_menus(&mut self, ui: &mut egui::Ui) {
+        let model = &self.doc.model;
+        let editable = self.selected_part_edit_allowed(ui.ctx())
+            && self.selected.iter().all(|&id| {
+                model.objects.contains_key(&id) && model.entity_in_context(id) == Some(id)
+            });
+        ui.separator();
+        let mut tag = None;
+        let mut material = None;
+        let catalog = &self.general_settings.stock;
+        Self::assignment_submenu(
+            ui,
+            tr!("sidebar.tags"),
+            "tags",
+            editable,
+            model.tags.is_empty().then(|| tr!("tag_menu.no_tags_yet")),
+            |ui| {
+                let current = materials_sidebar::common(
+                    self.selected
+                        .iter()
+                        .map(|&id| model.inherited_tag(id).map(|tag| tag.id)),
+                )
+                .flatten();
+                let clear = self
+                    .selected
+                    .iter()
+                    .any(|id| model.entity_tags.contains_key(id));
+                let choices = model
+                    .tags
+                    .values()
+                    .map(|tag| {
+                        let [r, g, b] = tag.color;
+                        (tag.id, tag.name.clone(), Color32::from_rgb(r, g, b))
+                    })
+                    .collect();
+                tag = assignment_choices(ui, "outliner/assign_tag", choices, current, clear);
+            },
+        );
+        let available = !model.stock_materials.is_empty() || !catalog.wood.is_empty();
+        Self::assignment_submenu(
+            ui,
+            tr!("sidebar.materials"),
+            "materials",
+            editable,
+            (!available).then(|| tr!("design.no_project_materials")),
+            |ui| {
+                let current = materials_sidebar::common(
+                    self.selected
+                        .iter()
+                        .map(|&id| materials_sidebar::inherited_material(model, id).0),
+                )
+                .flatten();
+                let clear = self.selected.iter().any(|id| {
+                    let object = &model.objects[id];
+                    object.stock_material_id.is_some() || object.stock_material.is_some()
+                });
+                let choices = self
+                    .available_stock_materials()
+                    .into_iter()
+                    .map(|(id, stock)| {
+                        (
+                            id,
+                            selection_toolbar::material_label(&stock),
+                            catalog.wood_color(Some(id), &stock),
+                        )
+                    })
+                    .collect();
+                material =
+                    assignment_choices(ui, "outliner/assign_material", choices, current, clear);
+            },
+        );
+        if let Some(tag) = tag {
+            self.apply_outliner_drop(
+                OutlinerDrop {
+                    ids: self.selected.clone(),
+                    target: OutlinerDropTarget::Tag(tag),
+                },
+                ui.ctx(),
+            );
+        } else if let Some(material) = material {
+            let parts: Vec<_> = self.selected.iter().copied().collect();
+            self.assign_design_material(&parts, material, ui.ctx());
         }
     }
 
@@ -3760,4 +3964,20 @@ impl BenchUpApp {
         ctx.request_repaint();
         true
     }
+}
+
+#[cfg(test)]
+#[test]
+fn compact_units_keep_thin_parts_distinct_from_zero() {
+    use benchup_core::{LengthUnit, UnitSettings};
+    let mut units = UnitSettings::default();
+    units.length = LengthUnit::Meters;
+    assert_eq!(format_row_size([0.5, 0.36, 0.018], units), "0.5 × 0.4 × 0.018");
+    assert_eq!(format_compact_length(0., units), "0");
+    units.length = LengthUnit::Feet;
+    assert_eq!(format_compact_length(0.01 * units.length.factor(), units), "0.01");
+    units.length = LengthUnit::Inches;
+    assert_eq!(format_compact_length(units.length.factor() / 32., units), "0.031");
+    units.length = LengthUnit::Millimeters;
+    assert_eq!(format_compact_length(0.018, units), "18");
 }

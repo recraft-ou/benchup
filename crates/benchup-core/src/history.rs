@@ -107,11 +107,20 @@ impl SetChange {
 #[serde(default)]
 pub(crate) struct ModelChange {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    length_variables: Changes<String, f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(alias = "edge_variables")]
+    constraints: Changes<u64, crate::Constraint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    relations: Changes<u64, crate::EdgeRelation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     plan_progress: Changes<crate::document::PlanStep, bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     connections: Changes<u64, crate::connections::Connection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     routes: Changes<u64, crate::router::Settings>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    drill_patterns: Changes<u64, crate::drill::Pattern>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     vertices: Changes<u64, crate::Vertex>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -152,9 +161,13 @@ pub(crate) struct ModelChange {
 impl ModelChange {
     pub(crate) fn between(before: &Model, after: &Model) -> Self {
         Self {
+            length_variables: difference(&before.length_variables, &after.length_variables),
+            constraints: difference(&before.constraints, &after.constraints),
+            relations: difference(&before.relations, &after.relations),
             plan_progress: difference(&before.plan_progress, &after.plan_progress),
             connections: difference(&before.connections, &after.connections),
             routes: difference(&before.routes, &after.routes),
+            drill_patterns: difference(&before.drill_patterns, &after.drill_patterns),
             vertices: difference(&before.vertices, &after.vertices),
             edges: difference(&before.edges, &after.edges),
             faces: difference(&before.faces, &after.faces),
@@ -178,8 +191,12 @@ impl ModelChange {
     }
     fn is_empty(&self) -> bool {
         self.connections.is_empty()
+            && self.length_variables.is_empty()
+            && self.constraints.is_empty()
+            && self.relations.is_empty()
             && self.plan_progress.is_empty()
             && self.routes.is_empty()
+            && self.drill_patterns.is_empty()
             && self.vertices.is_empty()
             && self.edges.is_empty()
             && self.faces.is_empty()
@@ -199,10 +216,57 @@ impl ModelChange {
             && self.next_id.is_none()
             && self.edit_context.is_none()
     }
+    /// Only patch changes confined to the pulled face's editing scope.
+    /// None means loose geometry, so no object may change in that case.
+    pub(crate) fn apply_pull_geometry(
+        mut self,
+        before: &Model,
+        after: &Model,
+        model: &mut Model,
+        group: Option<u64>,
+    ) -> bool {
+        if self.objects.iter().any(|(id, _, part)| {
+            Some(*id) != group || part.as_ref().is_none_or(|o| o.kind != crate::ObjectKind::Group)
+        }) {
+            return false;
+        }
+        // Check both sides because pulling can create, split or remove faces.
+        let outside = |id, existed, exists| {
+            (existed && before.parent(id) != group) || (exists && after.parent(id) != group)
+        };
+        if self.edges.iter().any(|(id, a, b)| outside(*id, a.is_some(), b.is_some()))
+            || self.faces.iter().any(|(id, a, b)| outside(*id, a.is_some(), b.is_some()))
+        {
+            return false;
+        }
+        // Even a loose face can share a vertex with a grouped board.
+        let changed: BTreeSet<_> = self.vertices.iter().map(|(id, _, _)| *id).collect();
+        if before.edges.values().any(|edge| {
+            (changed.contains(&edge.a) || changed.contains(&edge.b))
+                && before.parent(edge.id) != group
+        }) {
+            return false;
+        }
+        // The evaluated scene owns a separate allocator above all source IDs.
+        self.next_id = None;
+        let geometry = Self {
+            objects: std::mem::take(&mut self.objects),
+            vertices: std::mem::take(&mut self.vertices),
+            edges: std::mem::take(&mut self.edges),
+            faces: std::mem::take(&mut self.faces),
+            ..Default::default()
+        };
+        self.is_empty() && geometry.apply_checked(model, true)
+    }
+
     pub(crate) fn apply_checked(&self, model: &mut Model, forward: bool) -> bool {
         if !(matches(&self.connections, &model.connections, forward)
+            && matches(&self.length_variables, &model.length_variables, forward)
+            && matches(&self.constraints, &model.constraints, forward)
+            && matches(&self.relations, &model.relations, forward)
             && matches(&self.plan_progress, &model.plan_progress, forward)
             && matches(&self.routes, &model.routes, forward)
+            && matches(&self.drill_patterns, &model.drill_patterns, forward)
             && matches(&self.vertices, &model.vertices, forward)
             && matches(&self.edges, &model.edges, forward)
             && matches(&self.faces, &model.faces, forward)
@@ -226,8 +290,12 @@ impl ModelChange {
             return false;
         }
         apply(&self.connections, &mut model.connections, forward);
+        apply(&self.length_variables, &mut model.length_variables, forward);
+        apply(&self.constraints, &mut model.constraints, forward);
+        apply(&self.relations, &mut model.relations, forward);
         apply(&self.plan_progress, &mut model.plan_progress, forward);
         apply(&self.routes, &mut model.routes, forward);
+        apply(&self.drill_patterns, &mut model.drill_patterns, forward);
         apply(&self.vertices, &mut model.vertices, forward);
         apply(&self.edges, &mut model.edges, forward);
         apply(&self.faces, &mut model.faces, forward);

@@ -104,17 +104,27 @@ fn file_recipes_keep_catalog_links_across_rebuilds() {
 }
 
 #[test]
-fn purchasing_catalog_tools_are_live_only() {
+fn purchasing_catalog_and_workshop_report_tools_are_live_only() {
     let dir = tempfile::tempdir().unwrap();
     let path = new_project(dir.path());
-    let catalog_tools = ["list_stock_catalog", "set_stock_price", "set_finish_product"];
+    let catalog_tools = [
+        "list_stock_catalog", "set_stock_price", "set_finish_product",
+        "get_cutting_plan", "set_cutting_options", "get_estimate_settings", "set_estimate_settings",
+        "get_drawings", "set_drawing_options", "add_drawing_sheet", "set_drawing_sheet", "remove_drawing_sheet",
+        "get_plan", "set_plan_options", "set_plan_progress",
+    ];
     let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
     let output = benchup(&["mcp", &path], Some(&format!("{list}\n")));
     let file_tools = json_out(&output);
+    let listed = json_out(&benchup(&["tools"], None));
     for name in catalog_tools {
         let schema = json_out(&benchup(&["tools", name], None));
         assert_eq!(schema["live_only"], true);
-        assert_eq!(schema["changes_model"], false);
+        // Plan progress is saved in the project as an undo step; the others leave its history alone.
+        assert_eq!(schema["changes_model"], name == "set_plan_progress", "{name}");
+        let entry = listed.as_array().unwrap().iter().find(|tool| tool["name"] == name).unwrap();
+        assert_eq!(entry["live_only"], true);
+        assert_eq!(entry["changes_model"], schema["changes_model"], "{name}");
         assert!(file_tools["result"]["tools"].as_array().unwrap().iter().all(|tool| tool["name"] != name));
         let output = benchup(&["call", &path, name], None);
         assert_eq!(output.status.code(), Some(1));

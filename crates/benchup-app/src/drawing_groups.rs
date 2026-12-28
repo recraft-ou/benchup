@@ -1,10 +1,15 @@
-//! Optional automatic groups isolate root drawings; drawing inside an object edits it.
+//! Automatic groups isolate root drawings; drawing inside an object edits it.
 use benchup_core::tr;
 use super::*;
 
 impl BenchUpApp {
+    fn draws_named_group(&self) -> bool {
+        matches!(self.tool, Tool::Rectangle | Tool::Circle | Tool::Polygon)
+    }
+
     pub(super) fn prompt_drawn_group_name(&mut self, ctx: &egui::Context, group: Option<u64>) {
-        if let Some(id) = group
+        if !self.draws_named_group()
+            && let Some(id) = group
             && let Some(object) = self.doc.model.objects.get(&id)
         {
             self.object_rename = Some((id, object.name.clone()));
@@ -25,7 +30,7 @@ impl BenchUpApp {
                 && !self.doc.model.is_locked(*id)
                 && !self.doc.model.is_hidden(*id)
         });
-        let new_group = self.general_settings.auto_group_new_shapes
+        let new_group = (self.draws_named_group() || self.general_settings.auto_group_new_shapes)
             && context.is_none()
             && continuing_group.is_none();
         let mut drawing = if new_group {
@@ -63,7 +68,7 @@ mod tests {
     }
 
     #[test]
-    fn root_drawing_tools_leave_new_shapes_ungrouped_by_default() {
+    fn lines_arcs_and_freehand_remain_ungrouped_by_default() {
         let ctx = egui::Context::default();
         let points = [
             DVec3::ZERO,
@@ -72,13 +77,7 @@ mod tests {
             DVec3::Y,
             DVec3::ZERO,
         ];
-        for tool in [
-            Tool::Line,
-            Tool::Rectangle,
-            Tool::Circle,
-            Tool::Polygon,
-            Tool::Freehand,
-        ] {
+        for tool in [Tool::Line, Tool::Arc, Tool::Freehand] {
             let mut app = BenchUpApp::with_document(Document::default(), None, true);
             app.set_tool(tool);
             assert!(!app.general_settings.auto_group_new_shapes);
@@ -125,10 +124,10 @@ mod tests {
     }
 
     #[test]
-    fn completed_automatic_groups_prompt_for_a_name_but_existing_contexts_do_not() {
+    fn optional_groups_prompt_for_a_name_but_existing_contexts_do_not() {
         let ctx = egui::Context::default();
         for nested in [false, true] {
-            let mut app = grouping_app(Tool::Rectangle);
+            let mut app = grouping_app(Tool::Freehand);
             if nested {
                 let edge = app.doc.model.add_edge(-DVec3::X, -DVec3::Y).unwrap();
                 let group = app.doc.model.make_object(&BTreeSet::from([edge]), false, "Existing").unwrap();

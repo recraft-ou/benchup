@@ -5,17 +5,7 @@ pub(super) const ITEM_SPACING_Y: f32 = 6.;
 pub(super) const LIST_HEADING_TOP_SPACING: f32 = 10.;
 
 pub(super) fn controls(ui: &mut egui::Ui) {
-    let family = crate::theme::sidebar_title_font(ui.style()).family;
     let style = ui.style_mut();
-    for (kind, size) in [
-        (egui::TextStyle::Body, 13.),
-        (egui::TextStyle::Button, 13.),
-        (egui::TextStyle::Small, 11.5),
-    ] {
-        style
-            .text_styles
-            .insert(kind, FontId::new(size, family.clone()));
-    }
     style.spacing.item_spacing = egui::vec2(6., ITEM_SPACING_Y);
     style.spacing.button_padding = egui::vec2(8., 4.);
     style.spacing.interact_size.y = 28.;
@@ -29,25 +19,17 @@ pub(super) fn muted(ui: &egui::Ui) -> Color32 {
     ControlPalette::for_ui(ui).muted
 }
 
-pub(super) fn label_font(size: f32) -> FontId {
-    FontId::new(
-        size,
-        egui::FontFamily::Name(crate::theme::SIDEBAR_TITLE_FONT.into()),
-    )
-}
-
 pub(super) fn group_heading(ui: &mut egui::Ui, title: &str, unit: Option<&str>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().interact_size.y = 18.;
-        ui.label(
-            RichText::new(title.to_uppercase())
-                .font(label_font(11.))
-                .strong()
-                .color(muted(ui)),
-        );
+        ui.label(section_label(ui, title));
         if let Some(unit) = unit {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(unit.trim()).size(11.).color(muted(ui)));
+                ui.label(
+                    RichText::new(unit.trim())
+                        .size(text_size::SMALL)
+                        .color(muted(ui)),
+                );
             });
         }
     });
@@ -73,11 +55,13 @@ pub(super) fn tile_grid<T: Copy>(
         let rows = choices.len().div_ceil(columns_that_fit).max(1);
         let columns = choices.len().div_ceil(rows).max(1);
         let width = ((available + GAP) / columns as f32 - GAP).max(1.);
-        let choices: Vec<_> = choices.iter().map(|&choice| (choice, label(choice))).collect();
-        let label_height = choices.iter()
-            .map(|&(_, label)| ui.painter().layout(
-                label.to_owned(), label_font(11.), Color32::WHITE, (width - 8.).max(1.),
-            ).size().y)
+        let choices: Vec<_> = choices
+            .iter()
+            .map(|&choice| (choice, label(choice)))
+            .collect();
+        let label_height = choices
+            .iter()
+            .map(|&(_, label)| tile_label(ui, label, Color32::WHITE, width).size().y)
             .fold(0., f32::max);
         let height = (label_height + TILE_ICON_SIZE + TILE_ICON_GAP + 8.).ceil().max(54.);
         for row in choices.chunks(columns) {
@@ -90,11 +74,45 @@ pub(super) fn tile_grid<T: Copy>(
     });
 }
 
+fn tile_label(
+    ui: &egui::Ui,
+    label: &str,
+    ink: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    tool_rail::tool_label_galley(ui, label, ink, (width - 8.).max(1.), usize::MAX)
+}
+
 pub(super) fn tile(
     ui: &mut egui::Ui,
     label: &str,
     selected: bool,
     size: Vec2,
+    paint_icon: impl FnOnce(&egui::Ui, Rect, Color32),
+) -> egui::Response {
+    tile_with_preview(ui, label, selected, size, Vec2::splat(TILE_ICON_SIZE), paint_icon)
+}
+
+/// Keep the shared tile label, focus and selection treatment for wider previews.
+pub(super) fn thumbnail(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    mut size: Vec2,
+    height: f32,
+    paint: impl FnOnce(&egui::Ui, Rect),
+) -> egui::Response {
+    size.y += height - TILE_ICON_SIZE;
+    let preview = egui::vec2((size.x - 12.).max(1.), height);
+    tile_with_preview(ui, label, selected, size, preview, |ui, rect, _| paint(ui, rect))
+}
+
+fn tile_with_preview(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    size: Vec2,
+    preview: Vec2,
     paint_icon: impl FnOnce(&egui::Ui, Rect, Color32),
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -103,30 +121,21 @@ pub(super) fn tile(
     });
     let colors = ControlPalette::for_ui(ui);
     let (ink, fill, stroke) = if selected {
-        // Keep the workshop accent on hover. A heavier inset border distinguishes
-        // keyboard focus without changing the tile's size or hit target.
-        let accent = colors.focus;
+        // Keep the selection tint on hover. The focus border and ring distinguish
+        // the keyboard position without changing the tile's size or hit target.
+        let green = Palette::for_ui(ui).green;
         let pressed = response.is_pointer_button_down_on();
-        let (ink, hover) = if ui.visuals().dark_mode {
-            (accent, Palette::for_ui(ui).selected)
-        } else {
-            // Increase contrast for the small label against the tinted surface.
-            (
-                accent.lerp_to_gamma(colors.ink, 0.23),
-                colors.surface.lerp_to_gamma(accent, 0.16),
-            )
-        };
         let fill = if response.hovered() || pressed {
-            hover
+            colors.selected.lerp_to_gamma(green, 0.08)
         } else {
-            colors.surface.lerp_to_gamma(hover, 0.65)
+            colors.selected
         };
-        let width = if response.has_focus() || pressed {
-            2.
+        let border = if response.has_focus() || pressed {
+            colors.focus
         } else {
-            1.
+            green
         };
-        (ink, fill, Stroke::new(width, accent))
+        (colors.ink, fill, Stroke::new(1., border))
     } else {
         let (fill, stroke) = colors.choice(response.widget_state(), false);
         let ink = if response.hovered() {
@@ -138,21 +147,15 @@ pub(super) fn tile(
     };
     ui.painter()
         .rect(rect.shrink(0.5), 8, fill, stroke, egui::StrokeKind::Inside);
-    let mut job = egui::text::LayoutJob::simple(
-        label.to_owned(),
-        label_font(11.),
-        ink,
-        (size.x - 8.).max(1.),
-    );
-    job.halign = egui::Align::Center;
-    let galley = ui.painter().layout_job(job);
-    let label_offset = TILE_ICON_SIZE + TILE_ICON_GAP;
+    colors.paint_focus(ui, &response, 8);
+    let galley = tile_label(ui, label, ink, size.x);
+    let label_offset = preview.y + TILE_ICON_GAP;
     let top = rect.center().y - (label_offset + galley.size().y) * 0.5;
     paint_icon(
         ui,
         Rect::from_center_size(
-            egui::pos2(rect.center().x, top + TILE_ICON_SIZE * 0.5),
-            Vec2::splat(TILE_ICON_SIZE),
+            egui::pos2(rect.center().x, top + preview.y * 0.5),
+            preview,
         ),
         ink,
     );
@@ -190,6 +193,18 @@ pub(super) fn list_row_with_metadata(
     metadata: &str,
     selected: bool,
 ) -> egui::Response {
+    status_row(ui, badge, title, detail, metadata, selected, None)
+}
+
+pub(super) fn status_row(
+    ui: &mut egui::Ui,
+    badge: &str,
+    title: &str,
+    detail: &str,
+    metadata: &str,
+    selected: bool,
+    status: Option<Color32>,
+) -> egui::Response {
     let colors = ControlPalette::for_ui(ui);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(
@@ -211,11 +226,7 @@ pub(super) fn list_row_with_metadata(
     }
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
     let fill = if selected {
-        if metadata.is_empty() {
-            colors.subtle
-        } else {
-            colors.surface.lerp_to_gamma(colors.focus, 0.14)
-        }
+        colors.selected
     } else if response.hovered() {
         colors.hover
     } else {
@@ -227,23 +238,22 @@ pub(super) fn list_row_with_metadata(
     painter.circle(
         center,
         11.,
-        Palette::sidebar_fill(ui),
-        ui.visuals().widgets.noninteractive.bg_stroke,
+        status.map_or_else(|| Palette::sidebar_fill(ui), |c| c.gamma_multiply(0.12)),
+        status.map_or(ui.visuals().widgets.noninteractive.bg_stroke, |c| Stroke::new(1., c.gamma_multiply(0.3))),
     );
-    let family = crate::theme::sidebar_title_font(ui.style()).family;
     painter.text(
         center,
         Align2::CENTER_CENTER,
         badge,
-        FontId::new(11., family.clone()),
-        colors.muted,
+        FontId::proportional(text_size::SMALL),
+        status.unwrap_or(colors.muted),
     );
     let x = rect.left() + 40.;
     let right = rect.right() - 8.;
     let content_right = if !metadata.is_empty() && rect.width() >= 150. {
         let galley = painter.layout_no_wrap(
             metadata.to_owned(),
-            FontId::new(11., family.clone()),
+            FontId::proportional(text_size::SMALL),
             colors.muted,
         );
         let left = right - galley.size().x;
@@ -271,7 +281,7 @@ pub(super) fn list_row_with_metadata(
         egui::pos2(x, title_y),
         Align2::LEFT_CENTER,
         title,
-        FontId::new(13., family.clone()),
+        medium(text_size::BODY),
         colors.ink,
     );
     if !detail.is_empty() {
@@ -279,18 +289,17 @@ pub(super) fn list_row_with_metadata(
             egui::pos2(x, rect.bottom() - 13.),
             Align2::LEFT_CENTER,
             detail,
-            FontId::new(11.5, family),
+            FontId::proportional(text_size::SMALL),
             colors.muted,
         );
     }
     response.on_hover_text(title)
 }
 
-pub(super) fn section_title(ui: &egui::Ui, text: impl Into<String>) -> egui::RichText {
+pub(super) fn section_title(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text)
-        .font(crate::theme::sidebar_title_font(ui.style()))
-        .size(15.)
-        .variation(b"wght", 700.)
+        .size(text_size::SUBTITLE)
+        .semibold()
 }
 
 pub(super) fn report_card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
@@ -309,12 +318,16 @@ pub(super) fn report_card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui
 pub(super) fn report_page(
     ui: &mut egui::Ui, scroll_key: &'static str, title: &str, contents: impl FnOnce(&mut egui::Ui),
 ) {
-    let colors = Palette::for_ui(ui);
-    let background = if ui.visuals().dark_mode {
-        colors.paper.lerp_to_gamma(Color32::BLACK, 0.24)
-    } else {
-        colors.canvas
-    };
+    report_body(ui, scroll_key, |ui| {
+        ui.text_label(semibold_text(title, text_size::TITLE).color(Palette::for_ui(ui).ink));
+        contents(ui);
+    });
+}
+
+pub(super) fn report_body(
+    ui: &mut egui::Ui, scroll_key: &'static str, contents: impl FnOnce(&mut egui::Ui),
+) {
+    let background = Surfaces::for_ui(ui).report;
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(background))
         .show(ui, |ui| {
@@ -326,13 +339,13 @@ pub(super) fn report_page(
                     .auto_shrink([false, false]),
             );
             let output = area.show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(28, 24)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
-                    ui.text_label(egui::RichText::new(title)
-                        .font(sidebar_title_font(ui.style())).size(18.).variation(b"wght", 700.).color(colors.ink));
-                    contents(ui);
-                });
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(28, 24))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
+                        contents(ui);
+                    });
             });
             sidebar::remember_scroll(ui.ctx(), scroll_key, output.state.clamped_offset());
         });
@@ -350,7 +363,7 @@ mod tests {
     use crate::test_ui::ContextExt as _;
 
     #[test]
-    fn selected_workshop_tile_keeps_its_accent_on_hover_and_focus() {
+    fn selected_workshop_tile_stays_green_and_takes_the_focus_border() {
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             let ctx = egui::Context::default();
             crate::theme::apply(&ctx);
@@ -397,16 +410,18 @@ mod tests {
                     .unwrap();
                 (center, frame, label)
             };
+            let green = crate::theme::Palette::new(theme == egui::Theme::Dark).green;
             let (pos, (fill, border), label) = paint(vec![], false, true);
-            assert_eq!(border, Stroke::new(1., colors.focus));
-            assert!(fill.r() > fill.g() && label.r() > label.g());
+            assert_eq!(border, Stroke::new(1., green));
+            assert_eq!(label, colors.ink);
+            assert!(fill.g() > fill.r());
             let (_, (hover, stroke), hovered_label) =
                 paint(vec![egui::Event::PointerMoved(pos)], true, true);
             assert_eq!(stroke, border);
             assert_eq!(hovered_label, label);
-            assert!(hover.r() > hover.g() && hover != fill);
+            assert!(hover.g() > hover.r() && hover != fill);
             let (_, (_, focused), _) = paint(vec![egui::Event::PointerGone], false, true);
-            assert_eq!(focused, Stroke::new(2., colors.focus));
+            assert_eq!(focused, Stroke::new(1., colors.focus));
             let (_, (_, disabled), _) = paint(vec![], false, false);
             assert!(disabled.color.a() < border.color.a());
         }

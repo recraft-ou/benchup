@@ -36,7 +36,7 @@ impl BenchUpApp {
                 );
                 if let Some(error) = &self.updates.error {
                     ui.add_space(8.);
-                    ui.text_colored_label(ACCENT, error);
+                    ui.text_colored_label(error_text(ui, ACCENT), error);
                 }
                 if self.updates.ready() {
                     ui.add_space(8.);

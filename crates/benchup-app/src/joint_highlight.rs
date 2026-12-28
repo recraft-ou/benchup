@@ -357,6 +357,11 @@ impl Region {
         dark: bool,
         guides: &mut Vec<PreparedGuide>,
     ) {
+        // Boards that only touch share no volume to outline, so they have no
+        // guides and their stock surfaces were never collected.
+        if self.lines.is_empty() {
+            return;
+        }
         if self.members.iter().any(|id| {
             !model.objects.contains_key(id)
                 || (model.is_hidden(*id) && !display.hidden_objects)

@@ -13,7 +13,10 @@ serde.workspace = true
 serde_json.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 skrifa = "0.44"
+# Reads the SVG paths of the icons. egui already depends on it.
+kurbo = "0.13"
 glam.workspace = true
+earcutr = "0.5"
 # `clipboard`: copied text (such as the agent pairing token) reaches the system
 # clipboard on the desktop, not only BenchUp.
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland", "accesskit", "persistence", "links", "clipboard"] }

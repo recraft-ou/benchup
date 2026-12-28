@@ -47,29 +47,33 @@ impl ViewTransition {
             return Some(self.from.clone());
         }
         let t = progress * progress * (3. - 2. * progress);
+        Some(Self::interpolate(&self.from, &self.to, t))
+    }
+
+    pub(super) fn interpolate(from: &Camera, to: &Camera, t: f64) -> Camera {
         let lerp = |from, to| from + (to - from) * t;
-        let yaw_delta = self.to.yaw - self.from.yaw;
+        let yaw_delta = to.yaw - from.yaw;
         let weight = |camera: &Camera| {
             camera.projection_blend.unwrap_or_else(|| {
                 f64::from(u8::from(camera.projection == Projection::Perspective))
             })
         };
-        let from_weight = weight(&self.from);
-        let to_weight = weight(&self.to);
+        let from_weight = weight(from);
+        let to_weight = weight(to);
         let perspective = lerp(from_weight, to_weight);
-        Some(Camera {
-            target: self.from.target.lerp(self.to.target, t),
-            distance: lerp(self.from.distance.ln(), self.to.distance.ln()).exp(),
-            yaw: self.from.yaw + yaw_delta.sin().atan2(yaw_delta.cos()) * t,
-            pitch: lerp(self.from.pitch, self.to.pitch),
-            fov: lerp(self.from.fov, self.to.fov),
+        Camera {
+            target: from.target.lerp(to.target, t),
+            distance: lerp(from.distance.ln(), to.distance.ln()).exp(),
+            yaw: from.yaw + yaw_delta.sin().atan2(yaw_delta.cos()) * t,
+            pitch: lerp(from.pitch, to.pitch),
+            fov: lerp(from.fov, to.fov),
             projection: if perspective >= 0.5 {
                 Projection::Perspective
             } else {
                 Projection::Parallel
             },
             projection_blend: (from_weight != to_weight).then_some(perspective),
-        })
+        }
     }
 }
 
@@ -243,6 +247,9 @@ impl BenchUpApp {
         if let Some(view) = requested_view {
             let mut camera = self.doc.camera.clone();
             view.apply(&mut camera);
+            if self.design_exploded() {
+                camera.fit(self.exploded_bounds(), dv(rect.size()));
+            }
             self.transition_to_view(camera, ctx);
         }
         bar.response.rect
@@ -256,7 +263,9 @@ impl BenchUpApp {
     ) -> Option<Rect> {
         // A selected joint owns its orbit pivot.
         let joinery = self.main_section == MainSection::Joinery;
-        let show_navigation = !joinery || (self.tool == Tool::Orbit && self.selected.is_empty());
+        let design = self.main_section == MainSection::Design;
+        let show_navigation = !self.design_exploded()
+            && (!joinery || (self.tool == Tool::Orbit && self.selected.is_empty()));
         if !show_navigation {
             self.setting_orbit_focus = false;
         }
@@ -274,10 +283,16 @@ impl BenchUpApp {
             (SurfaceView::XRay, tr!("sidebar.x_ray")),
         ];
         let joinery_modes = [tr!("joinery.see_inside"), tr!("joinery.solid")];
-        let explode = tr!("joinery.explode");
+        let explode = if design && self.doc.display.design_exploded {
+            tr!("design.reassemble")
+        } else if design {
+            tr!("design.exploded_view")
+        } else {
+            tr!("joinery.explode")
+        };
         let gap = 6.;
         let icon_width = 16. + 4.;
-        let explode_width = if joinery {
+        let explode_width = if joinery || design {
             view_strip_width(ui, [explode]) + icon_width
         } else {
             0.
@@ -286,6 +301,7 @@ impl BenchUpApp {
             view_strip_width(ui, joinery_modes) + icon_width + gap + explode_width
         } else {
             view_strip_width(ui, modes.map(|(_, label)| label))
+                + if design { gap + explode_width } else { 0. }
         };
         let stock_width = (inset.width() - surface_width - gap).clamp(80., 225.);
         let contextual_width = if show_navigation {
@@ -343,6 +359,23 @@ impl BenchUpApp {
                             }
                         }
                     });
+                    if design {
+                        if ui.available_size_before_wrap().x < explode_width {
+                            ui.end_row();
+                        }
+                        view_strip(ui, |ui| {
+                            let active = self.doc.display.design_exploded;
+                            let button = view_button(ui, explode, active, Some(joinery::move_arrows))
+                                .on_hover_text(tr!("design.inspection_hint"));
+                            if button.clicked() {
+                                if active {
+                                    self.end_inspection(ui.ctx());
+                                } else {
+                                    self.begin_inspection(ui.ctx());
+                                }
+                            }
+                        });
+                    }
                 });
                 painted_left
             });
@@ -391,12 +424,20 @@ pub(in crate::app) fn view_button(
     icon: Option<fn(Color32) -> egui::Atom<'static>>,
 ) -> egui::Response {
     let colors = crate::theme::ControlPalette::for_ui(ui);
-    let ink = if selected { colors.ink } else { colors.muted };
-    let button = if let Some(icon) = icon {
-        egui::Button::new((icon(ink), label)).gap(4.)
+    // The active view is a solid fill, legible over any model behind the strip.
+    let ink = if selected { colors.surface } else { colors.muted };
+    let mut text = egui::RichText::new(label);
+    if selected {
+        text = text.color(ink);
+    }
+    let mut button = if let Some(icon) = icon {
+        egui::Button::new((icon(ink), text)).gap(4.)
     } else {
-        egui::Button::new(label)
+        egui::Button::new(text)
     };
+    if selected {
+        button = button.fill(colors.ink);
+    }
     ui.add(button.selected(selected))
 }
 

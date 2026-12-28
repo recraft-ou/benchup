@@ -877,3 +877,81 @@ fn translated_cap_also_blocks_background_face_snaps_and_centers() {
         assert_eq!(snap.kind, Inference::Plane);
     }
 }
+
+#[test]
+fn relation_edges_across_edit_contexts_still_respect_foreground_faces() {
+    let mut model = Model::default();
+    let points = [DVec3::ZERO, DVec3::X, DVec3::X + DVec3::Y, DVec3::Y];
+    for i in 0..4 {
+        model.add_edge(points[i], points[(i + 1) % 4]).unwrap();
+    }
+    let board = model
+        .make_object(&model.root_entities(), false, "Cover")
+        .unwrap();
+    let start = DVec3::new(0.2, 0.5, -0.25);
+    let id = model.add_edge(start, start + DVec3::X * 0.6).unwrap();
+    let rail = model.make_object(&[id].into(), false, "Rail").unwrap();
+    let edge = *model.objects[&rail].entities.first().unwrap();
+    model.edit_context = Some(rail);
+    let mut camera = Camera::default();
+    let size = DVec2::new(900., 600.);
+    camera.set_standard_view(benchup_core::StandardView::Top);
+    camera.fit(model.bounds(), size);
+    let pixel = camera.project(start + DVec3::X * 0.3, size).unwrap();
+    let mut faces = FaceCache::default();
+    let mut entities = EntityCache::default();
+    let mut picking = PickingCache::default();
+    faces.update(&model);
+    entities.update(&model);
+    picking.update(&faces);
+    // The normal scoped picker can still edit the rail on its own.
+    assert_eq!(
+        picking
+            .pick_edge(&model, &faces, &entities, &camera, size, pixel, 12.)
+            .unwrap()
+            .0,
+        edge
+    );
+    assert!(
+        picking
+            .visible_edges_near(&model, &faces, &entities, &camera, size, pixel, 12., false)
+            .next()
+            .is_none()
+    );
+    model.hidden.insert(board);
+    entities.update(&model);
+    assert_eq!(
+        picking
+            .visible_edges_near(&model, &faces, &entities, &camera, size, pixel, 12., false)
+            .next()
+            .unwrap()
+            .0,
+        edge
+    );
+}
+
+#[test]
+fn relation_hover_on_a_large_scene_keeps_cached_projections_and_local_queries() {
+    let model = triangle_grid(4096);
+    let size = DVec2::new(1440., 900.);
+    let mut camera = Camera::default();
+    camera.set_standard_view(benchup_core::StandardView::Top);
+    camera.fit(model.bounds(), size);
+    let mut entities = EntityCache::default();
+    let mut faces = FaceCache::default();
+    let mut picking = PickingCache::default();
+    entities.update_for_revision(&model, 1);
+    faces.update_for_revision(&model, 1);
+    picking.update(&faces);
+    for row in 2..62 {
+        let point = DVec3::new(30.5, f64::from(row) * 3., 0.);
+        let pixel = camera.project(point, size).unwrap();
+        let mut hits =
+            picking.visible_edges_near(&model, &faces, &entities, &camera, size, pixel, 12., false);
+        assert!(hits.next().is_some());
+        assert!(hits.next().is_some());
+        drop(hits);
+        assert!(picking.edges.tested_edges < 256);
+        assert_eq!(picking.edges.projection_builds, 1);
+    }
+}

@@ -1,0 +1,1 @@
+Triage this newly opened BenchUp issue. Assess whether the report is clear, actionable, and contains sufficient information to investigate or implement. If essential information is missing or ambiguous, mention the original author using their GitHub username and ask specific, concise questions. Only post a comment if clarification is necessary. Otherwise, remain silent.
