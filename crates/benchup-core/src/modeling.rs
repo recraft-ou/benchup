@@ -204,9 +204,23 @@ impl Model {
         }
         let rotation = glam::DMat3::from_axis_angle(axis, degrees.to_radians());
         let rotate = |p: DVec3| pivot + rotation * (p - pivot);
+        let entities = self.expand_entities(selected);
+        let mut axes = BTreeMap::new();
+        for connection in self.connections.values() {
+            if matches!(connection.operation, crate::connections::ConnectionOperation::Joinery(_)) {
+                for id in connection.members {
+                    if entities.contains(&id) {
+                        axes.entry(id).or_insert_with(|| self.local_joinery_axes(id));
+                    }
+                }
+            }
+        }
         self.transform_selection(selected, rotate)?;
-        for id in self.expand_entities(selected) {
+        for id in entities {
             if let Some(object) = self.objects.get_mut(&id) {
+                if let Some(Some(local)) = axes.get(&id) {
+                    object.joinery_axes = Some(*local);
+                }
                 let mut frame = object.transform.unwrap_or_default();
                 frame.translation = rotate(frame.translation);
                 frame.basis = rotation * frame.basis;
