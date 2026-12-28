@@ -196,6 +196,35 @@ fn flip_preserves_component_links_and_reflected_frames_when_editing_and_copying(
 }
 
 #[test]
+fn qa_constrained_scale_preview_matches_commit() {
+    let mut m = Model::default();
+    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    m.define_length(None, "Rail", 1.).unwrap();
+    m.constrain(edge, crate::Constraint::Variable("Rail".into())).unwrap();
+    let selection = BTreeSet::from([edge]);
+    let plan = crate::modeling::ScalePreview::new(&m, &selection).unwrap();
+    let mut preview = m.clone();
+    assert!(m.scale_selection(&selection, DVec3::ZERO, 2.).is_err());
+    assert!(plan.update(&mut preview, DVec3::ZERO, 2., None).is_err());
+    assert!(plan.gpu_factors(DVec3::ZERO, 2., None).is_none());
+}
+
+#[test]
+fn qa_constrained_scale_unrelated_edge_can_still_use_gpu() {
+    let mut m = Model::default();
+    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let other = m.add_edge(DVec3::Y, DVec3::Y + DVec3::X).unwrap();
+    m.constrain(edge, crate::Constraint::Length(1.)).unwrap();
+    let selection = BTreeSet::from([other]);
+    let plan = crate::modeling::ScalePreview::new(&m, &selection).unwrap();
+    let mut preview = m.clone();
+    assert!(plan.gpu_factors(DVec3::ZERO, 2., None).is_some());
+    plan.update(&mut preview, DVec3::ZERO, 2., None).unwrap();
+    m.scale_selection(&selection, DVec3::ZERO, 2.).unwrap();
+    assert_eq!(preview, m);
+}
+
+#[test]
 fn rotated_solids_obey_volume_conservation_and_identical_solids_are_idempotent() {
     let (mut model, a, b) = pair();
     let rotation = glam::DQuat::from_rotation_z(0.43) * glam::DQuat::from_rotation_x(0.31);
