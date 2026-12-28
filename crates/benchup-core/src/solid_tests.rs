@@ -865,6 +865,73 @@ fn drill_legacy_grid_requires_explicit_complete_match() {
 }
 
 #[test]
+fn qa_peer_driver_survives_drill() {
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let piece = m.objects.get_mut(&board).unwrap();
+    piece.kind = crate::ObjectKind::Component { definition: uuid::Uuid::new_v4() };
+    piece.definition_entities = piece.entities.iter().map(|&id| (id,id)).collect();
+    let copy = m.copy_entities(&BTreeSet::from([board]));
+    let peer = *m.paste_entities(&copy,DVec3::X).first().unwrap();
+    let edge = *m.objects[&peer].entities.iter().find(|id| {
+        m.edges.get(id).is_some_and(|e| (m.edge_length(e) - 0.3).abs() < 1e-7)
+    }).unwrap();
+    m.define_length(None,"Span",0.3).unwrap();
+    m.constrain(edge,crate::Constraint::Variable("Span".into())).unwrap();
+    m.drill(face,point,0.008,None).unwrap();
+    m.validate().unwrap();
+    assert_eq!(m.drills().len(),2);
+    assert_eq!(m.constraints.len(),1,"peer lost length constraint");
+    m.define_length(Some("Span"),"Span",0.35).unwrap();
+    let edge = *m.constraints.keys().next().unwrap();
+    assert_eq!(m.parent(edge),Some(peer));
+    assert!((m.edge_length(&m.edges[&edge])-0.35).abs()<1e-7);
+}
+
+#[test]
+fn drilling_an_instance_preserves_both_ends_of_a_rigid_peer_chain() {
+    let mut m = Model::default();
+    let board = add_box(&mut m, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+    let point = DVec3::new(0.15, 0.1, 0.02);
+    let face = m.faces.values().find(|f| m.face_contains(f, point, false)).unwrap().id;
+    let piece = m.objects.get_mut(&board).unwrap();
+    piece.kind = crate::ObjectKind::Component { definition: uuid::Uuid::new_v4() };
+    piece.definition_entities = piece.entities.iter().map(|&id| (id, id)).collect();
+    let copy = m.copy_entities(&[board].into());
+    let left = *m.paste_entities(&copy, DVec3::Y).first().unwrap();
+    let right = *m.paste_entities(&copy, DVec3::Y * 2.).first().unwrap();
+    let edge = |m: &Model, id| {
+        *m.objects[&id].entities.iter().find(|e| {
+            m.edges.get(e).is_some_and(|e| (m.edge_length(e) - 0.3).abs() < 1e-7)
+        }).unwrap()
+    };
+    m.relate_edges(edge(&m, left), edge(&m, board), crate::RelationKind::Rigid).unwrap();
+    m.relate_edges(edge(&m, right), edge(&m, left), crate::RelationKind::Rigid).unwrap();
+    let check = |m: &Model| {
+        m.validate().unwrap();
+        assert_eq!(m.relations.len(), 2);
+        for (source, reference) in [(left, board), (right, left)] {
+            assert!(m.relations.iter().any(|(&key, link)| {
+                m.parent(key) == Some(source) && m.parent(link.reference) == Some(reference)
+            }));
+        }
+    };
+    m.drill(face, point, 0.008, None).unwrap();
+    check(&m);
+    assert_eq!(m.drills().len(), 3);
+    let mut m: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    m.move_selection(&[board].into(), DVec3::Z).unwrap();
+    check(&m);
+    assert!(m.drills().values().all(|hole| (hole.center.z - 1.02).abs() < 1e-7));
+    let id = *m.drills().keys().find(|&&id| m.parent(id) == Some(right)).unwrap();
+    m.change_drill(id, None).unwrap();
+    assert!(m.drills().is_empty());
+    check(&m);
+}
+
+#[test]
 fn drill_grid_component_peers_keep_separate_member_ids() {
     use crate::drill::DrillSettings;
     use crate::drill_grid::Grid;
