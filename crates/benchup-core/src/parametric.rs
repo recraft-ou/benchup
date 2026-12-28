@@ -119,6 +119,15 @@ impl Model {
         }
     }
 
+    pub(crate) fn validate_affected_constraints(&self, affected: &[u64]) -> Result<()> {
+        for &id in affected {
+            if !self.satisfies(id, &self.constraints[&id]) {
+                return Err(conflict());
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_constraints(&self) -> Result<()> {
         self.validate_relations()?;
         let mut names = BTreeSet::new();

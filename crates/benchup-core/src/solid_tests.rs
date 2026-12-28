@@ -110,6 +110,39 @@ fn disjoint_touching_and_nested_solids() {
     }
 }
 #[test]
+fn qa_constrained_move_preview_matches_commit() {
+    let mut m = Model::default();
+    let edge = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let vertex = m.edges[&edge].a;
+    m.constrain(vertex, m.fixed_constraint(vertex).unwrap()).unwrap();
+    let selection = BTreeSet::from([edge]);
+    let plan = crate::modeling::MovePreview::new(&m, &selection).unwrap();
+    let mut preview = m.clone();
+    assert!(m.move_selection(&selection, DVec3::Y).is_err());
+    assert!(plan.update(&mut preview, DVec3::Y).is_err());
+    plan.update(&mut preview, DVec3::ZERO).unwrap();
+    assert_eq!(preview, m);
+}
+
+#[test]
+fn qa_constrained_move_checks_shared_vertices_and_valid_translation() {
+    let mut m = Model::default();
+    let a = m.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+    let b = m.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
+    m.constrain(b, crate::Constraint::Length(1.)).unwrap();
+    let mut preview = m.clone();
+    let one = BTreeSet::from([a]);
+    let plan = crate::modeling::MovePreview::new(&m, &one).unwrap();
+    assert!(plan.update(&mut preview, DVec3::X).is_err());
+    assert!(m.move_selection(&one, DVec3::X).is_err());
+    let both = BTreeSet::from([a, b]);
+    let plan = crate::modeling::MovePreview::new(&m, &both).unwrap();
+    plan.update(&mut preview, DVec3::Z).unwrap();
+    m.move_selection(&both, DVec3::Z).unwrap();
+    assert_eq!(preview, m);
+}
+
+#[test]
 fn flip_preserves_component_links_and_reflected_frames_when_editing_and_copying() {
     let mut model = box_model(DVec3::ZERO, DVec3::new(4., 2., 1.));
     let ids = model.root_entities();

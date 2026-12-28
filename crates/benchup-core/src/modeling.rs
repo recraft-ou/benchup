@@ -1235,6 +1235,7 @@ fn offset_ring(points: &[DVec2], distance: f64) -> Result<Vec<DVec2>, &'static s
 /// A reusable translation of a fixed, valid model for interactive previews.
 /// Only affected geometry is checked here; commits still use `move_selection`.
 pub struct MovePreview {
+    constrained: Vec<u64>,
     vertices: Vec<(u64, DVec3)>,
     dimensions: Vec<crate::Dimension>,
     texts: Vec<crate::TextAnnotation>,
@@ -1299,13 +1300,13 @@ impl MovePreview {
         if !vertices.is_disjoint(&model.selection_vertices(&protected)) {
             return Err(tr!("core.modeling.unlock_the_connected_geometry_before_editing_it"));
         }
-        let edges = model
+        let edges: Vec<_> = model
             .edges
             .values()
             .filter(|e| vertices.contains(&e.a) || vertices.contains(&e.b))
             .map(|e| e.id)
             .collect();
-        let faces = model
+        let faces: Vec<_> = model
             .faces
             .values()
             .filter_map(|face| {
@@ -1319,7 +1320,20 @@ impl MovePreview {
             .filter_map(|id| model.objects.get(id))
             .map(|o| (o.id, o.transform.unwrap_or_default()))
             .collect();
+        // Shared endpoints can move constraints on unselected neighbours.
+        // Collect them once, outside the pointer update loop.
+        let constrained = if model.constraints.is_empty() {
+            Vec::new()
+        } else {
+            vertices.iter()
+                .chain(&edges)
+                .chain(faces.iter().map(|(id, _)| id))
+                .filter(|id| model.constraints.contains_key(id))
+                .copied()
+                .collect()
+        };
         Ok(Self {
+            constrained,
             vertices: vertices
                 .into_iter()
                 .map(|id| (id, model.vertices[&id].position))
@@ -1397,6 +1411,7 @@ impl MovePreview {
                 return Err(invalid);
             }
         }
+        preview.validate_affected_constraints(&self.constrained)?;
         preview.validate_dimensions().map_err(|_| invalid)?;
         preview.validate_texts().map_err(|_| invalid)?;
         Ok(())
