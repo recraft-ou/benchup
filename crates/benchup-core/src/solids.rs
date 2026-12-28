@@ -845,7 +845,8 @@ pub(crate) fn output(
             vertices: rings.remove(0),
             holes: rings,
         };
-        if model.face_area(&face) <= crate::document::EPS {
+        // Match document validation. EPS is in metres and face area in m².
+        if model.face_area(&face) <= crate::document::EPS * crate::document::EPS {
             return Err(tr!("core.solids.the_result_contains_details_smaller_than_the_model"));
         }
         model.faces.insert(id, face);

@@ -34,6 +34,23 @@ fn volume(model: &Model, ids: &BTreeSet<u64>) -> f64 {
     ids.iter().map(|id| model.solid_volume(*id).unwrap()).sum()
 }
 #[test]
+fn intersect_keeps_submillimeter_faces_above_document_precision() {
+    // Two 10 mm blocks overlap by 0.25 mm along each axis. Each face
+    // of the result measures 0.0625 mm² and is well above EPS².
+    let mut model = Model::default();
+    let a = add_box(&mut model, DVec3::ZERO, DVec3::splat(0.010));
+    let b = add_box(&mut model, DVec3::splat(0.00975), DVec3::splat(0.01975));
+    let result = model.boolean_solids(a, b, SolidOperation::Intersect).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(model.faces.len(), 6);
+    assert!((volume(&model, &result) - 0.00025_f64.powi(3)).abs() < 1e-16);
+    for face in model.faces.values() {
+        assert!((model.face_area(face) - 0.00025_f64.powi(2)).abs() < 1e-13);
+    }
+    model.validate().unwrap();
+}
+
+#[test]
 fn overlapping_boxes_union_intersection_trim_and_split_have_correct_volumes() {
     for (operation, expected, pieces) in [
         (SolidOperation::Union, 12., 1),
