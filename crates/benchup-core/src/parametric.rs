@@ -273,6 +273,17 @@ impl Model {
                 "core.modeling.unlock_the_connected_geometry_before_editing_it"
             ));
         }
+        // A bore is a separate loop in the edge graph. Triangulation alone
+        // can silently ignore a hole left outside the resized stock.
+        for face in self.faces.values().filter(|face| !face.holes.is_empty()) {
+            if face.vertices.iter().chain(face.holes.iter().flatten()).any(|id| moved.contains(id))
+                && face.holes.iter().any(|ring| {
+                    !crate::faces::contains_ring(self, &face.vertices, ring)
+                })
+            {
+                return Err(conflict());
+            }
+        }
         let contexts: BTreeSet<_> = self
             .edges
             .values()
