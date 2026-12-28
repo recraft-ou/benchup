@@ -113,6 +113,7 @@ pub(super) struct InspectorPreferences {
     display_menu_tab: DisplayMenuTab,
     units_menu_open: bool,
     grid_menu_open: bool,
+    variables_menu_open: bool,
     tags_menu_open: bool,
     component_library_open: bool,
     camera: Option<CameraPreferences>,
@@ -161,6 +162,7 @@ impl Default for InspectorPreferences {
             display_menu_tab: DisplayMenuTab::default(),
             units_menu_open: false,
             grid_menu_open: false,
+            variables_menu_open: false,
             tags_menu_open: false,
             component_library_open: false,
             general: Default::default(),
@@ -1726,6 +1728,7 @@ impl BenchUpApp {
         self.display_menu_tab = preferences.display_menu_tab;
         self.units_menu_open = preferences.units_menu_open;
         self.grid_menu_open = preferences.grid_menu_open;
+        self.variables_menu_open = preferences.variables_menu_open;
         self.tags_menu_open = preferences.tags_menu_open;
         self.component_library_open = preferences.component_library_open;
         self.general_settings = preferences.general.clone();
@@ -1979,6 +1982,7 @@ impl BenchUpApp {
             display_menu_tab: self.display_menu_tab,
             units_menu_open: self.units_menu_open,
             grid_menu_open: self.grid_menu_open,
+            variables_menu_open: self.variables_menu_open,
             tags_menu_open: self.tags_menu_open,
             component_library_open: self.component_library_open,
             general: self.general_settings.clone(),
@@ -2153,6 +2157,7 @@ pub(super) enum InspectorSection {
     Router,
     Joints,
     MaterialEstimate,
+    ParametricEdges,
     // Legacy serialized sections retained only to migrate saved layouts.
     Components,
     Units,
@@ -2667,7 +2672,7 @@ mod preference_tests {
         let previous: Vec<_> = InspectorSection::ALL
             .into_iter()
             .filter(|section| {
-                !matches!(section, InspectorSection::History | InspectorSection::MaterialEstimate)
+                !matches!(section, InspectorSection::History | InspectorSection::MaterialEstimate | InspectorSection::ParametricEdges)
             })
             .collect();
         eframe::set_value(&mut storage, ORDER_PREFERENCE_KEY, &previous);
@@ -2678,6 +2683,7 @@ mod preference_tests {
         expected.extend([
             InspectorSection::History,
             InspectorSection::MaterialEstimate,
+            InspectorSection::ParametricEdges,
             InspectorSection::Outliner,
         ]);
         assert_eq!(app.inspector_order.as_slice(), expected.as_slice());
@@ -5957,6 +5963,7 @@ mod preference_tests {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
+            InspectorSection::ParametricEdges,
         ]);
     }
 
@@ -5978,6 +5985,7 @@ mod preference_tests {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
+            InspectorSection::ParametricEdges,
         ];
         let mut storage = SavedPreferences::default();
         eframe::set_value(&mut storage, ORDER_PREFERENCE_KEY, &original);
@@ -6091,6 +6099,7 @@ mod preference_tests {
             InspectorSection::EntityInfo,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
+            InspectorSection::ParametricEdges,
         ]);
 
         let previous = vec![
@@ -6115,6 +6124,7 @@ mod preference_tests {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
+            InspectorSection::ParametricEdges,
         ]);
     }
 
@@ -6395,6 +6405,7 @@ mod preference_tests {
                 InspectorSection::Router,
                 InspectorSection::Joints,
                 InspectorSection::MaterialEstimate,
+                InspectorSection::ParametricEdges,
             ]
         );
     }
@@ -6424,6 +6435,7 @@ mod preference_tests {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
+            InspectorSection::ParametricEdges,
             InspectorSection::Outliner,
         ]);
         assert_eq!(app.inspector_order.as_slice(), expected.as_slice());
@@ -6644,6 +6656,26 @@ mod preference_tests {
     }
 
     #[test]
+    fn parametric_menu_and_section_restore_without_model_edits() {
+        let legacy: InspectorPreferences = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.variables_menu_open);
+        let ctx = egui::Context::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        app.variables_menu_open = true;
+        set_section_open(&ctx, "parametric_edges", true);
+        remember_scroll(&ctx, "toolbar_variables/results", egui::vec2(0., 40.));
+        let mut storage = SavedPreferences::default();
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(storage.flushed && !app.project.modified);
+        let ctx = egui::Context::default();
+        let mut restored = BenchUpApp::with_document(Document::default(), None, true);
+        restored.restore_inspector_preferences(&ctx, Some(&storage));
+        assert!(restored.variables_menu_open);
+        assert_eq!(remembered_section_open(&ctx, "parametric_edges"), Some(true));
+        assert_eq!(restored.current_inspector_preferences(&ctx).scroll_positions["toolbar_variables/results"], [0., 40.]);
+    }
+
+    #[test]
     fn tags_menu_saves_open_state_and_scroll_without_model_edits() {
         let legacy: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert!(!legacy.tags_menu_open);
@@ -6802,7 +6834,7 @@ mod preference_tests {
 }
 
 impl InspectorSection {
-    pub(super) const COUNT: usize = 8;
+    pub(super) const COUNT: usize = 9;
     const LEGACY: [Self; 7] = [
         Self::Components,
         Self::Units,
@@ -6822,6 +6854,7 @@ impl InspectorSection {
         Self::Router,
         Self::Joints,
         Self::MaterialEstimate,
+        Self::ParametricEdges,
     ];
 
     fn default_open(self) -> bool {
@@ -6857,6 +6890,7 @@ impl InspectorSection {
             Self::TimeCostEstimates => tr!("sidebar.time_cost_estimates"),
             Self::Materials => tr!("design.project_materials"),
             Self::MaterialEstimate => tr!("design.material_estimate"),
+            Self::ParametricEdges => tr!("pv.constraints"),
             Self::Appearance => tr!("app.appearance"),
             Self::Router => tr!("router.router"),
             Self::Joints => tr!("sidebar.joints"),
@@ -6877,6 +6911,7 @@ impl InspectorSection {
             Self::TimeCostEstimates => "time_cost_estimates",
             Self::Materials => "materials",
             Self::MaterialEstimate => "material_estimate",
+            Self::ParametricEdges => "parametric_edges",
             Self::History => "history",
             Self::Appearance => "entity_appearance",
             Self::Router => "router",

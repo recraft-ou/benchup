@@ -360,6 +360,11 @@ impl BenchUpApp {
             match self.main_section {
                 MainSection::Joinery => crate::menu::context(&response, |ui| self.joinery_viewport_menu(ui)),
                 MainSection::Shaping => crate::menu::context(&response, |ui| self.shaping_viewport_menu(ui)),
+                MainSection::Design if self.pending_relation.is_some() => {
+                    if response.secondary_clicked() {
+                        self.cancel_relation(&ctx);
+                    }
+                }
                 _ => self.context_menu(&response),
             }
         }
@@ -715,10 +720,19 @@ impl BenchUpApp {
     }
 
     fn paint_viewport_notice(&self, ui: &egui::Ui, rect: Rect, view_bar: Rect) -> Option<Rect> {
-        let notice = self.notice.as_ref()?;
-        if ui.input(|input| input.time) >= notice.until {
+        let prompt;
+        let notice = if let Some(notice) = self.notice.as_ref().filter(|n|ui.input(|i| i.time) < n.until) {
+            notice
+        } else if let Some(text) = self.relation_prompt() {
+            prompt = ViewportNotice {
+                text,
+                until: f64::INFINITY,
+                placement: NoticePlacement::BelowControls,
+            };
+            &prompt
+        } else {
             return None;
-        }
+        };
         let colors = Palette::for_ui(ui);
         let painter = ui.painter().with_clip_rect(rect);
         let galley = painter.layout(

@@ -74,6 +74,26 @@ impl Model {
         &mut self,
         selected: &BTreeSet<u64>,
         f: impl Fn(DVec3) -> DVec3,
+        update: impl Fn(crate::InstanceTransform) -> crate::InstanceTransform,
+    ) -> Result<(), &'static str> {
+        let mut next = self.clone();
+        next.apply_selection_transform(selected, f, update)?;
+        next.resolve_relations(self)?;
+        next.validate_constraints()?;
+        next.validate().map_err(
+            |_| tr!("core.modeling.this_change_would_collapse_an_edge_or_bend"),
+        )?;
+        *self = next;
+        Ok(())
+    }
+
+    // Mutate only the candidate. The initiating transform and all its
+    // followers share a single snapshot and are validated together.
+    pub(crate) fn apply_selection_transform(
+        &mut self,
+        selected: &BTreeSet<u64>,
+        f: impl Fn(DVec3) -> DVec3,
+        update: impl Fn(crate::InstanceTransform) -> crate::InstanceTransform,
     ) -> Result<(), &'static str> {
         if self.selection_locked(selected) {
             return Err(tr!("core.modeling.unlock_the_selection_before_editing_it"));
@@ -107,7 +127,6 @@ impl Model {
         if !vertices.is_disjoint(&self.selection_vertices(&protected)) {
             return Err(tr!("core.modeling.unlock_the_connected_geometry_before_editing_it"));
         }
-        let mut next = self.clone();
         for id in guides {
             let source = &self.guides[&id];
             let origin = f(source.origin);
@@ -119,17 +138,20 @@ impl Model {
                         .ok_or(tr!("core.modeling.this_change_would_collapse_a_guide"))
                 })
                 .transpose()?;
-            next.guides
+            self.guides
                 .insert(id, crate::ConstructionGuide { origin, direction });
         }
         for id in dimensions {
             let d = &self.dimensions[&id];
             let (a, b) = d.points(self);
-            let changed = next.dimensions.get_mut(&id).unwrap();
+            let pivot = d.vertex.as_ref().map(|v| f(v.position(self)));
+            let changed = self.dimensions.get_mut(&id).unwrap();
             changed.start.point = f(a);
             changed.end.point = f(b);
-            if let Some(vertex) = &mut changed.vertex { vertex.point = f(d.vertex.as_ref().unwrap().position(self)); }
-            changed.offset = f(a + d.offset) - f(a);
+            if let (Some(vertex), Some(point)) = (&mut changed.vertex, pivot) {
+                vertex.point = point;
+            }
+            changed.offset = f(a + changed.offset) - f(a);
             for anchor in changed.anchors_mut() {
                 if anchor.weights.iter().any(|(id, _)| !vertices.contains(id)) {
                     anchor.weights.clear();
@@ -139,7 +161,6 @@ impl Model {
         for id in texts {
             let source = &self.texts[&id];
             let [a, b] = source.layout(self);
-            let changed = next.texts.get_mut(&id).unwrap();
             let attached_geometry_moves = !source.anchor.weights.is_empty()
                 && source
                     .anchor
@@ -152,17 +173,20 @@ impl Model {
             } else {
                 a
             };
+            let changed = self.texts.get_mut(&id).unwrap();
             changed.anchor.point = anchor;
             changed.offset = f(b) - anchor;
         }
         for id in vertices {
-            next.vertices.get_mut(&id).unwrap().position = f(self.vertices[&id].position);
+            let vertex = self.vertices.get_mut(&id).unwrap();
+            vertex.position = f(vertex.position);
         }
-        next.sync_dimensions();
-        next.validate().map_err(
-            |_| tr!("core.modeling.this_change_would_collapse_an_edge_or_bend"),
-        )?;
-        *self = next;
+        for id in self.expand_entities(selected) {
+            if let Some(object) = self.objects.get_mut(&id) {
+                object.transform = Some(update(object.transform.unwrap_or_default()));
+            }
+        }
+        self.sync_dimensions();
         Ok(())
     }
 
@@ -177,13 +201,7 @@ impl Model {
         if self.edit_context.is_some() {
             return self.edit_in_context(|model| model.move_selection(selected, delta));
         }
-        self.transform_selection(selected, |p| p + delta)?;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                object.transform = Some(object.transform.unwrap_or_default().translated(delta));
-            }
-        }
-        Ok(())
+        self.transform_selection(selected, |p| p + delta, |frame| frame.translated(delta))
     }
 
     /// Rotate atomically about any world-space pivot, retaining component frames.
@@ -215,16 +233,14 @@ impl Model {
                 }
             }
         }
-        self.transform_selection(selected, rotate)?;
-        for id in entities {
-            if let Some(object) = self.objects.get_mut(&id) {
-                if let Some(Some(local)) = axes.get(&id) {
-                    object.joinery_axes = Some(*local);
-                }
-                let mut frame = object.transform.unwrap_or_default();
-                frame.translation = rotate(frame.translation);
-                frame.basis = rotation * frame.basis;
-                object.transform = Some(frame);
+        self.transform_selection(selected, rotate, |mut frame| {
+            frame.translation = rotate(frame.translation);
+            frame.basis = rotation * frame.basis;
+            frame
+        })?;
+        for (id, local) in axes {
+            if let (Some(object), Some(local)) = (self.objects.get_mut(&id), local) {
+                object.joinery_axes = Some(local);
             }
         }
         Ok(())
@@ -244,20 +260,15 @@ impl Model {
             .ok_or(tr!("core.modeling.select_geometry_to_flip_first"))?;
         let normal = axis.vector();
         let mirror = |p: DVec3| p - normal * 2. * (p - center).dot(normal);
-        self.transform_selection(selected, mirror)?;
         let signs = DVec3::ONE - normal * 2.;
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                let mut frame = object.transform.unwrap_or_default();
-                frame.translation = mirror(frame.translation);
-                frame.basis = glam::DMat3::from_diagonal(signs)
-                    * frame.basis
-                    * glam::DMat3::from_diagonal(signs);
-                frame.axes *= signs;
-                object.transform = Some(frame);
-            }
-        }
-        Ok(())
+        self.transform_selection(selected, mirror, |mut frame| {
+            frame.translation = mirror(frame.translation);
+            frame.basis = glam::DMat3::from_diagonal(signs)
+                * frame.basis
+                * glam::DMat3::from_diagonal(signs);
+            frame.axes *= signs;
+            frame
+        })
     }
 
     // The seam of the first wall runs from the entry to the bottom.
@@ -312,14 +323,8 @@ impl Model {
             .into_iter()
             .map(|(id, pattern)| Ok((id, pattern.scaled(factor)?)))
             .collect::<Result<Vec<_>, &'static str>>()?;
-        self.transform_selection(selected, |p| center + (p - center) * factor)?;
+        self.transform_selection(selected, |p| center + (p - center) * factor, |frame| frame.scaled(center, factor))?;
         self.drill_patterns.extend(patterns);
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                object.transform =
-                    Some(object.transform.unwrap_or_default().scaled(center, factor));
-            }
-        }
         Ok(())
     }
 
@@ -396,18 +401,14 @@ impl Model {
             })
             .collect::<Result<Vec<_>, &'static str>>()?;
         let transform = |point: DVec3| center + scaling * (point - center);
-        self.transform_selection(selected, transform)?;
+        self.transform_selection(selected, transform, |mut frame| {
+            frame.translation = transform(frame.translation);
+            frame.basis = scaling * frame.basis
+                * glam::DMat3::from_diagonal(DVec3::ONE / factors);
+            frame.axes *= factors;
+            frame
+        })?;
         self.drill_patterns.extend(patterns);
-        for id in self.expand_entities(selected) {
-            if let Some(object) = self.objects.get_mut(&id) {
-                let mut frame = object.transform.unwrap_or_default();
-                frame.translation = transform(frame.translation);
-                frame.basis = scaling * frame.basis
-                    * glam::DMat3::from_diagonal(DVec3::ONE / factors);
-                frame.axes *= factors;
-                object.transform = Some(frame);
-            }
-        }
         Ok(())
     }
 
@@ -972,6 +973,7 @@ impl Model {
                 cap
             })
             .unwrap_or(face_id);
+        next.resolve_relations(self)?;
         next.validate()?;
         *self = next;
         Ok(Some(cap))
@@ -1172,6 +1174,7 @@ impl Model {
                 next.transfer_glue(cap, &polygons);
             }
         }
+        next.resolve_relations(self)?;
         next.validate()?;
         *self = next;
         Ok(cap)
@@ -1243,6 +1246,7 @@ impl Model {
                 next.face_colors.insert(*id, color);
             }
         }
+        next.resolve_relations(self)?;
         next.validate()?;
         *self = next;
         Ok(())
@@ -1339,6 +1343,7 @@ fn offset_ring(points: &[DVec2], distance: f64) -> Result<Vec<DVec2>, &'static s
 /// A reusable translation of a fixed, valid model for interactive previews.
 /// Only affected geometry is checked here; commits still use `move_selection`.
 pub struct MovePreview {
+    constrained: Vec<u64>,
     vertices: Vec<(u64, DVec3)>,
     dimensions: Vec<crate::Dimension>,
     texts: Vec<crate::TextAnnotation>,
@@ -1352,6 +1357,13 @@ impl MovePreview {
         if model.edit_context.is_some() {
             return Err(tr!("core.modeling.scoped_moves_require_component_synchronization"));
         }
+        let linked;
+        let selected = if model.relations.is_empty() {
+            selected
+        } else {
+            linked = model.relation_preview_selection(selected, false)?;
+            &linked
+        };
         if model.selection_locked(selected) {
             return Err(tr!("core.modeling.unlock_the_selection_before_editing_it"));
         }
@@ -1396,13 +1408,13 @@ impl MovePreview {
         if !vertices.is_disjoint(&model.selection_vertices(&protected)) {
             return Err(tr!("core.modeling.unlock_the_connected_geometry_before_editing_it"));
         }
-        let edges = model
+        let edges: Vec<_> = model
             .edges
             .values()
             .filter(|e| vertices.contains(&e.a) || vertices.contains(&e.b))
             .map(|e| e.id)
             .collect();
-        let faces = model
+        let faces: Vec<_> = model
             .faces
             .values()
             .filter_map(|face| {
@@ -1416,7 +1428,20 @@ impl MovePreview {
             .filter_map(|id| model.objects.get(id))
             .map(|o| (o.id, o.transform.unwrap_or_default()))
             .collect();
+        // Shared endpoints can move constraints on unselected neighbours.
+        // Collect them once, outside the pointer update loop.
+        let constrained = if model.constraints.is_empty() {
+            Vec::new()
+        } else {
+            vertices.iter()
+                .chain(&edges)
+                .chain(faces.iter().map(|(id, _)| id))
+                .filter(|id| model.constraints.contains_key(id))
+                .copied()
+                .collect()
+        };
         Ok(Self {
+            constrained,
             vertices: vertices
                 .into_iter()
                 .map(|id| (id, model.vertices[&id].position))
@@ -1494,6 +1519,7 @@ impl MovePreview {
                 return Err(invalid);
             }
         }
+        preview.validate_affected_constraints(&self.constrained)?;
         preview.validate_dimensions().map_err(|_| invalid)?;
         preview.validate_texts().map_err(|_| invalid)?;
         Ok(())
@@ -1517,6 +1543,9 @@ pub struct ScalePreview {
 }
 impl ScalePreview {
     pub fn new(model: &Model, selected: &BTreeSet<u64>) -> Result<Self, &'static str> {
+        if !model.relations.is_empty() {
+            model.relation_preview_selection(selected, true)?;
+        }
         let affected = MovePreview::new(model, selected)?;
         let vertices: BTreeSet<_> = affected.vertices.iter().map(|(id, _)| *id).collect();
         let texts = affected
@@ -1549,7 +1578,10 @@ impl ScalePreview {
         // The shader transforms complete selected primitives. Shared vertices,
         // scoped definitions and attached annotations need the CPU edit path.
         let patterns = model.selected_patterns(selected);
-        let gpu_bounds = (model.dimensions.is_empty() && model.texts.is_empty()
+        // A shader-only transform cannot report a violated model constraint.
+        // Keep the fast path for every unrelated selection.
+        let gpu_bounds = (affected.constrained.is_empty()
+            && model.dimensions.is_empty() && model.texts.is_empty()
             && model.connections.is_empty() && model.reference_images.is_empty()
             && affected.guides.is_empty()
             && affected.edges.iter().all(|id| entities.contains(id))
@@ -1747,6 +1779,7 @@ impl ScalePreview {
                 return Err(invalid);
             }
         }
+        preview.validate_affected_constraints(&self.affected.constrained)?;
         preview.validate_dimensions().map_err(|_| invalid)?;
         preview.validate_texts().map_err(|_| invalid)?;
         Ok(())

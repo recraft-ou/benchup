@@ -354,3 +354,7 @@ mod face_center_tests;
 
 #[cfg(test)]
 mod visible_snap_tests;
+mod relations;
+pub use relations::{RelationKind, EdgeRelation};
+mod parametric;
+pub use parametric::Constraint;

@@ -209,6 +209,8 @@ mod space_mouse;
 mod stock_settings;
 #[path = "tag_menu.rs"]
 mod tag_menu;
+#[path = "parametric.rs"]
+mod parametric;
 #[path = "text_tools.rs"]
 mod text_tools;
 #[path = "time_estimates.rs"]
@@ -567,6 +569,9 @@ pub struct BenchUpApp {
     polygon_sides: usize,
     selected: BTreeSet<u64>,
     selection_click: Option<selection_click::Click>,
+    constraint_point: Option<(u64, u64)>,
+    picked_part_edge: Option<(u64, u64)>,
+    pending_relation: Option<parametric::RelationPick>,
     hover: Option<u64>,
     outliner_hover: BTreeSet<u64>,
     history_preview: Option<Model>,
@@ -642,6 +647,7 @@ pub struct BenchUpApp {
     display_menu_tab: sidebar::DisplayMenuTab,
     units_menu_open: bool,
     grid_menu_open: bool,
+    variables_menu_open: bool,
     tags_menu_open: bool,
     component_library_open: bool,
     inspector: bool,
@@ -706,6 +712,7 @@ pub struct BenchUpApp {
     entity_cache: renderer::EntityCache,
     face_cache: renderer::FaceCache,
     scene_cache: renderer::SceneCache,
+    relation_overlay: Option<Box<parametric::RelationOverlay>>,
     drill_overlay: Box<renderer::SceneCache>,
     drill_preview_key: Option<Box<drill::PreviewKey>>,
     document_model: renderer::ModelSnapshot,
@@ -837,6 +844,9 @@ impl BenchUpApp {
             polygon_sides: 6,
             selected,
             selection_click: None,
+            constraint_point: None,
+            picked_part_edge: None,
+            pending_relation: None,
             hover: None,
             outliner_hover: BTreeSet::new(),
             history_preview: None,
@@ -906,6 +916,7 @@ impl BenchUpApp {
             display_menu_tab: Default::default(),
             units_menu_open: false,
             grid_menu_open: false,
+            variables_menu_open: false,
             tags_menu_open: false,
             component_library_open: false,
             inspector: true,
@@ -970,6 +981,7 @@ impl BenchUpApp {
             entity_cache: renderer::EntityCache::default(),
             face_cache: renderer::FaceCache::default(),
             scene_cache: renderer::SceneCache::default(),
+            relation_overlay: None,
             drill_overlay: Default::default(),
             drill_preview_key: None,
             document_model: renderer::ModelSnapshot::default(),
@@ -1063,6 +1075,7 @@ impl BenchUpApp {
         ctx.request_repaint_after(Duration::from_secs(5));
     }
     fn set_tool(&mut self, tool: Tool) {
+        self.pending_relation = None;
         if tool == Tool::Walk && self.main_section != MainSection::Design {
             return;
         }
@@ -1220,6 +1233,12 @@ impl BenchUpApp {
     /// comparing the models again. Returns false if it was refused (shared
     /// project without edit access) and rolled back.
     fn commit_changed_edit(&mut self, label: &str, before: Model, ctx: &egui::Context) -> bool {
+        if let Err(message) = self.doc.model.resolve_relations(&before)
+            .and_then(|_| self.doc.model.validate_constraints()) {
+            self.doc.model = before;
+            self.say(ctx, message);
+            return false;
+        }
         if !self.shared_edit_allowed(ctx) {
             self.doc.model = before;
             self.say(ctx, self.shared_edit_block_reason(ctx));
@@ -3056,6 +3075,18 @@ impl BenchUpApp {
 
     fn sidebar_shortcut(&mut self, ctx: &egui::Context) {
         let walking = self.tool == Tool::Walk;
+        if self.pending_relation.is_some() {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) {
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                if let Some(pos) = ctx.input(|i| i.pointer.hover_pos())
+                    && self.viewport.contains(pos)
+                {
+                    self.hover = self.relation_edge_at(pos, true);
+                    ctx.request_repaint();
+                }
+            }
+            return;
+        }
         // While sizing a rectangle, Tab switches between its width and height.
         if self.rect_fields_active() {
             let tab = ctx.input_mut(|i| {
@@ -3289,6 +3320,10 @@ impl BenchUpApp {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if self.pending_relation.is_some() {
+                self.cancel_relation(ctx);
+                return;
+            }
             if self.tool == Tool::GrainDirection {
                 if self.grain_anchor.is_some() {
                     self.stop_drawing();
@@ -6062,6 +6097,40 @@ impl BenchUpApp {
         (!self.protected_machining_hit(hit)).then_some(hit.target)
     }
 
+    fn remember_part_edge(&mut self, pos: Pos2, hit: Option<crate::picking::PickHit>) {
+        self.picked_part_edge = None;
+        let Some(hit) = hit.filter(|h| self.main_section == MainSection::Design
+            && self.doc.model.objects.contains_key(&h.target)) else {
+            return;
+        };
+        // Joinery can replace an edge with several generated edges whose
+        // provenance is just the board. Only link persistent stock geometry
+        // on the board that won the normal viewport hit test.
+        let edge = if self.doc.model.has_machining() {
+            self.prepare_picking();
+            self.picking_cache
+                .visible_edges_near(
+                    &self.doc.model,
+                    &self.face_cache,
+                    &self.entity_cache,
+                    &self.doc.camera,
+                    dv(self.viewport.size()),
+                    dv(pos - self.viewport.min),
+                    8.,
+                    true,
+                )
+                .find_map(|(id, _)| {
+                    (self.entity_cache.get(id).context == Some(hit.target)
+                        && !self.doc.model.routes.contains_key(&id)
+                        && !self.shaping_lists.owns_drill_geometry(id))
+                        .then_some(id)
+                })
+        } else {
+            self.doc.model.edges.contains_key(&hit.primitive).then_some(hit.primitive)
+        };
+        self.picked_part_edge = edge.map(|id| (hit.target, id));
+    }
+
     fn protected_machining_hit(&self, hit: crate::picking::PickHit) -> bool {
         self.main_section == MainSection::Design
             && (hit.profile || self.design_machining_geometry(hit.primitive))
@@ -6198,6 +6267,11 @@ impl BenchUpApp {
             if self.tool == Tool::GrainDirection {
                 self.snap = None;
             }
+            return;
+        }
+        if self.pending_relation.is_some() {
+            self.hover = self.relation_edge_at(pos, false);
+            self.flip_hover = None;
             return;
         }
         if self.modeling.is_some() && matches!(self.tool, Tool::Move | Tool::Rotate | Tool::Scale) {
@@ -6859,6 +6933,9 @@ impl BenchUpApp {
                     }
                     self.update_drawing_orbit(modifiers);
                     if button == egui::PointerButton::Secondary {
+                        if self.pending_relation.is_some() {
+                            continue;
+                        }
                         self.solid_first = None;
                         self.flip_hover = None;
                         self.measurement = None;
@@ -6873,11 +6950,14 @@ impl BenchUpApp {
                         if self.main_section == MainSection::Shaping {
                             continue;
                         }
-                        let hit = self.pick_at(
+                        let hit = self.pick_viewport_hit(
                             dv(pos - self.viewport.min),
                             dv(self.viewport.size()),
                             true,
-                        );
+                        ).filter(|&hit| !self.protected_machining_hit(hit));
+                        self.remember_part_edge(pos, hit);
+                        self.constraint_point = None;
+                        let hit = hit.map(|h| h.target);
                         if self.main_section != MainSection::Joinery
                             || hit.is_some()
                             || self.joinery_edit_members().is_none()
@@ -7058,6 +7138,13 @@ impl BenchUpApp {
                             | GestureKind::DrawingNavigate => {}
                             GestureKind::Select { additive } => {
                                 let dragged = gesture.start.distance(pos) > 4.;
+                                if self.pending_relation.is_some() {
+                                    if !dragged && self.viewport.contains(pos) {
+                                        self.pick_relation_edge(ctx, pos);
+                                    }
+                                    return false;
+                                }
+                                self.picked_part_edge = None;
                                 let mut hits = if dragged {
                                     let revision = self.document_revision(ctx);
                                     self.entity_cache
@@ -7085,6 +7172,7 @@ impl BenchUpApp {
                                         self.selection_click = None;
                                         continue;
                                     }
+                                    self.remember_part_edge(pos, hit);
                                     hit.into_iter().map(|hit| hit.target).collect()
                                 };
                                 if dragged && self.main_section == MainSection::Design {
@@ -7701,7 +7789,7 @@ impl BenchUpApp {
             self.render_model.update(model)
         };
         let empty_selection = BTreeSet::new();
-        let source_selection = if self.history_preview.is_some() || solid_detail {
+        let source_selection = if self.history_preview.is_some() || solid_detail || self.pending_relation.is_some() {
             &empty_selection
         } else {
             &self.selected
@@ -7727,7 +7815,7 @@ impl BenchUpApp {
         {
             rendered_hover.extend(derived);
         }
-        let hover = if self.history_preview.is_some() {
+        let hover = if self.history_preview.is_some() || self.pending_relation.is_some() {
             None
         } else {
             self.hover
@@ -8319,6 +8407,7 @@ impl BenchUpApp {
                 let style_profile = viewport_benchmark::scope("edge_styles");
                 let mut edge_draws = Vec::new();
                 let mut wireframe_draws = Vec::new();
+                let related = model.related_edges();
                 for e in renderer::stroke_edges(model) {
                     let entity = entities.get(e.id);
                     let smooth = model.routing_appearance.smooth_edges.contains(&e.id);
@@ -8332,6 +8421,7 @@ impl BenchUpApp {
                         {
                             let (a, b) = model.points(e);
                             wireframe_draws.push(renderer::EdgeDraw {
+                                constrained: false,
                                 id: e.id,
                                 key: (e.a.min(e.b), e.a.max(e.b)),
                                 points: [a, b],
@@ -8421,6 +8511,7 @@ impl BenchUpApp {
                     } else {
                         1.8
                     };
+                    let constrained = model.constraints.contains_key(&e.id) || related.contains(&e.id);
                     let width = if display.depth_cue && !active && !emphasize_group {
                         width
                             * (camera.distance / view.view_distance((a + b) * 0.5).max(0.01))
@@ -8438,10 +8529,11 @@ impl BenchUpApp {
                             color
                         };
                     edge_draws.push(renderer::EdgeDraw {
+                        constrained,
                         id: e.id,
                         key: (e.a.min(e.b), e.a.max(e.b)),
                         points: [a, b],
-                        width,
+                        width: if constrained { width.max(if active { 6. } else { 5. }) } else { width },
                         color,
                         back: display.back_edges || entity.entity_hidden,
                         visible: !entity.entity_hidden
@@ -8512,6 +8604,18 @@ impl BenchUpApp {
             p.extend(annotations.iter().cloned());
             self.scene_cache
                 .remember_frame(key.filter(|_| cache_static), &p, rect, annotations);
+        }
+        // Hovering a nested edge must not invalidate the entire stock mesh.
+        // Replay the two highlighted edges separately on both render paths.
+        if let Some(pick) = self.pending_relation
+            && self.history_preview.is_none()
+        {
+            let segments = [pick.source, self.hover].map(|id| {
+                let edge = self.doc.model.edges.get(&id?)?;
+                let (a, b) = self.doc.model.points(edge);
+                display.section_segment(a, b)
+            });
+            self.relation_overlay.get_or_insert_default().paint(&p, rect, camera, segments);
         }
         // The scene key stays constant while the cursor travels across one
         // face. Keep the small, moving drill marker out of cached scene frames.
@@ -9772,6 +9876,18 @@ impl BenchUpApp {
 
     /// Keep project-specific selection out of the reusable inspector preferences.
     fn sync_selection(&mut self) -> bool {
+        if self.main_section != MainSection::Design
+            || self.pending_relation.and_then(|pick| pick.source)
+                .is_some_and(|id| !self.doc.model.edges.contains_key(&id))
+        {
+            self.pending_relation = None;
+        }
+        if self.picked_part_edge.is_some_and(|(owner,_)|self.selected.len()!=1 || !self.selected.contains(&owner)) {
+            self.picked_part_edge = None;
+        }
+        if self.constraint_point.is_some_and(|(owner, _)| self.selected.len() != 1 || !self.selected.contains(&owner)) {
+            self.constraint_point = None;
+        }
         let key = self.main_section.selection_key();
         if let Some(saved) = self.doc.section_selections.get_mut(key) {
             let count = saved.hidden_in_inspector.len();

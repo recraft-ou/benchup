@@ -647,3 +647,39 @@ fn hover_replay_checks_tool_display_selection_and_geometry() {
         assert!(app.scene_cache.mesh_builds > builds, "edit {tool:?}");
     }
 }
+
+#[test]
+fn relation_highlights_change_independently_of_cached_and_resident_scene_frames() {
+    for large in [false, true] {
+        let mut doc = Document::default();
+        if large {
+            doc.model = crate::picking::tests::triangle_grid(2048);
+        }
+        let first = doc.model.add_edge(DVec3::Z, DVec3::Z + DVec3::X).unwrap();
+        let second = doc.model.add_edge(DVec3::Z + DVec3::Y, DVec3::ONE).unwrap();
+        let mut app = BenchUpApp::with_document(doc, None, true);
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.));
+        app.viewport = rect;
+        app.doc.camera.target = DVec3::new(0.5, 0.5, 1.);
+        app.doc.camera.distance = 3.;
+        app.begin_relation(None, benchup_core::RelationKind::Rigid, &ctx);
+        render(&mut app, &ctx, rect);
+        let builds = app.scene_cache.mesh_builds;
+        let resident = app.scene_cache.resident_builds();
+        app.hover = Some(first);
+        render(&mut app, &ctx, rect);
+        let overlays = |app: &BenchUpApp| app.relation_overlay.as_ref().unwrap().cache.mesh_builds;
+        let single = overlays(&app);
+        assert!(single > 0);
+        app.begin_relation(Some(first), benchup_core::RelationKind::Rigid, &ctx);
+        app.hover = Some(second);
+        render(&mut app, &ctx, rect);
+        let pair = overlays(&app);
+        assert!(pair > single);
+        render(&mut app, &ctx, rect);
+        assert_eq!(overlays(&app), pair);
+        assert_eq!(app.scene_cache.mesh_builds, builds);
+        assert_eq!(app.scene_cache.resident_builds(), resident);
+    }
+}

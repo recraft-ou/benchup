@@ -359,6 +359,11 @@ pub(crate) fn edited_geometry(
         );
     }
     let mut edges = changed(&source.edges, &model.edges);
+    edges.extend(changed(&source.constraints, &model.constraints).into_iter()
+        .filter(|id| source.edges.contains_key(id) || model.edges.contains_key(id)));
+    if source.relations != model.relations {
+        edges.extend(source.related_edges().symmetric_difference(&model.related_edges()));
+    }
     let before = &source.routing_appearance;
     let after = &model.routing_appearance;
     edges.extend(before.edges.symmetric_difference(&after.edges));
@@ -981,6 +986,7 @@ impl Geometry {
         let mut edges = Vec::new();
         let mut hidden_edges: BTreeMap<u64, Vec<EdgeInstance>> = BTreeMap::new();
         let mut endpoints: std::collections::BTreeMap<u64, Vec<u32>> = Default::default();
+        let related = model.related_edges();
         for edge in stroke_edges(model).filter(|e| dirty.is_none_or(|dirty| dirty.contains(&e.id))) {
             let state = entities.get(edge.id);
             let silhouette_only = model.routing_appearance.smooth_edges.contains(&edge.id);
@@ -1021,7 +1027,7 @@ impl Geometry {
             let (n2, i2, f2) = surface(2);
             let (n3, i3, f3) = surface(3);
             let (a, b) = model.points(edge);
-            let width = 1.8;
+            let width = if model.constraints.contains_key(&edge.id) || related.contains(&edge.id) { 5. } else { 1.8 };
             edges.push(EdgeInstance {
                 a: point(a),
                 b: point(b),
@@ -1851,6 +1857,45 @@ mod tests {
         assert_eq!(board_vertices.len(), 3);
         assert!(board_vertices.iter().all(|vertex| vertex.color == finished_color));
         assert!(geometry.materials.is_empty());
+    }
+
+    #[test]
+    fn parametric_binding_updates_one_retained_edge_without_resizing() {
+        let ctx = egui::Context::default();
+        let mut model = model(1024);
+        let mut snapshot = ModelSnapshot::default();
+        let mut faces = FaceCache::default();
+        let mut entities = EntityCache::default();
+        let mut cache = SceneCache::default();
+        let mut key = key();
+        let mut render = |model: &Model, key: &mut SceneKey, cache: &mut SceneCache| {
+            key.model_revision = snapshot.update_scene(model);
+            faces.update_for_revision(model, key.model_revision);
+            entities.update_for_revision(model, key.model_revision);
+            assert!(supported(key, model, &faces));
+            let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+                cache.prepare_resident(key, model, &faces, &entities, ui);
+            });
+        };
+        render(&model, &mut key, &mut cache);
+        let geometry = cache.resident.geometry.as_ref().unwrap().clone();
+        model.define_length(None, "Width", 1.).unwrap();
+        model.constrain(4, benchup_core::Constraint::Variable("Width".into())).unwrap();
+        key.selected.insert(4);
+        render(&model, &mut key, &mut cache);
+        assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
+        let overlay = cache.resident.overlay.as_ref().unwrap();
+        assert_eq!(overlay.edges.len(), 1);
+        assert!(overlay.edges[0].width > 3.);
+
+        // Rigid preserves positions. Both edges must still get the dotted
+        // shader style, without uploading the other 3,069 edge instances.
+        model.relate_edges(11, 18, benchup_core::RelationKind::Rigid).unwrap();
+        render(&model, &mut key, &mut cache);
+        assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
+        let overlay = cache.resident.overlay.as_ref().unwrap();
+        assert_eq!(overlay.edges.len(), 3);
+        assert!(overlay.edges.iter().all(|edge| edge.width == 5.));
     }
 
     #[test]
