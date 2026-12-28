@@ -58,6 +58,7 @@
   "drill.link": "Link matching holes",
   "drill.link_invalid": "Each preview position must match a separate manual hole of the same diameter and depth on this face, including the selected hole.",
   "drill.grid_hint": "Click a face to drill the entire grid. Ctrl + scroll changes the diameter. Esc to finish.",
+  "drill.distorted_grid": "This scale would distort a dynamic drill grid. Scale uniformly or unlink the grid first.",
   "drill.grid_invalid": "The grid must fit on the face without overlapping holes. Check spacing, edge distances and depth.",
   "drill.hint": "Click a face to drill perpendicular to it. Ctrl + scroll to adjust the diameter. Esc to finish.",
   "drill.invalid": "Choose a solid face with enough room for the diameter and depth.",
