@@ -13,6 +13,10 @@ pub(super) struct PartFrame {
     axes: [DVec3; 3],
     origin: DVec3,
     pub(super) size: DVec3,
+    /// Whether the primary face is chosen; it then looks to Z+.
+    pub(super) primary: bool,
+    /// Which way the chosen secondary face looks on the sheet.
+    pub(super) secondary: Option<DVec3>,
 }
 
 impl PartFrame {
@@ -28,10 +32,54 @@ impl PartFrame {
         if sign < 0. {
             origin[order[2]] = hi[order[2]];
         }
-        Some(Self {
+        let sheet = Self {
             axes: [x, y, z * sign],
             origin: frame.world(origin),
             size: DVec3::from_array(order.map(|i| span[i])),
+            primary: false,
+            secondary: None,
+        };
+        Some(sheet.on_reference_faces(&model.objects[&part]).unwrap_or(sheet))
+    }
+
+    /// The same sheet turned to the faces chosen on the part: the zero end at
+    /// X = 0 and the primary face up. The rest keeps the usual order.
+    fn on_reference_faces(&self, object: &benchup_core::Object) -> Option<Self> {
+        let faces = object.reference_faces;
+        // The nearest of the six sheet directions, as a signed axis.
+        let side = |side: Option<DVec3>| {
+            let v = self.vector(benchup_tools::finish_sides::to_world(object, side?)?);
+            let i = v.abs().max_position();
+            Some((i, DVec3::AXES[i] * v[i].signum()))
+        };
+        let (primary, secondary, zero) = (side(faces.primary), side(faces.secondary), side(faces.zero_end));
+        if primary.or(secondary).or(zero).is_none() {
+            return None;
+        }
+        let taken = [primary, secondary].map(|side| side.map(|side| side.0));
+        let free = |used: &[Option<usize>]| (0..3).find(|&i| !used.contains(&Some(i)));
+        let x = match zero {
+            Some((_, end)) => -end,
+            None => DVec3::AXES[free(&taken)?],
+        };
+        let length = x.abs().max_position();
+        let secondary = secondary.filter(|side| side.0 != length);
+        let z = match (primary.filter(|side| side.0 != length), secondary) {
+            (Some((_, up)), _) => up,
+            (None, Some((_, front))) => x.cross(-front),
+            (None, None) => DVec3::AXES[(0..3).rev().find(|&i| i != length)?],
+        };
+        let axes = [x, z.cross(x), z];
+        let size = DVec3::from_array(axes.map(|axis| axis.abs().dot(self.size)));
+        // The corner where all three directions start.
+        let corner = axes.iter().fold(DVec3::ZERO, |corner, axis| corner + (-*axis).max(DVec3::ZERO) * self.size);
+        let world = |v: DVec3| self.axes[0] * v.x + self.axes[1] * v.y + self.axes[2] * v.z;
+        Some(Self {
+            axes: axes.map(world),
+            origin: self.origin + world(corner),
+            size,
+            primary: primary.is_some_and(|side| side.0 != length),
+            secondary: secondary.map(|(_, side)| DVec3::from_array(axes.map(|axis| axis.dot(side)))),
         })
     }
 
@@ -654,6 +702,14 @@ pub(crate) struct Ink {
 }
 
 impl Ink {
+    /// Picking uses the same measured label as the printed annotation.
+    fn last_label(&self) -> Option<Rect> {
+        let Some(Mark::Label(p, text, size, centered)) = self.marks.last() else { return None };
+        let width = crate::pdf_header::paper_width(text, f64::from(*size)) as f32;
+        let center = if *centered { *p } else { *p + Vec2::X * (width * 0.5) };
+        Some(Rect::from_center_size(center, egui::vec2(width, *size)))
+    }
+
     pub(super) fn start_target(&self) -> usize {
         self.marks.len()
     }
@@ -1269,6 +1325,12 @@ pub(in crate::app) fn annotation_ink(
             let d = *wb - *wa;
             let dx = d.dot(camera.right());
             let dy = d.dot(camera.up());
+            if annotation.running {
+                let at = frame.min + frame.size() * egui::vec2(x, y);
+                let vertical = kind == DrawingTool::BaselineVertical;
+                running::ink(ink, vertical, *b, at, if vertical { dy } else { dx });
+                return Some((ink.last_label().unwrap_or(Rect::NOTHING), None));
+            }
             let (aa, bb, value, normal) = match kind {
                 DrawingTool::Horizontal | DrawingTool::Baseline => (
                     egui::pos2(a.x, label.y),
@@ -1303,20 +1365,8 @@ pub(in crate::app) fn annotation_ink(
         }
         _ => return None,
     }
-    // Picking uses the same measured label as the printed annotation.
-    let bounds = match ink.marks.last() {
-        Some(Mark::Label(p, text, size, centered)) => {
-            let width = crate::pdf_header::paper_width(text, f64::from(*size)) as f32;
-            let center = if *centered {
-                *p
-            } else {
-                *p + Vec2::X * (width * 0.5)
-            };
-            Rect::from_center_size(center, egui::vec2(width, *size))
-        }
-        _ => Rect::NOTHING, // Center marks have no movable label.
-    };
-    Some((bounds, line))
+    // Center marks have no movable label.
+    Some((ink.last_label().unwrap_or(Rect::NOTHING), line))
 }
 
 pub(super) const TOOLS: [DrawingTool; 14] = [
@@ -1667,6 +1717,7 @@ impl Editor {
             } else {
                 String::new()
             },
+            running: false,
         }
     }
 }
@@ -1675,6 +1726,36 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::test_ui::ContextExt as _;
+
+    #[test]
+    fn drawings_turn_a_part_to_its_reference_faces() {
+        let (mut model, part) = super::super::tests::drawing_board(DVec3::new(2., 0.2, 0.15));
+        let corner = |model: &Model, lo: DVec3| {
+            let frame = PartFrame::new(model, part).unwrap();
+            let points: Vec<_> = model.vertices.values().map(|v| frame.point(v.position)).collect();
+            let min = points.iter().copied().fold(DVec3::INFINITY, DVec3::min);
+            let max = points.iter().copied().fold(DVec3::NEG_INFINITY, DVec3::max);
+            assert!(min.length() < 1e-9 && (max - frame.size).length() < 1e-9, "{min} {max}");
+            assert!(frame.axes[0].cross(frame.axes[1]).dot(frame.axes[2]) > 0.999, "never mirrored");
+            frame.point(lo)
+        };
+        corner(&model, DVec3::ZERO);
+        for primary in [DVec3::Y, DVec3::NEG_Y, DVec3::Z, DVec3::NEG_Z] {
+            for zero in [None, Some(DVec3::X), Some(DVec3::NEG_X)] {
+                for secondary in [None, Some(primary.cross(DVec3::X)), Some(-primary.cross(DVec3::X))] {
+                    model.objects.get_mut(&part).unwrap().reference_faces =
+                        benchup_core::ReferenceFaces { primary: Some(primary), secondary, zero_end: zero };
+                    corner(&model, DVec3::ZERO);
+                    let frame = PartFrame::new(&model, part).unwrap();
+                    assert!(frame.primary && frame.vector(primary).distance(DVec3::Z) < 1e-9);
+                    if let Some(zero) = zero {
+                        assert!(frame.vector(zero).distance(DVec3::NEG_X) < 1e-9);
+                    }
+                    assert_eq!(frame.secondary, secondary.map(|side| frame.vector(side)));
+                }
+            }
+        }
+    }
 
     #[test]
     fn drawings_table_rules_keep_pixel_fringe_at_fractional_zoom() {

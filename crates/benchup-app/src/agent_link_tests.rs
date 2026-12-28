@@ -424,7 +424,7 @@ fn live_drawings_tools_edit_the_sheet_set_and_its_options_persist() {
         "ok": true, "sheet": 3, "kind": "part", "title": "Shelves", "included": true, "page": 3,
         "views": ["top", "front"], "scale": 5, "back_edges": true, "dimensions": true,
         "id": shelves[0], "name": "Shelf", "mark": "P001", "quantity": 3, "material": "Birch ply",
-        "joinery": true, "shaping": false
+        "joinery": true, "shaping": false, "timber": false
     }));
     assert_eq!(results[2]["kind"], "exploded");
     assert_eq!(results[2]["page"], Value::Null);
@@ -476,6 +476,8 @@ fn live_drawings_tools_edit_the_sheet_set_and_its_options_persist() {
         ("add_drawing_sheet", json!({"kind": "part", "id": 999_999}), "does not exist"),
         ("add_drawing_sheet", json!({"kind": "detail"}), "unknown variant"),
         ("set_drawing_sheet", json!({"sheet": 1, "joinery": false}), "part sheets only"),
+        ("set_drawing_sheet", json!({"sheet": 1, "timber": true}), "part sheets only"),
+        ("set_drawing_sheet", json!({"sheet": 3, "dimension_from_zero": true}), "needs a timber sheet"),
         ("set_drawing_sheet", json!({"sheet": 2, "dimensions": true}), "exploded sheet"),
         ("set_drawing_sheet", json!({"sheet": 3, "assembly_sequence": "Glue"}), "exploded sheet only"),
         ("set_drawing_sheet", json!({"sheet": 3, "scale": 3}), "scale must be"),

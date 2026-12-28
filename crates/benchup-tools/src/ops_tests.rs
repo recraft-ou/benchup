@@ -1598,6 +1598,33 @@ fn a_stable_stock_id_works_together_with_a_species() {
 }
 
 #[test]
+fn reference_faces_follow_the_board_and_stay_square() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let board = ok(&mut model, &mut env, "create_board", json!({"name": "Log", "origin_mm": [0, 0, 0], "size_mm": [6000, 150, 200]}));
+    let id = board.created[0];
+    // Nothing is saved for a board without a choice.
+    assert!(!serde_json::to_string(&model.objects[&id]).unwrap().contains("reference_faces"));
+    let out = ok(&mut model, &mut env, "set_reference_faces", json!({"id": id, "primary": "+z", "secondary": "-y"}));
+    assert_eq!(out.result["reference_faces"], json!({"primary": "+z", "secondary": "-y"}));
+    ok(&mut model, &mut env, "set_reference_faces", json!({"id": id, "zero_end": "-x"}));
+    let faces = |model: &Model| scene::reference_faces_json(&model.objects[&id]).unwrap();
+    let saved: benchup_core::Object = serde_json::from_str(&serde_json::to_string(&model.objects[&id]).unwrap()).unwrap();
+    assert_eq!(saved.reference_faces, model.objects[&id].reference_faces);
+
+    model.rotate_selection(&BTreeSet::from([id]), DVec3::ZERO, DVec3::Z, 90.).unwrap();
+    assert_eq!(faces(&model), json!({"primary": "+z", "secondary": "+x", "zero_end": "-y"}));
+    model.flip_selection(&BTreeSet::from([id]), benchup_core::Axis::X).unwrap();
+    assert_eq!(faces(&model), json!({"primary": "+z", "secondary": "-x", "zero_end": "-y"}));
+
+    err(&mut model, &mut env, "set_reference_faces", json!({"id": id, "secondary": "-z"}));
+    err(&mut model, &mut env, "set_reference_faces", json!({"id": id, "primary": "+y"}));
+    err(&mut model, &mut env, "set_reference_faces", json!({"id": id}));
+    assert_eq!(faces(&model)["primary"], json!("+z"));
+    ok(&mut model, &mut env, "set_reference_faces", json!({"id": id, "clear": true}));
+    assert!(model.objects[&id].reference_faces.is_empty());
+}
+
+#[test]
 fn a_finish_on_one_side_follows_the_board_and_counts_only_that_side() {
     let (mut model, mut env) = (Model::default(), ToolEnv::default());
     let board = ok(&mut model, &mut env, "create_board", json!({"name": "Leaf", "origin_mm": [0, 0, 0], "size_mm": [1000, 50, 2000]}));

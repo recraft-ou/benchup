@@ -42,7 +42,7 @@ pub(in crate::app) fn geometry(model: Model) -> SheetGeometry {
 pub(in crate::app) fn call(
     name: &str,
     set: &mut AgentSet,
-    geometry: &SheetGeometry,
+    geometry: &Arc<SheetGeometry>,
     cut_layout: crate::cutting_layout::Settings,
     arguments: Value,
     read_only: bool,
@@ -65,7 +65,7 @@ pub(in crate::app) fn call(
 /// What a sheet's description needs besides the sheet: the model, its part
 /// groups and the marks of the cut list.
 struct Sheets<'a> {
-    geometry: &'a SheetGeometry,
+    geometry: &'a Arc<SheetGeometry>,
     cut_layout: crate::cutting_layout::Settings,
 }
 
@@ -80,11 +80,8 @@ impl Sheets<'_> {
 
     /// The sheet the Add menu makes for a part, titled with its cut-list mark.
     fn part_sheet(&self, object: &Object, representative: u64) -> DrawingSheet {
-        DrawingSheet {
-            title: self.mark(representative).map(|mark| marked_part_name(mark, &object.name)).unwrap_or_default(),
-            object: Some(object.id),
-            ..Default::default()
-        }
+        let title = self.mark(representative).map(|mark| marked_part_name(mark, &object.name));
+        part_sheet(self.model(), object.id, title)
     }
 }
 
@@ -171,6 +168,10 @@ impl AgentSet {
             out["id"] = json!(id);
             out["joinery"] = json!(sheet.machining.joinery);
             out["shaping"] = json!(sheet.machining.shaping);
+            out["timber"] = json!(sheet.timber);
+            if sheet.timber {
+                out["running_dimensions"] = json!(sheet.annotations.iter().filter(|a| a.running).count());
+            }
             match model.objects.get(&id) {
                 Some(object) => {
                     let groups = sheets.geometry.part_groups();
@@ -429,15 +430,43 @@ impl AgentSet {
             sheet.machining.joinery = args.joinery.unwrap_or(sheet.machining.joinery);
             sheet.machining.shaping = args.shaping.unwrap_or(sheet.machining.shaping);
         }
+        if let Some(timber) = args.timber {
+            if sheet.exploded || sheet.object.is_none() {
+                return Err("timber applies to part sheets only".into());
+            }
+            sheet.set_timber(timber);
+        }
         if let Some(sequence) = &args.assembly_sequence {
             if !sheet.exploded {
                 return Err("assembly_sequence applies to the exploded sheet only".into());
             }
             sheet.assembly_sequence = steps_text(sequence)?;
         }
+        if args.dimension_from_zero == Some(true) {
+            self.dimension_from_zero(sheets, index)?;
+        }
         let mut out = self.sheet_json(index, sheets);
         out["ok"] = json!(true);
         Ok(out)
+    }
+
+    /// What the button of that name does: the page works out the dimensions.
+    fn dimension_from_zero(&mut self, sheets: &Sheets, index: usize) -> Result<(), String> {
+        if !self.set.sheets[index].timber {
+            return Err("dimension_from_zero needs a timber sheet; pass timber: true as well".into());
+        }
+        let scene = Scene {
+            name: String::new(),
+            display: Default::default(),
+            geometry: sheets.geometry.clone(),
+            cut_layout: sheets.cut_layout,
+        };
+        let settings = settings(&self.set.sheets[index], &self.prefs);
+        let mut source = None;
+        page::Source::update(&mut source, &scene, &self.set, index, Default::default(), 0, false)?;
+        let page = page::Page::build(source.as_mut().unwrap(), &scene, &self.set, index, &settings, false);
+        running::apply(&mut self.set.sheets[index], &page);
+        Ok(())
     }
 
     fn remove(&mut self, sheets: &Sheets, arguments: Value, read_only: bool) -> Result<Value, String> {
@@ -520,6 +549,8 @@ struct SheetArgs {
     joinery: Option<bool>,
     shaping: Option<bool>,
     assembly_sequence: Option<String>,
+    timber: Option<bool>,
+    dimension_from_zero: Option<bool>,
 }
 
 impl SheetArgs {
@@ -533,6 +564,8 @@ impl SheetArgs {
             && self.joinery.is_none()
             && self.shaping.is_none()
             && self.assembly_sequence.is_none()
+            && self.timber.is_none()
+            && self.dimension_from_zero != Some(true)
     }
 }
 

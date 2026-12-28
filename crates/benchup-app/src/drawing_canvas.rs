@@ -2201,6 +2201,7 @@ mod tests {
             anchors: vec![DrawingAnchor::Vertex(u64::MAX)],
             label: [0.25, 0.18],
             text: "Test".into(),
+            running: false,
         });
         let scene = Scene::new(doc.name.clone(), doc.display.clone(), doc.model.clone());
         let settings = settings(&doc.drawings.sheets[0], &Preferences::default());

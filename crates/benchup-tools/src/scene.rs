@@ -354,6 +354,18 @@ pub fn finish_json(model: &Model, id: u64) -> Option<Value> {
     Some(out)
 }
 
+/// The faces a board is laid out from, as world directions.
+pub fn reference_faces_json(object: &benchup_core::Object) -> Option<Value> {
+    let faces = object.reference_faces;
+    let mut out = serde_json::Map::new();
+    for (name, side) in [("primary", faces.primary), ("secondary", faces.secondary), ("zero_end", faces.zero_end)] {
+        if let Some(side) = side.and_then(|side| crate::finish_sides::to_world(object, side)) {
+            out.insert(name.into(), facing_name(side).map_or_else(|| unit(side), Value::from));
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
 pub fn stock_list(model: &Model, catalog: &BTreeMap<MaterialId, StockMaterial>) -> Vec<Value> {
     let mut all: BTreeMap<MaterialId, &StockMaterial> =
         model.stock_materials.iter().map(|(k, v)| (*k, v)).collect();
@@ -954,6 +966,9 @@ pub fn describe(model: &Model, id: u64) -> Option<Value> {
         }
         if let Some(finish) = finish_json(model, id) {
             entry["finish"] = finish;
+        }
+        if let Some(faces) = model.objects.get(&id).and_then(reference_faces_json) {
+            entry["reference_faces"] = faces;
         }
         return Some(entry);
     }

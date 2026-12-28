@@ -801,6 +801,10 @@ pub struct DrawingAnnotation {
     pub label: [f32; 2],
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// Suggested by "Dimension from zero": just the number at the end of a
+    /// line, renewed as a set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
 }
 
 /// An edge is identified in model topology, never by its projected pixels.
@@ -884,6 +888,9 @@ pub struct DrawingSheet {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub assembly_sequence: String,
     pub exploded: bool,
+    /// The four sides of a long part below each other, as it is rolled over.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timber: bool,
     pub object: Option<u64>,
     pub machining: DrawingMachining,
     pub included: bool,
@@ -920,6 +927,7 @@ impl Default for DrawingSheet {
             title: String::new(),
             assembly_sequence: String::new(),
             exploded: false,
+            timber: false,
             object: None,
             machining: DrawingMachining::default(),
             included: true,
@@ -941,6 +949,19 @@ impl Default for DrawingSheet {
 
 impl DrawingSheet {
     pub const DEFAULT_GRID_MM: f32 = 10.;
+
+    /// The two layouts share no view numbers, so what was placed on the
+    /// automatic views of one goes when the other is chosen.
+    pub fn set_timber(&mut self, timber: bool) {
+        if self.timber != timber {
+            self.timber = timber;
+            self.blocks = None;
+            self.annotations.clear();
+            self.placements.clear();
+            self.edge_tolerances.clear();
+            self.hidden_indicators.clear();
+        }
+    }
 
     pub fn has_views(&self) -> bool {
         if let Some(blocks) = &self.blocks {

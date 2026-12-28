@@ -138,6 +138,7 @@ fn drawing_on_a_hidden_grouped_import_preserves_geometry_and_undo() {
                 transform: None,
                 grain_axis: None,
                 joinery_axes: None,
+            reference_faces: Default::default(),
                 definition_entities: Default::default(),
             },
         );
@@ -163,6 +164,7 @@ fn drawing_on_a_hidden_grouped_import_preserves_geometry_and_undo() {
             transform: None,
             grain_axis: None,
             joinery_axes: None,
+            reference_faces: Default::default(),
             definition_entities: Default::default(),
         },
     );

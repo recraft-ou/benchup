@@ -9,6 +9,9 @@ use std::collections::HashMap;
 
 /// Machining can subdivide an otherwise uninterrupted edge. Build the
 /// measurable runs once in world space, before clipping or projection.
+/// The back of a timber turned over the top, so it reads like the other sides.
+pub(super) const BACK_TURNED: u8 = 9;
+
 pub(super) struct EdgeRuns {
     lines: Vec<benchup_core::Edge>,
     aliases: HashMap<u64, u64>,
@@ -411,10 +414,14 @@ impl Projection {
                 _ => 3,
             }
         } else {
-            usize::from(orientation.clamp(1, 7))
+            if orientation == BACK_TURNED { 3 } else { usize::from(orientation.clamp(1, 7)) }
         };
-        let camera =
+        let mut camera =
             screenshots::fitted_camera(points, &Camera::default(), direction, [1000, 1000]);
+        if orientation == BACK_TURNED {
+            // Over the top instead of around the end: the zero end stays on the left.
+            (camera.yaw, camera.pitch) = (-std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+        }
         let right = camera.right();
         let up = camera.up();
         let normal = right.cross(up);
@@ -800,6 +807,29 @@ impl Projection {
     pub fn hidden_leader_ranges(&self, anchor: &PartAnchor, delta: DVec2) -> Vec<(f64, f64)> {
         self.leader_index.as_ref().map_or_else(Vec::new, |scene| {
             scene.hidden(anchor.projected, delta, anchor.owner)
+        })
+    }
+
+    /// The model edges with a visible stretch: their ends, whether each end
+    /// shows, and how much of the length does.
+    pub fn visible_lines<'a>(
+        &'a self,
+        model: &'a Model,
+        runs: &'a EdgeRuns,
+    ) -> impl Iterator<Item = ([u64; 2], [bool; 2], f64)> + 'a {
+        let mut lines = runs.lines.iter().peekable();
+        self.hits.chunk_by(|a, b| a.0 == b.0).filter_map(move |spans| {
+            let DrawingEdge::Model(id) = spans[0].0 else { return None };
+            // Both sequences are in model edge order.
+            while lines.peek().is_some_and(|line| line.id < id) {
+                lines.next();
+            }
+            let line = lines.next_if(|line| line.id == id)?;
+            let [a, b] = self.edges[&spans[0].0].ends;
+            let shown = || spans.iter().filter(|span| !span.2);
+            let length = shown().map(|(_, [p, q], _)| f64::from((*p - *q).length())).sum::<f64>();
+            let ends = [shown().any(|span| span.1[0] == a), shown().any(|span| span.1[1] == b)];
+            (length > 0. && model.vertices.contains_key(&line.a)).then_some(([line.a, line.b], ends, length))
         })
     }
 

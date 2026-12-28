@@ -157,10 +157,15 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
             json!({"ids": ids(), "clear": {"type": "boolean"},
                 "sanding_grits": {"type": "array", "items": {"type": "integer", "minimum": 24, "maximum": 3000}},
                 "pre_stain": step_schema(), "stain": step_schema(), "varnish": step_schema(),
-                "sides": {"type": "array", "items": {"anyOf": [
-                    {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z"]},
-                    {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}]}}}),
+                "sides": {"type": "array", "items": direction_schema()}}),
             &["ids"],
+        ),
+        def(
+            "set_reference_faces",
+            "Choose the faces a timber is laid out from: primary and secondary are neighbouring long faces and zero_end the end that lengths are measured from, each as the world direction the face looks to, e.g. +z, or [x,y,z]. They are kept with the board and follow it when it moves or is copied. Its timber sheet in the Drawings set (set_drawing_sheet with timber) shows the primary face first, the zero end to the left, and measures from them. Omitted values stay as they are; clear: true removes all three first.",
+            json!({"id": id(), "primary": direction_schema(), "secondary": direction_schema(),
+                "zero_end": direction_schema(), "clear": {"type": "boolean"}}),
+            &["id"],
         ),
         def(
             "apply_glue",
@@ -262,7 +267,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "set_drawing_sheet",
-            "Live only. Change one sheet of the Drawings set, by its number in get_drawings, and return it. title replaces the default name, and an empty title restores it. included keeps the sheet in the PDF. views replaces the projections drawn: top, front, right, isometric, back, left and bottom. scale is fit or the N of 1:N (1, 2, 5, 10, 20, 50 or 100). dimensions draws the overall sizes (not on the exploded sheet) and back_edges the hidden edges. joinery and shaping draw a part sheet's joints and routed profiles with their machining notes. assembly_sequence is the exploded sheet's list of steps, one per line. Omitted values stay as they are. Saved in the open project, outside project undo.",
+            "Live only. Change one sheet of the Drawings set, by its number in get_drawings, and return it. title replaces the default name, and an empty title restores it. included keeps the sheet in the PDF. views replaces the projections drawn: top, front, right, isometric, back, left and bottom. scale is fit or the N of 1:N (1, 2, 5, 10, 20, 50 or 100). dimensions draws the overall sizes (not on the exploded sheet) and back_edges the hidden edges. joinery and shaping draw a part sheet's joints and routed profiles with their machining notes. assembly_sequence is the exploded sheet's list of steps, one per line. timber lays a part sheet out for marking a long timber: its four sides below each other in the order it is rolled, in whole millimetres, turned to the faces of set_reference_faces (views is then ignored; switching clears what was placed on the sheet). dimension_from_zero: true gives a timber sheet running dimensions of every shoulder, joint and hole from the zero end and across from the reference edge, replacing earlier ones; dimensions placed by hand stay. Omitted values stay as they are. Saved in the open project, outside project undo.",
             json!({
                 "sheet": {"type": "integer", "minimum": 1},
                 "title": {"type": "string", "maxLength": MAX_SHEET_TITLE},
@@ -271,6 +276,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
                     "type": "string", "enum": ["top", "front", "right", "isometric", "back", "left", "bottom"]}},
                 "scale": {"oneOf": [{"type": "string", "enum": ["fit"]}, {"type": "integer", "enum": [1, 2, 5, 10, 20, 50, 100]}]},
                 "dimensions": {"type": "boolean"}, "back_edges": {"type": "boolean"},
+                "timber": {"type": "boolean"}, "dimension_from_zero": {"type": "boolean"},
                 "joinery": {"type": "boolean"}, "shaping": {"type": "boolean"},
                 "assembly_sequence": quote_text()}),
             &["sheet"],
@@ -2220,6 +2226,60 @@ pub(super) fn set_finish(model: &mut Model, a: FinishArgs) -> Res {
     }
     done.extra
         .insert("objects_set".into(), json!(targets.len()));
+    Ok(done)
+}
+
+fn direction_schema() -> Value {
+    json!({"anyOf": [
+        {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z"]},
+        {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}]})
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReferenceFacesArgs {
+    id: u64,
+    primary: Option<SideArg>,
+    secondary: Option<SideArg>,
+    zero_end: Option<SideArg>,
+    #[serde(default)]
+    clear: bool,
+}
+
+pub(super) fn set_reference_faces(model: &mut Model, a: ReferenceFacesArgs) -> Res {
+    entities(model, &[a.id], true)?;
+    let Some(object) = model.objects.get(&a.id) else {
+        return Err(fail("not a board", "Pass the id of a board, not of a face or an edge."));
+    };
+    if object.entities.iter().any(|id| model.objects.contains_key(id)) {
+        return Err(fail("a group has no reference faces", "Pass one board of the group."));
+    }
+    if !a.clear && a.primary.is_none() && a.secondary.is_none() && a.zero_end.is_none() {
+        return Err(fail("nothing to change", "Pass primary, secondary or zero_end, or clear: true."));
+    }
+    let mut faces = if a.clear { Default::default() } else { object.reference_faces };
+    for (side, slot) in [
+        (&a.primary, &mut faces.primary),
+        (&a.secondary, &mut faces.secondary),
+        (&a.zero_end, &mut faces.zero_end),
+    ] {
+        if let Some(side) = side {
+            *slot = crate::finish_sides::to_part(object, side.direction()?);
+        }
+    }
+    let world = [faces.primary, faces.secondary, faces.zero_end]
+        .map(|side| side.and_then(|side| crate::finish_sides::to_world(object, side)));
+    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+        if let (Some(a), Some(b)) = (world[i], world[j]) && a.dot(b).abs() > 0.5 {
+            return Err(fail(
+                "the reference faces must be square to each other",
+                "primary and secondary are neighbouring long faces, zero_end is one end of the board.",
+            ));
+        }
+    }
+    model.objects.get_mut(&a.id).unwrap().reference_faces = faces;
+    let mut done = modified(&BTreeSet::from([a.id]));
+    done.extra.insert("reference_faces".into(), scene::reference_faces_json(&model.objects[&a.id]).unwrap_or(Value::Null));
     Ok(done)
 }
 

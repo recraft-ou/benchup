@@ -12,14 +12,18 @@ pub fn to_part(object: &Object, side: DVec3) -> Option<DVec3> {
     (object.transform.unwrap_or_default().linear().transpose() * side).try_normalize()
 }
 
+/// A direction in the part's own frame as a world direction.
+pub fn to_world(object: &Object, side: DVec3) -> Option<DVec3> {
+    (object.transform.unwrap_or_default().linear().inverse().transpose() * side).try_normalize()
+}
+
 /// The finished sides of a part as world directions.
 pub fn world_sides(object: &Object) -> Vec<DVec3> {
-    let frame = object.transform.unwrap_or_default().linear().inverse().transpose();
     object
         .surface_treatment_override()
         .into_iter()
         .flat_map(|settings| &settings.sides)
-        .filter_map(|side| (frame * *side).try_normalize())
+        .filter_map(|side| to_world(object, *side))
         .collect()
 }
 

@@ -1551,6 +1551,37 @@ fn drawings_add_configure_and_remove_a_part_sheet() {
 }
 
 #[test]
+fn drawings_mark_out_a_timber_from_its_reference_faces() {
+    let mut h = Harness::new();
+    let rail = ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::new(2., 0.15, 0.1));
+    let model = &h.app.doc.model;
+    let top = *model.faces.iter().find(|(_, face)| {
+        face.vertices.iter().all(|v| (model.vertices[v].position.z - 0.1).abs() < 1e-9)
+    }).unwrap().0;
+    h.app.selected = BTreeSet::from([top]);
+    h.app.set_reference_faces(context_menu::ContextAction::PrimaryFace, &h.ctx.clone());
+    assert_eq!(h.app.doc.model.objects[&rail].reference_faces.primary, Some(DVec3::Z));
+    h.app.main_section = MainSection::Drawings;
+    let name = h.app.doc.model.objects[&rail].name.clone();
+    let menu = open_add_sheet_menu(&mut h);
+    h.click(menu_text_position(&menu, &name));
+    assert!(h.app.doc.drawings.sheets[1].timber);
+    for _ in 0..2 {
+        h.frame(vec![], egui::Modifiers::NONE);
+        let output = h.frame(vec![], egui::Modifiers::NONE);
+        h.click(text_position(&output, tr!("drawings.dimension_from_zero")));
+        // Both ends on each of the four sides.
+        assert_eq!(h.app.doc.drawings.sheets[1].annotations.len(), 8);
+    }
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(text_position(&output, tr!("drawings.timber")));
+    let sheet = &h.app.doc.drawings.sheets[1];
+    assert!(!sheet.timber && sheet.annotations.is_empty());
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    assert!(find_text_position(&output, tr!("drawings.dimension_from_zero")).is_none());
+}
+
+#[test]
 fn drawings_add_menu_preserves_the_selected_cut_list_mark_in_the_sheet_title() {
     let mut h = Harness::new();
     let model = &mut h.app.doc.model;

@@ -16,6 +16,8 @@ use benchup_core::document::{DrawingBlock,DrawingContent,DrawingEdge,DrawingPlac
 mod projection;
 #[path = "drawing_page.rs"]
 mod page;
+#[path = "drawing_running.rs"]
+mod running;
 #[path = "drawing_canvas.rs"]
 mod canvas;
 #[path = "drawing_angle.rs"]
@@ -444,6 +446,8 @@ pub(super) struct SheetDetails {
     pub(super) tolerances: DrawingTolerances,
     pub(super) bores: layout::Bores,
     pub(super) part: Option<PartInfo>,
+    /// Pieces that are this part's mirror image.
+    pub(super) mirrored: usize,
     pub(super) marks: BTreeMap<u64, String>,
     pub(super) omitted_design_dimensions: bool,
 }
@@ -452,6 +456,9 @@ pub(super) struct PartInfo {
     blank: DVec3,
     finished: DVec3,
     grain: Option<DVec3>,
+    /// The reference faces chosen on the part, as they look on the sheet.
+    pub(super) primary: bool,
+    pub(super) secondary: Option<DVec3>,
 }
 
 fn view_grid(count: usize, landscape: bool) -> [u32; 2] {
@@ -650,10 +657,8 @@ impl SectionContents<Section> for Sections<'_> {
                     set.sheets.extend(
                         missing_parts
                             .filter(|(representative, _)| added.insert(*representative))
-                            .map(|(representative, obj)| DrawingSheet {
-                                title: part_title(representative, &obj.name).unwrap_or_default(),
-                                object: Some(obj.id),
-                                ..Default::default()
+                            .map(|(representative, obj)| {
+                                part_sheet(model, obj.id, part_title(representative, &obj.name))
                             }),
                     );
                     self.prefs.current = set.sheets.len() - 1;
@@ -720,11 +725,7 @@ impl SectionContents<Section> for Sections<'_> {
                                 )
                                 .clicked()
                             {
-                                set.sheets.push(DrawingSheet {
-                                    title: title.unwrap_or_default(),
-                                    object: Some(obj.id),
-                                    ..Default::default()
-                                });
+                                set.sheets.push(part_sheet(model, obj.id, title));
                                 self.prefs.current = set.sheets.len() - 1;
                                 ui.close();
                             }
@@ -918,6 +919,16 @@ impl SectionContents<Section> for Sections<'_> {
                             &mut sheet.machining.shaping,
                             tr!("drawings.include_shaping"),
                         );
+                        let mut timber = sheet.timber;
+                        if ui.control_checkbox(&mut timber, tr!("drawings.timber")).changed() {
+                            sheet.set_timber(timber);
+                        }
+                        if timber && let Some(page) = self.page {
+                            let label = tr!("drawings.dimension_from_zero");
+                            if ui.add_enabled(!page.running.is_empty(), egui::Button::new(label)).clicked() {
+                                running::apply(sheet, page);
+                            }
+                        }
                     }
                     self.canvas.controls(ui, sheet, self.page);
                     for warning in self.review {
@@ -1176,6 +1187,15 @@ fn consolidate_part_sheets(set: &mut DrawingSet, groups: &PartGroups, current: &
     });
 }
 
+/// A new sheet for one part. A long, slender part gets the timber layout.
+fn part_sheet(model: &Model, id: u64, title: Option<String>) -> DrawingSheet {
+    let slender = layout::PartFrame::new(model, id).is_some_and(|frame| {
+        let [a, b, c] = frame.size.to_array();
+        b.min(c) > 1e-6 && a >= 8. * b.max(c)
+    });
+    DrawingSheet { title: title.unwrap_or_default(), object: Some(id), timber: slender, ..Default::default() }
+}
+
 /// A new exploded sheet shows the isometric view without dimensions.
 fn exploded_sheet() -> DrawingSheet {
     DrawingSheet {
@@ -1321,6 +1341,8 @@ impl Scene {
                 blank: frame.size,
                 finished: hi - lo,
                 grain: stock.objects[&id].world_grain_axis().map(|axis| frame.vector(axis)),
+                primary: frame.primary,
+                secondary: frame.secondary,
             })
         });
         let omitted_design_dimensions = frame.as_ref().is_some_and(|frame| {
@@ -1353,6 +1375,7 @@ impl Scene {
             tolerances: set.tolerances,
             bores,
             part,
+            mirrored: sheet.object.filter(|_| sheet.timber).map_or(0, |id| self.geometry.part_groups().mirrored(id)),
             marks,
             omitted_design_dimensions,
         };
@@ -1650,6 +1673,17 @@ pub(super) struct SheetFooter {
 }
 
 impl SheetDetails {
+    /// Size and number of pieces, for the line under a timber's sides.
+    pub(super) fn timber_header(&self) -> Option<String> {
+        let part = self.part.as_ref()?;
+        let size = part.finished.to_array().map(running::label).join(" × ");
+        let mut text = format!("{size} mm   ·   {}", tr!("common.pieces", count = self.quantity.unwrap_or(1)));
+        if self.mirrored > 0 {
+            text.push_str(&format!("   ·   {}", tr!("drawings.timber_mirrored", count = self.mirrored)));
+        }
+        Some(text)
+    }
+
     pub(super) fn part_header(&self, units: benchup_core::UnitSettings) -> Option<String> {
         let part = self.part.as_ref()?;
         let sizes = |v: DVec3| v.to_array().map(|length| units.format_length(length)).join(" × ");
@@ -2579,7 +2613,7 @@ impl BenchUpApp {
 mod tests {
     use super::*;
 
-    fn drawing_board(size: DVec3) -> (Model, u64) {
+    pub(super) fn drawing_board(size: DVec3) -> (Model, u64) {
         let mut model = Model::default();
         let corners = [DVec3::ZERO, DVec3::X * size.x, size.with_z(0.), DVec3::Y * size.y, DVec3::ZERO];
         model.draw_polyline(&corners, false).unwrap();
@@ -2681,6 +2715,7 @@ mod tests {
         sheet.annotations.push(DrawingAnnotation {
             view: 8, kind: DrawingTool::Center, tolerance: None, anchors: vec![DrawingAnchor::SectionEdge(edge)],
             label: [0.4, 0.5], text: String::new(),
+            running: false,
         });
         let restored: DrawingSheet = serde_json::from_str(&serde_json::to_string(&sheet).unwrap()).unwrap();
         assert_eq!(restored, sheet);

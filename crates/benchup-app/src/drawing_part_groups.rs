@@ -15,6 +15,8 @@ const TOLERANCE: f64 = benchup_core::document::EPS;
 pub(super) struct PartGroups {
     representatives: BTreeMap<u64, u64>,
     quantities: BTreeMap<u64, usize>,
+    /// The groups that are each other's mirror image.
+    mirrors: BTreeMap<u64, u64>,
 }
 
 /// Sides are kept in each part's own frame, so a front and a back wall log can
@@ -115,11 +117,29 @@ impl PartGroups {
             groups.representatives.insert(id, representative);
             *groups.quantities.entry(representative).or_default() += 1;
         }
+        for bucket in buckets.values() {
+            for (i, (a, part)) in bucket.iter().enumerate() {
+                if groups.mirrors.contains_key(a) || i + 1 == bucket.len() {
+                    continue;
+                }
+                let mirrored = part.mirrored();
+                let twin = bucket[i + 1..].iter()
+                    .find(|(b, other)| !groups.mirrors.contains_key(b) && mirrored.matches(other));
+                if let Some((b, _)) = twin {
+                    groups.mirrors.extend([(*a, *b), (*b, *a)]);
+                }
+            }
+        }
         groups
     }
 
     pub(super) fn representative(&self, id: u64) -> u64 {
         self.representatives.get(&id).copied().unwrap_or(id)
+    }
+
+    /// How many pieces are the mirror image of this one.
+    pub(super) fn mirrored(&self, id: u64) -> usize {
+        self.mirrors.get(&self.representative(id)).map_or(0, |twin| self.quantity(*twin))
     }
 
     pub(super) fn quantity(&self, id: u64) -> usize {
@@ -139,6 +159,17 @@ struct Part<'a> {
 }
 
 impl Part<'_> {
+    /// Every point through the origin: a mirror image, turned half round.
+    fn mirrored(&self) -> Self {
+        Self {
+            stock: self.stock.mirrored(),
+            finished: self.finished.as_ref().map(Shape::mirrored),
+            center: -self.center,
+            grain: self.grain,
+            joints: self.joints.clone(),
+        }
+    }
+
     fn matches(&self, other: &Self) -> bool {
         if (self.stock.longest - other.stock.longest).abs() > TOLERANCE
             || self.joints.len() != other.joints.len()
@@ -241,6 +272,17 @@ struct Shape {
 }
 
 impl Shape {
+    fn mirrored(&self) -> Self {
+        let points: BTreeMap<_, _> = self.points.iter().map(|(&id, &point)| (id, -point)).collect();
+        Self {
+            vertices: self.vertices.iter().rev().map(|&(id, point)| (id, -point)).collect(),
+            points,
+            edges: self.edges.clone(),
+            faces: self.faces.clone(),
+            longest: self.longest,
+        }
+    }
+
     fn new(model: &Model, object: &Object, hidden: &BTreeSet<u64>, finished: bool) -> Self {
         let mut shape = Self {
             vertices: Vec::new(),
@@ -406,5 +448,37 @@ mod tests {
         assert_eq!(groups.representative(boards[3]), boards[0]);
         assert_eq!(groups.quantity(boards[1]), 1);
         assert!(!groups.representatives.contains_key(&boards[2]));
+    }
+
+    #[test]
+    fn mirror_images_are_told_apart_and_counted() {
+        let mut model = Model::default();
+        // Slanted at one end only on one side: turning cannot make a left one right.
+        let mut board = |x: f64, y: f64, side: f64| {
+            let at = DVec3::new(x, y, 0.);
+            let outline = [DVec3::ZERO, DVec3::X * 2., DVec3::new(1.8, 0.2 * side, 0.), DVec3::Y * 0.2 * side];
+            let before: BTreeSet<_> = model.root_entities();
+            let faces: BTreeSet<_> = model.faces.keys().copied().collect();
+            for i in 0..4 {
+                model.add_edge(at + outline[i], at + outline[(i + 1) % 4]).unwrap();
+            }
+            let face = *model.faces.keys().find(|id| !faces.contains(id)).unwrap();
+            let normal = benchup_core::faces::plane(&model, &model.faces[&face].vertices).unwrap().normal;
+            model.push_pull(face, 0.05 / normal.z).unwrap();
+            // A painted top tells top from bottom.
+            let ids: BTreeSet<_> = model.root_entities().difference(&before).copied().collect();
+            let top: Vec<_> = ids.iter().filter(|id| model.faces.get(id).is_some_and(|f| {
+                f.vertices.iter().all(|v| model.vertices[v].position.z > 0.04)
+            })).copied().collect();
+            model.face_colors.insert(top[0], [9, 9, 9]);
+            model.make_object(&ids, false, "Brace").unwrap()
+        };
+        let (a, b, c) = (board(0., 0., 1.), board(3., 0., 1.), board(6., 0., -1.));
+        let groups = PartGroups::new(&model, None);
+        assert_eq!(groups.quantity(a), 2);
+        assert_eq!(groups.representative(b), groups.representative(a));
+        assert_eq!((groups.mirrored(a), groups.mirrored(c)), (1, 2));
+        let (alone, id) = super::super::tests::drawing_board(DVec3::new(2., 0.2, 0.1));
+        assert_eq!(PartGroups::new(&alone, None).mirrored(id), 0);
     }
 }

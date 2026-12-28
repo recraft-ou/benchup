@@ -35,6 +35,8 @@ pub(super) fn frame(block: &DrawingBlock, size: Vec2) -> Rect {
 pub(super) fn view_label(orientation: u8) -> &'static str {
     if orientation == 8 {
         tr!("drawings.section_aa")
+    } else if orientation == projection::BACK_TURNED {
+        tr!("drawings.back_turned")
     } else {
         screenshots::view_labels()[orientation.clamp(1, 7) as usize]
     }
@@ -55,6 +57,7 @@ struct SourceKey {
     revision: u64,
     object: Option<u64>,
     exploded: bool,
+    timber: bool,
     machining: DrawingMachining,
     dimensions: bool,
     smooth_curves: bool,
@@ -88,10 +91,13 @@ impl Source {
         editing: bool,
     ) -> Result<(), String> {
         let sheet = &set.sheets[index];
+        // A timber is marked out in whole millimetres, whatever the project uses.
+        let units = if sheet.timber { whole_millimetres(units) } else { units };
         let key = SourceKey {
             revision,
             object: sheet.object,
             exploded: sheet.exploded,
+            timber: sheet.timber,
             machining: sheet.machining,
             dimensions: sheet.dimensions,
             smooth_curves: scene.display.smooth_curves,
@@ -140,6 +146,9 @@ impl Source {
     fn template(&self, sheet: &DrawingSheet, settings: &Settings, size: Vec2) -> Vec<DrawingBlock> {
         if let Some(blocks) = &sheet.blocks {
             return blocks.clone();
+        }
+        if sheet.timber && self.details.part.is_some() {
+            return self.timber_template(size);
         }
         let mut blocks = Vec::new();
         let mut add = |id, rect: Rect, content| {
@@ -217,6 +226,78 @@ impl Source {
             );
         }
         blocks
+    }
+}
+
+/// The sides of a timber in the order it is rolled: the lower edge of each is
+/// the upper edge of the next. The views share the ids of the usual template.
+pub(super) const TIMBER_SIDES: [(u32, u8); 4] = [(1, 1), (2, 2), (6, 6), (13, projection::BACK_TURNED)];
+const TIMBER_ENDS: [(u32, u8); 2] = [(4, 4), (5, 5)];
+
+fn whole_millimetres(units: benchup_core::UnitSettings) -> benchup_core::UnitSettings {
+    let mut units = benchup_core::UnitSettings {
+        length: benchup_core::LengthUnit::Millimeters,
+        length_format: benchup_core::LengthFormat::Decimal,
+        ..units
+    };
+    units.precision.length = Some(0);
+    units
+}
+
+impl Source {
+    /// Four sides over the full width, the two ends when there is room, and
+    /// the size beside the title block. One part needs no parts list.
+    fn timber_template(&self, size: Vec2) -> Vec<DrawingBlock> {
+        let mut blocks = Vec::new();
+        let mut add = |id, rect: Rect, content| {
+            blocks.push(DrawingBlock { id, frame: normalized(rect, size), content });
+        };
+        let view = |orientation| DrawingContent::View {
+            orientation,
+            scale: None,
+            back_edges: None,
+            dimensions: Default::default(),
+        };
+        let row = |y: f32, h: f32| Rect::from_min_size(egui::pos2(0., y), egui::vec2(size.x, h));
+        let title = (size.x * 0.36).clamp(TITLE_WIDTH.min(size.x * 0.5), 400.);
+        let mut bottom = size.y - TITLE_HEIGHT;
+        let mut left = row(bottom, TITLE_HEIGHT);
+        let right = Rect::from_min_max(egui::pos2(size.x - title, bottom), left.max);
+        left.max.x = right.left() - 8.;
+        add(12, right, DrawingContent::Title);
+        add(9, left, DrawingContent::Stock);
+        if self.details.machining.schedule().next().is_some() {
+            let height = self.details.machining.preferred_height().min(size.y * 0.2);
+            bottom -= height;
+            add(11, row(bottom, height), DrawingContent::Machining);
+        }
+        // Leave each side room for its row of numbers.
+        let ends = if bottom > 4. * 90. + 90. { (bottom * 0.2).min(130.) } else { 0. };
+        let height = (bottom - ends) / 4.;
+        for (i, (id, orientation)) in TIMBER_SIDES.into_iter().enumerate() {
+            add(id, row(i as f32 * height, height), view(orientation));
+        }
+        if ends > 0. {
+            for (i, (id, orientation)) in TIMBER_ENDS.into_iter().enumerate() {
+                let at = egui::pos2(size.x * 0.5 * i as f32, bottom - ends);
+                add(id, Rect::from_min_size(at, egui::vec2(size.x * 0.5, ends)), view(orientation));
+            }
+        }
+        blocks
+    }
+}
+
+/// A filled triangle marks the primary face, an open one the secondary.
+fn reference_mark(ink: &mut Ink, at: Pos2, filled: bool) {
+    let corner = |x: f32, y: f32| at + egui::vec2(x, y);
+    for (a, b) in [((0., 9.), (4.5, 0.)), ((4.5, 0.), (9., 9.)), ((9., 9.), (0., 9.))] {
+        ink.line(corner(a.0, a.1), corner(b.0, b.1), 1.);
+    }
+    if filled {
+        for i in 1..9 {
+            let y = i as f32;
+            ink.line(corner(4.5 - y * 0.5, y), corner(4.5 + y * 0.5, y), 1.2);
+        }
     }
 }
 
@@ -458,6 +539,8 @@ pub(super) struct Page {
     pub review: Vec<String>,
     pub issue: Option<String>,
     pub appendix: Vec<String>,
+    /// What "Dimension from zero" would place on a timber sheet.
+    pub running: Vec<benchup_core::document::DrawingAnnotation>,
 }
 
 impl Page {
@@ -487,6 +570,7 @@ impl Page {
             review: Vec::new(),
             issue: None,
             appendix: Vec::new(),
+            running: Vec::new(),
         };
         let cut = sheet
             .section
@@ -599,28 +683,55 @@ impl Page {
                     let face = source.details.part.as_ref().and_then(|_| match o {
                         1 => Some("Z+"),
                         2 => Some("Y−"),
-                        3 => Some("Y+"),
+                        3 | projection::BACK_TURNED => Some("Y+"),
                         4 => Some("X−"),
                         5 => Some("X+"),
                         6 => Some("Z−"),
                         _ => None,
                     });
+                    let side = TIMBER_SIDES.iter().position(|side| sheet.timber && *side == (block.id, o));
+                    let mut heading = rect.min + egui::vec2(4., 7.);
+                    if let (Some(side), Some(part)) = (side, &source.details.part) {
+                        // The mark stands on the face itself: 1 looks up, 2 and 4 to the sides.
+                        let looks = [DVec3::Z, DVec3::NEG_Y, DVec3::NEG_Z, DVec3::Y][side];
+                        let primary = part.primary && side == 0;
+                        if primary || part.secondary.is_some_and(|s| s.dot(looks) > 0.5) {
+                            reference_mark(&mut ink, heading + egui::vec2(10., -4.5), primary);
+                            heading.x += 12.;
+                        }
+                        ink.label(rect.min + egui::vec2(4., 7.), (side + 1).to_string(), 11., false);
+                        heading.x += 14.;
+                        page.running.extend(running::suggest(
+                            source, runs, &placed, rect, block.id,
+                            // Across from the arris the two reference faces share.
+                            match side {
+                                0 => part.secondary.is_some_and(|s| s.y > 0.5),
+                                1 => part.primary,
+                                2 => part.secondary.is_none_or(|s| s.y < 0.),
+                                _ => !part.primary,
+                            },
+                        ));
+                    }
                     let label = if sheet.exploded && o == 7 {
                         tr!("drawings.exploded_isometric")
                     } else {
                         view_label(o)
                     };
-                    let title = format!(
-                        "{label}{}   ·   {}",
-                        face.map_or(String::new(), |s| format!(" · {s}")),
-                        sheet_scale(physical)
-                    );
+                    let title = if sheet.timber && side.is_some() {
+                        physical.map_or(String::new(), |n| format!("1:{n}"))
+                    } else {
+                        format!(
+                            "{label}{}   ·   {}",
+                            face.map_or(String::new(), |s| format!(" · {s}")),
+                            sheet_scale(physical)
+                        )
+                    };
                     fit_text(
                         &mut ink,
-                        rect.min + egui::vec2(4., 7.),
+                        heading,
                         &title,
                         10.,
-                        rect.width() - 8.,
+                        rect.right() - heading.x - 4.,
                     );
                     ink.color(ANNOTATION_INK);
                     let placements: BTreeMap<_, _> = sheet
@@ -708,7 +819,7 @@ impl Page {
                             None => issues.push(tr!("drawings.broken_annotation", number = n + 1)),
                         }
                     }
-                    if source.details.part.is_some() && o != 7 && o != 8 {
+                    if source.details.part.is_some() && !sheet.timber && o != 7 && o != 8 {
                         layout::paint_part_origin(&camera, rect, &mut ink);
                     }
                     let hidden = sheet
@@ -810,6 +921,13 @@ impl Page {
                         &lines,
                         &mut page.appendix,
                     );
+                }
+                DrawingContent::Stock if sheet.timber => {
+                    let size = source.details.timber_header().unwrap_or_default();
+                    let marks = source.details.part.as_ref().is_some_and(|p| p.primary || p.secondary.is_some());
+                    let hint = if marks { tr!("drawings.timber_zero_faces") } else { tr!("drawings.timber_zero") };
+                    ink.label(rect.min + egui::vec2(4., 10.), size, 11., false);
+                    fit_text(&mut ink, rect.min + egui::vec2(4., 26.), hint, 9., rect.width() - 8.);
                 }
                 DrawingContent::Stock => {
                     if let Some(header) = source.details.part_header(units) {

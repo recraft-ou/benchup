@@ -347,6 +347,7 @@ impl Picker {
             ],
             label: ((label - layer.rect.min) / layer.rect.size()).into(),
             text: String::new(),
+            running: false,
         });
         ui.ctx().request_repaint();
         None

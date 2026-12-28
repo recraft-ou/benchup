@@ -29,6 +29,10 @@ pub(super) enum ContextAction {
     Unlock,
     FinishSide,
     FinishAllSides,
+    PrimaryFace,
+    SecondaryFace,
+    ZeroEnd,
+    ClearReferenceFaces,
 }
 
 impl BenchUpApp {
@@ -229,6 +233,9 @@ impl BenchUpApp {
             FinishSide | FinishAllSides if !locked => {
                 self.set_finish_sides(matches!(action, FinishSide), ctx);
             }
+            PrimaryFace | SecondaryFace | ZeroEnd | ClearReferenceFaces if !locked => {
+                self.set_reference_faces(action, ctx);
+            }
             Unlock => {
                 let before = self.doc.model.clone();
                 let ids = self.doc.model.expand_entities(&self.selected);
@@ -285,6 +292,38 @@ impl BenchUpApp {
             object.surface_treatment_customized = true;
         }
         self.finish_edit(tr!("time_estimates.change_sanding_and_finishing"), before, ctx);
+    }
+
+    /// Lay the selected face's timber out from that face or end, or forget the choice.
+    pub(super) fn set_reference_faces(&mut self, action: ContextAction, ctx: &egui::Context) {
+        use benchup_tools::{finish_sides, scene};
+        let before = self.doc.model.clone();
+        if let ContextAction::ClearReferenceFaces = action {
+            for id in self.finish_side_parts() {
+                self.doc.model.objects.get_mut(&id).unwrap().reference_faces = Default::default();
+            }
+        }
+        for &face in self.selected.iter().filter(|id| before.faces.contains_key(id)) {
+            let Some(owner) = before.parent(face) else { continue };
+            let Some(side) = scene::outward_normal(&before, face)
+                .and_then(|normal| finish_sides::to_part(&before.objects[&owner], normal)) else { continue };
+            let faces = &mut self.doc.model.objects.get_mut(&owner).unwrap().reference_faces;
+            let slot = match action {
+                ContextAction::PrimaryFace => &mut faces.primary,
+                ContextAction::SecondaryFace => &mut faces.secondary,
+                ContextAction::ZeroEnd => &mut faces.zero_end,
+                _ => continue,
+            };
+            *slot = Some(side);
+            // A new choice on the same axis replaces the old one.
+            let chosen = *slot;
+            for other in [&mut faces.primary, &mut faces.secondary, &mut faces.zero_end] {
+                if *other != chosen && other.is_some_and(|other| other.dot(side).abs() > 0.5) {
+                    *other = None;
+                }
+            }
+        }
+        self.finish_edit(tr!("context_menu.reference_faces"), before, ctx);
     }
 
     pub(super) fn context_menu(&mut self, response: &egui::Response) {
@@ -443,7 +482,9 @@ impl BenchUpApp {
                 ContextAction::Unlock => Some("unlock"),
                 ContextAction::CleanAligned => Some("clean_aligned"),
                 ContextAction::Ungroup | ContextAction::Explode
-                | ContextAction::FinishSide | ContextAction::FinishAllSides => None,
+                | ContextAction::FinishSide | ContextAction::FinishAllSides
+                | ContextAction::PrimaryFace | ContextAction::SecondaryFace
+                | ContextAction::ZeroEnd | ContextAction::ClearReferenceFaces => None,
             };
             let mut button = Self::menu_item_button(ui, label, icon);
             if let Some((modifiers, key)) = shortcut {
@@ -552,7 +593,18 @@ impl BenchUpApp {
             if one_sided {
                 item(ui, tr!("context_menu.finish_all_sides"), editable, ContextAction::FinishAllSides);
             }
-            if faces || one_sided {
+            let referenced = self.finish_side_parts().iter().any(|id| {
+                !model.objects[id].reference_faces.is_empty()
+            });
+            if faces {
+                item(ui, tr!("context_menu.primary_face"), editable, ContextAction::PrimaryFace);
+                item(ui, tr!("context_menu.secondary_face"), editable, ContextAction::SecondaryFace);
+                item(ui, tr!("context_menu.zero_end"), editable, ContextAction::ZeroEnd);
+            }
+            if referenced {
+                item(ui, tr!("context_menu.clear_reference_faces"), editable, ContextAction::ClearReferenceFaces);
+            }
+            if faces || one_sided || referenced {
                 ui.separator();
             }
         }

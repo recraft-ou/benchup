@@ -1410,7 +1410,7 @@ impl BenchUpApp {
         let mut pending_drawings: Option<drawings::AgentSet> = None;
         let mut pending_plan: Option<plan_stage::Preferences> = None;
         // The part groups behind the sheet list, kept until a call changes the model.
-        let mut drawing_geometry: Option<drawings::SheetGeometry> = None;
+        let mut drawing_geometry: Option<std::sync::Arc<drawings::SheetGeometry>> = None;
         let read_only = env.read_only;
         let scope = self.doc.model.edit_context;
         let mut results: Vec<Value> = Vec::with_capacity(calls.len());
@@ -1485,7 +1485,7 @@ impl BenchUpApp {
                     // Like the other reports, the sheets see stock revised earlier in the batch.
                     let geometry = drawing_geometry.get_or_insert_with(|| {
                         let model = self.stock_synced_model(&env.catalog);
-                        drawings::agent_geometry(model.unwrap_or_else(|| self.doc.model.clone()))
+                        std::sync::Arc::new(drawings::agent_geometry(model.unwrap_or_else(|| self.doc.model.clone())))
                     });
                     let tentative = pending_drawings.is_some();
                     let mut set = pending_drawings.take().unwrap_or_else(|| self.drawing_set(pending_estimate.as_ref()));

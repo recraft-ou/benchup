@@ -26,6 +26,26 @@ pub struct StockMaterial {
     pub species: Option<String>,
 }
 
+/// The faces a timber is laid out from, as outward directions in the part's
+/// own frame, so they follow it when it moves or is copied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReferenceFaces {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary: Option<DVec3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<DVec3>,
+    /// The end that lengths are measured from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zero_end: Option<DVec3>,
+}
+
+impl ReferenceFaces {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub id: u64,
@@ -55,6 +75,8 @@ pub struct Object {
     /// Local axes of existing cuts, captured when the board rotates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) joinery_axes: Option<glam::DMat3>,
+    #[serde(default, skip_serializing_if = "ReferenceFaces::is_empty")]
+    pub reference_faces: ReferenceFaces,
     pub kind: ObjectKind,
     pub entities: BTreeSet<u64>,
     /// Stable definition entity -> this instance's entity, retained by copies.
@@ -876,6 +898,7 @@ impl Model {
                 transform: Some(crate::InstanceTransform::default()),
                 grain_axis: None,
                 joinery_axes: None,
+                reference_faces: Default::default(),
                 name: if name.trim().is_empty() {
                     if component { tr!("core.objects.component") } else { tr!("core.objects.group") }.into()
                 } else {
