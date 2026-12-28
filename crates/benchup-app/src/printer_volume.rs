@@ -296,98 +296,93 @@ impl BenchUpApp {
 
     pub(super) fn reference_volume_settings(&mut self, ui: &mut egui::Ui) {
         use crate::inspector_table::{Column, InspectorTable};
-        ui.separator();
-        ui.text_heading(tr!("settings.printer_and_tool_volume"));
-        ui.text_weak(tr!("reference_volume.settings_hint"));
+        if settings_ui::heading_add(
+            ui,
+            tr!("settings.printer_and_tool_volume"),
+            tr!("reference_volume.add"),
+        ) {
+            self.general_settings.volume.add_entry();
+        }
+        ui.add_space(6.);
         let units = self.doc.display.units;
         let length = units.length;
         let factor = length.factor();
         let decimals = units.precision.length.unwrap_or(3) as usize;
-        let remove_width = ui
-            .painter()
-            .layout_no_wrap(
-                tr!("common.remove").into(),
-                egui::TextStyle::Button.resolve(ui.style()),
-                ui.visuals().text_color(),
-            )
-            .size()
-            .x
-            + 2. * ui.spacing().button_padding.x
-            + 4.;
-        let key = "settings/reference_volumes";
-        let scroll = sidebar::restored_scroll_area(
-            ui,
-            key,
-            egui::ScrollArea::horizontal()
-                .id_salt(key)
-                .auto_shrink([false, true]),
-        );
-        let mut remove = None;
-        let output = scroll.show(ui, |ui| {
-            let mut table = InspectorTable::new(
-                ui.available_width(),
-                [
-                    Column::at_least(150.),
-                    Column::at_least(110.),
-                    Column::at_least(110.),
-                    Column::at_least(110.),
-                    Column::fixed(remove_width),
-                ],
-            );
-            table.header(
+        settings_ui::table_panel(ui, |ui| {
+            let key = "settings/reference_volumes";
+            let scroll = sidebar::restored_scroll_area(
                 ui,
-                [
-                    tr!("common.name"),
-                    tr!("settings.width_x"),
-                    tr!("settings.depth_y"),
-                    tr!("settings.height_z"),
-                    "",
-                ],
+                key,
+                egui::ScrollArea::horizontal()
+                    .id_salt(key)
+                    .auto_shrink([false, true]),
             );
-            for (index, entry) in self.general_settings.volume.entries.iter_mut().enumerate() {
-                let hint = entry.display_name(index);
-                table.row(
+            let mut remove = None;
+            let output = scroll.show(ui, |ui| {
+                let mut table = InspectorTable::new(
+                    ui.available_width(),
+                    [
+                        Column::at_least(238.),
+                        Column::at_least(110.),
+                        Column::at_least(110.),
+                        Column::at_least(110.),
+                        Column::fixed(78.),
+                    ],
+                )
+                .settings_rows(55.);
+                table.header(
                     ui,
-                    ("reference_volume_entry", entry.id),
-                    |column, cell| match column {
-                        0 => {
-                            cell.add(
-                                egui::TextEdit::singleline(&mut entry.name)
-                                    .hint_text(hint.as_str()),
-                            );
-                        }
-                        1..=3 => {
-                            let axis = column - 1;
-                            let mut value = entry.axis_in(axis, length);
-                            if cell
-                                .add(
-                                    egui::DragValue::new(&mut value)
-                                        .speed(1.)
-                                        .max_decimals(decimals)
-                                        .range(MIN_M / factor..=MAX_M / factor)
-                                        .suffix(format!(" {}", length.symbol())),
-                                )
-                                .changed()
-                            {
-                                entry.set_axis_from(axis, value, length);
-                            }
-                        }
-                        _ => {
-                            if cell.button(tr!("common.remove")).clicked() {
-                                remove = Some(entry.id);
-                            }
-                        }
-                    },
+                    [
+                        tr!("common.name"),
+                        tr!("settings.width_x"),
+                        tr!("settings.depth_y"),
+                        tr!("settings.height_z"),
+                        "",
+                    ],
                 );
+                for (index, entry) in self.general_settings.volume.entries.iter_mut().enumerate() {
+                    let hint = entry.display_name(index);
+                    table.row(
+                        ui,
+                        ("reference_volume_entry", entry.id),
+                        |column, cell| match column {
+                            0 => {
+                                cell.add(
+                                    egui::TextEdit::singleline(&mut entry.name)
+                                        .hint_text(hint.as_str()),
+                                );
+                            }
+                            1..=3 => {
+                                let axis = column - 1;
+                                let mut value = entry.axis_in(axis, length);
+                                if cell
+                                    .add(
+                                        egui::DragValue::new(&mut value)
+                                            .speed(1.)
+                                            .max_decimals(decimals)
+                                            .range(MIN_M / factor..=MAX_M / factor)
+                                            .suffix(format!(" {}", length.symbol())),
+                                    )
+                                    .changed()
+                                {
+                                    entry.set_axis_from(axis, value, length);
+                                }
+                            }
+                            _ => {
+                                if settings_ui::remove(cell).clicked() {
+                                    remove = Some(entry.id);
+                                }
+                            }
+                        },
+                    );
+                }
+            });
+            sidebar::remember_scroll(ui.ctx(), key, output.state.clamped_offset());
+            if let Some(id) = remove {
+                self.general_settings.volume.remove_entry(id);
             }
         });
-        sidebar::remember_scroll(ui.ctx(), key, output.state.clamped_offset());
-        if let Some(id) = remove {
-            self.general_settings.volume.remove_entry(id);
-        }
-        if ui.button(tr!("reference_volume.add")).clicked() {
-            self.general_settings.volume.add_entry();
-        }
+        ui.text_weak(RichText::new(tr!("reference_volume.settings_hint")).size(13.));
     }
 
     pub(super) fn reference_volume_shortcut(&mut self, ui: &mut egui::Ui) {

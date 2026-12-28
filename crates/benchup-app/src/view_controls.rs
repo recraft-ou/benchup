@@ -406,15 +406,19 @@ impl BenchUpApp {
     ) {
         let colors = Palette::for_ui(ui);
         if framed {
-            egui::Frame::new()
-                .stroke(Stroke::new(1., colors.border))
-                .corner_radius(8)
-                .inner_margin(6)
-                .show(ui, |ui| unit_settings_table(ui, units));
+            settings_ui::table_panel(ui, |ui| unit_settings_table(ui, units, true));
         } else {
-            unit_settings_table(ui, units);
+            unit_settings_table(ui, units, false);
         }
 
+        if framed {
+            ui.add_space(22.);
+            settings_ui::note(
+                ui,
+                tr!("sidebar.precision_controls_displayed_decimal_places_lengths_entered_without"),
+            );
+            return;
+        }
         ui.add_space(4.);
         ui.text_label(
             RichText::new(tr!(
@@ -637,133 +641,191 @@ fn grid_length_control(
     response
 }
 
-fn unit_settings_table(ui: &mut egui::Ui, units: &mut UnitSettings) {
-    let mut table = InspectorTable::new(
-        ui.available_width(),
+fn unit_settings_table(ui: &mut egui::Ui, units: &mut UnitSettings, wide: bool) {
+    let width = ui.available_width();
+    let labels = [
+        tr!("units_menu.measurement"),
+        tr!("finish_settings.unit"),
+        tr!("units_menu.precision"),
+    ];
+    let mut compact = InspectorTable::new(
+        width,
         [Column::flex(1.2), Column::flex(2.), Column::flex(1.)],
     )
     .striped()
     .cell_padding(4.);
-    table.header(
-        ui,
+    let mut expanded = InspectorTable::new(
+        width,
         [
-            tr!("units_menu.measurement"),
-            tr!("finish_settings.unit"),
-            tr!("units_menu.precision"),
+            Column::flex(1.3),
+            Column::flex(2.),
+            Column::flex(1.2),
+            Column::flex(1.3),
         ],
-    );
+    )
+    .settings_rows(71.);
+    if wide {
+        expanded.header(
+            ui,
+            [labels[0], labels[1], labels[2], tr!("settings.example")],
+        );
+    } else {
+        compact.header(ui, labels);
+    }
+    let mut row =
+        |key: &str, label: &str, example: &str, edit: &mut dyn FnMut(usize, &mut egui::Ui)| {
+            if wide {
+                expanded.row(ui, key, |column, ui| match column {
+                    0 => {
+                        ui.text_strong(label);
+                    }
+                    3 => {
+                        ui.text_label(
+                            RichText::new(example)
+                                .semibold()
+                                .color(Palette::for_ui(ui).accent),
+                        );
+                    }
+                    _ => edit(column, ui),
+                });
+            } else {
+                compact.row(ui, key, |column, ui| {
+                    if column == 0 {
+                        unit_example(ui, label, example);
+                    } else {
+                        edit(column, ui)
+                    }
+                });
+            }
+        };
     let length_example = units.format_length(0.47625);
-    table.row(ui, "length", |column, ui| match column {
-        0 => unit_example(ui, tr!("sidebar.length"), &length_example),
-        1 => {
-            unit_picker(
-                ui,
-                "length_unit",
-                tr!("sidebar.length"),
-                &mut units.length,
-                LengthUnit::ALL,
-                LengthUnit::label,
-            );
-            if matches!(units.length, LengthUnit::Inches | LengthUnit::Feet) {
-                ui.text_small(tr!("sidebar.length_format"));
+    row(
+        "length",
+        tr!("sidebar.length"),
+        &length_example,
+        &mut |column, ui| match column {
+            1 => {
                 unit_picker(
                     ui,
-                    "length_format",
-                    tr!("sidebar.length_format"),
-                    &mut units.length_format,
-                    LengthFormat::ALL,
-                    LengthFormat::label,
+                    "length_unit",
+                    tr!("sidebar.length"),
+                    &mut units.length,
+                    LengthUnit::ALL,
+                    LengthUnit::label,
                 );
-            }
-        }
-        _ => {
-            let label = tr!("sidebar.length_precision");
-            if units.length_format == LengthFormat::Fractional
-                && matches!(units.length, LengthUnit::Inches | LengthUnit::Feet)
-            {
-                let mut denominator = units.fraction_denominator();
-                if unit_picker(
-                    ui,
-                    "fraction_precision",
-                    label,
-                    &mut denominator,
-                    &[1, 2, 4, 8, 16, 32, 64],
-                    |denominator| {
-                        if denominator == 1 {
-                            "1 in".to_owned()
-                        } else {
-                            format!("1/{denominator} in")
-                        }
-                    },
-                ) {
-                    units.fraction_denominator = denominator;
+                if matches!(units.length, LengthUnit::Inches | LengthUnit::Feet) {
+                    ui.text_small(tr!("sidebar.length_format"));
+                    unit_picker(
+                        ui,
+                        "length_format",
+                        tr!("sidebar.length_format"),
+                        &mut units.length_format,
+                        LengthFormat::ALL,
+                        LengthFormat::label,
+                    );
                 }
-            } else {
-                decimal_precision(ui, label, &mut units.precision.length, 3);
             }
-        }
-    });
+            _ => {
+                let label = tr!("sidebar.length_precision");
+                if units.length_format == LengthFormat::Fractional
+                    && matches!(units.length, LengthUnit::Inches | LengthUnit::Feet)
+                {
+                    let mut denominator = units.fraction_denominator();
+                    if unit_picker(
+                        ui,
+                        "fraction_precision",
+                        label,
+                        &mut denominator,
+                        &[1, 2, 4, 8, 16, 32, 64],
+                        |denominator| {
+                            if denominator == 1 {
+                                "1 in".to_owned()
+                            } else {
+                                format!("1/{denominator} in")
+                            }
+                        },
+                    ) {
+                        units.fraction_denominator = denominator;
+                    }
+                } else {
+                    decimal_precision(ui, label, &mut units.precision.length, 3);
+                }
+            }
+        },
+    );
 
     let area_example = units.format_area(0.57321);
-    table.row(ui, "area", |column, ui| match column {
-        0 => unit_example(ui, tr!("sidebar.area"), &area_example),
-        1 => {
-            unit_picker(
+    row(
+        "area",
+        tr!("sidebar.area"),
+        &area_example,
+        &mut |column, ui| match column {
+            1 => {
+                unit_picker(
+                    ui,
+                    "area_unit",
+                    tr!("sidebar.area"),
+                    &mut units.area,
+                    AreaUnit::ALL,
+                    AreaUnit::label,
+                );
+            }
+            _ => decimal_precision(
                 ui,
-                "area_unit",
-                tr!("sidebar.area"),
-                &mut units.area,
-                AreaUnit::ALL,
-                AreaUnit::label,
-            );
-        }
-        _ => decimal_precision(
-            ui,
-            tr!("sidebar.area_precision"),
-            &mut units.precision.area,
-            3,
-        ),
-    });
+                tr!("sidebar.area_precision"),
+                &mut units.precision.area,
+                3,
+            ),
+        },
+    );
     let volume_example = units.format_volume(0.023456);
-    table.row(ui, "volume", |column, ui| match column {
-        0 => unit_example(ui, tr!("sidebar.volume"), &volume_example),
-        1 => {
-            unit_picker(
+    row(
+        "volume",
+        tr!("sidebar.volume"),
+        &volume_example,
+        &mut |column, ui| match column {
+            1 => {
+                unit_picker(
+                    ui,
+                    "volume_unit",
+                    tr!("sidebar.volume"),
+                    &mut units.volume,
+                    VolumeUnit::ALL,
+                    VolumeUnit::label,
+                );
+            }
+            _ => decimal_precision(
                 ui,
-                "volume_unit",
-                tr!("sidebar.volume"),
-                &mut units.volume,
-                VolumeUnit::ALL,
-                VolumeUnit::label,
-            );
-        }
-        _ => decimal_precision(
-            ui,
-            tr!("sidebar.volume_precision"),
-            &mut units.precision.volume,
-            3,
-        ),
-    });
+                tr!("sidebar.volume_precision"),
+                &mut units.precision.volume,
+                3,
+            ),
+        },
+    );
     let angle_example = units.format_angle(37.56789);
-    table.row(ui, "angle", |column, ui| match column {
-        0 => unit_example(ui, tr!("sidebar.angle"), &angle_example),
-        1 => {
-            unit_picker(
+    row(
+        "angle",
+        tr!("sidebar.angle"),
+        &angle_example,
+        &mut |column, ui| match column {
+            1 => {
+                unit_picker(
+                    ui,
+                    "angle_unit",
+                    tr!("sidebar.angle"),
+                    &mut units.angle,
+                    AngleUnit::ALL,
+                    AngleUnit::label,
+                );
+            }
+            _ => decimal_precision(
                 ui,
-                "angle_unit",
-                tr!("sidebar.angle"),
-                &mut units.angle,
-                AngleUnit::ALL,
-                AngleUnit::label,
-            );
-        }
-        _ => decimal_precision(
-            ui,
-            tr!("sidebar.angle_precision"),
-            &mut units.precision.angle,
-            units.angle.default_precision(),
-        ),
-    });
+                tr!("sidebar.angle_precision"),
+                &mut units.precision.angle,
+                units.angle.default_precision(),
+            ),
+        },
+    );
 }
 
 fn unit_example(ui: &mut egui::Ui, measurement: &str, example: &str) {

@@ -485,7 +485,7 @@ impl BenchUpApp {
                 id_salt: egui::IdSalt::new("add_project_material"),
                 scroll_key: "materials/add_catalog",
                 selected: egui::Atoms::new(tr!("design.add_material_to_project")),
-                width: 240.,
+                width: ui.available_width().min(231.),
                 popup_width: 300.,
                 hint: tr!("stock_settings.search_name_or_size"),
                 empty_text: tr!("stock_settings.no_stock_materials_match_your_search"),
@@ -500,6 +500,7 @@ impl BenchUpApp {
 
     pub(super) fn open_material_settings(&mut self, ctx: &egui::Context) {
         self.general_settings.section = settings::Section::StockPricing;
+        self.general_settings.catalog.products_tab = false;
         sidebar::set_section_open(ctx, "settings/stock/wood", true);
         self.settings_open = true;
     }

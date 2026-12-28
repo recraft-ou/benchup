@@ -952,6 +952,28 @@ fn theme_toggle_applies_before_the_next_frame() {
 }
 
 #[test]
+fn settings_switch_and_navigation_tabs_respond_to_clicks() {
+    let mut h = Harness::new();
+    h.app.settings_open = true;
+    let autosave = h.app.general_settings.autosave;
+    let mut select = |label: &str| {
+        h.frame(vec![], egui::Modifiers::NONE);
+        let output = h.frame(vec![], egui::Modifiers::NONE);
+        h.click(text_position(&output, label));
+    };
+    select(tr!("settings.autosave_project_locally"));
+    select(tr!("settings.navigation"));
+    select(tr!("settings.3d_mouse"));
+    select(tr!("settings.walking_person"));
+    assert_ne!(h.app.general_settings.autosave, autosave);
+    assert!(h.app.general_settings.walking_tab);
+    assert_eq!(
+        h.app.general_settings.navigation_type,
+        settings::NavigationType::SpaceMouse
+    );
+}
+
+#[test]
 fn choosing_a_theme_in_settings_recolors_only_its_mode_from_the_next_frame() {
     use ColorTheme::{BenchUp, Workshop};
     let mut h = Harness::new();
@@ -3600,9 +3622,12 @@ fn settings_fits_a_small_viewport_and_scrolls_to_the_last_section() {
     h.frame(vec![], egui::Modifiers::NONE);
     let output = h.frame(vec![], egui::Modifiers::NONE);
     let modal = egui::AreaState::load(&h.ctx, id).unwrap().rect();
-    assert!(Rect::from_min_size(Pos2::ZERO, h.size).contains_rect(modal));
+    assert!(
+        Rect::from_min_size(Pos2::ZERO, h.size).contains_rect(modal),
+        "{modal:?}"
+    );
     let header = text_position(&output, "Language");
-    let sidebar = text_position(&output, "Workspace");
+    let sidebar = text_position(&output, "WORKSPACE");
     let footer = text_position(&output, "Close");
     assert!(header.y < sidebar.y && sidebar.y < footer.y);
     assert!(modal.contains(header) && modal.contains(footer));
@@ -10739,9 +10764,9 @@ fn settings_finishing_editor_selects_products_for_defaults() {
     h.frame(vec![], egui::Modifiers::NONE);
     let before = h.app.doc.model.clone();
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(text_position(&output, &tr!("time_estimates.finishing").to_uppercase()));
+    h.click(text_position(&output, tr!("time_estimates.finishing")));
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(text_position(&output, "STAIN"));
+    h.click(text_position(&output, tr!("time_estimates.stain")));
     let output = h.frame(vec![], egui::Modifiers::NONE);
     h.click(text_position(&output, "No product"));
     h.frame(vec![], egui::Modifiers::NONE);

@@ -1553,6 +1553,7 @@ fn section_memory_id() -> egui::Id {
 // All inspector disclosures (including future ones) use these helpers, with a
 // stable key independent of their position, title, and docked/floating layout.
 // Editable items keep opaque disclosure keys when their label or position changes.
+#[cfg(test)]
 pub(super) fn item_section_key(ctx: &egui::Context, alias: &str) -> String {
     ctx.data_mut(|data| {
         data.get_temp_mut_or_default::<SectionMemory>(section_memory_id())
@@ -1563,6 +1564,7 @@ pub(super) fn item_section_key(ctx: &egui::Context, alias: &str) -> String {
     })
 }
 
+#[cfg(test)]
 pub(super) fn rename_item_section(ctx: &egui::Context, from: &str, to: &str) {
     ctx.data_mut(|data| {
         let memory = data.get_temp_mut_or_default::<SectionMemory>(section_memory_id());
@@ -4736,6 +4738,11 @@ mod preference_tests {
         let ctx = egui::Context::default();
         let mut app = BenchUpApp::with_document(Document::default(), None, true);
         app.general_settings.section = settings::Section::StockPricing;
+        app.general_settings.walking_tab = true;
+        app.general_settings.finishing_tab = true;
+        app.general_settings.catalog.products_tab = true;
+        app.general_settings.catalog.search = ["Oak".into(), "Stain".into()];
+        app.general_settings.catalog.selected = [Some(benchup_core::MaterialId::new_v4()), None];
         app.general_settings.orbit_speed = 2.;
         app.general_settings.pan_speed = 0.5;
         app.general_settings.zoom_speed = 3.;
@@ -5899,38 +5906,43 @@ mod preference_tests {
         ] {
             set_section_open(&ctx, key, true);
         }
-        for frame in 0..3 {
-            let output = ctx.run_test_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600., 4000.))),
-                    time: Some(frame as f64 / 60.),
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.set_max_width(320.);
-                    time_estimates::treatment_controls(
-                        ui,
-                        &mut app.time_estimates,
-                        &app.general_settings.stock.finishes,
-                        &mut app.finish_product_filters,
-                    );
-                },
-            );
-            let mut labels = Vec::new();
-            for clipped in &output.shapes {
-                collect_text(&clipped.shape, &mut labels);
+        for mut finishing in [false, true] {
+            for frame in 0..3 {
+                let output = ctx.run_test_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600., 4000.))),
+                        time: Some(frame as f64 / 60.),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_max_width(600.);
+                        time_estimates::treatment_controls(
+                            ui,
+                            &mut app.time_estimates,
+                            &app.general_settings.stock.finishes,
+                            &mut app.finish_product_filters,
+                            &mut finishing,
+                        );
+                    },
+                );
+                let mut labels = Vec::new();
+                for clipped in &output.shapes {
+                    collect_text(&clipped.shape, &mut labels);
+                }
+                assert_eq!(
+                    labels
+                        .iter()
+                        .filter(|text| text.as_str() == "Minutes / m²")
+                        .count(),
+                    if finishing { 3 } else { 1 }
+                );
+                assert!(
+                    !labels.iter().any(|text| {
+                        text.contains("Grid ID") || text.contains("use of widget ID")
+                    }),
+                    "{labels:?}"
+                );
             }
-            assert_eq!(
-                labels
-                    .iter()
-                    .filter(|text| text.as_str() == "Minutes / m²")
-                    .count(),
-                app.time_estimates.sanding_grits.len() + 3
-            );
-            assert!(
-                !labels.iter().any(|text| text.contains("Grid ID")),
-                "{labels:?}"
-            );
         }
     }
 
@@ -7151,6 +7163,7 @@ fn inspector_header(
     header
 }
 
+#[cfg(test)]
 pub(super) fn inspector_section_with_remove(
     ui: &mut egui::Ui,
     title: &str,

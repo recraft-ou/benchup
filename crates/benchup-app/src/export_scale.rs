@@ -115,92 +115,117 @@ impl Preferences {
     }
 
     pub(super) fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.text_label(tr!("export_scale.define_ratios"));
-        ui.text_weak(tr!("export_scale.actual_size_hint"));
-        ui.hyperlink_to(
-            tr!("export_scale.nmra_reference"),
-            "https://www.nmra.org/beginner/scales",
-        );
-        ui.text_weak(tr!("export_scale.preset_standards_hint"));
-        // Reserve the full single-line button width, including the theme's
-        // padding and border, so the cell clip never cuts off its right edge.
-        let remove_width = (ui
-            .painter()
-            .layout_no_wrap(
-                tr!("common.remove").into(),
-                egui::TextStyle::Button.resolve(ui.style()),
-                ui.visuals().text_color(),
-            )
-            .size()
-            .x
-            + 2. * ui.spacing().button_padding.x
-            + 4.)
-            .max(ui.spacing().interact_size.x);
-        let mut table = InspectorTable::new(
-            ui.available_width(),
-            [
-                Column::flex(3.),
-                Column::flex(1.),
-                Column::flex(1.),
-                Column::fixed(remove_width),
-            ],
-        );
-        table.header(
-            ui,
-            [
-                tr!("common.name"),
-                tr!("export_scale.exported"),
-                tr!("app.model"),
-                "",
-            ],
-        );
-        let mut remove = None;
-        for preset in &mut self.presets {
-            table.row(
+        settings_ui::intro(ui, tr!("export_scale.define_ratios"));
+        egui::Frame::new()
+            .fill(Palette::for_ui(ui).canvas)
+            .corner_radius(7)
+            .inner_margin(egui::Margin::symmetric(18, 11))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().interact_size.y = 22.;
+                ui.horizontal(|ui| {
+                    ui.text_strong(RichText::new(tr!("export_scale.actual_size")).size(15.));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.text_label(
+                            RichText::new("500 mm")
+                                .semibold()
+                                .color(Palette::for_ui(ui).accent),
+                        );
+                        ui.text_weak("→");
+                        ui.text_strong("500 mm");
+                    });
+                });
+                ui.text_weak(RichText::new(tr!("export_scale.actual_size_hint")).size(13.));
+            });
+        ui.add_space(8.);
+        let add =
+            settings_ui::heading_add(ui, tr!("settings.presets"), tr!("export_scale.add_preset"));
+        ui.add_space(6.);
+        settings_ui::table_panel(ui, |ui| {
+            let key = "settings/export_scales/presets";
+            let scroll = sidebar::restored_scroll_area(
                 ui,
-                ("export_scale_preset", preset.id),
-                |column, cell| match column {
-                    0 => {
-                        let mut name = preset.display_name().to_owned();
-                        if cell.text_edit_singleline(&mut name).changed() {
-                            preset.name = name;
-                        }
-                    }
-                    1 => {
-                        cell.add(
-                            egui::DragValue::new(&mut preset.output)
-                                .range(0.000001..=1e6)
-                                .speed(0.1),
-                        );
-                    }
-                    2 => {
-                        cell.add(
-                            egui::DragValue::new(&mut preset.model)
-                                .range(0.000001..=1e6)
-                                .speed(0.1),
-                        );
-                    }
-                    _ => {
-                        if cell
-                            .add(
-                                egui::Button::new(tr!("common.remove"))
-                                    .wrap_mode(egui::TextWrapMode::Extend),
-                            )
-                            .clicked()
-                        {
-                            remove = Some(preset.id);
-                        }
-                    }
-                },
+                key,
+                egui::ScrollArea::vertical()
+                    .id_salt(key)
+                    .max_height(282.)
+                    .auto_shrink([false, true]),
             );
-        }
-        if let Some(id) = remove {
-            self.presets.retain(|p| p.id != id);
-            if self.choice == Choice::Preset(id) {
-                self.choice = Choice::ActualSize;
-            }
-        }
-        if ui.button(tr!("export_scale.add_preset")).clicked() {
+            let output =
+                scroll.show(ui, |ui| {
+                    let mut table = InspectorTable::new(
+                        ui.available_width(),
+                        [
+                            Column::flex(2.6),
+                            Column::flex(1.3),
+                            Column::flex(1.3),
+                            Column::flex(1.4),
+                            Column::fixed(70.),
+                        ],
+                    )
+                    .settings_rows(48.);
+                    table.header(
+                        ui,
+                        [
+                            tr!("common.name"),
+                            tr!("export_scale.exported"),
+                            tr!("app.model"),
+                            tr!("settings.at_500"),
+                            "",
+                        ],
+                    );
+                    let mut remove = None;
+                    for preset in &mut self.presets {
+                        table.row(ui, ("export_scale_preset", preset.id), |column, cell| {
+                            match column {
+                                0 => {
+                                    let mut name = preset.display_name().to_owned();
+                                    if cell.text_edit_singleline(&mut name).changed() {
+                                        preset.name = name;
+                                    }
+                                }
+                                1 => {
+                                    cell.add(
+                                        egui::DragValue::new(&mut preset.output)
+                                            .range(0.000001..=1e6)
+                                            .speed(0.1),
+                                    );
+                                }
+                                2 => {
+                                    cell.add(
+                                        egui::DragValue::new(&mut preset.model)
+                                            .range(0.000001..=1e6)
+                                            .speed(0.1),
+                                    );
+                                }
+                                3 => {
+                                    let example = factor(preset.output, preset.model)
+                                        .map(|f| format!("{:.2} mm", f * 500.))
+                                        .unwrap_or_else(|| "—".into());
+                                    cell.text_label(
+                                        RichText::new(example)
+                                            .semibold()
+                                            .color(Palette::for_ui(cell).accent),
+                                    );
+                                }
+                                _ => {
+                                    if settings_ui::remove(cell).clicked() {
+                                        remove = Some(preset.id);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    if let Some(id) = remove {
+                        self.presets.retain(|p| p.id != id);
+                        if self.choice == Choice::Preset(id) {
+                            self.choice = Choice::ActualSize;
+                        }
+                    }
+                });
+            sidebar::remember_scroll(ui.ctx(), key, output.state.clamped_offset());
+        });
+        if add {
             let id = self
                 .presets
                 .iter()
@@ -215,6 +240,22 @@ impl Preferences {
                 model: 1.,
             });
         }
+        ui.horizontal(|ui| {
+            ui.visuals_mut().hyperlink_color = Palette::for_ui(ui).accent;
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width() * 0.61, 34.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.text_weak(
+                        RichText::new(tr!("export_scale.preset_standards_hint")).size(13.),
+                    );
+                },
+            );
+            ui.hyperlink_to(
+                tr!("export_scale.nmra_reference"),
+                "https://www.nmra.org/beginner/scales",
+            );
+        });
     }
 
     fn picker(&mut self, ui: &mut egui::Ui) {
@@ -360,6 +401,8 @@ mod tests {
         let mut custom = prefs.presets[6].clone();
         custom.id = 100;
         prefs.presets.push(custom);
+        // Keep the translated row visible in the scrollable preset list.
+        prefs.presets.swap(0, 6);
         let saved = serde_json::to_string(&prefs).unwrap();
         for (language, mockup) in [
             ("en_US", "Woodworking mockup 1:2"),
@@ -384,7 +427,7 @@ mod tests {
                 &output.shapes,
                 tr!("export_scale.add_preset")
             ));
-            assert_eq!(prefs.presets[6].display_name(), mockup);
+            assert_eq!(prefs.presets[0].display_name(), mockup);
             assert_eq!(prefs.presets[8].display_name(), "My workshop model");
             assert_eq!(
                 prefs.presets.last().unwrap().display_name(),
