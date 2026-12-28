@@ -293,6 +293,26 @@ impl Model {
         if start.distance(end) < EPS {
             return Err(tr!("core.document.give_your_line_a_little_length"));
         }
+        // An endpoint outside the bounds of all existing vertices cannot
+        // coincide with a drawing vertex or split a segment. If both are
+        // outside, this isolated edge cannot close a face either. Early out
+        // of the bounds scan for connected drawings.
+        let mut lo = DVec3::splat(f64::INFINITY);
+        let mut hi = DVec3::splat(f64::NEG_INFINITY);
+        let margin = DVec3::splat(EPS * 2.);
+        let isolated = self.vertices.values().all(|v| {
+            lo = lo.min(v.position);
+            hi = hi.max(v.position);
+            let outside = |p: DVec3| p.cmplt(lo - margin).any() || p.cmpgt(hi + margin).any();
+            outside(start) && outside(end)
+        });
+        if isolated {
+            let a = self.raw_vertex(start);
+            let b = self.raw_vertex(end);
+            let id = self.id();
+            self.edges.insert(id, Edge { id, a, b });
+            return Ok(id);
+        }
         let mut drawing_edges = self.drawing_edges();
         if let Some(edge) = self
             .edges
