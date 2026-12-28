@@ -319,6 +319,8 @@
   "drawings.joint_shoulder": "Épaulement à {location}",
   "drawings.units": "Unités du dessin",
   "drawings.project_units": "Unités du projet",
+  "sketch.more": "Plus",
+  "sketch.dimension_locks": "Verrouillage des dimensions",
   "sketch.tool": "Esquisse",
   "sketch.instructions": "Choisissez une pièce de bois et cliquez sur deux coins opposés. Choisissez ensuite le côté où appliquer l’épaisseur.",
   "sketch.thickness_status": "Déplacez le pointeur pour choisir le sens de l’épaisseur, puis cliquez pour créer la planche.",

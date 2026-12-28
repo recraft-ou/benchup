@@ -471,12 +471,12 @@ fn grain_tool_previews_and_edits_multiple_selected_parts_in_one_step() {
 #[test]
 fn view_menu_stays_open_while_toggling_display_preferences() {
     let mut h = Harness::new();
-    assert!(h.app.doc.display.grain_direction);
+    assert!(!h.app.doc.display.grain_direction);
     assert!(h.app.doc.display.tool_tooltips);
     let selected_dimensions = h.app.doc.display.selected_dimensions;
     let output = h.open_main_menu_section("View");
     h.click(menu_text_position(&output, "Show Grain Direction"));
-    assert!(!h.app.doc.display.grain_direction);
+    assert!(h.app.doc.display.grain_direction);
     let output = h.frame(vec![], egui::Modifiers::NONE);
     h.click(menu_text_position(&output, tr!("sidebar.selected_dimensions")));
     assert_ne!(h.app.doc.display.selected_dimensions, selected_dimensions);

@@ -1,9 +1,7 @@
 //! Material-constrained rectangle drawing followed by thickness placement.
 use super::*;
 use benchup_core::tr;
-use stock_settings::{
-    DimensionLockOverrides, DimensionLocks, Stock, dimension_input, wood_swatch,
-};
+use stock_settings::{DimensionLockOverrides, DimensionLocks, Stock, dimension_lock_button};
 
 #[derive(Clone, Copy)]
 pub(super) struct ThicknessChoice {
@@ -38,93 +36,225 @@ impl BenchUpApp {
             .resolve(stock.dimension_locks)
     }
 
-    pub(super) fn sketch_stock_selector(&mut self, ui: &mut egui::Ui, width: f32) {
-        let selected = self.sketch_stock();
-        let label = tr!("stock_settings.wood_stock");
-        let chosen = selected.map(|stock| stock.id);
-        let title = selected.map_or_else(|| egui::Atoms::new(label), stock_option);
-        ui.add_enabled_ui(chosen.is_some(), |ui| {
-            crate::theme::select_box("sketch-stock")
-                .width(width)
-                .truncate()
+    pub(super) fn sketch_stock_panel(
+        &mut self,
+        ui: &egui::Ui,
+        viewport: Rect,
+        rect: Rect,
+        progress: f32,
+    ) -> Rect {
+        let interactive = self.tool_panel_interactive(ui, true);
+        viewports::sliding_tool_panel(
+            ui,
+            stock_layer_id(),
+            viewport,
+            rect,
+            progress,
+            interactive,
+            |ui, interior| {
+                if !interactive || !ui.clip_rect().contains_rect(interior) {
+                    ui.disable();
+                }
+                self.sketch_stock_selector(ui, interior);
+            },
+        )
+    }
+
+    fn sketch_stock_selector(&mut self, ui: &mut egui::Ui, interior: Rect) {
+        const HEADER_HEIGHT: f32 = 22.;
+        let header = Rect::from_min_size(interior.min, egui::vec2(interior.width(), HEADER_HEIGHT));
+        let wood = &self.general_settings.stock.wood;
+        let count = wood.len();
+        let selected = self
+            .sketch_stock_id
+            .and_then(|id| wood.iter().position(|s| s.id == id))
+            .unwrap_or(0);
+        // Keep a choice from More in the last slot without reordering the catalog.
+        let promoted = (selected >= VISIBLE_STOCK).then_some(selected);
+        let row_top = header.bottom() + viewports::TOOL_PANEL_GAP;
+        let more = Rect::from_min_max(
+            egui::pos2(interior.right() - STOCK_MORE_WIDTH, row_top),
+            interior.max - egui::vec2(0., STOCK_LABEL_HEIGHT),
+        );
+        let field = Rect::from_min_max(
+            egui::pos2(interior.left(), row_top),
+            egui::pos2(more.left() - viewports::TOOL_PANEL_GAP, interior.bottom()),
+        );
+        if count == 0 {
+            ui.painter().text(
+                field.center(),
+                Align2::CENTER_CENTER,
+                tr!("common.none"),
+                FontId::proportional(text_size::SECONDARY),
+                Palette::for_ui(ui).muted,
+            );
+        } else {
+            let slots = count.min(VISIBLE_STOCK);
+            let width = (field.width() + STOCK_TILE_GAP) / slots as f32 - STOCK_TILE_GAP;
+            for slot in 0..slots {
+                let index = if slot == VISIBLE_STOCK - 1 {
+                    promoted.unwrap_or(slot)
+                } else {
+                    slot
+                };
+                let stock = &wood[index];
+                let tile = Rect::from_min_size(
+                    field.min + egui::vec2(slot as f32 * (width + STOCK_TILE_GAP), 0.),
+                    egui::vec2(width, field.height()),
+                );
+                if stock_tile(ui, tile, stock, index == selected) {
+                    self.sketch_stock_id = Some(stock.id);
+                }
+            }
+        }
+
+        if let Some(id) = more_stock_button(ui, more, interior, wood, promoted) {
+            self.sketch_stock_id = Some(id);
+        }
+        let mut bar = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(header)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        bar.spacing_mut().item_spacing.x = 5.;
+        bar.spacing_mut().interact_size.y = header.height();
+        bar.spacing_mut().button_padding = egui::vec2(6., 2.);
+        self.stock_header(&mut bar, header);
+    }
+
+    fn stock_header(&mut self, bar: &mut egui::Ui, header: Rect) {
+        let colors = Palette::for_ui(bar);
+        let title = tr!("stock_settings.wood_stock");
+        let font = semibold(text_size::BODY);
+        let title_width = bar
+            .painter()
+            .layout_no_wrap(title.into(), font.clone(), colors.ink)
+            .size()
+            .x;
+        if let Some(stock) = self.sketch_stock() {
+            let label = tr!("sketch.dimension_locks");
+            let dimensions = stock_dimensions(stock);
+            let size = bar.painter().layout_no_wrap(
+                dimensions.clone(),
+                FontId::proportional(text_size::SMALL),
+                colors.ink,
+            );
+            let lock = egui::Atom::paint(Vec2::splat(14.), |ui, args| {
+                icons::line_icon(
+                    ui.painter(),
+                    args.rect.center(),
+                    "lock",
+                    args.fallback_text_color,
+                );
+            });
+            let button = if bar.available_width() >= title_width + size.size().x + 70. {
+                egui::Button::new((lock, RichText::new(&dimensions).size(text_size::SMALL)))
+            } else {
+                egui::Button::new(lock)
+            };
+            let response = bar
+                .add(button)
+                .on_hover_text(format!("{label} · {dimensions}"));
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), label)
+            });
+            crate::menu::popup(&response)
+                .align(egui::RectAlign::TOP_END)
+                .accessible_name(label)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .selected_text(title)
-                .show_ui(ui, |ui| {
-                    if let Some(stock) = self.sketch_stock() {
-                        let id = stock.id;
-                        let units = self.doc.display.units;
-                        let defaults = stock.dimension_locks;
-                        let locks = self.sketch_stock_locks(stock);
-                        let previous = self
-                            .sketch_stock_lock_overrides
-                            .get(&id)
-                            .copied()
-                            .unwrap_or_default();
-                        let mut overrides = previous;
-                        ui.push_id(id, |ui| {
-                            for (label, value, default, locked, setting) in [
-                                (
-                                    tr!("stock_settings.thickness"),
-                                    stock.thickness_mm,
-                                    defaults.thickness,
-                                    locks.thickness,
-                                    &mut overrides.thickness,
-                                ),
-                                (
-                                    tr!("stock_settings.width"),
-                                    stock.width_mm,
-                                    defaults.width,
-                                    locks.width,
-                                    &mut overrides.width,
-                                ),
-                                (
-                                    tr!("stock_settings.length"),
-                                    stock.length_mm,
-                                    defaults.length,
-                                    locks.length,
-                                    &mut overrides.length,
-                                ),
-                            ] {
-                                ui.horizontal(|ui| {
-                                    let width = ui.available_width();
-                                    ui.add_sized(
-                                        [width * 0.40, ui.spacing().interact_size.y],
-                                        egui::Label::new(label).wrap(),
-                                    );
-                                    if dimension_input(ui, label, locked, |ui| {
-                                        ui.add(
-                                            egui::Label::new(units.format_length(value / 1000.))
-                                                .truncate(),
-                                        )
-                                    }) {
-                                        *setting = (default == locked).then_some(!locked);
-                                    }
-                                });
+                .width(bar.ctx().content_rect().width().min(268.))
+                .show(|ui| {
+                    ui.set_width((ui.ctx().content_rect().width() - 28.).clamp(1., 256.));
+                    self.sketch_dimension_locks(ui);
+                });
+        }
+        let left = header.left_center();
+        let available = bar.available_width();
+        let inset = if available >= title_width + 22. {
+            icons::line_icon(
+                bar.painter(),
+                left + egui::vec2(8., 0.),
+                "settings/stock/wood",
+                colors.ink,
+            );
+            22.
+        } else {
+            0.
+        };
+        let mut job = egui::text::LayoutJob::simple(
+            title.into(),
+            font,
+            colors.ink,
+            (available - inset).max(1.),
+        );
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = bar.painter().layout_job(job);
+        bar.painter().galley(
+            left + egui::vec2(inset, -galley.size().y * 0.5),
+            galley,
+            colors.ink,
+        );
+    }
+
+    fn sketch_dimension_locks(&mut self, ui: &mut egui::Ui) {
+        if let Some(stock) = self.sketch_stock() {
+            let id = stock.id;
+            let units = self.doc.display.units;
+            let defaults = stock.dimension_locks;
+            let locks = self.sketch_stock_locks(stock);
+            let previous = self
+                .sketch_stock_lock_overrides
+                .get(&id)
+                .copied()
+                .unwrap_or_default();
+            let mut overrides = previous;
+            ui.push_id(id, |ui| {
+                for (label, value, default, locked, setting) in [
+                    (
+                        tr!("stock_settings.thickness"),
+                        stock.thickness_mm,
+                        defaults.thickness,
+                        locks.thickness,
+                        &mut overrides.thickness,
+                    ),
+                    (
+                        tr!("stock_settings.width"),
+                        stock.width_mm,
+                        defaults.width,
+                        locks.width,
+                        &mut overrides.width,
+                    ),
+                    (
+                        tr!("stock_settings.length"),
+                        stock.length_mm,
+                        defaults.length,
+                        locks.length,
+                        &mut overrides.length,
+                    ),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.text_label(label);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let button = egui::Button::new("")
+                                .selected(locked)
+                                .frame_when_inactive(false);
+                            if dimension_lock_button(ui, label, locked, button).clicked() {
+                                *setting = (default == locked).then_some(!locked);
                             }
+                            ui.text_label(units.format_length(value / 1000.));
                         });
-                        if overrides != previous {
-                            if overrides == DimensionLockOverrides::default() {
-                                self.sketch_stock_lock_overrides.remove(&id);
-                            } else {
-                                self.sketch_stock_lock_overrides.insert(id, overrides);
-                            }
-                        }
-                        ui.separator();
-                    }
-                    for stock in &self.general_settings.stock.wood {
-                        if ui
-                            .selectable_label(chosen == Some(stock.id), stock_option(stock))
-                            .on_hover_text(stock.wood_type.label())
-                            .clicked()
-                        {
-                            self.sketch_stock_id = Some(stock.id);
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(label);
-        });
+                    });
+                }
+            });
+            if overrides != previous {
+                if overrides == DimensionLockOverrides::default() {
+                    self.sketch_stock_lock_overrides.remove(&id);
+                } else {
+                    self.sketch_stock_lock_overrides.insert(id, overrides);
+                }
+            }
+        }
     }
 
     pub(super) fn sketch_thickness(&self) -> Option<ThicknessChoice> {
@@ -446,6 +576,203 @@ impl BenchUpApp {
     }
 }
 
-fn stock_option(stock: &Stock) -> egui::Atoms<'static> {
-    egui::Atoms::new((wood_swatch(stock.color()), stock.dimension_label()))
+pub(super) fn stock_layer_id() -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("viewport_sketch_stock"),
+    )
+}
+
+const VISIBLE_STOCK: usize = 5;
+const STOCK_LABEL_HEIGHT: f32 = 16.;
+const STOCK_MORE_WIDTH: f32 = 28.;
+const STOCK_TILE_GAP: f32 = viewports::TOOL_PANEL_GAP * 0.5;
+const STOCK_SWATCH_WIDTH: f32 = 34.;
+// Keep five compact targets and a stable header, even with a short catalog.
+pub(super) const STOCK_PANEL_WIDTH: f32 = 2. * viewports::TOOL_PANEL_INSET
+    + VISIBLE_STOCK as f32 * (STOCK_SWATCH_WIDTH + 10.)
+    + (VISIBLE_STOCK - 1) as f32 * STOCK_TILE_GAP
+    + viewports::TOOL_PANEL_GAP
+    + STOCK_MORE_WIDTH;
+
+fn more_stock_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel: Rect,
+    wood: &[Stock],
+    promoted: Option<usize>,
+) -> Option<benchup_core::MaterialId> {
+    let more = tr!("sketch.more");
+    let mut action = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+    ));
+    action.spacing_mut().interact_size.y = rect.height();
+    action.spacing_mut().button_padding = egui::vec2(4., 2.);
+    let button = action
+        .add_enabled(
+            wood.len() > VISIBLE_STOCK,
+            egui::Button::new(icons::ellipsis_atom(Palette::for_ui(ui).ink)).min_size(rect.size()),
+        )
+        .on_hover_text(more);
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, button.enabled(), more));
+    if !button.enabled() {
+        return None;
+    }
+    crate::menu::popup(&button)
+        .anchor(panel)
+        .align(egui::RectAlign::TOP_END)
+        .accessible_name(more)
+        .width(ui.ctx().content_rect().width().min(300.))
+        .show(|ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 28.).clamp(1., 288.));
+
+            egui::ScrollArea::vertical()
+                .max_height(320.)
+                .show_rows(ui, 46., wood.len() - VISIBLE_STOCK, |ui, range| {
+                    ui.spacing_mut().interact_size.y = 46.;
+                    for row in range {
+                        // Skip the promoted stock and include the displaced fifth entry in catalog order.
+                        let index = VISIBLE_STOCK + row;
+                        let index = if promoted.is_some_and(|p| index <= p) {
+                            index - 1
+                        } else {
+                            index
+                        };
+                        let stock = &wood[index];
+                        let option = stock_option(ui, stock, ui.available_width() - 30.);
+                        let item = ui.selectable_label(false, option);
+                        item.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                item.enabled(),
+                                selection_toolbar::material_label(&stock.definition()),
+                            )
+                        });
+                        if item
+                            .on_hover_text(format!("{} · {}", stock.name, stock.wood_type.label()))
+                            .clicked()
+                        {
+                            ui.close();
+                            return Some(stock.id);
+                        }
+                    }
+                    None
+                })
+                .inner
+        })?
+        .inner
+}
+
+fn stock_option(ui: &egui::Ui, stock: &Stock, width: f32) -> egui::Atoms<'static> {
+    use egui::AtomExt as _;
+
+    let color = stock.color();
+    let grain = stock.wood_type.appearance().1;
+    let swatch_width = (width * 0.25).clamp(28., 56.);
+    let swatch = egui::Atom::paint(egui::vec2(swatch_width, 30.), move |ui, args| {
+        paint_stock_swatch(ui.painter(), args.rect, color, grain);
+    });
+    let dimensions = stock_dimensions(stock);
+    let width = (width - swatch_width - ui.spacing().icon_spacing).max(1.);
+    let text = egui::ContainerAtom::new((
+        RichText::new(&stock.name)
+            .semibold()
+            .atom_max_width(width)
+            .atom_align(Align2::LEFT_CENTER),
+        RichText::new(dimensions)
+            .size(text_size::SECONDARY)
+            .weak()
+            .atom_max_width(width)
+            .atom_align(Align2::LEFT_CENTER),
+    ))
+    .direction(egui::Direction::TopDown)
+    .align2(Align2::LEFT_CENTER)
+    .gap(1.)
+    .wrap_mode(egui::TextWrapMode::Truncate);
+    egui::Atoms::new((swatch, egui::Atom::container(text)))
+}
+
+fn stock_dimensions(stock: &Stock) -> String {
+    let [thickness, width, length] = stock.display_dimensions_mm();
+    tr!("cutting_view.dimensions_mm", thickness, width, length)
+}
+
+fn stock_tile(ui: &egui::Ui, rect: Rect, stock: &Stock, selected: bool) -> bool {
+    let colors = Palette::for_ui(ui);
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id(("sketch-stock", stock.id)),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            response.enabled(),
+            selected,
+            selection_toolbar::material_label(&stock.definition()),
+        )
+    });
+    // Keep the whole tile clickable, even when only one or two woods are available.
+    let sample = Rect::from_min_max(rect.min, rect.max - egui::vec2(0., STOCK_LABEL_HEIGHT));
+    let swatch = Rect::from_center_size(
+        sample.center(),
+        egui::vec2(
+            (sample.width() - 6.).min(STOCK_SWATCH_WIDTH),
+            sample.height(),
+        ),
+    );
+    paint_stock_swatch(
+        ui.painter(),
+        swatch,
+        stock.color(),
+        stock.wood_type.appearance().1,
+    );
+    if selected || response.hovered() || response.has_focus() {
+        let stroke = if selected {
+            Stroke::new(2., colors.accent)
+        } else {
+            Stroke::new(1., colors.ink)
+        };
+        ui.painter()
+            .rect_stroke(swatch.expand(2.), 7, stroke, egui::StrokeKind::Middle);
+    }
+    let ink = if selected { colors.accent } else { colors.ink };
+    let label = tool_rail::tool_label_galley(ui, &stock.name, ink, rect.width(), 1);
+    ui.painter().galley(
+        egui::pos2(rect.center().x, rect.bottom() - label.size().y + 1.),
+        label,
+        ink,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "{} · {}\n{}",
+            stock.name,
+            stock.wood_type.label(),
+            stock_dimensions(stock)
+        ))
+        .clicked()
+}
+
+fn paint_stock_swatch(painter: &egui::Painter, rect: Rect, color: Color32, grain: f32) {
+    painter.rect_filled(rect, 5, color);
+    if grain > 0. {
+        let stroke = Stroke::new(1., color.lerp_to_gamma(Color32::BLACK, grain * 0.18));
+        for fraction in [0.18, 0.35, 0.49, 0.7, 0.84] {
+            let y = rect.height() * fraction;
+            painter.line_segment(
+                [
+                    rect.min + egui::vec2(3., y + 1.),
+                    rect.right_top() + egui::vec2(-3., y - 1.),
+                ],
+                stroke,
+            );
+        }
+    }
+    painter.rect_stroke(
+        rect,
+        5,
+        Stroke::new(1., Color32::from_black_alpha(38)),
+        egui::StrokeKind::Inside,
+    );
 }

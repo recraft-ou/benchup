@@ -319,6 +319,8 @@
   "drawings.joint_shoulder": "Ombro em {location}",
   "drawings.units": "Unidades do desenho",
   "drawings.project_units": "Unidades do projeto",
+  "sketch.more": "Mais",
+  "sketch.dimension_locks": "Bloqueio de dimensões",
   "sketch.tool": "Esboço",
   "sketch.instructions": "Selecione uma peça de madeira e clique em dois cantos opostos. Em seguida, escolha o lado em que deseja aplicar a espessura.",
   "sketch.thickness_status": "Mova o ponteiro para escolher a direção da espessura e clique para criar a tábua.",

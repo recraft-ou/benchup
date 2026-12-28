@@ -3896,7 +3896,7 @@ mod preference_tests {
     #[test]
     fn grain_direction_visibility_and_tool_restore_without_model_edits() {
         let old: DisplaySettings = serde_json::from_str("{}").unwrap();
-        assert!(old.grain_direction);
+        assert!(!old.grain_direction);
         let ctx = egui::Context::default();
         let mut storage = SavedPreferences::default();
         let mut app = BenchUpApp::with_document(Document::default(), None, true);

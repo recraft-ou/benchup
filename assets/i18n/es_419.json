@@ -319,6 +319,8 @@
   "drawings.joint_shoulder": "Tope en {location}",
   "drawings.units": "Unidades del plano",
   "drawings.project_units": "Unidades del proyecto",
+  "sketch.more": "Más",
+  "sketch.dimension_locks": "Bloqueo de dimensiones",
   "sketch.tool": "Boceto",
   "sketch.instructions": "Elige una pieza de madera y haz clic en dos esquinas opuestas. Luego elige hacia qué lado aplicar el espesor.",
   "sketch.thickness_status": "Mueve el puntero para elegir la dirección del espesor y haz clic para crear la tabla.",

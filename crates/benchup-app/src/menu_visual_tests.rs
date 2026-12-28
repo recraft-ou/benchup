@@ -220,6 +220,21 @@ type Scene = (&'static str, &'static str, Vec2, fn(&mut Harness));
 fn scenes() -> Vec<Scene> {
     const SIZE: Vec2 = egui::vec2(1440., 900.);
     vec![
+        ("sketch-stock", "en_US", SIZE, |h| {
+            h.app.general_settings.stock.wood = [
+                "White oak", "Black walnut", "Birch plywood", "Hard maple", "Red cedar", "Pine", "Ash",
+            ]
+                .map(|name| stock_settings::Stock {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .to_vec();
+            h.app.set_tool(Tool::Sketch);
+            h.frame(vec![], egui::Modifiers::NONE);
+            h.time += 1.;
+            let output = h.frame(vec![], egui::Modifiers::NONE);
+            h.click(text_position_in(&output, "Black walnut", h.app.viewport));
+        }),
         ("app-menu-file", "en_US", SIZE, |h| {
             main_menu(h, &[tr!("app.file"), tr!("app.import")])
         }),

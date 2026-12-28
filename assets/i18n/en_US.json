@@ -319,6 +319,8 @@
   "drawings.joint_shoulder": "Shoulder at {location}",
   "drawings.units": "Drawing units",
   "drawings.project_units": "Project units",
+  "sketch.more": "More",
+  "sketch.dimension_locks": "Dimension locks",
   "sketch.tool": "Sketch",
   "sketch.instructions": "Choose wood stock and click two opposite corners. Then choose a side for the thickness.",
   "sketch.thickness_status": "Move the pointer to choose the thickness direction, then click to create the board.",

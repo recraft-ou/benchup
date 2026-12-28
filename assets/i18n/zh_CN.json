@@ -319,6 +319,8 @@
   "drawings.joint_shoulder": "榫肩位于 {location}",
   "drawings.units": "图纸单位",
   "drawings.project_units": "项目单位",
+  "sketch.more": "更多",
+  "sketch.dimension_locks": "尺寸锁定",
   "sketch.tool": "草图",
   "sketch.instructions": "选择木料并单击两个对角点，然后选择加厚的一侧。",
   "sketch.thickness_status": "移动指针选择厚度方向，然后单击以创建木板。",

@@ -145,33 +145,42 @@ pub(super) fn dimension_input(
     input: impl FnOnce(&mut egui::Ui) -> egui::Response,
 ) -> bool {
     settings_ui::input_with_action(ui, true, input, |ui| {
-        let action = if locked {
-            tr!("context_menu.unlock")
-        } else {
-            tr!("context_menu.lock")
-        };
-        let label = format!("{dimension} · {action}");
-        let size = ui.spacing().interact_size.y;
-        let response = ui.add_sized([size, size], egui::Button::new("").frame(false));
-        let colors = Palette::for_ui(ui);
-        let color = if response.hovered() || response.has_focus() {
-            colors.accent
-        } else if locked {
-            colors.ink
-        } else {
-            colors.muted
-        };
-        icons::line_icon(
-            ui.painter(),
-            response.rect.center(),
-            if locked { "lock" } else { "unlock" },
-            color,
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), locked, &label)
-        });
-        response.on_hover_text(label)
+        dimension_lock_button(ui, dimension, locked, egui::Button::new("").frame(false))
     })
+}
+
+pub(super) fn dimension_lock_button(
+    ui: &mut egui::Ui,
+    dimension: &str,
+    locked: bool,
+    button: egui::Button<'_>,
+) -> egui::Response {
+    let action = if locked {
+        tr!("context_menu.unlock")
+    } else {
+        tr!("context_menu.lock")
+    };
+    let label = format!("{dimension} · {action}");
+    let size = ui.spacing().interact_size.y;
+    let response = ui.add_sized([size, size], button);
+    let colors = Palette::for_ui(ui);
+    let color = if response.hovered() || response.has_focus() {
+        colors.accent
+    } else if locked {
+        colors.ink
+    } else {
+        colors.muted
+    };
+    icons::line_icon(
+        ui.painter(),
+        response.rect.center(),
+        if locked { "lock" } else { "unlock" },
+        color,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), locked, &label)
+    });
+    response.on_hover_text(label)
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -741,10 +750,13 @@ impl Settings {
 }
 
 impl Stock {
+    // Round only the displayed millimetres, including for previously saved stock.
+    pub(super) fn display_dimensions_mm(&self) -> [f64; 3] {
+        [self.thickness_mm, self.width_mm, self.length_mm].map(|mm| (mm * 100.).round() / 100.)
+    }
+
     pub(super) fn dimension_label(&self) -> String {
-        // Round only the displayed millimetres, including for previously saved stock.
-        let [thickness, width, length] = [self.thickness_mm, self.width_mm, self.length_mm]
-            .map(|mm| (mm * 100.).round() / 100.);
+        let [thickness, width, length] = self.display_dimensions_mm();
         tr!("stock_settings.mm", self.name, thickness, width, length)
     }
 

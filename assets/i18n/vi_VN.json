@@ -319,6 +319,8 @@
   "drawings.joint_shoulder": "Vai mộng tại {location}",
   "drawings.units": "Đơn vị bản vẽ",
   "drawings.project_units": "Đơn vị dự án",
+  "sketch.more": "Thêm",
+  "sketch.dimension_locks": "Khóa kích thước",
   "sketch.tool": "Phác thảo",
   "sketch.instructions": "Chọn phôi gỗ và nhấp vào hai góc đối diện. Sau đó chọn phía để thêm độ dày.",
   "sketch.thickness_status": "Di chuyển con trỏ để chọn hướng độ dày, rồi nhấp để tạo tấm gỗ.",
