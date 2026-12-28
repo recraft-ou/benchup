@@ -11,7 +11,7 @@ const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     vec![
-        def("check_parts", "Measure how chosen parts meet, without changing anything: which overlap (with the shared volume, its average thickness and bounds), which touch, and how wide the gaps are. a and b are object ids; a group stands for every part inside it. With b, every part of a is compared with every part of b; without b, the parts of a with each other. Works across groups and at any level, includes hidden parts (marked hidden) and takes joints as cut. Overlaps thinner than tolerance_mm (default 0.05) count as touching, so rounding errors are no overlaps. gap_mm also lists pairs closer than that which do not touch. alone lists parts of a that meet nothing. passed is true only when nothing overlaps and everything could be checked: skipped lists pictures and open solids close to a compared part, unchecked the pairs left out by the 10 second limit (then check fewer parts per call). Unlike check_model, which looks at the whole model and compares at most 600 boards.",
+        def("check_parts", "Measure how chosen parts meet, without changing anything: which overlap (with the shared volume, its average thickness and bounds), which touch, and how wide the gaps are. a and b are object ids; a group stands for every part inside it. With b, every part of a is compared with every part of b; without b, the parts of a with each other. Works across groups and at any level, includes hidden parts (marked hidden) and takes joints as cut. Overlaps thinner than tolerance_mm (default 0.05) count as touching, so rounding errors are no overlaps. gap_mm also lists pairs closer than that which do not touch. alone lists parts of a that meet nothing. passed is true only when nothing overlaps and everything could be checked: skipped lists pictures and open solids close to a compared part, unchecked the pairs left out by the 10 second limit (then check fewer parts per call). Unlike check_model, which looks at the whole model without hidden parts and does not measure how parts meet.",
             json!({"a": ids(), "b": ids(), "tolerance_mm": {"type": "number", "minimum": 0}, "gap_mm": {"type": "number", "minimum": 0}}), &["a"]),
         def("set_hidden", "Hide or show objects, like Hide and Unhide in BenchUp, at any level of the model. Hidden objects cannot be moved or edited, so show them first and hide them again afterwards. Give ids and hidden, or all: true with hidden: false to show everything that is hidden. modified lists the objects that changed; still_hidden those that stay invisible because a group around them or their tag is hidden. Tell the designer when you show something they had hidden.",
             json!({"ids": ids(), "all": {"type": "boolean"}, "hidden": {"type": "boolean"}}), &["hidden"]),
@@ -57,7 +57,7 @@ fn capped(list: Vec<Value>) -> Value {
 }
 
 /// Applies `work` to every item, on several cores where there are threads. Results keep the order of the items.
-fn map_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn map_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         // Leave some cores to the rest of the computer.

@@ -1,12 +1,11 @@
 //! Read-only reviews an agent cannot do by looking at the model: a cut list and
 //! a check for problems such as overlapping boards without a joint.
+use crate::ops::parts::map_parallel;
 use crate::scene::{self, mm, point_mm};
 use benchup_core::{DVec3, Model, StockMaterial, connections::ConnectionOperation, joinery::{JointKind, JointSettings}};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Most boards compared pairwise by `check`.
-const MAX_CHECKED_BOARDS: usize = 600;
 const MAX_LISTED_ISSUES: usize = 60;
 
 /// Objects that hold board geometry only (faces and edges, no nested objects).
@@ -267,9 +266,6 @@ fn summarize(model: &Model, found: Found, existing: Option<usize>) -> Value {
     if total > MAX_LISTED_ISSUES {
         out["issues_omitted"] = json!(total - MAX_LISTED_ISSUES);
     }
-    if all.len() > MAX_CHECKED_BOARDS {
-        out["note"] = json!(format!("Only the first {MAX_CHECKED_BOARDS} boards were compared for overlaps."));
-    }
     // The furniture's size: boards only, not dimensions or texts drawn around them.
     let extents = all.iter().filter_map(|id| board_bounds(model, *id)).reduce(|x, y| (x.0.min(y.0), x.1.max(y.1)));
     if let Some((lo, hi)) = extents {
@@ -299,71 +295,75 @@ fn collect(model: &Model) -> Found {
         .map(|c| [c.members[0].min(c.members[1]), c.members[0].max(c.members[1])])
         .collect();
     let all = boards(model);
-    let checked = &all[..all.len().min(MAX_CHECKED_BOARDS)];
-    let bounds: Vec<(u64, (DVec3, DVec3), bool)> = checked
+    let bounds: Vec<(u64, (DVec3, DVec3), bool)> = all
         .iter()
         .filter_map(|id| {
             let aligned = model.joinery_frame(*id).is_ok_and(|f| f.is_project_aligned());
             Some((*id, model.selection_bounds(&BTreeSet::from([*id]))?, aligned))
         })
         .collect();
-    let mut machined: Option<Model> = None;
-    for (i, (a, box_a, aligned_a)) in bounds.iter().enumerate() {
-        for (b, box_b, aligned_b) in &bounds[i + 1..] {
-            let Some(size) = overlap(*box_a, *box_b) else { continue };
-            let pair = [(*a).min(*b), (*a).max(*b)];
-            if joined.contains(&pair) && !housed.contains(&pair) {
-                continue;
+    let mut near = Vec::new();
+    for (i, first) in bounds.iter().enumerate() {
+        for second in &bounds[i + 1..] {
+            let Some(size) = overlap(first.1, second.1) else { continue };
+            let pair = [first.0.min(second.0), first.0.max(second.0)];
+            if !joined.contains(&pair) || housed.contains(&pair) {
+                near.push((first, second, pair, size));
             }
-            // Bounding boxes overlap; a notch around the other board means the solids do not.
-            if model.joinery_options([*a, *b], &JointSettings::default()).0.is_none() {
-                continue;
+        }
+    }
+    let routed: BTreeSet<u64> = all.iter().copied()
+        .filter(|id| model.objects[id].entities.iter().any(|e| model.routes.contains_key(e)))
+        .collect();
+    let machined = near.iter().any(|(.., pair, _)| pair.iter().any(|id| routed.contains(id)))
+        .then(|| model.evaluate_joinery().model);
+    // Bounding boxes overlap; a notch around the other board means the solids do not.
+    // Nor do they when a router profile (a rabbet, a groove) removed the shared wood.
+    let shares_wood = map_parallel(&near, |((a, ..), (b, ..), pair, _)| {
+        let meet = |model: &Model| model.joinery_options([*a, *b], &JointSettings::default()).0.is_some();
+        meet(model) && machined.as_ref()
+            .filter(|cut| pair.iter().any(|id| routed.contains(id)) && pair.iter().all(|id| cut.objects.contains_key(id)))
+            .is_none_or(meet)
+    });
+    for ((first, second, pair, size), shares_wood) in near.iter().zip(shares_wood) {
+        let ((a, box_a, aligned_a), (b, box_b, aligned_b)) = (first, second);
+        if !shares_wood {
+            continue;
+        }
+        let (name_a, name_b) = (&model.objects[a].name, &model.objects[b].name);
+        // One board crossing the other completely, cutting it in two: the
+        // shared region spans the other on two axes and it continues on
+        // both sides along the third. A housed end only notches the board.
+        let shared = (box_a.0.max(box_b.0), box_a.1.min(box_b.1));
+        let splits = |board: (DVec3, DVec3)| {
+            let full: Vec<usize> = (0..3).filter(|i| shared.1[*i] - shared.0[*i] >= board.1[*i] - board.0[*i] - 1.0e-4).collect();
+            full.len() == 2 && {
+                let i = 3 - full[0] - full[1];
+                board.0[i] < shared.0[i] - 1.0e-4 && board.1[i] > shared.1[i] + 1.0e-4
             }
-            // Nor do they when a router profile (a rabbet, a groove) removed the shared wood.
-            let routed = |id: u64| model.objects[&id].entities.iter().any(|e| model.routes.contains_key(e));
-            if routed(*a) || routed(*b) {
-                let evaluated = machined.get_or_insert_with(|| model.evaluate_joinery().model);
-                if evaluated.objects.contains_key(a) && evaluated.objects.contains_key(b)
-                    && evaluated.joinery_options([*a, *b], &JointSettings::default()).0.is_none()
-                {
-                    continue;
-                }
-            }
-            let (name_a, name_b) = (&model.objects[a].name, &model.objects[b].name);
-            // One board crossing the other completely, cutting it in two: the
-            // shared region spans the other on two axes and it continues on
-            // both sides along the third. A housed end only notches the board.
-            let shared = (box_a.0.max(box_b.0), box_a.1.min(box_b.1));
-            let splits = |board: (DVec3, DVec3)| {
-                let full: Vec<usize> = (0..3).filter(|i| shared.1[*i] - shared.0[*i] >= board.1[*i] - board.0[*i] - 1.0e-4).collect();
-                full.len() == 2 && {
-                    let i = 3 - full[0] - full[1];
-                    board.0[i] < shared.0[i] - 1.0e-4 && board.1[i] > shared.1[i] + 1.0e-4
-                }
-            };
-            if splits(*box_a) || splits(*box_b) {
-                let (through, pierced) = if splits(*box_b) { (name_a, name_b) } else { (name_b, name_a) };
-                issue(
-                    "error",
-                    "passes_through",
-                    format!("{through} passes right through {pierced}, cutting it in two; a joint cannot fix this. Shorten or move it."),
-                    vec![*a, *b],
-                );
-                continue;
-            }
-            // A housing whose boards do not cross is checked by the joint itself.
-            if joined.contains(&pair) {
-                continue;
-            }
-            let approximate = if *aligned_a && *aligned_b { "" } else { " (measured on bounding boxes; a board is rotated)" };
+        };
+        if splits(*box_a) || splits(*box_b) {
+            let (through, pierced) = if splits(*box_b) { (name_a, name_b) } else { (name_b, name_a) };
             issue(
-                "warning",
-                "overlap_without_joint",
-                format!("{name_a} and {name_b} overlap by {:?} mm without a joint{approximate}. Add a joint, or move one so they only touch.",
-                    [mm(size.x), mm(size.y), mm(size.z)]),
+                "error",
+                "passes_through",
+                format!("{through} passes right through {pierced}, cutting it in two; a joint cannot fix this. Shorten or move it."),
                 vec![*a, *b],
             );
+            continue;
         }
+        // A housing whose boards do not cross is checked by the joint itself.
+        if joined.contains(pair) {
+            continue;
+        }
+        let approximate = if *aligned_a && *aligned_b { "" } else { " (measured on bounding boxes; a board is rotated)" };
+        issue(
+            "warning",
+            "overlap_without_joint",
+            format!("{name_a} and {name_b} overlap by {:?} mm without a joint{approximate}. Add a joint, or move one so they only touch.",
+                [mm(size.x), mm(size.y), mm(size.z)]),
+            vec![*a, *b],
+        );
     }
     let joint_errors = scene::joint_errors(model);
     for (id, error) in &joint_errors {
@@ -399,8 +399,11 @@ fn collect(model: &Model) -> Found {
             issue("error", "joint_without_board", format!("Joint {id} refers to erased boards {missing:?}; remove it with remove_joint."), vec![*id]);
         }
     }
-    for id in &all {
-        if let Err(reason) = model.solid_volume(*id) {
+    // Ask each board on its own: in the model, the id of a nested board stands
+    // for the whole group it is in at the current editing level.
+    let solid = map_parallel(&all, |id| model.copy_entities(&BTreeSet::from([*id])).solid_volume(*id));
+    for (id, solid) in all.iter().zip(solid) {
+        if let Err(reason) = solid {
             issue("warning", "open_solid", format!("{} is not a closed solid: {reason}", model.objects[id].name), vec![*id]);
         }
     }

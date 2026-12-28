@@ -2916,7 +2916,7 @@ mod imports;
 #[path = "ops_images.rs"]
 mod images;
 #[path = "ops_parts.rs"]
-mod parts;
+pub(crate) mod parts;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]

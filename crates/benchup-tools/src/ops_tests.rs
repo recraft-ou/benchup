@@ -888,6 +888,36 @@ fn check_model_finds_unjoined_overlaps() {
 }
 
 #[test]
+fn check_model_tests_nested_boards_on_their_own() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let open = board(&mut model, &mut env, "Open", [0., 0., 0.], [18., 300., 900.]);
+    let closed = board(&mut model, &mut env, "Closed", [100., 0., 0.], [18., 300., 900.]);
+    let face = *model.objects[&open].entities.iter().find(|id| model.faces.contains_key(id)).unwrap();
+    model.faces.remove(&face);
+    model.objects.get_mut(&open).unwrap().entities.remove(&face);
+    let inner = ok(&mut model, &mut env, "group", json!({"ids": [open, closed], "name": "Wall", "component": false})).created[0];
+    ok(&mut model, &mut env, "group", json!({"ids": [inner], "name": "House", "component": false}));
+    let check = ok(&mut model, &mut env, "check_model", json!({})).result;
+    let solids: Vec<_> = check["issues"].as_array().unwrap().iter().filter(|issue| issue["kind"] == "open_solid").collect();
+    assert_eq!(solids.len(), 1, "{check}");
+    assert!(solids[0]["message"].as_str().unwrap().starts_with("Open is not a closed solid"), "{check}");
+}
+
+#[test]
+fn check_model_compares_every_board_of_a_large_model() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    for i in 0..700 {
+        board(&mut model, &mut env, "Slat", [f64::from(i) * 30., 0., 0.], [18., 40., 40.]);
+    }
+    let rail = board(&mut model, &mut env, "Rail", [690. * 30. + 9., 10., 10.], [30., 20., 20.]);
+    let check = ok(&mut model, &mut env, "check_model", json!({})).result;
+    assert_eq!(check["boards"], 701);
+    assert_eq!(check["warnings"], 2, "{check}");
+    let issues = check["issues"].as_array().unwrap();
+    assert!(issues.iter().filter(|i| i["kind"] == "overlap_without_joint").all(|i| i["ids"][1] == rail), "{check}");
+}
+
+#[test]
 fn the_scene_lists_annotations_axes_and_component_definitions() {
     let (mut model, mut env) = (Model::default(), ToolEnv::default());
     let a = board(&mut model, &mut env, "Shelf", [0., 0., 0.], [500., 300., 18.]);
