@@ -46,6 +46,14 @@ nav a { font-size: .9rem; text-decoration: none; }
 .button span { font-size: 1.25em; }
 .button-small { padding: 11px 17px; gap: 18px; font-size: .85rem; }
 
+.analytics { padding-block: 24px; border-bottom: 1px solid var(--line); }
+.analytics h2 { font-size: 1.5rem; }
+.analytics p { max-width: 85ch; font-size: .95rem; color: var(--muted); }
+.analytics > * + * { margin-top: 12px; }
+.analytics-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.analytics-actions button { font-family: inherit; cursor: pointer; }
+.analytics [hidden] { display: none; }
+
 .hero { padding-top: 86px; }
 .hero-intro { display: grid; grid-template-columns: 1.4fr 1fr; gap: 55px; align-items: center; margin-bottom: 54px; }
 h1 { font-size: clamp(3.25rem, 6.6vw, 5.4rem); }
