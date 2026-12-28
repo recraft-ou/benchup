@@ -34,6 +34,23 @@ fn volume(model: &Model, ids: &BTreeSet<u64>) -> f64 {
     ids.iter().map(|id| model.solid_volume(*id).unwrap()).sum()
 }
 #[test]
+fn intersect_keeps_submillimeter_faces_above_document_precision() {
+    // Two 10 mm blocks overlap by 0.25 mm along each axis. Each face
+    // of the result measures 0.0625 mm² and is well above EPS².
+    let mut model = Model::default();
+    let a = add_box(&mut model, DVec3::ZERO, DVec3::splat(0.010));
+    let b = add_box(&mut model, DVec3::splat(0.00975), DVec3::splat(0.01975));
+    let result = model.boolean_solids(a, b, SolidOperation::Intersect).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(model.faces.len(), 6);
+    assert!((volume(&model, &result) - 0.00025_f64.powi(3)).abs() < 1e-16);
+    for face in model.faces.values() {
+        assert!((model.face_area(face) - 0.00025_f64.powi(2)).abs() < 1e-13);
+    }
+    model.validate().unwrap();
+}
+
+#[test]
 fn overlapping_boxes_union_intersection_trim_and_split_have_correct_volumes() {
     for (operation, expected, pieces) in [
         (SolidOperation::Union, 12., 1),
@@ -94,6 +111,46 @@ fn booleans_are_undoable_and_invalid_or_locked_operands_do_not_mutate() {
     assert!(model.boolean_solids(a, b, SolidOperation::Union).is_err());
     assert_eq!(model, before);
 }
+#[test]
+fn disjoint_lines_skip_face_search_but_still_close_and_split() {
+    let mut m = Model::default();
+    crate::faces::FACE_SEARCHES.set(0);
+    for i in 0..32 {
+        let a = DVec3::Y * i as f64;
+        m.add_edge(a, a + DVec3::X).unwrap();
+    }
+    let searches = crate::faces::FACE_SEARCHES.get();
+    assert_eq!(m.vertices.len(), 64);
+    assert_eq!(m.edges.len(), 32);
+    m.add_edge(DVec3::ZERO, DVec3::Y).unwrap();
+    m.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
+    assert_eq!(m.faces.len(), 1);
+    m.add_edge(0.5 * DVec3::X, 0.5 * DVec3::X - DVec3::Y).unwrap();
+    assert_eq!(m.faces.values().next().unwrap().vertices.len(), 5);
+    m.validate().unwrap();
+    assert_eq!(searches, 0, "isolated lines cannot close a face");
+}
+
+#[test]
+#[ignore = "Manual drawing throughput measurement"]
+fn disjoint_drawing_timing() {
+    for n in [128, 512, 1024] {
+        for trial in 0..3 {
+            let mut m = Model::default();
+            let start = std::time::Instant::now();
+            for i in 0..n {
+                let a = DVec3::Y * i as f64;
+                m.add_edge(a, a + DVec3::X).unwrap();
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            m.validate().unwrap();
+            assert_eq!(m.edges.len(), n);
+            assert_eq!(m.vertices.len(), 2 * n);
+            eprintln!("DISJOINT {n} {trial} {ms:.3}");
+        }
+    }
+}
+
 #[test]
 fn disjoint_touching_and_nested_solids() {
     for (min, max, union) in [
@@ -792,6 +849,35 @@ fn drill_pattern_history_geometry_and_conversion() {
     assert_eq!(restored.faces, stock.faces);
     assert_eq!(restored.edges, stock.edges);
     assert!(restored.drill_patterns.is_empty());
+}
+
+#[test]
+fn full_size_drill_grids_are_editable_solids() {
+    use crate::drill::DrillSettings;
+    use crate::drill_grid::{Grid, MAX_COUNT};
+    let mut stock = Model::default();
+    let board = add_box(&mut stock, DVec3::ZERO, DVec3::new(0.5, 0.5, 0.02));
+    let point = DVec3::new(0.25, 0.25, 0.02);
+    let face = stock.faces.values().find(|f| stock.face_contains(f, point, false)).unwrap().id;
+    let mut grid = Grid { dynamic: true, ..Default::default() };
+    for (n, depth) in [(8, None), (MAX_COUNT, Some(0.01)), (MAX_COUNT, None)] {
+        let mut m = stock.clone();
+        grid.rows.count = n;
+        grid.columns.count = n;
+        let begin = std::time::Instant::now();
+        let key = m.drill_grid(face, point, grid, DrillSettings { diameter: 0.006, depth }).unwrap();
+        eprintln!("LARGE {n} {depth:?} {:?}", begin.elapsed());
+        assert_eq!(m.drills().len(), n*n);
+        let bore_area = 16. * 0.003_f64.powi(2) * (std::f64::consts::TAU / 32.).sin();
+        let expected = 0.005 - bore_area * depth.unwrap_or(0.02) * (n*n) as f64;
+        assert!((m.solid_volume(board).unwrap() - expected).abs() < 1e-9);
+        let mut doc = crate::Document { model: m, ..Default::default() };
+        doc = crate::Document::from_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let member = doc.model.drill_patterns[&key].members[n*n-1];
+        doc.model.change_drill(member, None).unwrap();
+        assert_eq!(doc.model.faces, stock.faces);
+        assert_eq!(doc.model.edges, stock.edges);
+    }
 }
 
 #[test]

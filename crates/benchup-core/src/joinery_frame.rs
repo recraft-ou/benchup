@@ -38,6 +38,19 @@ impl JoineryFrame {
 }
 
 impl Model {
+    /// Record the machining axes relative to the instance, before moving
+    /// stock with existing cuts. Without this, a quarter turn snaps back
+    /// to project axes and swaps joint depth and width.
+    pub(crate) fn local_joinery_axes(&self, member: u64) -> Option<DMat3> {
+        let object = self.objects.get(&member)?;
+        if object.joinery_axes.is_some() {
+            return None;
+        }
+        let frame = self.joinery_frame(member).ok()?;
+        let local = object.transform.unwrap_or_default().basis.inverse() * frame.basis;
+        local.is_finite().then_some(local)
+    }
+
     /// Keep project axes for existing aligned stock. Rotated boards use retained
     /// instance axes or, for imported stock, the closest face directions.
     pub fn joinery_frame(&self, member: u64) -> Result<JoineryFrame, &'static str> {
@@ -53,6 +66,26 @@ impl Model {
             return Err(
                 tr!("core.joinery_frame.each_part_must_contain_only_board_geometry_select"),
             );
+        }
+        let normalized_frame = |axes: DMat3| {
+            let basis = DMat3::from_cols(
+                axes.x_axis.normalize_or_zero(),
+                axes.y_axis.normalize_or_zero(),
+                axes.z_axis.normalize_or_zero(),
+            );
+            (basis.is_finite()
+                && (basis.transpose() * basis - DMat3::IDENTITY)
+                    .to_cols_array()
+                    .iter()
+                    .all(|x| x.abs() < 1e-9))
+                .then_some(JoineryFrame { basis })
+        };
+        // Imported stock without an instance transform must still derive
+        // its machining directions from its faces.
+        if let (Some(local), Some(transform)) = (object.joinery_axes, object.transform) {
+            if let Some(frame) = normalized_frame(transform.basis * local) {
+                return Ok(frame);
+            }
         }
         let normals: Vec<_> = object
             .entities
@@ -76,20 +109,8 @@ impl Model {
                 basis: DMat3::IDENTITY,
             });
         }
-        if let Some(transform) = object.transform {
-            let basis = DMat3::from_cols(
-                transform.basis.x_axis.normalize_or_zero(),
-                transform.basis.y_axis.normalize_or_zero(),
-                transform.basis.z_axis.normalize_or_zero(),
-            );
-            if basis.is_finite()
-                && (basis.transpose() * basis - DMat3::IDENTITY)
-                    .to_cols_array()
-                    .iter()
-                    .all(|x| x.abs() < 1e-9)
-            {
-                return Ok(JoineryFrame { basis });
-            }
+        if let Some(frame) = object.transform.and_then(|t| normalized_frame(t.basis)) {
+            return Ok(frame);
         }
         let x = *normals.first().ok_or(tr!("core.joinery_frame.the_board_has_no_geometry"))?;
         let y = normals

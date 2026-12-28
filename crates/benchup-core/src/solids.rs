@@ -152,7 +152,18 @@ fn indexed(
     extras: impl IntoIterator<Item = DVec3>,
     epsilon: f64,
 ) -> Result<Indexed, &'static str> {
-    if polygons.len() > 12_000 {
+    indexed_with_bores(polygons, extras, epsilon, 0)
+}
+
+fn indexed_with_bores(
+    polygons: &[Polygon],
+    extras: impl IntoIterator<Item = DVec3>,
+    epsilon: f64,
+    bores: usize,
+) -> Result<Indexed, &'static str> {
+    // Each 32-sided through hole adds 64 wall triangles and 34
+    // triangles on each pierced face.
+    if polygons.len() > 12_000 + 132 * bores {
         return Err(tr!("core.solids.the_result_has_too_many_surface_fragments"));
     }
     let mut pool = Pool {
@@ -172,7 +183,7 @@ fn indexed(
     for point in extras {
         pool.add(point);
     }
-    if pool.points.len() > 4096 {
+    if pool.points.len() > 4096 + 64 * bores {
         return Err(tr!("core.solids.these_solids_have_too_many_vertices_for_this"));
     }
     // Split T-junctions introduced by clipping or by collinear triangulation vertices.
@@ -187,30 +198,10 @@ fn indexed(
             }
             let splits = index.splits(a, b, epsilon);
             for id in std::iter::once(a).chain(splits.into_iter().map(|(_, id)| id)) {
-                // A point within tolerance of two edges can make the stitched
-                // ring walk out and back along the same segment.
-                if ring.len() >= 2 && ring[ring.len() - 2] == id {
-                    ring.pop();
-                } else if ring.last() != Some(&id) {
-                    ring.push(id);
-                }
+                push_ring_vertex(ring, id);
             }
         }
-        // Remove the same retracing when it straddles the ring's start.
-        let (mut start, mut end) = (0, ring.len());
-        while end - start >= 2 {
-            if ring[start] == ring[end - 1] {
-                end -= 1;
-            } else if end - start >= 3 && ring[start] == ring[end - 2] {
-                end -= 2;
-            } else if end - start >= 3 && ring[start + 1] == ring[end - 1] {
-                start += 2;
-            } else {
-                break;
-            }
-        }
-        ring.truncate(end);
-        ring.drain(..start);
+        close_ring(ring);
     }
     rings.retain(|(r, _)| r.len() >= 3);
     Ok(Indexed {
@@ -218,6 +209,63 @@ fn indexed(
         polygons: rings,
     })
 }
+
+fn push_ring_vertex(ring: &mut Vec<usize>, id: usize) {
+    // A point within tolerance of two edges can make the stitched
+    // ring walk out and back along the same segment.
+    if ring.len() >= 2 && ring[ring.len() - 2] == id {
+        ring.pop();
+    } else if ring.last() != Some(&id) {
+        ring.push(id);
+    }
+}
+
+fn close_ring(ring: &mut Vec<usize>) {
+    // Remove the same retracing when it straddles the ring's start.
+    let (mut start, mut end) = (0, ring.len());
+    while end - start >= 2 {
+        if ring[start] == ring[end - 1] {
+            end -= 1;
+        } else if end - start >= 3 && ring[start] == ring[end - 2] {
+            end -= 2;
+        } else if end - start >= 3 && ring[start + 1] == ring[end - 1] {
+            start += 2;
+        } else {
+            break;
+        }
+    }
+    ring.truncate(end);
+    ring.drain(..start);
+}
+
+/// At document precision a narrow clipping fragment can cover two nearby
+/// seams. Welding first may split just one side and leave an open triangle.
+/// Stitch at clipping precision, then collapse each shared vertex identically
+/// on all incident faces. Never fill a gap or relax the closure requirement.
+fn stitch_before_welding(
+    surfaces: &[Polygon],
+    epsilon: f64,
+    weld: f64,
+) -> Result<Indexed, &'static str> {
+    let fine = indexed(surfaces, [], epsilon)?;
+    components(&fine, &edges(&fine))?;
+    let mut pool = Pool { points: vec![], bins: BTreeMap::new(), epsilon: weld };
+    let ids: Vec<_> = fine.points.into_iter().map(|p| pool.add(p)).collect();
+    let mut polygons = Vec::with_capacity(fine.polygons.len());
+    for (vertices, color) in fine.polygons {
+        let mut ring = Vec::with_capacity(vertices.len());
+        for index in vertices {
+            let id = ids[index];
+            push_ring_vertex(&mut ring, id);
+        }
+        close_ring(&mut ring);
+        if ring.len() >= 3 {
+            polygons.push((ring, color));
+        }
+    }
+    Ok(Indexed { points: pool.points, polygons })
+}
+
 fn polygons(mesh: &Indexed, epsilon: f64) -> Result<Vec<Polygon>, &'static str> {
     mesh.polygons
         .iter()
@@ -301,10 +349,14 @@ pub(crate) fn inside(point: DVec3, surfaces: &[Polygon]) -> bool {
     angle.abs() > std::f64::consts::TAU
 }
 fn import_surfaces(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'static str> {
+    import_surfaces_with_bores(model, frame, 0)
+}
+
+fn import_surfaces_with_bores(model: &Model, frame: Frame, bores: usize) -> Result<Vec<Polygon>, &'static str> {
     if model.faces.is_empty() {
         return Err(tr!("core.solids.the_body_needs_filled_faces_to_form_a"));
     }
-    if model.faces.len() > 4096 {
+    if model.faces.len() > 4096 + 33 * bores {
         return Err(tr!("core.solids.this_solid_has_too_many_faces_for_this"));
     }
     let boundary: BTreeSet<_> = model
@@ -385,11 +437,19 @@ pub(crate) fn import(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'stat
     Ok(surfaces)
 }
 fn import_mesh(model: &Model, frame: Frame) -> Result<Vec<Polygon>, &'static str> {
-    let surfaces = import_surfaces(model, frame)?;
-    let mut mesh = indexed(
+    // Credit only recognized bores, bounded by one full drill grid.
+    // Preserve the existing limits on ordinary meshes and boolean output.
+    let bores = if model.vertices.len() > 4096 || model.faces.len() > 4096 {
+        model.drills().len().min(crate::drill_grid::MAX_COUNT.pow(2))
+    } else {
+        0
+    };
+    let surfaces = import_surfaces_with_bores(model, frame, bores)?;
+    let mut mesh = indexed_with_bores(
         &surfaces,
         model.vertices.values().map(|v| frame.local(v.position)),
         frame.epsilon,
+        bores,
     )?;
     let mut edge_map = edges(&mesh);
     if edge_map.values().any(|uses| uses.len() == 4) {
@@ -707,7 +767,14 @@ pub(crate) fn output(
     let weld = frame.epsilon.max(crate::document::EPS / frame.scale);
     let mut mesh = indexed(&surfaces, [], weld)?;
     let groups = if closed {
-        components(&mesh, &edges(&mesh)).map_err(|_| tr!("core.solids.the_result_cannot_form_a_closed_solid_at"))?
+        let groups = components(&mesh, &edges(&mesh)).or_else(|error| {
+            if weld <= frame.epsilon {
+                return Err(error);
+            }
+            mesh = stitch_before_welding(&surfaces, frame.epsilon, weld)?;
+            components(&mesh, &edges(&mesh))
+        });
+        groups.map_err(|_| tr!("core.solids.the_result_cannot_form_a_closed_solid_at"))?
     } else {
         vec![]
     };
@@ -778,7 +845,8 @@ pub(crate) fn output(
             vertices: rings.remove(0),
             holes: rings,
         };
-        if model.face_area(&face) <= crate::document::EPS {
+        // Match document validation. EPS is in metres and face area in m².
+        if model.face_area(&face) <= crate::document::EPS * crate::document::EPS {
             return Err(tr!("core.solids.the_result_contains_details_smaller_than_the_model"));
         }
         model.faces.insert(id, face);
@@ -802,6 +870,7 @@ pub(crate) fn output(
             kind: ObjectKind::Group,
             transform: Some(Default::default()),
             grain_axis: None,
+            joinery_axes: None,
             definition_entities: BTreeMap::new(),
             entities,
         },

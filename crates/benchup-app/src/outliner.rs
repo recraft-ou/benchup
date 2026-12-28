@@ -460,7 +460,15 @@ pub(in crate::app) fn format_part_size(
 fn format_compact_length(length: f64, mut units: benchup_core::UnitSettings) -> String {
     // Keep each value compact and unambiguous without unit markers.
     units.length_format = benchup_core::LengthFormat::Decimal;
-    units.precision.length = Some(units.precision.length.unwrap_or(1).min(1));
+    let precision = units.precision.length.unwrap_or(1).min(1);
+    let magnitude = length.abs() / units.length.factor();
+    // Preserve compact rows unless rounding would turn actual stock into
+    // zero thickness. Use extra places only for the affected dimension.
+    units.precision.length = Some(if magnitude > 0. && magnitude <= 0.5 * 0.1_f64.powi(precision.into()) {
+        if magnitude < 0.0005 { 6 } else { 3 }
+    } else {
+        precision
+    });
     let formatted = units.format_length(length);
     let value = formatted
         .strip_suffix(units.length.symbol())
@@ -3954,4 +3962,20 @@ impl BenchUpApp {
         ctx.request_repaint();
         true
     }
+}
+
+#[cfg(test)]
+#[test]
+fn compact_units_keep_thin_parts_distinct_from_zero() {
+    use benchup_core::{LengthUnit, UnitSettings};
+    let mut units = UnitSettings::default();
+    units.length = LengthUnit::Meters;
+    assert_eq!(format_row_size([0.5, 0.36, 0.018], units), "0.5 × 0.4 × 0.018");
+    assert_eq!(format_compact_length(0., units), "0");
+    units.length = LengthUnit::Feet;
+    assert_eq!(format_compact_length(0.01 * units.length.factor(), units), "0.01");
+    units.length = LengthUnit::Inches;
+    assert_eq!(format_compact_length(units.length.factor() / 32., units), "0.031");
+    units.length = LengthUnit::Millimeters;
+    assert_eq!(format_compact_length(0.018, units), "18");
 }

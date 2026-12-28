@@ -47,6 +47,9 @@ pub struct Object {
     /// Unoriented axis in the object's local frame, shared by linked instances.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) grain_axis: Option<DVec3>,
+    /// Local axes of existing cuts, captured when the board rotates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) joinery_axes: Option<glam::DMat3>,
     pub kind: ObjectKind,
     pub entities: BTreeSet<u64>,
     /// Stable definition entity -> this instance's entity, retained by copies.
@@ -788,6 +791,7 @@ impl Model {
                 outliner_order: None,
                 transform: Some(crate::InstanceTransform::default()),
                 grain_axis: None,
+                joinery_axes: None,
                 name: if name.trim().is_empty() {
                     if component { tr!("core.objects.component") } else { tr!("core.objects.group") }.into()
                 } else {
