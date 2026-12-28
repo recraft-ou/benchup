@@ -132,6 +132,20 @@ pub(crate) fn line(kind: &str) -> Option<&'static str> {
         "settings" => {
             "M18.39 10.37L20.87 10.48L20.87 13.52L18.39 13.63L17.68 15.37L19.35 17.2L17.2 19.35L15.37 17.68L13.63 18.39L13.52 20.87L10.48 20.87L10.37 18.39L8.63 17.68L6.8 19.35L4.65 17.2L6.32 15.37L5.61 13.63L3.13 13.52L3.13 10.48L5.61 10.37L6.32 8.63L4.65 6.8L6.8 4.65L8.63 6.32L10.37 5.61L10.48 3.13L13.52 3.13L13.63 5.61L15.37 6.32L17.2 4.65L19.35 6.8L17.68 8.63zM9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z"
         }
+        "settings_general" => {
+            "M3 6h4m4 0h10M3 12h11m4 0h3M3 18h6m4 0h8M7 4v4h4V4zM14 10v4h4v-4zM9 16v4h4v-4z"
+        }
+        "settings_mouse" => "M5 9a7 7 0 0 1 14 0v6a7 7 0 0 1-14 0zM12 6v4",
+        "settings_monitor" => "M3 4h18v13H3zM12 17v4M8 21h8",
+        "settings_cube" => "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10",
+        "settings_plug" => "M8 8V3M16 8V3M5 8h14M6 8v3a6 6 0 0 0 12 0V8M12 17v4",
+        "settings_tools" => "M4 6l4-4 8 3 5 5-4 4-5-5zM10 9l3 3-9 9-3-3z",
+        "settings_brush" => "M8 13L18 3a2 2 0 0 1 3 3L11 16zM8 13c-6-1-3 5-6 7 4 2 10 1 9-4z",
+        "settings_palette" => {
+            "M12 3a9 9 0 0 0 0 18c4 0-1-6 4-6 9 0 5-12-4-12zM7 11h1M10 7h1M15 8h1M7 15h1"
+        }
+        "settings_language" => "M2 6h13M8 3v3M5 9l7 8M12 6c0 4-5 10-9 12M12 21l5-12 5 12M14 17h6",
+        "settings_saved" => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8 12l3 3 5-6",
         "settings_stock" | "settings/stock/wood" | "materials" => {
             "M4 5h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM4 10h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM4 15h10a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-10a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z"
         }

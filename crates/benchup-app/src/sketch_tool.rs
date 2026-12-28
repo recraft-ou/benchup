@@ -2,7 +2,7 @@
 use super::*;
 use benchup_core::tr;
 use stock_settings::{
-    DimensionLockOverrides, DimensionLocks, Stock, dimension_lock_button, wood_swatch,
+    DimensionLockOverrides, DimensionLocks, Stock, dimension_input, wood_swatch,
 };
 
 #[derive(Clone, Copy)]
@@ -86,16 +86,19 @@ impl BenchUpApp {
                                 ),
                             ] {
                                 ui.horizontal(|ui| {
-                                    ui.text_label(label);
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if dimension_lock_button(ui, label, locked) {
-                                                *setting = (default == locked).then_some(!locked);
-                                            }
-                                            ui.text_label(units.format_length(value / 1000.));
-                                        },
+                                    let width = ui.available_width();
+                                    ui.add_sized(
+                                        [width * 0.40, ui.spacing().interact_size.y],
+                                        egui::Label::new(label).wrap(),
                                     );
+                                    if dimension_input(ui, label, locked, |ui| {
+                                        ui.add(
+                                            egui::Label::new(units.format_length(value / 1000.))
+                                                .truncate(),
+                                        )
+                                    }) {
+                                        *setting = (default == locked).then_some(!locked);
+                                    }
                                 });
                             }
                         });

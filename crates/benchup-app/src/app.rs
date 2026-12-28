@@ -181,6 +181,8 @@ pub(crate) mod screenshot_dialog;
 mod searchable_selector;
 #[path = "settings.rs"]
 mod settings;
+#[path = "settings_ui.rs"]
+mod settings_ui;
 #[path = "sharing.rs"]
 mod sharing;
 #[path = "shortcut_input.rs"]

@@ -52,6 +52,7 @@ pub(crate) struct Modal {
     key: &'static str,
     resizable: bool,
     dismissible: bool,
+    settings_layout: bool,
 }
 
 impl Modal {
@@ -62,6 +63,16 @@ impl Modal {
             key: id,
             resizable: false,
             dismissible: true,
+            settings_layout: false,
+        }
+    }
+
+    /// Settings has a full-height navigation rail, a single footer action,
+    /// and a language picker occupying the right end of the title bar.
+    pub(crate) fn settings() -> Self {
+        Self {
+            settings_layout: true,
+            ..Self::new("general_settings", 1098.).resizable(true)
         }
     }
 
@@ -114,7 +125,11 @@ impl Modal {
             .backdrop_color(Color32::from_black_alpha(80))
             .frame(
                 egui::Frame::popup(&ctx.global_style())
-                    .fill(colors.paper)
+                    .fill(if self.settings_layout {
+                        colors.surface
+                    } else {
+                        colors.paper
+                    })
                     .stroke(Stroke::new(1., colors.border))
                     .inner_margin(0)
                     .corner_radius(16)
@@ -134,7 +149,10 @@ impl Modal {
                     // Clamp the displayed size to the viewport. Only a resize
                     // gesture should update the preferred size.
                     let size = crate::app::modal_size(ctx, self.key)
-                        .unwrap_or(egui::vec2(self.width, 790.))
+                        .unwrap_or(egui::vec2(
+                            self.width,
+                            if self.settings_layout { 740. } else { 790. },
+                        ))
                         .max(min_size)
                         .min(max_size);
                     ui.allocate_ui_with_layout(
@@ -146,6 +164,7 @@ impl Modal {
                                 ui,
                                 id: self.id,
                                 dismissible: self.dismissible,
+                                settings_layout: self.settings_layout,
                                 resizable: true,
                             });
                             if !ui.is_sizing_pass() {
@@ -161,6 +180,7 @@ impl Modal {
                         ui,
                         id: self.id,
                         dismissible: self.dismissible,
+                        settings_layout: self.settings_layout,
                         resizable: false,
                     })
                 }
@@ -363,20 +383,31 @@ pub(crate) struct ModalSlots<'a> {
     ui: &'a mut egui::Ui,
     id: egui::Id,
     dismissible: bool,
+    settings_layout: bool,
 }
 
 impl ModalSlots<'_> {
     pub(crate) fn header(&mut self, content: impl FnOnce(&mut egui::Ui)) {
+        let margin = if self.settings_layout {
+            Margin {
+                left: 23,
+                right: 33,
+                top: 15,
+                bottom: 15,
+            }
+        } else {
+            Margin::same(20)
+        };
         let mut close_hovered = false;
         // A drag-sensing parent lets buttons in the header keep priority.
         let header =
             self.ui
                 .scope_builder(egui::UiBuilder::new().sense(egui::Sense::drag()), |ui| {
-                    egui::Frame::new().inner_margin(20).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                            if self.dismissible {
+                            if self.dismissible && !self.settings_layout {
                                 let colors = Palette::for_ui(ui);
                                 let response = ui
                                     .scope(|ui| {
@@ -469,7 +500,7 @@ impl ModalSlots<'_> {
         let max_height =
             (self.ui.ctx().content_rect().height() - self.ui.min_rect().height() - 136.).max(24.);
         let height = if self.resizable {
-            (self.ui.available_height() - 64.).max(24.)
+            (self.ui.available_height() - if self.settings_layout { 65. } else { 64. }).max(24.)
         } else {
             height.min(max_height)
         };
@@ -532,14 +563,27 @@ impl ModalSlots<'_> {
         self.divider();
         let colors = Palette::for_ui(self.ui);
         egui::Frame::new()
-            .fill(colors.canvas)
+            .fill(if self.settings_layout {
+                colors.surface
+            } else {
+                colors.canvas
+            })
             .corner_radius(egui::CornerRadius {
                 nw: 0,
                 ne: 0,
                 sw: 16,
                 se: 16,
             })
-            .inner_margin(Margin::symmetric(20, 14))
+            .inner_margin(if self.settings_layout {
+                Margin {
+                    left: 23,
+                    right: 33,
+                    top: 15,
+                    bottom: 15,
+                }
+            } else {
+                Margin::symmetric(20, 14)
+            })
             .show(self.ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
