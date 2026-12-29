@@ -44,6 +44,13 @@ extern "C" {
     fn toggle_fullscreen() -> js_sys::Promise;
 }
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = window, js_name = benchupSetTitle)]
+    fn set_browser_title(title: &str);
+}
+
 fn dv(p: Vec2) -> DVec2 {
     DVec2::new(p.x as f64, p.y as f64)
 }
@@ -10132,15 +10139,10 @@ impl eframe::App for BenchUpApp {
             inspector_order_before != self.inspector_order,
         );
         #[cfg(target_arch = "wasm32")]
-        if let Some(document) = web_sys::window().and_then(|window| window.document()) {
-            let title = if self.project.start_open {
-                tr!("start.brand").to_owned()
-            } else {
-                tr!("app.benchup", self.doc.name)
-            };
-            if document.title() != title {
-                document.set_title(&title);
-            }
+        if self.project.start_open {
+            set_browser_title(tr!("start.brand"));
+        } else {
+            set_browser_title(&tr!("app.benchup", self.doc.name));
         }
         if self.general_settings.autosave
             && let Some(since) = self.dirty_since

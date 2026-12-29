@@ -30,13 +30,14 @@ test('Trunk is configured to use the measured download initializer', () => {
 test('the loader shows the current release version through the startup catalog', async () => {
     const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
     assert.match(html, /rel="copy-file" href="assets\/release-notes\.json" data-target-path="assets"/);
+    const browserTitle = html.match(/<script id="browser-title">([\s\S]*?)<\/script>/)[1];
     const startup = html.match(/<script id="startup-messages">([\s\S]*?)<\/script>/)[1];
     const french = JSON.parse(readFileSync(new URL('../assets/i18n/fr_FR.json', import.meta.url)));
     const releases = JSON.parse(readFileSync(new URL('../assets/release-notes.json', import.meta.url)));
     const version = {hidden: true};
     const nodes = {'benchup-canvas': {setAttribute() {}}, 'loading-label': {}, 'loading-version': version};
-    await runInNewContext(startup, {
-        window: {}, language: 'fr_FR', document: {getElementById: id => nodes[id]},
+    await runInNewContext(browserTitle + startup, {
+        window: {location: {port: ''}}, language: 'fr_FR', document: {title: 'BenchUp', getElementById: id => nodes[id]},
         fetch: async path => ({ok: true, json: async () => path === 'assets/release-notes.json' ? releases : french}),
     });
     assert.equal(version.hidden, false);
