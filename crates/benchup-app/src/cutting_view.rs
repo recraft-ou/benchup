@@ -226,6 +226,9 @@ pub(crate) fn show(
                     }
                     1 => {
                         cell.text_label(row.names.join(", "));
+                        if let Some(text) = cutting_plan::mirrored_text(&row.mirrored) {
+                            cell.text_weak(text);
+                        }
                         if row.grain == Grain::ThroughThickness {
                             cell.text_weak(tr!("cutting_plan.grain_through_thickness"));
                         }

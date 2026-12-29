@@ -1241,6 +1241,7 @@
   "cutting_layout.strategy_rip_first": "Cortes longitudinais primeiro",
   "cutting_layout.strategy_rip_first_hint": "Faz primeiro cortes longitudinais inteiros ao longo do comprimento da chapa e depois os transversais dentro de cada faixa.",
   "cutting_plan.approx_nominal": "Aprox. {stock} nominal",
+  "cutting_plan.mirrored": "{count} + {mirrored} espelhadas",
   "cutting_plan.board": "TÁBUA",
   "cutting_plan.boards_required": {
     "one": "Matéria-prima necessária: {count} tábua | Espessura da serra: {kerf}",

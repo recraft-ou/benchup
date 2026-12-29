@@ -34,7 +34,7 @@ fn all_pdf_exports_use_the_standard_header_and_keep_content_below_it() {
         species: None,
     };
     let plan = CuttingPlan {
-        groups: vec![CutGroup {
+        groups: vec![CutGroup { mirrored: Vec::new(),
             material,
             material_id: None,
             dimensions: [190, 1400, 8500],

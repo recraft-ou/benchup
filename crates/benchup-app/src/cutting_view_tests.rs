@@ -233,7 +233,7 @@ fn material_cost_shows_a_dash_without_prices_and_marks_partial_totals() {
 fn selected_pieces_have_a_readable_outline_on_light_and_dark_materials() {
     use crate::test_ui::ContextExt as _;
     let section = section(&board_catalog(10.), &[piece(10000, 500, 1)]);
-    let rows = [CutRow {
+    let rows = [CutRow { mirrored: Vec::new(),
         mark: 0,
         names: vec!["Shelf".into()],
         dimensions: [10000, 500, 100],

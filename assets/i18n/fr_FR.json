@@ -1241,6 +1241,7 @@
   "cutting_layout.strategy_rip_first": "Refente d'abord",
   "cutting_layout.strategy_rip_first_hint": "Fait d'abord des refentes sur toute la longueur du panneau, puis des tronçonnages dans chaque bande.",
   "cutting_plan.approx_nominal": "Env. {stock} nominal",
+  "cutting_plan.mirrored": "{count} + {mirrored} en miroir",
   "cutting_plan.board": "PLANCHE",
   "cutting_plan.boards_required": {
     "one": "Bois brut nécessaire : {count} planche | Trait de scie : {kerf}",

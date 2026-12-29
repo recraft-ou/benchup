@@ -4,7 +4,7 @@
 pub(crate) mod cnc;
 use benchup_core::tr;
 use crate::cutting_layout::{self, Settings as LayoutSettings};
-use benchup_core::{DVec3, Model};
+use benchup_core::{DVec3, Model, part_box::{PartBox, entity_vertices, project, projected_bounds, same_size}, part_groups::{Kind, PartGroups}};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
@@ -36,6 +36,8 @@ pub(crate) struct CutGroup {
     pub(crate) joinery: BTreeMap<usize, Vec<JointLine>>,
     /// The object that holds each piece, in the order of `parts`. Loose geometry has none.
     pub(crate) objects: Vec<Option<u64>>,
+    /// Shapes made both left and right among the pieces.
+    pub(crate) mirrored: Vec<Kind>,
 }
 
 #[derive(Debug)]
@@ -97,6 +99,7 @@ pub(crate) struct CutRow {
     pub quantity: usize,
     /// The object of each piece, indexed like layout placements' `part_index`.
     pub objects: Vec<Option<u64>>,
+    pub mirrored: Vec<Kind>,
     /// Source paths retained for checking grouping provenance in tests.
     #[cfg(test)]
     pub parts: Vec<String>,
@@ -184,7 +187,9 @@ impl CuttingPlan {
         selected: &BTreeSet<u64>,
         settings: LayoutSettings,
     ) -> Result<Self, String> {
-        Self::require_parts(Self::collect_parts(model, selected, false, settings).0)
+        let mut plan = Self::require_parts(Self::collect_parts(model, selected, false, settings).0)?;
+        plan.find_mirrored(model);
+        Ok(plan)
     }
 
     /// Estimates ignore unassigned geometry entirely, including omission counts.
@@ -211,6 +216,20 @@ impl CuttingPlan {
             true,
             LayoutSettings { show_joinery: false, ..settings },
         )
+    }
+
+    /// Equal blanks can become left and right pieces.
+    fn find_mirrored(&mut self, model: &Model) {
+        if self.groups.iter().all(|group| group.objects.len() < 2) {
+            return;
+        }
+        let evaluated = model.has_machining().then(|| model.evaluate_joinery());
+        let shapes = PartGroups::new(model, evaluated.as_ref());
+        for group in &mut self.groups {
+            let ids: BTreeSet<u64> = group.objects.iter().flatten().copied().collect();
+            group.mirrored = shapes.kinds(ids);
+            group.mirrored.retain(|kind| !kind.mirrored.is_empty());
+        }
     }
 
     fn require_parts(plan: Self) -> Result<Self, String> {
@@ -318,6 +337,22 @@ impl CuttingPlan {
                 parts.push((path.join("/"), part, included, material, scope));
             }
         }
+        // Pieces on two sides of a rounding step are the same size.
+        let mut sizes: Vec<([f64; 3], [u64; 3])> = Vec::new();
+        for (_, part, ..) in &parts {
+            let size = (part.bounds.1 - part.bounds.0).to_array();
+            match sizes.iter_mut().find(|(first, _)| same_size(*first, size)) {
+                // The smallest, so that rounding up never outgrows the stock.
+                Some((_, smallest)) => *smallest = std::array::from_fn(|i| smallest[i].min(part.dimensions[i])),
+                None => sizes.push((size, part.dimensions)),
+            }
+        }
+        for (_, part, ..) in &mut parts {
+            let size = (part.bounds.1 - part.bounds.0).to_array();
+            if let Some((_, shared)) = sizes.iter().find(|(first, _)| same_size(*first, size)) {
+                part.dimensions = *shared;
+            }
+        }
         // Infer a common cutting direction from the longest visible blank in
         // each named group and thickness. Include unselected parts so selecting
         // just a short cut does not change its width/length assignment.
@@ -371,7 +406,7 @@ impl CuttingPlan {
                     material: material.1.clone(), material_id: material.0,
                     dimensions, rectangular: part.rectangular,
                     parts: Vec::new(), grain: part.grain, joinery: BTreeMap::new(),
-                    objects: Vec::new(),
+                    objects: Vec::new(), mirrored: Vec::new(),
                 });
             if let Some(segments) = scope.and_then(|id| cuts.get(&id)) {
                 let lines = project_joinery(part, segments);
@@ -435,6 +470,7 @@ impl CuttingPlan {
                             #[cfg(test)]
                             parts: group.parts.clone(),
                             objects: group.objects.clone(),
+                            mirrored: group.mirrored.clone(),
                         })
                         .collect();
                     MaterialSection {
@@ -639,6 +675,15 @@ pub(crate) fn piece_mark(index: usize) -> String {
     format!("P{:03}", index + 1)
 }
 
+/// How many pieces of a row are made left and right, or None when all are alike.
+pub(crate) fn mirrored_text(mirrored: &[Kind]) -> Option<String> {
+    let pairs: Vec<_> = mirrored
+        .iter()
+        .map(|kind| tr!("cutting_plan.mirrored", count = kind.ids.len(), mirrored = kind.mirrored.len()).to_string())
+        .collect();
+    (!pairs.is_empty()).then(|| pairs.join(", "))
+}
+
 fn automatic_group_name(name: &str) -> bool {
     name.strip_prefix("Group")
         .and_then(|suffix| suffix.trim_start().strip_prefix('#'))
@@ -708,6 +753,10 @@ fn cut_row(pdf: &mut Pdf, index: usize, group: &CutGroup, colored: bool) {
         if !continued {
             if let Some(stock) = nominal_stock(t, w) {
                 pdf.text(330., pdf.y, 8., &tr!("cutting_plan.approx_nominal", stock = stock));
+                pdf.y -= 12.;
+            }
+            if let Some(text) = mirrored_text(&group.mirrored) {
+                pdf.text(286., pdf.y, 8., &text);
                 pdf.y -= 12.;
             }
             if !group.rectangular {
@@ -1013,83 +1062,11 @@ fn draw_layout(
     }
 }
 
-fn entity_vertices(model: &Model, id: u64) -> BTreeSet<u64> {
-    if let Some(edge) = model.edges.get(&id) {
-        BTreeSet::from([edge.a, edge.b])
-    } else if let Some(face) = model.faces.get(&id) {
-        face.vertices
-            .iter()
-            .chain(face.holes.iter().flatten())
-            .copied()
-            .collect()
-    } else {
-        BTreeSet::new()
-    }
-}
-
 fn measure(model: &Model, entities: &BTreeSet<u64>, grain: Option<DVec3>) -> Option<MeasuredPart> {
     if !entities.iter().any(|id| model.faces.contains_key(id)) {
         return None;
     }
-    let vertices: BTreeSet<_> = entities
-        .iter()
-        .flat_map(|id| entity_vertices(model, *id))
-        .collect();
-    let origin = model.vertices.get(vertices.first()?)?.position;
-    // Work relative to a nearby origin to preserve precision far from world zero.
-    let points: Vec<_> = vertices
-        .iter()
-        .map(|id| model.vertices[id].position - origin)
-        .collect();
-    let mut directions: Vec<(DVec3, f64)> = Vec::new();
-    let mut add_direction = |a: u64, b: u64| {
-        let delta = model.vertices[&b].position - model.vertices[&a].position;
-        let Some(direction) = delta.try_normalize() else {
-            return;
-        };
-        if let Some((_, weight)) = directions
-            .iter_mut()
-            .find(|(d, _)| d.dot(direction).abs() > 1. - 1e-8)
-        {
-            *weight += delta.length();
-        } else if directions.len() < 256 {
-            directions.push((direction, delta.length()));
-        }
-    };
-    for id in entities {
-        if let Some(edge) = model.edges.get(id) {
-            add_direction(edge.a, edge.b);
-        }
-        if let Some(face) = model.faces.get(id) {
-            for ring in std::iter::once(&face.vertices).chain(face.holes.iter()) {
-                for i in 0..ring.len() {
-                    add_direction(ring[i], ring[(i + 1) % ring.len()]);
-                }
-            }
-        }
-    }
-    directions.sort_by(|a, b| b.1.total_cmp(&a.1));
-    directions.truncate(32);
-    let mut basis = [DVec3::X, DVec3::Y, DVec3::Z];
-    let mut bounds = projected_bounds(&points, basis);
-    let mut volume = (bounds.1 - bounds.0).element_product();
-    for (u, _) in &directions {
-        for (v, _) in &directions {
-            let cross = u.cross(*v);
-            if cross.length_squared() < 1e-12 {
-                continue;
-            }
-            let normal = cross.normalize();
-            let axes = [*u, normal.cross(*u), normal];
-            let candidate = projected_bounds(&points, axes);
-            let candidate_volume = (candidate.1 - candidate.0).element_product();
-            if candidate_volume < volume {
-                basis = axes;
-                bounds = candidate;
-                volume = candidate_volume;
-            }
-        }
-    }
+    let PartBox { points, origin, axes: basis, bounds } = PartBox::smallest(model, entities)?;
     let sizes = (bounds.1 - bounds.0).to_array();
     if sizes.iter().any(|v| !v.is_finite() || *v < 0.00005) {
         return None;
@@ -1120,19 +1097,6 @@ fn measure(model: &Model, entities: &BTreeSet<u64>, grain: Option<DVec3>) -> Opt
         rectangular,
         grain: direction,
     })
-}
-
-fn project(p: DVec3, axes: [DVec3; 3]) -> DVec3 {
-    DVec3::new(p.dot(axes[0]), p.dot(axes[1]), p.dot(axes[2]))
-}
-fn projected_bounds(points: &[DVec3], axes: [DVec3; 3]) -> (DVec3, DVec3) {
-    points.iter().fold(
-        (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
-        |(lo, hi), p| {
-            let p = project(*p, axes);
-            (lo.min(p), hi.max(p))
-        },
-    )
 }
 
 fn is_box(

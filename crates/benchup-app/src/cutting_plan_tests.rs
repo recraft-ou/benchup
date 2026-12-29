@@ -609,7 +609,7 @@ fn pdf_escapes_names_paginates_the_summary_and_has_valid_cross_reference_offsets
     );
     let plan = CuttingPlan {
         groups: (0..70)
-            .map(|i| CutGroup {
+            .map(|i| CutGroup { mirrored: Vec::new(),
                 material_id: None,
                 material: material(),
                 dimensions: [380, 890, 6000 + i * 10],
@@ -829,7 +829,7 @@ fn cut_list_sorts_by_group_then_descending_quantity_and_cut_length() {
             ("Beta", 3, 5000),
         ]
         .into_iter()
-        .map(|(name, quantity, length)| CutGroup {
+        .map(|(name, quantity, length)| CutGroup { mirrored: Vec::new(),
             material_id: None,
             material: material(),
             dimensions: [380, 890, length],
@@ -888,7 +888,7 @@ fn stock_grouping_preserves_visible_only_collection() {
 #[test]
 fn stock_pdf_includes_colored_coded_diagrams_and_uses_the_selected_kerf() {
     let plan = CuttingPlan {
-        groups: vec![CutGroup {
+        groups: vec![CutGroup { mirrored: Vec::new(),
             material_id: None,
             material: benchup_core::StockMaterial {
                 name: "Oak board".into(),
@@ -951,7 +951,7 @@ fn stock_pdf_includes_colored_coded_diagrams_and_uses_the_selected_kerf() {
 #[test]
 fn oversized_cuts_are_reported_without_silently_increasing_the_stock_size() {
     let plan = CuttingPlan {
-        groups: vec![CutGroup {
+        groups: vec![CutGroup { mirrored: Vec::new(),
             material_id: None,
             material: material(),
             dimensions: [180, 13000, 30000],
@@ -1029,7 +1029,7 @@ fn group_column_deduplicates_paths_wraps_long_names_and_handles_unnamed_parts() 
     for name in ["Group", "Group#", "Group#Leg", "MyGroup#42"] {
         assert!(!automatic_group_name(name));
     }
-    let group = CutGroup {
+    let group = CutGroup { mirrored: Vec::new(),
         material_id: None,
         material: material(),
         dimensions: [180, 3000, 6000],
@@ -1040,14 +1040,14 @@ fn group_column_deduplicates_paths_wraps_long_names_and_handles_unnamed_parts() 
         parts: vec!["Bench/Frame/Leg".into(), "Bench/Frame/Leg".into()],
     };
     assert_eq!(group_lines(&group), ["Bench/Frame/Leg"]);
-    let group = CutGroup {
+    let group = CutGroup { mirrored: Vec::new(),
         material_id: None,
         parts: vec!["".into()],
         ..group
     };
     assert_eq!(group_lines(&group), ["-"]);
     let long = "LongParent/".repeat(200);
-    let group = CutGroup {
+    let group = CutGroup { mirrored: Vec::new(),
         material_id: None,
         parts: vec![long.clone()],
         ..group
@@ -1074,7 +1074,7 @@ fn assigned_stock_rejects_cuts_that_exceed_thickness_or_width() {
         ([380, 900, 5000], false),
     ] {
         let plan = CuttingPlan {
-            groups: vec![CutGroup {
+            groups: vec![CutGroup { mirrored: Vec::new(),
                 material_id: None,
                 material: benchup_core::StockMaterial {
                     name: "Narrow stock".into(),
@@ -1113,6 +1113,50 @@ fn assigned_stock_rejects_cuts_that_exceed_thickness_or_width() {
 }
 
 #[test]
+fn equal_pieces_stay_in_one_row_across_a_rounding_step() {
+    let mut model = Model::default();
+    // 3/4 inch is 19.05 mm, halfway between two tenths.
+    for (i, side) in [0.0190499, 0.0190501, 0.0192].into_iter().enumerate() {
+        add_board(&mut model, DVec3::new(0.3, side, side), DVec3::Y * i as f64, "Pin", false);
+    }
+    let plan = CuttingPlan::collect(&model, &BTreeSet::new()).unwrap();
+    let rows: Vec<_> = plan.groups.iter().map(|group| (group.dimensions, group.parts.len())).collect();
+    assert_eq!(rows, [([190, 190, 3000], 2), ([192, 192, 3000], 1)]);
+}
+
+#[test]
+fn left_and_right_pieces_are_counted_in_one_row() {
+    let mut model = Model::default();
+    let ids = [0., 1., 2.].map(|y| add_board(&mut model, DVec3::new(0.9, 0.2, 0.1), DVec3::Y * y, "Girt", false));
+    let view = |model: &Model| CuttingPlan::collect(model, &BTreeSet::new()).unwrap().view(LayoutSettings::default());
+    assert!(view(&model).sections[0].rows[0].mirrored.is_empty());
+    // A slanted corner at one end makes the girts differ once turned.
+    let corners: Vec<_> = ids.iter().enumerate().map(|(i, id)| {
+        let end = if i == 0 { 0. } else { 0.9 };
+        model.selection_vertices(&BTreeSet::from([*id])).into_iter()
+            .filter(|v| {
+                let p = model.vertices[v].position;
+                (p.x - end).abs() < 1e-9 && (p.y - i as f64).abs() < 1e-9
+            }).collect::<Vec<_>>()
+    }).collect();
+    for (i, corners) in corners.iter().enumerate() {
+        for v in corners {
+            model.vertices.get_mut(v).unwrap().position.x += if i == 0 { 0.05 } else { -0.05 };
+        }
+    }
+    for id in ids {
+        model.objects.get_mut(&id).unwrap().reference_faces =
+            benchup_core::ReferenceFaces { primary: Some(DVec3::Z), secondary: Some(DVec3::Y), zero_end: None };
+    }
+    let row = &view(&model).sections[0].rows[0];
+    assert_eq!((row.quantity, row.mirrored.len()), (3, 1));
+    assert_eq!((&row.mirrored[0].ids, &row.mirrored[0].mirrored), (&vec![ids[0]], &vec![ids[1], ids[2]]));
+    assert_eq!(mirrored_text(&row.mirrored).unwrap(), "1 + 2 mirrored");
+    let plan = CuttingPlan::collect(&model, &BTreeSet::new()).unwrap();
+    assert!(String::from_utf8(plan.pdf("Girts", false, true)).unwrap().contains("1 + 2 mirrored"));
+}
+
+#[test]
 fn material_ids_keep_identical_catalog_entries_in_separate_cut_groups() {
     let mut model = Model::default();
     let a = add_board(
@@ -1147,7 +1191,7 @@ fn material_ids_keep_identical_catalog_entries_in_separate_cut_groups() {
 
 #[test]
 fn view_agrees_with_the_estimates_and_pdf_on_sheets_and_oversized_cuts() {
-    let group = |dimensions: [u64; 3], parts: usize| CutGroup {
+    let group = |dimensions: [u64; 3], parts: usize| CutGroup { mirrored: Vec::new(),
         material_id: None,
         material: material(),
         dimensions,

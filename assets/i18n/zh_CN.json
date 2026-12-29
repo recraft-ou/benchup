@@ -1241,6 +1241,7 @@
   "cutting_layout.strategy_rip_first": "先纵切",
   "cutting_layout.strategy_rip_first_hint": "先沿板材长度方向做整长纵切，再在每个条带内横切。",
   "cutting_plan.approx_nominal": "约 {stock} 标称",
+  "cutting_plan.mirrored": "{count} + 镜像 {mirrored}",
   "cutting_plan.board": "板材",
   "cutting_plan.boards_required": {
     "one": "所需原料：{count} 块板材 | 锯缝：{kerf}",

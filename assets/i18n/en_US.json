@@ -1241,6 +1241,7 @@
   "cutting_layout.strategy_rip_first": "Rip first",
   "cutting_layout.strategy_rip_first_hint": "Makes full-length rips along the stock length first, then crosscuts inside each strip.",
   "cutting_plan.approx_nominal": "Approx. {stock} nominal",
+  "cutting_plan.mirrored": "{count} + {mirrored} mirrored",
   "cutting_plan.board": "BOARD",
   "cutting_plan.boards_required": {
     "one": "Stock required: {count} board | Saw kerf: {kerf}",

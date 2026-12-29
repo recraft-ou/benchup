@@ -38,9 +38,7 @@ pub(crate) mod layout;
 #[cfg(test)]
 use benchup_core::document::DrawingSection;
 use benchup_core::document::{DrawingTool, DrawingTolerance, DrawingTolerances};
-#[path = "drawing_part_groups.rs"]
-mod part_groups;
-use part_groups::PartGroups;
+use benchup_core::part_groups::PartGroups;
 #[path = "drawings_agent.rs"]
 mod agent;
 pub(super) use agent::{AgentSet, call as agent_call, geometry as agent_geometry};

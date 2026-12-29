@@ -473,7 +473,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "get_cut_list",
-            "Cut list: boards grouped by material, blank size and cut allowance, with quantities and area totals per material. length_mm includes the allowance; finished_length_mm is the model length before allowance.",
+            "Cut list: boards grouped by material, blank size and cut allowance, with quantities and area totals per material. length_mm includes the allowance; finished_length_mm is the model length before allowance. Boards are measured along themselves, also when they stand at an angle. mirrored_pairs lists the pieces of a row that are made left and right: the same shape only as a mirror image, or the same shape with its reference faces (set_reference_faces) on the other side.",
             json!({}),
             &[],
         ),

@@ -986,6 +986,71 @@ fn cut_list_uses_materials_set_on_groups() {
     assert!(check["issues"].as_array().unwrap().iter().all(|i| i["kind"] != "no_material"), "{check}");
 }
 
+/// A flat outline (metres) at `x`, made into a 76.2 mm thick part without any
+/// record of how it is turned, as imported parts are.
+fn outline_part(model: &mut Model, name: &str, x: f64, outline: &[[f64; 2]]) -> u64 {
+    let at = |[u, v]: [f64; 2]| DVec3::new(x + u, v, 0.);
+    let (roots, faces) = (model.root_entities(), model.faces.keys().copied().collect::<BTreeSet<_>>());
+    for i in 0..outline.len() {
+        model.add_edge(at(outline[i]), at(outline[(i + 1) % outline.len()])).unwrap();
+    }
+    let face = *model.faces.keys().find(|id| !faces.contains(id)).unwrap();
+    let normal = benchup_core::faces::plane(model, &model.faces[&face].vertices).unwrap().normal;
+    model.push_pull(face, 0.0762 / normal.z).unwrap();
+    let ids = model.root_entities().difference(&roots).copied().collect();
+    model.make_object(&ids, false, name).unwrap()
+}
+
+#[test]
+fn cut_list_measures_a_brace_along_itself() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    // A 3x5 brace at 45 degrees whose ends are cut square to the post and the beam.
+    let (outer, housing) = (0.9, 0.0127);
+    let inner = outer - 0.127 * 2_f64.sqrt();
+    outline_part(&mut model, "Brace", 0., &[
+        [-housing, inner + housing], [-housing, outer], [0., outer], [outer, 0.], [outer, -housing], [inner + housing, -housing],
+    ]);
+    let cut = ok(&mut model, &mut env, "get_cut_list", json!({})).result;
+    let piece = &cut["pieces"][0];
+    let length = ((outer + housing) * 2_f64.sqrt() * 10_000.).round() / 10.;
+    assert_eq!((&piece["thickness_mm"], &piece["width_mm"], &piece["length_mm"]), (&json!(76.2), &json!(127.0), &json!(length)), "{cut}");
+}
+
+#[test]
+fn cut_list_keeps_equal_pieces_together_across_a_rounding_step() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    // 3/4 inch is 19.05 mm, halfway between two tenths.
+    let a = board(&mut model, &mut env, "Pin 1", [0., 0., 0.], [254., 19.0499, 19.0499]);
+    let b = board(&mut model, &mut env, "Pin 2", [0., 100., 0.], [254., 19.0501, 19.0501]);
+    board(&mut model, &mut env, "Thicker", [0., 200., 0.], [254., 19.15, 19.15]);
+    let cut = ok(&mut model, &mut env, "get_cut_list", json!({})).result;
+    let pieces = cut["pieces"].as_array().unwrap();
+    assert_eq!(pieces.len(), 2, "{cut}");
+    assert_eq!((&pieces[0]["quantity"], &pieces[0]["ids"]), (&json!(2), &json!([a, b])));
+    assert_eq!(pieces[0]["thickness_mm"], 19.0);
+}
+
+#[test]
+fn cut_list_counts_left_and_right_pieces() {
+    let (mut model, mut env) = (Model::default(), ToolEnv::default());
+    let left = [[0., 0.], [1., 0.], [1., 0.2], [0.1, 0.2], [0., 0.1]];
+    let a = outline_part(&mut model, "Post", 0., &left);
+    let b = outline_part(&mut model, "Post", 2., &left);
+    let plain = ok(&mut model, &mut env, "get_cut_list", json!({})).result;
+    assert_eq!(plain["pieces"][0]["quantity"], 2);
+    assert!(plain["pieces"][0].get("mirrored_pairs").is_none(), "{plain}");
+    // The same post for the other side: only the faces to lay out from differ.
+    for id in [a, b] {
+        ok(&mut model, &mut env, "set_reference_faces", json!({"id": id, "primary": "+z", "secondary": "-y"}));
+    }
+    let c = outline_part(&mut model, "Post", 4., &left);
+    ok(&mut model, &mut env, "set_reference_faces", json!({"id": c, "primary": "-z", "secondary": "-y"}));
+    let cut = ok(&mut model, &mut env, "get_cut_list", json!({})).result;
+    let piece = &cut["pieces"][0];
+    assert_eq!((&cut["pieces"].as_array().unwrap().len(), &piece["quantity"]), (&1, &json!(3)), "{cut}");
+    assert_eq!(piece["mirrored_pairs"], json!([{"quantity": 2, "ids": [a, b], "mirrored_quantity": 1, "mirrored_ids": [c]}]));
+}
+
 #[test]
 fn same_named_materials_are_told_apart_by_assignment() {
     let (mut model, mut env) = (Model::default(), ToolEnv::default());

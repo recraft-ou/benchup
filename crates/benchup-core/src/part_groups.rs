@@ -1,5 +1,6 @@
-//! Match shop parts in model space before choosing one drawing per shape.
-use benchup_core::{
+//! Which parts are the same piece to make: the same shape when turned, with the
+//! same faces to lay out from. Drawings and the cut list share this.
+use crate::{
     DVec3, Model, Object,
     connections::ConnectionOperation,
     faces::canonical_ring,
@@ -9,10 +10,10 @@ use benchup_core::{
 use glam::{DMat3, DQuat};
 use std::collections::{BTreeMap, BTreeSet};
 
-const TOLERANCE: f64 = benchup_core::document::EPS;
+const TOLERANCE: f64 = crate::document::EPS;
 
 #[derive(Default)]
-pub(super) struct PartGroups {
+pub struct PartGroups {
     representatives: BTreeMap<u64, u64>,
     quantities: BTreeMap<u64, usize>,
     /// The groups that are each other's mirror image.
@@ -22,16 +23,23 @@ pub(super) struct PartGroups {
 /// Sides are kept in each part's own frame, so a front and a back wall log can
 /// name them differently while being the same piece to cut.
 fn same_treatment(
-    a: Option<&benchup_core::surface_treatment::Settings>,
-    b: Option<&benchup_core::surface_treatment::Settings>,
+    a: Option<&crate::surface_treatment::Settings>,
+    b: Option<&crate::surface_treatment::Settings>,
 ) -> bool {
     let (Some(a), Some(b)) = (a, b) else { return a == b };
     a.sides.len() == b.sides.len()
-        && benchup_core::surface_treatment::Settings { sides: b.sides.clone(), ..a.clone() } == *b
+        && crate::surface_treatment::Settings { sides: b.sides.clone(), ..a.clone() } == *b
+}
+
+/// Pieces of one shape, and the pieces that are its mirror image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kind {
+    pub ids: Vec<u64>,
+    pub mirrored: Vec<u64>,
 }
 
 impl PartGroups {
-    pub(super) fn new(model: &Model, evaluated: Option<&GeometryEvaluation>) -> Self {
+    pub fn new(model: &Model, evaluated: Option<&GeometryEvaluation>) -> Self {
         let parents: BTreeMap<_, _> = model
             .objects
             .values()
@@ -64,7 +72,15 @@ impl PartGroups {
         let finished_hidden = evaluated.map(|result| result.model.hidden_entities());
         let mut groups = Self::default();
         let mut buckets = BTreeMap::<_, Vec<(u64, Part<'_>)>>::new();
-        for (&id, object) in &model.objects {
+        // Parts with reference faces come first: an unmarked part can be laid
+        // out either way, so it joins a marked one and never the reverse.
+        let marked = |object: &Object| {
+            let faces = object.reference_faces;
+            usize::from(faces.primary.is_some()) + usize::from(faces.secondary.is_some())
+        };
+        let mut objects: Vec<_> = model.objects.iter().collect();
+        objects.sort_by_key(|(_, object)| std::cmp::Reverse(marked(object)));
+        for (&id, object) in objects {
             if failed.contains(&id)
                 || hidden.contains(&id)
                 || object.entities.iter().any(|entity| {
@@ -101,6 +117,7 @@ impl PartGroups {
                 center,
                 grain,
                 joints: joints.remove(&id).unwrap_or_default(),
+                references: reference_directions(object),
             };
             let equivalent = bucket.iter().find(|(other, candidate)| {
                 let other_treatment =
@@ -133,16 +150,33 @@ impl PartGroups {
         groups
     }
 
-    pub(super) fn representative(&self, id: u64) -> u64 {
+    pub fn representative(&self, id: u64) -> u64 {
         self.representatives.get(&id).copied().unwrap_or(id)
     }
 
     /// How many pieces are the mirror image of this one.
-    pub(super) fn mirrored(&self, id: u64) -> usize {
+    pub fn mirrored(&self, id: u64) -> usize {
         self.mirrors.get(&self.representative(id)).map_or(0, |twin| self.quantity(*twin))
     }
 
-    pub(super) fn quantity(&self, id: u64) -> usize {
+    /// The different shapes among `ids`, each with its mirror images among them.
+    pub fn kinds(&self, ids: impl IntoIterator<Item = u64>) -> Vec<Kind> {
+        let mut kinds: Vec<(u64, Kind)> = Vec::new();
+        for id in ids {
+            let shape = self.representative(id);
+            let twin = self.mirrors.get(&shape);
+            if let Some((_, kind)) = kinds.iter_mut().find(|(first, _)| *first == shape) {
+                kind.ids.push(id);
+            } else if let Some((_, kind)) = kinds.iter_mut().find(|(first, _)| Some(first) == twin) {
+                kind.mirrored.push(id);
+            } else {
+                kinds.push((shape, Kind { ids: vec![id], mirrored: Vec::new() }));
+            }
+        }
+        kinds.into_iter().map(|(_, kind)| kind).collect()
+    }
+
+    pub fn quantity(&self, id: u64) -> usize {
         self.quantities
             .get(&self.representative(id))
             .copied()
@@ -156,6 +190,18 @@ struct Part<'a> {
     center: DVec3,
     grain: Option<DVec3>,
     joints: Vec<&'a JointSettings>,
+    /// World directions of the faces the part is laid out from. Which of the
+    /// two is called primary does not change the piece.
+    references: Vec<DVec3>,
+}
+
+fn reference_directions(object: &Object) -> Vec<DVec3> {
+    let to_world = object.transform.unwrap_or_default().linear().inverse().transpose();
+    [object.reference_faces.primary, object.reference_faces.secondary]
+        .into_iter()
+        .flatten()
+        .filter_map(|side| (to_world * side).try_normalize())
+        .collect()
 }
 
 impl Part<'_> {
@@ -167,6 +213,7 @@ impl Part<'_> {
             center: -self.center,
             grain: self.grain,
             joints: self.joints.clone(),
+            references: self.references.iter().map(|side| -*side).collect(),
         }
     }
 
@@ -189,6 +236,15 @@ impl Part<'_> {
                 (Some(a), Some(b)) if (rotation * a).cross(b).length() <= TOLERANCE => {}
                 (None, None) => {}
                 _ => return false,
+            }
+            // Turned right, the piece must be laid out from the same faces.
+            let (few, many, turn) = if self.references.len() <= other.references.len() {
+                (&self.references, &other.references, rotation)
+            } else {
+                (&other.references, &self.references, rotation.transpose())
+            };
+            if !few.iter().all(|side| many.iter().any(|other| (turn * *side).distance(*other) < 0.01)) {
+                return false;
             }
             self.stock.matches(&other.stock, move_point)
                 && self
@@ -463,7 +519,7 @@ mod tests {
                 model.add_edge(at + outline[i], at + outline[(i + 1) % 4]).unwrap();
             }
             let face = *model.faces.keys().find(|id| !faces.contains(id)).unwrap();
-            let normal = benchup_core::faces::plane(&model, &model.faces[&face].vertices).unwrap().normal;
+            let normal = crate::faces::plane(&model, &model.faces[&face].vertices).unwrap().normal;
             model.push_pull(face, 0.05 / normal.z).unwrap();
             // A painted top tells top from bottom.
             let ids: BTreeSet<_> = model.root_entities().difference(&before).copied().collect();
@@ -478,7 +534,53 @@ mod tests {
         assert_eq!(groups.quantity(a), 2);
         assert_eq!(groups.representative(b), groups.representative(a));
         assert_eq!((groups.mirrored(a), groups.mirrored(c)), (1, 2));
-        let (alone, id) = super::super::tests::drawing_board(DVec3::new(2., 0.2, 0.1));
-        assert_eq!(PartGroups::new(&alone, None).mirrored(id), 0);
+    }
+
+    /// Pointed at one end and even about both middle planes, so it looks the same
+    /// turned upside down.
+    fn pointed(model: &mut Model, x: f64) -> u64 {
+        let at = DVec3::X * x;
+        let outline = [[0., 0.], [1.9, 0.], [2., 0.1], [1.9, 0.2], [0., 0.2]].map(|[x, y]| at + DVec3::new(x, y, 0.));
+        let (roots, faces) = (model.root_entities(), model.faces.keys().copied().collect::<BTreeSet<_>>());
+        for i in 0..5 {
+            model.add_edge(outline[i], outline[(i + 1) % 5]).unwrap();
+        }
+        let face = *model.faces.keys().find(|id| !faces.contains(id)).unwrap();
+        model.push_pull(face, 0.05).unwrap();
+        let ids = model.root_entities().difference(&roots).copied().collect();
+        model.make_object(&ids, false, "Girt").unwrap()
+    }
+
+    #[test]
+    fn reference_faces_tell_left_from_right() {
+        let mut model = Model::default();
+        let parts = [0., 3., 6., 9.].map(|x| pointed(&mut model, x));
+        assert_eq!(PartGroups::new(&model, None).quantity(parts[0]), 4);
+        let mut mark = |id, primary, secondary| {
+            model.objects.get_mut(&id).unwrap().reference_faces =
+                crate::ReferenceFaces { primary: Some(primary), secondary: Some(secondary), zero_end: None };
+        };
+        mark(parts[1], DVec3::Z, DVec3::Y);
+        mark(parts[2], DVec3::Z, DVec3::NEG_Y);
+        // Turned half round about its length and with the two faces named the other way.
+        mark(parts[3], DVec3::NEG_Y, DVec3::NEG_Z);
+        let groups = PartGroups::new(&model, None);
+        // An unmarked part can still be laid out either way.
+        assert_eq!(groups.quantity(parts[0]), 3);
+        assert_eq!(groups.representative(parts[3]), groups.representative(parts[1]));
+        assert_eq!((groups.quantity(parts[2]), groups.mirrored(parts[2])), (1, 3));
+    }
+
+    #[test]
+    fn kinds_lists_each_shape_with_its_mirror_image() {
+        let mut model = Model::default();
+        let parts = [0., 3., 6.].map(|x| pointed(&mut model, x));
+        for (id, side) in [(parts[0], DVec3::Y), (parts[1], DVec3::NEG_Y), (parts[2], DVec3::NEG_Y)] {
+            model.objects.get_mut(&id).unwrap().reference_faces =
+                crate::ReferenceFaces { primary: Some(DVec3::Z), secondary: Some(side), zero_end: None };
+        }
+        let groups = PartGroups::new(&model, None);
+        assert_eq!(groups.kinds(parts), [Kind { ids: vec![parts[0]], mirrored: vec![parts[1], parts[2]] }]);
+        assert_eq!(groups.kinds([parts[0]]), [Kind { ids: vec![parts[0]], mirrored: vec![] }]);
     }
 }

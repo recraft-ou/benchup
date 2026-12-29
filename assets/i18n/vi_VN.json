@@ -1241,6 +1241,7 @@
   "cutting_layout.strategy_rip_first": "Xẻ dọc trước",
   "cutting_layout.strategy_rip_first_hint": "Xẻ dọc hết chiều dài phôi trước, sau đó cắt ngang trong từng dải.",
   "cutting_plan.approx_nominal": "Kích thước danh nghĩa xấp xỉ: {stock}",
+  "cutting_plan.mirrored": "{count} + {mirrored} đối xứng gương",
   "cutting_plan.board": "VÁN",
   "cutting_plan.boards_required": {
     "one": "Cần {count} tấm ván | Mạch cưa: {kerf}",

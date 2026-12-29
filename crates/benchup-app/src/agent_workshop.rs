@@ -174,8 +174,12 @@ fn section_json(
         .iter()
         .map(|row| {
             let [thickness_mm, width_mm, length_mm] = row.dimensions.map(mm);
+            let mirrored: Vec<_> = row.mirrored.iter()
+                .map(|kind| json!({"ids": kind.ids, "mirrored_ids": kind.mirrored}))
+                .collect();
             json!({
                 "mark": piece_mark(row.mark),
+                "mirrored_pairs": mirrored,
                 "names": row.names,
                 "ids": row.objects.iter().flatten().collect::<Vec<_>>(),
                 "quantity": row.quantity,

@@ -2,7 +2,7 @@
 //! a check for problems such as overlapping boards without a joint.
 use crate::parallel::map_parallel;
 use crate::scene::{self, mm, point_mm};
-use benchup_core::{DVec3, Model, StockMaterial, connections::ConnectionOperation, joinery::{JointKind, JointSettings}};
+use benchup_core::{DVec3, Model, StockMaterial, part_box::{PartBox, projected_bounds, same_size}, part_groups::PartGroups, connections::ConnectionOperation, joinery::{JointKind, JointSettings}};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,9 +22,17 @@ fn boards(model: &Model) -> Vec<u64> {
 /// grain when it is set, otherwise the longest side), in metres.
 fn blank(model: &Model, id: u64) -> Option<[f64; 3]> {
     let frame = model.joinery_frame(id).ok()?;
-    let (lo, hi) = frame.bounds(model, id)?;
-    let extent = hi - lo;
-    let axes: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z].map(|a| (frame.world(a) - frame.world(DVec3::ZERO)).normalize_or_zero());
+    let mut axes: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z].map(|a| (frame.world(a) - frame.world(DVec3::ZERO)).normalize_or_zero());
+    let smallest = PartBox::smallest(model, &model.objects[&id].entities)?;
+    let (lo, hi) = projected_bounds(&smallest.points, axes);
+    let mut extent = hi - lo;
+    // The frame can follow the sawn end of an angled part, such as a brace,
+    // instead of its length. A round part keeps its frame: turning a dowel's
+    // facets saves a few percent, but the dowel is not thinner for it.
+    let tight = smallest.bounds.1 - smallest.bounds.0;
+    if tight.element_product() < 0.9 * extent.element_product() {
+        (axes, extent) = (smallest.axes, tight);
+    }
     let mut order = [0, 1, 2];
     order.sort_by(|a, b| extent[*a].total_cmp(&extent[*b]));
     let thickness = order[0];
@@ -70,39 +78,70 @@ pub(crate) fn cut_list_for(model: &Model, scope: Option<&BTreeSet<u64>>) -> Valu
     // A material is its name and stock size, so same-named materials of
     // different sizes stay apart; `None` is unassigned.
     type Material = Option<(String, [u64; 3])>;
-    /// Count, names and ids of the boards of one material and blank size.
-    type Group = (usize, BTreeSet<String>, Vec<u64>);
-    let mut groups: BTreeMap<(Material, [i64; 3], u32), Group> = BTreeMap::new();
+    struct Group {
+        material: Material,
+        allowance: u32,
+        /// Of the first board, to compare the others with.
+        size: [f64; 3],
+        smallest: [f64; 3],
+        ids: Vec<u64>,
+    }
+    let ids: Vec<u64> = boards(model).into_iter().filter(|id| scope.is_none_or(|s| s.contains(id))).collect();
+    let measured = map_parallel(&ids, |id| (blank(model, *id), material(model, *id).map(|m| (m.name.clone(), m.dimensions))));
+    let mut groups: Vec<Group> = Vec::new();
     let mut skipped = Vec::new();
-    for id in boards(model).into_iter().filter(|id| scope.is_none_or(|s| s.contains(id))) {
-        let Some(size) = blank(model, id) else {
+    for (id, (size, material)) in ids.into_iter().zip(measured) {
+        let Some(size) = size else {
             skipped.push(id);
             continue;
         };
-        let material = material(model, id).map(|m| (m.name.clone(), m.dimensions));
         let allowance = model.objects[&id].cut_allowance_tenths_mm;
-        let mut dimensions = size.map(|m| (m * 10_000.).round() as i64);
-        dimensions[2] = dimensions[2].saturating_add(i64::from(allowance));
-        let key = (material, dimensions, allowance);
-        let entry = groups.entry(key).or_default();
-        entry.0 += 1;
-        entry.1.insert(model.objects[&id].name.clone());
-        entry.2.push(id);
+        let same = groups.iter_mut().find(|g| g.allowance == allowance && g.material == material && same_size(g.size, size));
+        if let Some(group) = same {
+            group.smallest = std::array::from_fn(|i| group.smallest[i].min(size[i]));
+            group.ids.push(id);
+        } else {
+            groups.push(Group { material, allowance, size, smallest: size, ids: vec![id] });
+        }
     }
+    let tenths = |group: &Group| {
+        let mut tenths = group.smallest.map(|m| (m * 10_000.).round() as i64);
+        tenths[2] = tenths[2].saturating_add(i64::from(group.allowance));
+        tenths
+    };
+    groups.sort_by_cached_key(|g| (g.material.clone(), tenths(g), g.allowance));
+    // Equal blanks can still become different pieces, such as left and right posts.
+    let shapes = groups.iter().any(|g| g.ids.len() > 1).then(|| {
+        let evaluated = model.has_machining().then(|| model.evaluate_joinery());
+        PartGroups::new(model, evaluated.as_ref())
+    });
     let name = |material: &Material| material.as_ref().map_or("unassigned", |(name, _)| name.as_str()).to_owned();
     let mut totals: BTreeMap<Material, (usize, f64, f64)> = BTreeMap::new();
     let pieces: Vec<Value> = groups
         .iter()
-        .map(|((material, tenths, allowance), (count, names, ids))| {
+        .map(|group| {
+            let Group { material, allowance, ids, .. } = group;
+            let (tenths, count) = (tenths(group), ids.len());
+            let names: BTreeSet<_> = ids.iter().map(|id| model.objects[id].name.as_str()).collect();
             let [t, w, l] = tenths.map(|v| v as f64 / 10.);
             let total = totals.entry(material.clone()).or_default();
             total.0 += count;
-            total.1 += l * w / 1.0e6 * *count as f64;
-            total.2 += l * w * t / 1.0e9 * *count as f64;
-            json!({"material": name(material), "length_mm": l, "width_mm": w, "thickness_mm": t, "quantity": count,
+            total.1 += l * w / 1.0e6 * count as f64;
+            total.2 += l * w * t / 1.0e9 * count as f64;
+            let mut piece = json!({"material": name(material), "length_mm": l, "width_mm": w, "thickness_mm": t, "quantity": count,
                 "finished_length_mm": (tenths[2] - i64::from(*allowance)) as f64 / 10.,
                 "cut_allowance_mm": f64::from(*allowance) / 10.,
-                "names": names, "ids": ids.iter().take(20).collect::<Vec<_>>()})
+                "names": names, "ids": ids.iter().take(20).collect::<Vec<_>>()});
+            let pairs: Vec<Value> = shapes.iter()
+                .flat_map(|shapes| shapes.kinds(ids.iter().copied()))
+                .filter(|kind| !kind.mirrored.is_empty())
+                .map(|kind| json!({"quantity": kind.ids.len(), "ids": kind.ids.iter().take(20).collect::<Vec<_>>(),
+                    "mirrored_quantity": kind.mirrored.len(), "mirrored_ids": kind.mirrored.iter().take(20).collect::<Vec<_>>()}))
+                .collect();
+            if !pairs.is_empty() {
+                piece["mirrored_pairs"] = json!(pairs);
+            }
+            piece
         })
         .collect();
     let materials: Vec<Value> = totals

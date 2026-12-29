@@ -1241,6 +1241,7 @@
   "cutting_layout.strategy_rip_first": "Cortes longitudinales primero",
   "cutting_layout.strategy_rip_first_hint": "Primero hace cortes a lo largo de toda la placa y luego cortes transversales dentro de cada tira.",
   "cutting_plan.approx_nominal": "Aprox. {stock} nominal",
+  "cutting_plan.mirrored": "{count} + {mirrored} en espejo",
   "cutting_plan.board": "TABLA",
   "cutting_plan.boards_required": {
     "one": "Stock necesario: {count} tabla | Ancho de corte: {kerf}",

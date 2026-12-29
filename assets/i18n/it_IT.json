@@ -1241,6 +1241,7 @@
   "cutting_layout.strategy_rip_first": "Prima il taglio longitudinale",
   "cutting_layout.strategy_rip_first_hint": "Esegue prima i tagli longitudinali per tutta la lunghezza del grezzo, poi i tagli trasversali all'interno di ogni striscia.",
   "cutting_plan.approx_nominal": "Circa {stock} nominali",
+  "cutting_plan.mirrored": "{count} + {mirrored} speculari",
   "cutting_plan.board": "TAVOLA",
   "cutting_plan.boards_required": {
     "one": "Grezzo necessario: {count} tavola | Spessore lama: {kerf}",
