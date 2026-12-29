@@ -1,4 +1,5 @@
 use super::*;
+use benchup_core::UnitSettings;
 use benchup_core::{
     router::{Profile, Settings},
     tr,
@@ -164,35 +165,21 @@ struct Validation {
     result: benchup_core::joinery::GeometryEvaluation,
 }
 
-pub(super) fn size_field(ui: &mut egui::Ui, id: &str, label: &str, meters: &mut f64) {
-    crate::inspector_table::inspector_field(ui, id, label, |ui| ui.add(size_input(meters)));
+pub(super) fn size_field(ui: &mut egui::Ui, units: UnitSettings, id: &str, label: &str, meters: &mut f64) {
+    crate::inspector_table::inspector_field(ui, id, label, |ui| ui.add(size_input(meters, units)));
 }
 
-pub(super) fn size_input(meters: &mut f64) -> egui::DragValue<'_> {
-    egui::DragValue::from_get_set(move |new| {
-        if let Some(mm) = new {
-            *meters = mm / 1000.;
-        }
-        *meters * 1000.
-    })
-    .range(*Settings::SIZE.start() * 1000. ..=*Settings::SIZE.end() * 1000.)
-    .speed(0.1)
-    .suffix(tr!("joinery.mm"))
+pub(super) fn size_input(meters: &mut f64, units: UnitSettings) -> egui::DragValue<'_> {
+    precision::length_drag(meters, units).range(Settings::SIZE)
 }
 
-fn angle_input(degrees: &mut f64) -> egui::DragValue<'_> {
-    egui::DragValue::new(degrees)
-        .range(Settings::ANGLE)
-        .suffix(tr!("joinery.degree_symbol"))
+fn angle_input(degrees: &mut f64, units: UnitSettings) -> egui::DragValue<'_> {
+    precision::angle_drag(degrees, units).range(Settings::ANGLE)
 }
 
-pub(super) fn shaping_feature_title(settings: Settings) -> String {
-    let width = shaping_length(settings.width);
+pub(super) fn shaping_feature_title(settings: Settings, units: UnitSettings) -> String {
+    let width = units.format_workshop_length(settings.width);
     format!("{} · {width}", settings.profile.label())
-}
-
-pub(super) fn shaping_length(meters: f64) -> String {
-    crate::cutting_plan::metric_length((meters * 10000.).round() as u64)
 }
 
 fn thickness_axis(size: DVec3) -> usize {
@@ -305,6 +292,7 @@ fn rim_section(model: &Model, edge: u64, settings: Settings) -> Option<RimSectio
 }
 
 fn paint_rim_section(
+    units: UnitSettings,
     painter: &egui::Painter,
     area: Rect,
     section: &RimSection,
@@ -383,7 +371,7 @@ fn paint_rim_section(
         painter.text(
             label + egui::vec2(2., 0.),
             Align2::LEFT_CENTER,
-            shaping_length(section.cuts[i].unwrap().width),
+            units.format_workshop_length(section.cuts[i].unwrap().width),
             FontId::proportional(text_size::TINY),
             color,
         );
@@ -401,7 +389,7 @@ fn paint_rim_section(
     painter.text(
         egui::pos2(dim - 4., area.bottom() - 4.),
         Align2::LEFT_BOTTOM,
-        shaping_length(section.thickness),
+        units.format_workshop_length(section.thickness),
         FontId::proportional(text_size::TINY),
         colors.muted,
     );
@@ -715,35 +703,35 @@ pub(super) fn profile_width_label(profile: Profile, surface: bool) -> &'static s
     }
 }
 
-fn profile_dimensions(ui: &mut egui::Ui, settings: &mut Settings, surface: bool) {
+fn profile_dimensions(ui: &mut egui::Ui, units: UnitSettings, settings: &mut Settings, surface: bool) {
     use crate::inspector_table::inspector_field;
     if settings.profile == Profile::None {
         return;
     }
     let width = profile_width_label(settings.profile, surface);
-    size_field(ui, "width", width, &mut settings.width);
+    size_field(ui, units, "width", width, &mut settings.width);
     if surface
         && !matches!(
             settings.profile,
             Profile::Bevel | Profile::Groove | Profile::Rabbet
         )
     {
-        size_field(ui, "depth", tr!("router.depth"), &mut settings.depth);
+        size_field(ui, units, "depth", tr!("router.depth"), &mut settings.depth);
     }
     match settings.profile {
         Profile::Bevel => {
             inspector_field(ui, "angle", tr!("router.angle"), |ui| {
-                ui.add(angle_input(&mut settings.angle_degrees))
+                ui.add(angle_input(&mut settings.angle_degrees, units))
             });
         }
         Profile::Rabbet | Profile::Groove => {
-            size_field(ui, "depth", tr!("router.depth"), &mut settings.depth);
+            size_field(ui, units, "depth", tr!("router.depth"), &mut settings.depth);
             if settings.profile == Profile::Groove && !surface {
-                size_field(ui, "offset", tr!("router.offset"), &mut settings.offset);
+                size_field(ui, units, "offset", tr!("router.offset"), &mut settings.offset);
             }
         }
         Profile::Bead => {
-            size_field(ui, "shoulder", tr!("router.shoulder"), &mut settings.offset);
+            size_field(ui, units, "shoulder", tr!("router.shoulder"), &mut settings.offset);
         }
         _ => {}
     }
@@ -799,6 +787,7 @@ fn brush_inputs(settings: &mut Settings) -> Vec<(&'static str, BrushInput<'_>)> 
 }
 
 fn brush_input(
+    units: UnitSettings,
     ui: &mut egui::Ui,
     rect: Rect,
     id: (u8, usize),
@@ -816,8 +805,8 @@ fn brush_input(
         builder = builder.disabled();
     }
     let input = match input {
-        BrushInput::Distance(value) => size_input(value),
-        BrushInput::Angle(value) => angle_input(value),
+        BrushInput::Distance(value) => size_input(value, units),
+        BrushInput::Angle(value) => angle_input(value, units),
         BrushInput::Toggle(value) => {
             let mut cell = ui.new_child(
                 builder.max_rect(rect).layout(egui::Layout::centered_and_justified(
@@ -968,7 +957,7 @@ impl BenchUpApp {
                         ),
                         egui::vec2(field_width, FIELD_HEIGHT),
                     );
-                    brush_input(ui, cell, (if drill { u8::MAX } else { profile as u8 }, index), label, input, interactive);
+                    brush_input(self.doc.display.units, ui, cell, (if drill { u8::MAX } else { profile as u8 }, index), label, input, interactive);
                 }
             },
         );
@@ -1621,7 +1610,8 @@ impl BenchUpApp {
         let Some((edge, settings)) = self.shaping_feature() else {
             return;
         };
-        let title = shaping_feature_title(settings);
+        let units = self.doc.display.units;
+        let title = shaping_feature_title(settings, units);
         if viewport.right() - bar.right() >= 255. {
             let caption = self
                 .doc
@@ -1672,6 +1662,7 @@ impl BenchUpApp {
                             ui.allocate_exact_size(egui::vec2(216., 106.), Sense::hover());
                         if let Some(section) = section {
                             paint_rim_section(
+                                units,
                                 ui.painter(),
                                 rect,
                                 section,
@@ -1693,7 +1684,7 @@ impl BenchUpApp {
     }
     pub(super) fn router_contents(&mut self, ui: &mut egui::Ui) {
         if self.drilling() {
-            drill_grid::controls(&mut self.router.grid, ui, false);
+            drill_grid::controls(&mut self.router.grid, ui, false, self.doc.display.units);
             return;
         }
         if let Some(id) = self.selected_drill() {
@@ -1832,57 +1823,43 @@ impl BenchUpApp {
                     .map(RimSection::flat_left)
             });
             let compact = ui.available_width() < 175.;
-            let mut mm = settings.width * 1000.;
-            let response = ui
-                .horizontal(|ui| {
-                    let colors = ControlPalette::for_ui(ui);
-                    let spacing = ui.spacing().item_spacing.x;
-                    let width = ui.available_width();
-                    let show_flat = flat.filter(|_| !compact);
-                    let field_width = if show_flat.is_some() {
-                        (width - spacing) * 0.5
-                    } else {
-                        width
-                    };
-                    let response = colors.dimension_frame(ui, 8, true, |ui| {
-                        ui.set_width((field_width - 16.).max(1.));
-                        ui.label(RichText::new(label).weak().size(text_size::SMALL));
-                        ui.add(
-                            egui::DragValue::new(&mut mm)
-                                .range(
-                                    *Settings::SIZE.start() * 1000.
-                                        ..=*Settings::SIZE.end() * 1000.,
-                                )
-                                .speed(0.1)
-                                .suffix(tr!("joinery.mm")),
-                        )
+            let units = self.doc.display.units;
+            ui.horizontal(|ui| {
+                let colors = ControlPalette::for_ui(ui);
+                let spacing = ui.spacing().item_spacing.x;
+                let width = ui.available_width();
+                let show_flat = flat.filter(|_| !compact);
+                let field_width = if show_flat.is_some() {
+                    (width - spacing) * 0.5
+                } else {
+                    width
+                };
+                colors.dimension_frame(ui, 8, true, |ui| {
+                    ui.set_width((field_width - 16.).max(1.));
+                    ui.label(RichText::new(label).weak().size(text_size::SMALL));
+                    ui.add(size_input(&mut settings.width, units))
                         .accessible_name(label)
+                });
+                if let Some(flat) = show_flat {
+                    colors.dimension_frame(ui, 8, false, |ui| {
+                        ui.set_width((field_width - 16.).max(1.));
+                        ui.label(
+                            RichText::new(tr!("shaping.flat_left"))
+                                .weak()
+                                .size(text_size::SMALL),
+                        );
+                        ui.label(units.format_workshop_length(flat))
                     });
-                    if let Some(flat) = show_flat {
-                        colors.dimension_frame(ui, 8, false, |ui| {
-                            ui.set_width((field_width - 16.).max(1.));
-                            ui.label(
-                                RichText::new(tr!("shaping.flat_left"))
-                                    .weak()
-                                    .size(text_size::SMALL),
-                            );
-                            ui.label(shaping_length(flat))
-                        });
-                    }
-                    response
-                })
-                .inner;
+                }
+            });
             if compact && let Some(flat) = flat {
                 ui.horizontal_wrapped(|ui| {
                     ui.weak(tr!("shaping.flat_left"));
-                    ui.label(shaping_length(flat));
+                    ui.label(units.format_workshop_length(flat));
                 });
             }
-            if response.changed() {
-                settings.width = mm / 1000.;
-            }
         } else {
-            profile_dimensions(ui, &mut settings, self.router_editor.surface);
+            profile_dimensions(ui, self.doc.display.units, &mut settings, self.router_editor.surface);
         }
         if shaping {
             self.shaping_rims(ui, revision, board);

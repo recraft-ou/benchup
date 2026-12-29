@@ -8,6 +8,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Diameter in metres of the optional cross peg in a mortise and tenon.
+pub const PEG_DIAMETER: f64 = 0.008;
+
 #[path = "joinery_frame.rs"]
 mod stock_frame;
 pub use stock_frame::JoineryFrame;
@@ -418,7 +421,7 @@ impl JoineryOptions {
         let (d, u) = (settings.depth_axis, settings.width_axis);
         let v = 3 - d - u;
         let length = settings.tenon_length.unwrap_or(size[d]);
-        let radius = 0.004;
+        let radius = PEG_DIAMETER * 0.5;
         let usable = length - if settings.mitred { size[u] * settings.width_ratio } else { 0. };
         if usable <= 2. * radius || size[v] * settings.height_ratio <= 2. * radius {
             return Err(tr!("joinery.peg_exceeds"));

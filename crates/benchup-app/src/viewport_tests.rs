@@ -390,7 +390,7 @@ fn stock_picker_more_keeps_every_entry_reachable_and_restores_the_choice() {
     let teak = h.label_in("Teak", viewport);
     assert!(!stock.contains(teak));
     let menu = h.frame(vec![]);
-    let dimensions = tr!("cutting_view.dimensions_mm", 19, 89, 2440);
+    let dimensions = "0.019 × 0.089 × 2.440 m";
     let mut left_edges = menu.shapes.iter().filter_map(|shape| match &shape.shape {
         egui::Shape::Text(text)
             if text.pos.y < stock.top()
@@ -447,7 +447,10 @@ fn stock_picker_dimension_locks_are_independent_of_more() {
         .wood
         .push(stock_settings::Stock::default());
     h.stock_more_icon(stock);
-    let size = h.label_in(&tr!("cutting_view.dimensions_mm", 19, 89, 2440), stock);
+    h.label_in("0.019 × 0.089 × 2.440 m", stock);
+    h.app.doc.display.units.length = benchup_core::LengthUnit::Inches;
+    h.app.doc.display.units.length_format = benchup_core::LengthFormat::Fractional;
+    let size = h.label_in("3/4 × 3 1/2 × 96 1/16 in", stock);
     h.click(size);
     h.frame(vec![]);
     for key in [

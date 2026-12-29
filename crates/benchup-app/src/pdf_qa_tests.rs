@@ -49,7 +49,7 @@ fn all_pdf_exports_use_the_standard_header_and_keep_content_below_it() {
         joinery_omitted: false,
     };
     let cutting = plan.pdf(name, false, true);
-    let labels = plan.workshop_labels_pdf(name, false).unwrap();
+    let labels = plan.workshop_labels_pdf(name, false, Default::default()).unwrap();
     let mut settings = Settings {
         format: Format::Pdf,
         ..Default::default()

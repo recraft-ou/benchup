@@ -662,13 +662,13 @@ fn finishing_cost_rows(
     }
 }
 
-fn glue_area_value(area: f64) -> String {
-    let value = if area > 0. && area < 0.0001 {
-        format!("{area:.2e}")
+fn glue_area_value(area: f64, units: benchup_core::UnitSettings) -> String {
+    let text = units.format_area(area);
+    if area > 0. && text == units.format_area(0.) {
+        format!("{:.2e} {}", area / units.area.factor(), units.area.symbol())
     } else {
-        format!("{area:.4}")
-    };
-    tr!("wood_glue.area_m2", value = value)
+        text
+    }
 }
 
 pub(super) fn format_minutes(minutes: f64) -> String {
@@ -1290,7 +1290,7 @@ impl BenchUpApp {
             JOINERY_ALLOWANCE_NOTE = joinery_allowance_note(),
         ));
         report.notes.push(tr!("time_estimates.kerf_rotation_stock_uses_each_part_s_full",
-            self.doc.display.units.format_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
+            self.doc.display.units.format_workshop_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
             if self.project.cutting_plan_layout.allow_rotation { tr!("time_estimates.rotation_on") } else { tr!("time_estimates.rotation_off") }));
         report.notes.push(tr!("time_estimates.finishes_whole_containers_purchased_surface_area_and_coats").into());
         match self.estimate_cache.materials(
@@ -1396,7 +1396,7 @@ impl BenchUpApp {
             }
         }
         report.notes.push(tr!("wood_glue.estimate_note", area = glue_area_value(
-            self.estimate_cache.glue_area(&self.doc.model, &self.selected)
+            self.estimate_cache.glue_area(&self.doc.model, &self.selected), self.doc.display.units
         )));
         if area <= 0. {
             report.notes.push(
@@ -1580,7 +1580,7 @@ impl BenchUpApp {
             ui.add_space(6.);
         }
         ui.text_label(RichText::new(tr!("time_estimates.kerf_rotation",
-            self.doc.display.units.format_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
+            self.doc.display.units.format_workshop_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
             if self.project.cutting_plan_layout.allow_rotation { tr!("time_estimates.rotation_on") } else { tr!("time_estimates.rotation_off") }
         )).small().color(colors.muted))
             .on_hover_text(tr!("time_estimates.uses_each_part_s_full_bounding_box_with"));
@@ -1674,7 +1674,7 @@ impl BenchUpApp {
                 (
                     "wood_glue",
                     tr!("wood_glue.estimate_label"),
-                    glue_area_value(self.estimate_cache.glue_area(&self.doc.model, &self.selected)),
+                    glue_area_value(self.estimate_cache.glue_area(&self.doc.model, &self.selected), self.doc.display.units),
                     colors.muted,
                 ),
             ] {

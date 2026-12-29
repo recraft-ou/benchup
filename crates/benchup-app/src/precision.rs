@@ -1,11 +1,50 @@
 //! Typed dimensions are converted to meters before reaching geometry operations.
 use super::*;
-use benchup_core::LengthUnit;
+use benchup_core::{LengthUnit, UnitSettings};
 use benchup_core::tr;
 
 pub(super) const MAX_INPUT_LEN: usize = 512;
 fn formula_example() -> &'static str {
     tr!("precision.enter_a_formula_such_as_60cm_89mm_or")
+}
+
+/// Keep drag speed and limits in the stored units. Only the text uses the
+/// project units. egui also parses unchanged text on blur, so never write
+/// a rounded display value back over a more precise measurement.
+fn measurement_drag(
+    value: &mut f64,
+    format: impl Fn(f64) -> String + Copy + 'static,
+    parse: impl Fn(&str) -> Option<f64> + 'static,
+) -> egui::DragValue<'_> {
+    let original = *value;
+    egui::DragValue::new(value)
+        .clamp_existing_to_range(false)
+        .update_while_editing(false)
+        .custom_formatter(move |v, _| format(v))
+        .custom_parser(move |text| {
+            if text == format(original) { None } else { parse(text) }
+        })
+}
+
+pub(super) fn length_drag(value: &mut f64, units: UnitSettings) -> egui::DragValue<'_> {
+    length_drag_scaled(value, units, 1.)
+}
+
+pub(super) fn mm_drag(value: &mut f64, units: UnitSettings) -> egui::DragValue<'_> {
+    length_drag_scaled(value, units, 1000.)
+}
+
+fn length_drag_scaled(value: &mut f64, units: UnitSettings, scale: f64) -> egui::DragValue<'_> {
+    let format = move |v| units.format_workshop_length(v / scale);
+    measurement_drag(value, format, move |text| {
+        length(text, units.length).ok().map(|meters| meters * scale)
+    })
+    .speed(0.0001 * scale)
+}
+
+pub(super) fn angle_drag(value: &mut f64, units: UnitSettings) -> egui::DragValue<'_> {
+    let format = move |v| units.format_angle(v);
+    measurement_drag(value, format, move |text| angle(text, units.angle).ok())
 }
 
 pub(super) fn length(input: &str, unit: LengthUnit) -> Result<f64, &'static str> {
@@ -503,6 +542,57 @@ mod tests {
 
     fn modeling_value(tool: Tool, input: &str) -> Result<f64, &'static str> {
         super::modeling_value(tool, input, LengthUnit::Meters)
+    }
+
+    #[test]
+    fn workshop_edits_parse_project_units_without_rounding_on_focus_loss() {
+        use crate::test_ui::ContextExt as _;
+        let units = UnitSettings {
+            length: LengthUnit::Inches,
+            length_format: benchup_core::LengthFormat::Fractional,
+            ..Default::default()
+        };
+        for in_mm in [false, true] {
+            let scale = if in_mm { 1000. } else { 1. };
+            let ctx = egui::Context::default();
+            let frame = |value: &mut f64, events| {
+                let mut rect = Rect::NOTHING;
+                let _ = ctx.run_test_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    let field = if in_mm { mm_drag(value, units) } else { length_drag(value, units) };
+                    rect = ui.add(field.range(0. ..=0.1 * scale)).rect;
+                });
+                rect.center()
+            };
+            let mut value = 0.003 * scale;
+            for (text, expected) in [
+                (None, 0.003), // 1/8 in is only the rounded display value.
+                (Some("1 1/2"), 0.0381),
+                (Some("5mm"), 0.005),
+                (Some("1/4 in"), 0.00635),
+                (Some("10"), 0.1),
+            ] {
+                let pos = frame(&mut value, vec![]);
+                for pressed in [true, false] {
+                    frame(&mut value, vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos, pressed, button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                }
+                frame(&mut value, vec![]);
+                if let Some(text) = text {
+                    frame(&mut value, vec![egui::Event::Text(text.into())]);
+                }
+                frame(&mut value, vec![egui::Event::Key {
+                    key: Key::Enter, physical_key: None, pressed: true, repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+                frame(&mut value, vec![]);
+                assert!((value - expected * scale).abs() < 1e-10, "{text:?}: {value}");
+            }
+        }
     }
 
     #[test]

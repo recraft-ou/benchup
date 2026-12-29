@@ -464,7 +464,8 @@ impl BenchUpApp {
             });
         }
         let draft = self.router_editor.drill.as_mut().unwrap();
-        drill_grid::controls(&mut draft.grid, ui, true);
+        let units = self.doc.display.units;
+        drill_grid::controls(&mut draft.grid, ui, true, units);
         if draft.unlinking() {
             ui.text_weak(tr!("drill.unlink_hint"));
             if ui.button(tr!("common.apply")).clicked() {
@@ -473,14 +474,14 @@ impl BenchUpApp {
             return;
         }
         router::size_field(
-            ui,
+            ui, units,
             "drill_diameter",
             tr!("joinery.diameter"),
             &mut draft.diameter,
         );
         ui.checkbox(&mut draft.through, tr!("drill.through"));
         if !draft.through {
-            router::size_field(ui, "drill_depth", tr!("router.depth"), &mut draft.depth);
+            router::size_field(ui, units, "drill_depth", tr!("router.depth"), &mut draft.depth);
         }
         let draft = *draft;
         let settings = draft.settings();

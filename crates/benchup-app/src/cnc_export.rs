@@ -151,8 +151,12 @@ impl Job {
                 9.,
             );
             if !p.angled_faces.is_empty() {
-                pdf.paragraph(&p.footprints(), 9.);
-                pdf.paragraph(&p.source_dimensions(), 9.);
+                let units = benchup_core::UnitSettings {
+                    length: benchup_core::LengthUnit::Millimeters,
+                    ..Default::default()
+                };
+                pdf.paragraph(&p.footprints(units), 9.);
+                pdf.paragraph(&p.source_dimensions(units), 9.);
             }
             if let Some(g) = p.grain_local {
                 pdf.paragraph(&format!("{}  {g:.4}", tr!("cnc.grain")), 9.);

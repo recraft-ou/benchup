@@ -102,13 +102,13 @@ impl BenchUpApp {
                     field.min + egui::vec2(slot as f32 * (width + STOCK_TILE_GAP), 0.),
                     egui::vec2(width, field.height()),
                 );
-                if stock_tile(ui, tile, stock, index == selected) {
+                if stock_tile(ui, tile, stock, index == selected, self.doc.display.units) {
                     self.sketch_stock_id = Some(stock.id);
                 }
             }
         }
 
-        if let Some(id) = more_stock_button(ui, more, interior, wood, promoted) {
+        if let Some(id) = more_stock_button(ui, more, interior, wood, promoted, self.doc.display.units) {
             self.sketch_stock_id = Some(id);
         }
         let mut bar = ui.new_child(
@@ -133,7 +133,7 @@ impl BenchUpApp {
             .x;
         if let Some(stock) = self.sketch_stock() {
             let label = tr!("sketch.dimension_locks");
-            let dimensions = stock_dimensions(stock);
+            let dimensions = stock.dimensions(self.doc.display.units);
             let size = bar.painter().layout_no_wrap(
                 dimensions.clone(),
                 FontId::proportional(text_size::SMALL),
@@ -147,7 +147,9 @@ impl BenchUpApp {
                     args.fallback_text_color,
                 );
             });
-            let button = if bar.available_width() >= title_width + size.size().x + 70. {
+            // Let the title drop its decorative icon and elide before hiding
+            // the measurements. Reserve space for the lock and button padding.
+            let button = if bar.available_width() >= title_width.min(56.) + size.size().x + 40. {
                 egui::Button::new((lock, RichText::new(&dimensions).size(text_size::SMALL)))
             } else {
                 egui::Button::new(lock)
@@ -601,6 +603,7 @@ fn more_stock_button(
     panel: Rect,
     wood: &[Stock],
     promoted: Option<usize>,
+    units: benchup_core::UnitSettings,
 ) -> Option<benchup_core::MaterialId> {
     let more = tr!("sketch.more");
     let mut action = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
@@ -639,13 +642,13 @@ fn more_stock_button(
                             index
                         };
                         let stock = &wood[index];
-                        let option = stock_option(ui, stock, ui.available_width() - 30.);
+                        let option = stock_option(ui, stock, ui.available_width() - 30., units);
                         let item = ui.selectable_label(false, option);
                         item.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::Button,
                                 item.enabled(),
-                                selection_toolbar::material_label(&stock.definition()),
+                                selection_toolbar::material_label(&stock.definition(), units),
                             )
                         });
                         if item
@@ -663,7 +666,7 @@ fn more_stock_button(
         .inner
 }
 
-fn stock_option(ui: &egui::Ui, stock: &Stock, width: f32) -> egui::Atoms<'static> {
+fn stock_option(ui: &egui::Ui, stock: &Stock, width: f32, units: benchup_core::UnitSettings) -> egui::Atoms<'static> {
     use egui::AtomExt as _;
 
     let color = stock.color();
@@ -672,7 +675,7 @@ fn stock_option(ui: &egui::Ui, stock: &Stock, width: f32) -> egui::Atoms<'static
     let swatch = egui::Atom::paint(egui::vec2(swatch_width, 30.), move |ui, args| {
         paint_stock_swatch(ui.painter(), args.rect, color, grain);
     });
-    let dimensions = stock_dimensions(stock);
+    let dimensions = stock.dimensions(units);
     let width = (width - swatch_width - ui.spacing().icon_spacing).max(1.);
     let text = egui::ContainerAtom::new((
         RichText::new(&stock.name)
@@ -692,12 +695,7 @@ fn stock_option(ui: &egui::Ui, stock: &Stock, width: f32) -> egui::Atoms<'static
     egui::Atoms::new((swatch, egui::Atom::container(text)))
 }
 
-fn stock_dimensions(stock: &Stock) -> String {
-    let [thickness, width, length] = stock.display_dimensions_mm();
-    tr!("cutting_view.dimensions_mm", thickness, width, length)
-}
-
-fn stock_tile(ui: &egui::Ui, rect: Rect, stock: &Stock, selected: bool) -> bool {
+fn stock_tile(ui: &egui::Ui, rect: Rect, stock: &Stock, selected: bool, units: benchup_core::UnitSettings) -> bool {
     let colors = Palette::for_ui(ui);
     let response = ui.interact(
         rect,
@@ -709,7 +707,7 @@ fn stock_tile(ui: &egui::Ui, rect: Rect, stock: &Stock, selected: bool) -> bool 
             egui::Role::Button,
             response.enabled(),
             selected,
-            selection_toolbar::material_label(&stock.definition()),
+            selection_toolbar::material_label(&stock.definition(), units),
         )
     });
     // Keep the whole tile clickable, even when only one or two woods are available.
@@ -749,7 +747,7 @@ fn stock_tile(ui: &egui::Ui, rect: Rect, stock: &Stock, selected: bool) -> bool 
             "{} · {}\n{}",
             stock.name,
             stock.wood_type.label(),
-            stock_dimensions(stock)
+            stock.dimensions(units)
         ))
         .clicked()
 }

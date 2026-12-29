@@ -526,7 +526,7 @@ impl Settings {
                                         item(
                                             stock.id,
                                             &stock.name,
-                                            stock.dimension_label(),
+                                            stock.dimension_label(self.units),
                                             stock.color(),
                                         );
                                     }
@@ -749,15 +749,31 @@ impl Settings {
     }
 }
 
+/// Keep the unit once on compact stock labels, except for mixed feet and inches.
+pub(super) fn size(meters: [f64; 3], units: benchup_core::UnitSettings) -> String {
+    let [t, w, l] = meters.map(|v| units.format_workshop_length(v));
+    if units.length_format != benchup_core::LengthFormat::Fractional || units.length != LengthUnit::Feet {
+        let suffix = format!(" {}", units.length.symbol());
+        let t = t.trim_end_matches(&suffix);
+        let w = w.trim_end_matches(&suffix);
+        return format!("{t} × {w} × {l}");
+    }
+    format!("{t} × {w} × {l}")
+}
+
 impl Stock {
-    // Round only the displayed millimetres, including for previously saved stock.
-    pub(super) fn display_dimensions_mm(&self) -> [f64; 3] {
-        [self.thickness_mm, self.width_mm, self.length_mm].map(|mm| (mm * 100.).round() / 100.)
+    pub(super) fn dimensions(&self, units: benchup_core::UnitSettings) -> String {
+        size([self.thickness_mm, self.width_mm, self.length_mm].map(|mm| mm / 1000.), units)
     }
 
-    pub(super) fn dimension_label(&self) -> String {
-        let [thickness, width, length] = self.display_dimensions_mm();
-        tr!("stock_settings.mm", self.name, thickness, width, length)
+    // The catalog has its own sizing unit, independent of the current project.
+    fn dimension_label(&self, unit: LengthUnit) -> String {
+        let scale = 1000. * unit.factor();
+        let digits = if unit == LengthUnit::Millimeters { 2 } else { 6 };
+        let dimensions = [self.thickness_mm, self.width_mm, self.length_mm].map(|mm| {
+            format!("{:.*}", digits, mm / scale).trim_end_matches('0').trim_end_matches('.').to_owned()
+        });
+        tr!("stock_settings.mm", self.name, format!("{} {}", dimensions.join(" × "), unit.symbol()))
     }
 
     pub(super) fn rgb(&self) -> [u8; 3] {
@@ -997,14 +1013,15 @@ mod tests {
             length_mm: 96. * 25.4,
             ..Stock::default()
         };
-        assert_eq!(stock.dimension_label(), tr!("stock_settings.mm", "4×4", "88.9", "88.9", "2438.4"));
+        assert_eq!(stock.dimension_label(LengthUnit::Millimeters), "4×4 (88.9 × 88.9 × 2438.4 mm)");
+        assert_eq!(stock.dimension_label(LengthUnit::Inches), "4×4 (3.5 × 3.5 × 96 in)");
         let custom = Stock {
             thickness_mm: 19.05,
             width_mm: 234.948,
             length_mm: 2400.,
             ..stock
         };
-        assert_eq!(custom.dimension_label(), tr!("stock_settings.mm", "4×4", "19.05", "234.95", "2400"));
+        assert_eq!(custom.dimension_label(LengthUnit::Millimeters), "4×4 (19.05 × 234.95 × 2400 mm)");
         assert_eq!(custom.width_mm, 234.948);
     }
 

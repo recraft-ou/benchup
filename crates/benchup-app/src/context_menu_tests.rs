@@ -93,9 +93,9 @@ fn outliner_material_submenu_offers_project_and_catalog_stock_and_respects_locks
         .stock_material_id = Some(oak.id);
     h.app.selected = BTreeSet::from([other]);
     let before = h.app.doc.model.clone();
-    let choice = selection_toolbar::material_label(&pine.definition());
+    let choice = selection_toolbar::material_label(&pine.definition(), h.app.doc.display.units);
     let menu = part_submenu(&mut h, "Beam", tr!("sidebar.materials"));
-    menu_text_position(&menu, &selection_toolbar::material_label(&oak.definition()));
+    menu_text_position(&menu, &selection_toolbar::material_label(&oak.definition(), h.app.doc.display.units));
     h.click(menu_text_position(&menu, &choice));
     assert_eq!(h.app.doc.model.objects[&a].stock_material_id, Some(pine.id));
     assert_eq!(h.app.doc.model.objects[&other].stock_material_id, None);
@@ -645,7 +645,7 @@ fn design_viewport_assigns_tags_to_selected_parts_and_material_to_a_single_part(
     assert_eq!(h.app.doc.model.entity_tags[&b], tag);
     h.app.selected = BTreeSet::from([b]);
     let menu = assignment_at(&mut h, point, tr!("sidebar.materials"));
-    let choice = selection_toolbar::material_label(&stock.definition());
+    let choice = selection_toolbar::material_label(&stock.definition(), h.app.doc.display.units);
     h.click(menu_text_position(&menu, &choice));
     assert_eq!(h.app.doc.model.objects[&a].stock_material_id, Some(stock.id));
     assert!(h.app.doc.model.objects[&b].stock_material_id.is_none());
