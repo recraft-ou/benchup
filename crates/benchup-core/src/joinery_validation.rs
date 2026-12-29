@@ -208,6 +208,15 @@ impl Model {
         let [a, b] = bodies;
         match csg::apply(a, b, Boolean::Intersect, frame.epsilon) {
             Ok(intersection) if csg::volume(&intersection).abs() > 1e-15 => {
+                // Faces accepted as flush can leave a microscopic wedge.
+                // Keep reporting any material outside the seam tolerance.
+                let d = settings.depth_axis;
+                let (lo, hi) = overlap.bounds;
+                if lo[d] == hi[d] && intersection.iter().flat_map(|face| &face.vertices).all(|p| {
+                    (overlap.frame.local(frame.world(*p))[d] - lo[d]).abs() <= crate::faces::TOL
+                }) {
+                    return Ok(defects);
+                }
                 defects.push(JointDefect::from_polygons(
                     JointFault::Interference,
                     None,

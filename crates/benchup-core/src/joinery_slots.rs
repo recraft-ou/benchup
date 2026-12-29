@@ -493,6 +493,46 @@ mod tests {
     }
 
     #[test]
+    fn pocket_screws_use_the_contact_patch_when_a_long_side_is_slightly_tilted() {
+        use super::super::tests::board_at;
+
+        // The support touches the side along its top edge. Over the height of
+        // the support the two planes differ by less than a micron, but the
+        // side's far corners drift several microns past the support's end.
+        for tilt in [-0.00015, 0.00015] {
+            let mut stock = Model::default();
+            let end = DVec3::new(0.018, 0., 0.12);
+            let side = board_at(&mut stock, DVec3::ZERO, DVec3::new(0.018, 0.6, 0.75), false);
+            let support = board_at(&mut stock, DVec3::new(0.018, 0., 0.), DVec3::new(1., 0.018, 0.12), false);
+            let selection = BTreeSet::from([side]);
+            stock.rotate_selection(&selection, end, DVec3::X, 0.003).unwrap();
+            stock.rotate_selection(&selection, end, DVec3::Y, tilt).unwrap();
+            let members = [support, side];
+            let settings = JointSettings {
+                kind: JointKind::PocketScrew, width_axis: 2, pocket_count: 2, trim: TrimBoard::First,
+                ..Default::default()
+            };
+            let options = stock.prepare_joinery(members).unwrap();
+            assert!(options.has_face_contact());
+            assert_eq!(options.supported_axes(&settings), vec![(0, 2)]);
+            assert!(stock.prepare_joinery([side, support]).unwrap().requires_swapped_boards(settings.kind));
+            assert!(stock.touching_joinery_extension(members).is_none());
+            let mut cut = stock.clone();
+            cut.test_cut_joint(members, &settings).unwrap();
+            assert!(cut.joint_defects(&stock, members, options.overlap(), &settings).unwrap().is_empty());
+
+            // Material beyond the seam tolerance must still block Apply.
+            cut.move_selection(&selection, DVec3::X * 0.001).unwrap();
+            let defects = cut.joint_defects(&stock, members, options.overlap(), &settings).unwrap();
+            assert!(defects.iter().any(|issue| issue.fault == JointFault::Interference));
+
+            // A gap smaller than a micron still fails the plane contact test.
+            stock.move_selection(&selection, -DVec3::X * 0.0000007).unwrap();
+            assert!(stock.prepare_joinery(members).is_err());
+        }
+    }
+
+    #[test]
     fn flush_pocket_screws_reject_gaps_edge_contact_and_invalid_drilling() {
         let (mut stock, members) = super::super::tests::pair();
         let second = BTreeSet::from([members[1]]);

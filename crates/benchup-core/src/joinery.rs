@@ -507,11 +507,13 @@ impl JointStock {
         let rectangular = || members.into_iter().zip(bounds).all(|(id, bounds)| {
             extension::rectangular_faces(model, id, axes, bounds).is_some()
         });
-        let contact_axis = (0..3).find(|&axis| {
+        let contact = (0..3).find(|&axis| {
             span[axis].abs() <= EPS && (0..3).all(|i| i == axis || span[i] > EPS * 10.)
-        }).filter(|_| rectangular());
+        }).filter(|_| rectangular())
+            .map(|axis| (axis, (lo[axis] + hi[axis]) * 0.5))
+            .or_else(|| extension::flush_seam(model, members, axes, bounds));
         let no_overlap = tr!("core.joinery.position_the_boards_with_a_shared_volume_their");
-        if contact_axis.is_none() && span.min_element() <= EPS * 10. {
+        if contact.is_none() && span.min_element() <= EPS * 10. {
             return Err(no_overlap);
         }
         let copies = members.map(|id| model.copy_entities(&BTreeSet::from([id])));
@@ -522,14 +524,13 @@ impl JointStock {
         }
         // Opposing faces of rectangular stock share a plane with area, even
         // when the solids have no intersection to partition.
-        if let Some(axis) = contact_axis {
-            let seam = (lo[axis] + hi[axis]) * 0.5;
+        if let Some((axis, seam)) = contact {
             lo[axis] = seam;
             hi[axis] = seam;
             let geometry = JoineryOverlap { frame: axes, bounds: (lo, hi) };
             return Ok(Self {
                 geometry, frame, bounds, solids, overlap: Vec::new(), tee: None,
-                contact_axis,
+                contact_axis: Some(axis),
             });
         }
         let overlap = csg::apply(solids[0].clone(), solids[1].clone(), Boolean::Intersect, frame.epsilon)?;
