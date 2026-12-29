@@ -68,7 +68,7 @@ impl JointKind {
         matches!(self, Self::Screw | Self::PocketScrew | Self::Dowel | Self::Biscuit | Self::Domino | Self::Groove | Self::LooseTongue)
     }
     pub fn supports_face_contact(self) -> bool {
-        matches!(self, Self::Screw | Self::Dowel | Self::Biscuit | Self::Domino | Self::Groove | Self::LooseTongue)
+        self.uses_pockets()
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -348,6 +348,15 @@ impl JoineryOptions {
         joint_direction(a,b,lo,hi,axis).unwrap_or(a.0[axis]+a.1[axis] <= b.0[axis]+b.1[axis])
     }
     pub fn requires_swapped_boards(&self, kind: JointKind) -> bool {
+        if kind == JointKind::PocketScrew && let Some(depth) = self.contact_axis {
+            // The entry face must be broad and perpendicular to the seam.
+            // At a shelf-to-side joint only the shelf can carry the pocket.
+            let can_enter = self.bounds.map(|(lo, hi)| {
+                let size = hi - lo;
+                (0..3).any(|i| i != depth && size[i] <= size.min_element() + EPS)
+            });
+            return can_enter == [false, true];
+        }
         // Insertion profiles must follow the stem into the crossbar.
         self.tee.is_some_and(|tee| tee.stem != 0)
             && matches!(kind, JointKind::MortiseTenon | JointKind::Dovetail | JointKind::TongueGroove)
@@ -358,11 +367,13 @@ impl JoineryOptions {
             if !settings.kind.supports_face_contact() {
                 return Err(tr!("core.joinery.position_the_boards_with_a_shared_volume_their"));
             }
+            if self.requires_swapped_boards(settings.kind) {
+                return Err(tr!("joinery.swap_first_and_second_boards"));
+            }
             if settings.depth_axis != axis {
                 return Err(tr!("joinery.no_supported_orientation"));
             }
-        }
-        if self.requires_swapped_boards(settings.kind) {
+        } else if self.requires_swapped_boards(settings.kind) {
             return Err(tr!("joinery.tee_swap_boards"));
         }
         if let Some(tee) = self.tee

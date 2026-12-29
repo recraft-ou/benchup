@@ -464,6 +464,61 @@ mod tests {
     ];
 
     #[test]
+    fn pocket_screws_drill_a_flush_shelf_and_side_without_changing_stock_bounds() {
+        use super::super::tests::board_at;
+
+        let settings = JointSettings { kind: JointKind::PocketScrew, pocket_count: 2, ..Default::default() };
+        for x in [-0.018, 0.38] {
+            let mut stock = Model::default();
+            let shelf = board_at(&mut stock, DVec3::ZERO, DVec3::new(0.38, 0.3, 0.018), false);
+            let side = board_at(&mut stock, DVec3::new(x, 0., 0.), DVec3::new(x + 0.018, 0.3, 0.6), false);
+            let members = [shelf, side];
+            let options = stock.prepare_joinery(members).unwrap();
+            assert!(options.has_face_contact());
+            let mut cut = stock.clone();
+            cut.test_cut_joint(members, &settings).unwrap();
+            cut.validate().unwrap();
+            assert_eq!(options.supported_axes(&settings), vec![(0, 1)]);
+            for id in members {
+                let selection = BTreeSet::from([id]);
+                let (lo, hi) = stock.selection_bounds(&selection).unwrap();
+                let (a, b) = cut.selection_bounds(&selection).unwrap();
+                assert!(lo.distance(a) < EPS && hi.distance(b) < EPS);
+                assert!(cut.solid_volume(id).unwrap() < stock.solid_volume(id).unwrap());
+            }
+            let screws = options.connecting_parts(&cut, &settings).unwrap();
+            assert_eq!(screws.objects.len(), 2);
+            screws.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn flush_pocket_screws_reject_gaps_edge_contact_and_invalid_drilling() {
+        let (mut stock, members) = super::super::tests::pair();
+        let second = BTreeSet::from([members[1]]);
+        stock.move_selection(&second, DVec3::X * 0.05).unwrap();
+        let settings = JointSettings { kind: JointKind::PocketScrew, ..Default::default() };
+        for offset in [DVec3::X * 0.001, DVec3::Y * 0.1] {
+            let mut moved = stock.clone();
+            moved.move_selection(&second, offset).unwrap();
+            assert!(moved.joinery_options(members, &settings).0.is_none());
+            let before = moved.clone();
+            assert!(moved.test_cut_joint(members, &settings).is_err());
+            assert_eq!(moved, before);
+        }
+        for invalid in [
+            JointSettings { depth_axis: 1, width_axis: 0, ..settings.clone() },
+            JointSettings { width_axis: 2, ..settings.clone() },
+            JointSettings { pocket_depth: 0.31, ..settings.clone() },
+            JointSettings { pocket_count: 16, ..settings },
+        ] {
+            let mut cut = stock.clone();
+            assert!(cut.test_cut_joint(members, &invalid).is_err());
+            assert_eq!(cut, stock);
+        }
+    }
+
+    #[test]
     fn pocket_screw_cannot_enter_the_narrow_edge_of_the_extended_stem() {
         let mut stock = Model::default();
         let stem = super::super::tests::board_at(
