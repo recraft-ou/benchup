@@ -305,6 +305,23 @@ fn cut_box(stock: &JointStock, settings: &JointSettings, incoming: &[Polygon], m
             face.color = colors[plane];
         }
     }
+    let place = |p| stock.frame.local(stock.geometry.frame.world(p));
+    let holes = clip_pockets(stock, settings, tools, lower, seam, place, &mut shell)?;
+    let world = |ring: Vec<DVec3>| ring.into_iter().map(|p| stock.frame.world(p)).collect();
+    shell.extend(holed_face(world(opening_face.vertices), holes.into_iter().map(world).collect(),
+        opening_face.normal, opening_face.color, stock.frame)?);
+    Some(shell)
+}
+
+/// Clip each cutter at the seam. The caller places the resulting pocket on
+/// either a new partition face or the actual surface of touching stock.
+fn clip_pockets(
+    stock: &JointStock, settings: &JointSettings, tools: &[Vec<Polygon>],
+    lower: bool, seam: f64, place: impl Fn(DVec3) -> DVec3 + Copy, shell: &mut Vec<Polygon>,
+) -> Option<Vec<Vec<DVec3>>> {
+    let (d, u) = (settings.depth_axis, settings.width_axis);
+    let v = 3 - d - u;
+    let local = |p| stock.geometry.frame.local(stock.frame.world(p));
     let mut holes = Vec::new();
     for tool in tools {
         let mut opening: Vec<DVec3> = Vec::new();
@@ -325,8 +342,7 @@ fn cut_box(stock: &JointStock, settings: &JointSettings, incoming: &[Polygon], m
                 }
             }
             if clipped.len() < 3 || clipped.iter().all(|p| (p[d] - seam).abs() <= EPS) { continue; }
-            let mut wall = Polygon::new(clipped.into_iter().map(|p|
-                stock.frame.local(stock.geometry.frame.world(p))).collect(), face.color, stock.frame.epsilon)?;
+            let mut wall = Polygon::new(clipped.into_iter().map(place).collect(), face.color, stock.frame.epsilon)?;
             wall.flip();
             shell.push(wall);
         }
@@ -334,10 +350,56 @@ fn cut_box(stock: &JointStock, settings: &JointSettings, incoming: &[Polygon], m
         let center = opening.iter().copied().sum::<DVec3>() / opening.len() as f64;
         opening.sort_by(|a, b| (a[v] - center[v]).atan2(a[u] - center[u])
             .total_cmp(&(b[v] - center[v]).atan2(b[u] - center[u])));
-        holes.push(opening.into_iter().map(|p| stock.geometry.frame.world(p)).collect::<Vec<_>>());
+        holes.push(opening.into_iter().map(place).collect::<Vec<_>>());
     }
-    let boundary = opening_face.vertices.iter().map(|p| stock.frame.world(*p)).collect();
-    shell.extend(holed_face(boundary, holes, opening_face.normal, opening_face.color, stock.frame)?);
+    Some(holes)
+}
+
+/// A flush joint can open into a long face already carrying other pockets.
+/// Rebuild just that plane and keep the existing walls and all other faces.
+fn cut_flush(
+    stock: &JointStock, settings: &JointSettings, incoming: &[Polygon],
+    member: usize, tools: &[Vec<Polygon>], lower: bool,
+) -> Option<Vec<Polygon>> {
+    let d = stock.contact_axis?;
+    let axes = stock.geometry.frame;
+    let seam = stock.geometry.bounds.0[d];
+    let outward = axes.world(DVec3::AXES[d]) * if lower { 1. } else { -1. };
+    let surface = stock.solids[member].iter().max_by(|a, b|
+        a.normal.dot(outward).total_cmp(&b.normal.dot(outward)))?;
+    let normal = surface.normal;
+    let distance = |p: DVec3| normal.dot(p) - surface.w;
+    // Measure depth from the real plane, including any slight tilt. Shift
+    // the whole profile together so a biscuit's tips land exactly on it.
+    let place = |mut p: DVec3| {
+        let point = stock.frame.local(axes.world(p));
+        p[d] = seam;
+        let offset = distance(stock.frame.local(axes.world(p)));
+        point - outward * (offset / normal.dot(outward))
+    };
+    let mut shell = Vec::new();
+    let holes = clip_pockets(stock, settings, tools, lower, seam, place, &mut shell)?;
+    let bounds = |faces: &[Polygon]| faces.iter().flat_map(|face| &face.vertices)
+        .map(|&p| axes.local(stock.frame.world(p)))
+        .fold((DVec3::MAX, DVec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    let reaches: Vec<_> = tools.iter().map(|tool| {
+        let (lo, hi) = bounds(tool);
+        (lo - crate::faces::TOL, hi + crate::faces::TOL)
+    }).collect();
+    let mut facets = Vec::new();
+    for face in incoming {
+        if face.vertices.iter().all(|&p| distance(p).abs() <= stock.frame.epsilon) {
+            facets.push(face.clone());
+        } else {
+            // A previous cut in the way needs full solid clipping.
+            let (lo, hi) = bounds(std::slice::from_ref(face));
+            if reaches.iter().any(|&(a, b)| a.cmplt(hi).all() && b.cmpgt(lo).all()) {
+                return None;
+            }
+            shell.push(face.clone());
+        }
+    }
+    shell.extend(screws::open_face(facets, holes, stock.frame)?);
     Some(shell)
 }
 
@@ -402,7 +464,14 @@ pub(super) fn cut(
             screws::solids(stock.options(), stock.frame, settings, cut)?
         } else { (0..count).map(|index| pocket(stock.geometry, stock.frame, settings, index,
             if i == 1 { settings.clearance } else { 0. })).collect::<Result<Vec<_>, _>>()? };
-        if rounded && let Some(result) = cut_box(stock, settings, solid, i, &tools, (i == 0) == forward) {
+        let lower = (i == 0) == forward;
+        if rounded && let Some(result) = cut_box(stock, settings, solid, i, &tools, lower) {
+            *solid = result;
+            continue;
+        }
+        if rounded && settings.kind != JointKind::Screw
+            && let Some(result) = cut_flush(stock, settings, solid, i, &tools, lower)
+        {
             *solid = result;
             continue;
         }
@@ -625,6 +694,70 @@ mod tests {
             }
         }
         assert_eq!(stock, prior);
+    }
+
+    #[test]
+    fn flush_inserts_preserve_all_pockets_on_a_slightly_tilted_cabinet_side() {
+        use super::super::tests::board_at;
+
+        // Two upright rails and one flat rail meet different parts of a
+        // single side. Their pocket openings run in two directions.
+        let mut stock = Model::default();
+        let side = board_at(&mut stock, DVec3::new(0.5, 0., 0.), DVec3::new(0.518, 0.6, 0.75), false);
+        let pivot = DVec3::new(0.5, 0., 0.12);
+        let tilt = 0.00015_f64;
+        let selection = BTreeSet::from([side]);
+        stock.rotate_selection(&selection, pivot, DVec3::X, 0.003).unwrap();
+        stock.rotate_selection(&selection, pivot, DVec3::Y, tilt).unwrap();
+        let rails = [(0.02, 0.12, 2), (0.02, 0.70, 2), (0.20, 0.70, 1)].map(|(y, z, width)| {
+            let end = pivot.x + (z - pivot.z) * tilt.to_radians().tan();
+            let (dy, dz) = if width == 2 { (0.018, 0.12) } else { (0.12, 0.018) };
+            let rail = board_at(&mut stock, DVec3::new(0., y, z - dz), DVec3::new(end, y + dy, z), false);
+            (rail, width)
+        });
+        for kind in [JointKind::Biscuit, JointKind::Domino, JointKind::Dowel] {
+            for reverse in [false, true] {
+                let mut source = stock.clone();
+                for (rail, width_axis) in rails {
+                    let members = if reverse { [side, rail] } else { [rail, side] };
+                    let settings = JointSettings { kind, width_axis, pocket_count: 2, ..Default::default() };
+                    source.add_connection(Connection {
+                        members, entry_face: None, operation: ConnectionOperation::Joinery(settings),
+                    }).unwrap();
+                }
+                let result = source.evaluate_joinery();
+                assert!(result.errors.is_empty(), "{kind:?}, reversed={reverse}: {:?}", result.errors);
+                result.model.validate().unwrap();
+                let openings = |id| result.model.objects[&id].entities.iter()
+                    .filter_map(|id| result.model.faces.get(id)).map(|f| f.holes.len()).sum::<usize>();
+                assert_eq!(openings(side), 6, "{kind:?}");
+                for (rail, _) in rails {
+                    assert_eq!(openings(rail), 2);
+                    assert!(result.model.solid_volume(rail).unwrap() < stock.solid_volume(rail).unwrap());
+                }
+                assert!(result.model.solid_volume(side).unwrap() < stock.solid_volume(side).unwrap());
+                assert_eq!(source.vertices, stock.vertices);
+            }
+        }
+    }
+
+    #[test]
+    fn flush_inserts_fall_back_to_clipping_when_an_earlier_cut_crosses_the_pocket() {
+        use super::super::tests::board_at;
+
+        let mut model = Model::default();
+        let rail = board_at(&mut model, DVec3::ZERO, DVec3::new(0.4, 0.12, 0.018), false);
+        let side = board_at(&mut model, DVec3::new(0.4, 0., 0.), DVec3::new(0.418, 0.5, 0.7), false);
+        let stock = JointStock::new(&model, [rail, side]).unwrap();
+        let settings = JointSettings { kind: JointKind::Domino, ..Default::default() };
+        let tools = [pocket(stock.geometry, stock.frame, &settings, 0, 0.).unwrap()];
+        let original = &stock.solids[1];
+        assert!(cut_flush(&stock, &settings, original, 1, &tools, false).is_some());
+        // Cut from below, leaving the opening plane itself intact.
+        let notch = prism(box_points(DVec3::new(0.405, 0.04, -0.01), DVec3::new(0.41, 0.08, 0.02)),
+            stock.frame).unwrap();
+        let notched = csg::apply(original.clone(), notch, Boolean::Difference, stock.frame.epsilon).unwrap();
+        assert!(cut_flush(&stock, &settings, &notched, 1, &tools, false).is_none());
     }
 
     #[test]
