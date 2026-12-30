@@ -153,6 +153,33 @@ fn shaping_rail_places_profiles_and_tools_after_navigation_and_remembers_clicks(
     check_navigation_rail(MainSection::Shaping);
 }
 
+#[test]
+fn shaping_saved_profile_follows_drill_and_arms_its_full_settings() {
+    use benchup_core::router::{Node, Pattern, Settings};
+    let mut h = UiHarness::new();
+    h.app.main_section = MainSection::Shaping;
+    h.frame(vec![]);
+    let native = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    let mut settings = Settings::matched_bit(Pattern::Drawn(vec![
+        Node::new(0.007, 0.), Node::new(0., 0.004), Node::new(0., 0.01905),
+    ]));
+    std::sync::Arc::make_mut(settings.bit.as_mut().unwrap()).name = "My bevel".into();
+    settings.reverse = true;
+    h.app.router.library.saved.push(settings.clone());
+    h.frame(vec![]);
+    let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    assert!(rail.width() > native.width());
+    let saved = h.label_in("My bevel", rail);
+    let drill = h.label_in(tr!("drill.tool"), rail);
+    let orbit = h.label_in(Tool::Orbit.label(), rail);
+    let select = h.label_in(Tool::Select.label(), rail);
+    assert!(saved.x - drill.x > orbit.x - select.x + 5.);
+    h.click(saved);
+    assert_eq!(h.app.router.settings, settings);
+    assert_eq!(h.app.shaping_brush_profile(), Some(settings.profile));
+    assert!(!h.app.project.modified);
+}
+
 fn check_navigation_rail(section: MainSection) {
     let mut harness = UiHarness::new();
     harness.app.drop_rail_tool(
@@ -186,6 +213,7 @@ fn check_navigation_rail(section: MainSection) {
         profile.map_or_else(|| tool.label(), |_| tr!("sidebar.profiles"))).collect();
     if section == MainSection::Shaping {
         choices.push((Tool::Router, None));
+        expected.push(tr!("bits.library"));
         expected.push(tr!("drill.tool"));
     }
     assert_eq!(labels, expected);
@@ -193,7 +221,7 @@ fn check_navigation_rail(section: MainSection) {
     let mut storage = MemoryStorage::default();
     // Change the initial selection so even the first click must be saved.
     harness.app.set_tool(Tool::Orbit);
-    for ((tool, profile), label) in choices.into_iter().zip(expected) {
+    for ((tool, profile), label) in choices.into_iter().zip(expected.into_iter().filter(|l| *l != tr!("bits.library"))) {
         let button = harness.label_in(label, rail);
         harness.click(button);
         if harness.app.drilling() {
@@ -593,7 +621,7 @@ fn shaping_options_slide_above_the_rail_and_save_per_profile_without_model_edits
     h.frame(vec![egui::Event::Text("45".into())]);
     let reverse = h.label_in(tr!("router.reverse"), open);
     h.click(reverse);
-    let bevel = h.app.router.settings;
+    let bevel = h.app.router.settings.clone();
     assert_eq!(bevel.angle_degrees, 45.);
     assert!(bevel.reverse);
     assert!(h.app.doc.history.is_empty());

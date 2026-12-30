@@ -538,6 +538,7 @@ pub struct BenchUpApp {
     joinery: joinery::Preferences,
     joinery_dialog: joinery::Dialog,
     router: router::Preferences,
+    profile_dialog: Option<router::library::Dialog>,
     router_editor: router::Editor,
     fasteners: fasteners::Preferences,
     fastener_dialog: fasteners::Dialog,
@@ -817,6 +818,7 @@ impl BenchUpApp {
             joinery: Default::default(),
             joinery_dialog: Default::default(),
             router: Default::default(),
+            profile_dialog: None,
             router_editor: Default::default(),
             fasteners: Default::default(),
             fastener_dialog: Default::default(),
@@ -3198,7 +3200,7 @@ impl BenchUpApp {
             return;
         }
 
-        if self.project.blocked() || self.screenshot.open {
+        if self.project.blocked() || self.screenshot.open || self.profile_dialog.is_some() {
             return;
         }
         if self.main_section.has_modeling_tools() && self.section_drag.is_some() {
@@ -6773,7 +6775,7 @@ impl BenchUpApp {
             return false;
         }
 
-        if self.project.blocked() || self.screenshot.open {
+        if self.project.blocked() || self.screenshot.open || self.profile_dialog.is_some() {
             return false;
         }
         if self.settings_open
@@ -10102,6 +10104,7 @@ impl eframe::App for BenchUpApp {
             MainSection::Plan => self.plan_stage(ui),
             MainSection::Estimate => self.estimate_stage(ui),
         }
+        self.profile_library_window(&ctx);
         self.object_creation_window(&ctx);
         self.rename_object_window(&ctx);
         self.text_editor_window(&ctx);

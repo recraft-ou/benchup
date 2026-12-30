@@ -7,6 +7,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "router_bit.rs"]
+mod bit;
+pub use bit::{Bit, Node, Pattern};
+
 /// Original editable path, retained separately from the machined solid mesh.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdgeControl {
@@ -385,6 +389,7 @@ pub enum Profile {
     Ogee,
     Bead,
     None,
+    Library,
 }
 
 impl Profile {
@@ -411,14 +416,18 @@ impl Profile {
             Self::Groove => tr!("router.groove"),
             Self::Ogee => tr!("router.ogee"),
             Self::Bead => tr!("router.bead"),
+            Self::Library => tr!("bits.library"),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub profile: Profile,
+    /// Snapshot with the edge, independent of the device's personal library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bit: Option<std::sync::Arc<Bit>>,
     /// In meters. Also the radius for circular profiles.
     pub width: f64,
     pub depth: f64,
@@ -432,6 +441,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             profile: Profile::Chamfer,
+            bit: None,
             width: 0.005,
             depth: 0.003,
             offset: 0.002,
@@ -445,20 +455,24 @@ impl Settings {
     pub const SIZE: std::ops::RangeInclusive<f64> = 0.0001..=100.;
     pub const ANGLE: std::ops::RangeInclusive<f64> = 1. ..=89.;
 
-    pub fn valid(self) -> bool {
+    pub fn valid(&self) -> bool {
         [self.width, self.depth, self.offset]
             .into_iter()
             .all(|v| Self::SIZE.contains(&v))
             && Self::ANGLE.contains(&self.angle_degrees)
+            && match &self.bit {
+                Some(bit) => self.profile == Profile::Library && self.bit_contour(bit.stock).is_ok(),
+                None => self.profile != Profile::Library,
+            }
     }
 
     /// Profile boundary in meters for a right-angle stock corner.
-    pub fn square_corner_boundary(self) -> Result<Vec<DVec2>, &'static str> {
+    pub fn square_corner_boundary(&self) -> Result<Vec<DVec2>, &'static str> {
         self.boundary(std::f64::consts::FRAC_PI_2)
     }
 
     /// Cutting boundary from the second face to the first face in an edge cross section.
-    fn boundary(self, opening: f64) -> Result<Vec<DVec2>, &'static str> {
+    fn boundary(&self, opening: f64) -> Result<Vec<DVec2>, &'static str> {
         use Profile::*;
         let w = self.width;
         let d = self.depth;
@@ -481,6 +495,7 @@ impl Settings {
         }
         Ok(match self.profile {
             None => return Err(tr!("router.invalid_settings")),
+            Library => return self.bit_contour(self.bit.as_ref().ok_or(tr!("router.invalid_settings"))?.stock),
             Chamfer => vec![p(0., w), p(w, 0.)],
             Bevel => {
                 let angle = self.angle_degrees.to_radians();
@@ -581,7 +596,7 @@ fn surface_cutter(
     frame: Frame,
     a: DVec3,
     b: DVec3,
-    settings: Settings,
+    settings: &Settings,
 ) -> Result<Vec<Polygon>, &'static str> {
     let eps = frame.epsilon;
     let pad = eps * 32.;
@@ -681,7 +696,7 @@ fn cutter(
     surfaces: &[Polygon],
     frame: Frame,
     edge: u64,
-    settings: Settings,
+    settings: &Settings,
 ) -> Result<Vec<Polygon>, &'static str> {
     let edge = &stock.edges[&edge];
     let (a, b) = stock.points(edge);
@@ -700,6 +715,9 @@ fn cutter(
         }
         _ => true,
     };
+    if surface_path && settings.bit.is_some() {
+        return Err(tr!("router.square_edge_required"));
+    }
     if surface_path {
         return surface_cutter(surfaces, frame, a, b, settings);
     }
@@ -714,7 +732,7 @@ fn cutter(
     };
     let first = face_normal(first).ok_or(boundary_error)?;
     let second = face_normal(second).ok_or(boundary_error)?;
-    let (first, second) = if settings.reverse {
+    let (first, second) = if settings.reverse && settings.bit.is_none() {
         (second, first)
     } else {
         (first, second)
@@ -735,31 +753,72 @@ fn cutter(
         return Err(boundary_error);
     }
     let opening = u.dot(v).clamp(-1., 1.).acos();
-    let boundary = settings.boundary(opening)?;
+
     let scale = frame.local(DVec3::X).distance(frame.local(DVec3::ZERO));
-    let start = boundary[0];
-    let end = *boundary.last().unwrap();
+
     let fits_face = |origin: &Polygon, direction: DVec3, distance: f64| {
         surfaces.iter().any(|poly| {
             poly.normal.dot(origin.normal) > 1. - 1e-7
                 && on_polygon(poly, mid + direction * (distance * scale + pad), eps)
         })
     };
-    if !fits_face(first, u, end.x) || !fits_face(second, v, start.y) {
-        return Err(tr!("router.profile_does_not_fit"));
-    }
-    let mut ring = Vec::with_capacity(boundary.len() + 3);
-    let left = if settings.profile == Profile::Groove {
-        start.x * scale
+    // Library cutters run down the narrow side of the board. Use the
+    // adjacent face spans, independent of face IDs and world orientation.
+    let (u, v, ring) = if settings.bit.is_some() {
+        if opening.cos().abs() > 1e-5 {
+            return Err(tr!("router.square_edge_required"));
+        }
+        let span = |face: &crate::Face, dir: DVec3| {
+            face.vertices
+                .iter()
+                .map(|id| (frame.local(stock.vertices[id].position) - mid).dot(dir) / scale)
+                .fold(0., f64::max)
+        };
+        let du = span(adjacent[0], u);
+        let dv = span(adjacent[1], v);
+        let (down, inward, side, top) = if du < dv {
+            (u, v, first, second)
+        } else {
+            (v, u, second, first)
+        };
+        let thickness = du.min(dv);
+        let contour = settings.bit_contour(thickness)?;
+        let depth = contour.iter().map(|p| p.x).fold(0., f64::max);
+        if !fits_face(top, inward, depth) || !fits_face(side, down, thickness - 2. * pad / scale) {
+            return Err(tr!("router.profile_does_not_fit"));
+        }
+        let mut ring = vec![
+            DVec2::new(-pad, -pad),
+            DVec2::new(thickness * scale + pad, -pad),
+        ];
+        ring.push(DVec2::new(
+            thickness * scale + pad,
+            contour.last().unwrap().x * scale,
+        ));
+        ring.extend(contour.iter().rev().map(|p| DVec2::new(p.y, p.x) * scale));
+        ring.push(DVec2::new(-pad, contour[0].x * scale));
+        (down, inward, ring)
     } else {
-        -pad
+        let boundary = settings.boundary(opening)?;
+        let start = boundary[0];
+        let end = *boundary.last().unwrap();
+        if !fits_face(first, u, end.x) || !fits_face(second, v, start.y) {
+            return Err(tr!("router.profile_does_not_fit"));
+        }
+        let mut ring = Vec::with_capacity(boundary.len() + 3);
+        let left = if settings.profile == Profile::Groove {
+            start.x * scale
+        } else {
+            -pad
+        };
+        ring.push(DVec2::new(left, -pad));
+        ring.push(DVec2::new(end.x * scale, -pad));
+        ring.extend(boundary.iter().rev().map(|p| *p * scale));
+        if settings.profile != Profile::Groove {
+            ring.push(DVec2::new(left, start.y * scale));
+        }
+        (u, v, ring)
     };
-    ring.push(DVec2::new(left, -pad));
-    ring.push(DVec2::new(end.x * scale, -pad));
-    ring.extend(boundary.iter().rev().map(|p| *p * scale));
-    if settings.profile != Profile::Groove {
-        ring.push(DVec2::new(left, start.y * scale));
-    }
     let offsets: Vec<_> = ring.iter().map(|p| u * p.x + v * p.y).collect();
     // An angled end face can extend beyond the picked edge inside the cutter
     // footprint. Clear that face so the roundover runs out through the stock.
@@ -802,10 +861,25 @@ fn cutter(
         result.push(Polygon::new(ring, first.color, eps).ok_or(tr!("router.profile_too_small"))?);
         Ok::<_, &'static str>(())
     };
-    // The profile is monotone, so triangulate both caps from the lower left.
-    for i in 1..near.len() - 1 {
-        add(vec![near[0], near[i + 1], near[i]])?;
-        add(vec![far[0], far[i], far[i + 1]])?;
+    if settings.bit.is_some() {
+        // Shoulders and recessed grooves can cross a triangle fan. Cap each
+        // interval independently, as for drawn surface paths.
+        for pair in ring[2..].windows(2) {
+            let [l, r] = [pair[1], pair[0]];
+            if r.x - l.x <= eps {
+                continue;
+            }
+            let strip =
+                [DVec2::new(l.x, -pad), DVec2::new(r.x, -pad), r, l].map(|p| u * p.x + v * p.y);
+            add(strip.iter().rev().map(|p| a + *p).collect())?;
+            add(strip.iter().map(|p| b + *p).collect())?;
+        }
+    } else {
+        // The profile is monotone, so triangulate both caps from the lower left.
+        for i in 1..near.len() - 1 {
+            add(vec![near[0], near[i + 1], near[i]])?;
+            add(vec![far[0], far[i], far[i + 1]])?;
+        }
     }
     for i in 0..near.len() {
         let j = (i + 1) % near.len();
@@ -915,12 +989,12 @@ impl Model {
 pub(crate) fn evaluate(source: &Model, model: &mut Model, errors: &mut Vec<(u64, String)>) {
     let mut boards = BTreeMap::<_, Vec<_>>::new();
     let mut loose = BTreeMap::new();
-    for (&edge, &settings) in &source.routes {
+    for (&edge, settings) in &source.routes {
         if settings.profile == Profile::None {
             continue;
         }
         if let Some(board) = source.route_board(edge) {
-            boards.entry(board).or_default().push((edge, settings));
+            boards.entry(board).or_default().push((edge, settings.clone()));
         } else if source.edges.contains_key(&edge) {
             loose.insert(edge, settings);
         } else {
@@ -982,7 +1056,7 @@ pub(crate) fn evaluate(source: &Model, model: &mut Model, errors: &mut Vec<(u64,
         let routes: Vec<_> = loose
             .iter()
             .filter(|(id, _)| ids.contains(id))
-            .map(|(&id, &settings)| (id, settings))
+            .map(|(&id, settings)| (id, (*settings).clone()))
             .collect();
         for (id, _) in &routes {
             loose.remove(id);
@@ -1198,7 +1272,7 @@ fn join_chamfer_cutter(
     stock: &Model,
     frame: Frame,
     edge: u64,
-    settings: Settings,
+    settings: &Settings,
     neighbors: &[ChamferNeighbor<'_>],
     mut tool: Vec<Polygon>,
 ) -> Result<Vec<Polygon>, &'static str> {
@@ -1206,7 +1280,7 @@ fn join_chamfer_cutter(
     for ChamferNeighbor { stock: peer, routes } in neighbors {
         let mut matching = routes
             .iter()
-            .filter(|&&(peer_edge, peer_settings)| {
+            .filter(|&&(peer_edge, ref peer_settings)| {
                 peer_settings.profile == Profile::Chamfer
                     && peer_settings.valid()
                     && (settings.width - peer_settings.width).abs() <= crate::faces::TOL
@@ -1221,7 +1295,7 @@ fn join_chamfer_cutter(
             continue;
         };
         let mut support = None;
-        for &(peer_edge, peer_settings) in matching {
+        for &(peer_edge, ref peer_settings) in matching {
             let Ok(peer_tool) = cutter(peer, &surfaces, frame, peer_edge, peer_settings) else {
                 continue;
             };
@@ -1255,7 +1329,7 @@ fn cut_stock(
     } else {
         routing_surfaces(current, frame)?
     };
-    for &(edge, settings) in routes {
+    for &(edge, ref settings) in routes {
         let cut = (|| {
             if !settings.valid() {
                 return Err(tr!("router.invalid_settings"));

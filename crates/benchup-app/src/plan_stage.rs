@@ -208,7 +208,7 @@ fn steps(
         let Some(path) = model.edges.get(&edge) else {
             continue;
         };
-        bits.insert(route.profile as u8);
+        bits.insert(route.title());
         meters += model.edge_length(path);
         let name = model
             .parent(edge)
@@ -219,7 +219,7 @@ fn steps(
             "{} · {} #{edge} · {} · {}",
             name,
             tr!("outliner.edge"),
-            route.profile.label(),
+            route.title(),
             tr!(
                 "plan.depth",
                 value = units.format_workshop_length(route.depth)

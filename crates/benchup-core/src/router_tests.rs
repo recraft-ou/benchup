@@ -426,7 +426,7 @@ fn edits_recompute_and_invalid_profiles_leave_stock_intact() {
         width: 0.05,
         ..Default::default()
     };
-    model.routes.insert(edge, settings);
+    model.routes.insert(edge, settings.clone());
     let invalid = model.evaluate_joinery();
     assert_eq!(invalid.errors.len(), 1);
     assert_eq!(invalid.errors[0].0, edge);
@@ -453,7 +453,7 @@ fn component_stock_updates_preserve_each_instances_routing() {
         reverse: true,
         ..Default::default()
     };
-    model.routes.insert(edge, settings);
+    model.routes.insert(edge, settings.clone());
     let copied = model.copy_entities(&BTreeSet::from([original]));
     let pasted = model.paste_entities(&copied, DVec3::X);
     let peer = *pasted.iter().next().unwrap();
@@ -1023,4 +1023,123 @@ fn selecting_a_routed_path_uses_original_controls_and_keeps_the_machined_solid()
             );
         }
     }
+}
+
+#[test]
+fn library_bits_cut_complementary_volumes_on_adjacent_rims() {
+    for pattern in [Pattern::Shaker, Pattern::Ogee] {
+        let mut stick = Settings::matched_bit(pattern);
+        let mut cope = stick.clone();
+        std::sync::Arc::make_mut(cope.bit.as_mut().unwrap()).cope = true;
+        for reverse in [false, true] {
+            stick.reverse = reverse;
+            cope.reverse = reverse;
+            let (mut model, piece, [edge, end]) = board();
+            let stock = model.solid_volume(piece).unwrap();
+            let mut removed = 0.;
+            for pass in [&cope, &stick] {
+                model.routes.insert(edge, pass.clone());
+                let result = model.evaluate_joinery();
+                assert!(result.errors.is_empty(), "{pass:?} {:?}", result.errors);
+                removed += stock - result.model.solid_volume(piece).unwrap();
+            }
+            assert!((removed - 0.3 * 0.04 * stick.depth).abs() < 1e-10);
+            model.routes.insert(end, cope.clone());
+            let result = model.evaluate_joinery();
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            result.model.validate().unwrap();
+            assert!(result.model.solid_volume(piece).unwrap() < stock);
+        }
+    }
+}
+
+#[test]
+fn drawn_bits_are_portable_and_keep_the_exact_curve_and_reference_face() {
+    let (model, piece, [edge, _]) = board();
+    let mut doc = Document {
+        model,
+        ..Default::default()
+    };
+    let before = doc.model.clone();
+    let mut bit = Settings::matched_bit(Pattern::Drawn(vec![
+        Node::new(0.008, 0.),
+        Node {
+            depth: 0.003,
+            height: 0.005,
+            bend: -0.0012,
+        },
+        Node::new(0.003, 0.008),
+        Node::new(0., 0.008),
+        Node::new(0., 0.01905),
+    ]));
+    bit.reverse = true;
+    std::sync::Arc::make_mut(bit.bit.as_mut().unwrap()).name = "My trim".into();
+    doc.model.routes.insert(edge, bit.clone());
+    doc.history
+        .record("Route edges", before.clone(), &doc.model);
+    let mut loaded = Document::from_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+    assert_eq!(loaded.model.routes[&edge], bit);
+    let cut = loaded.model.evaluate_joinery();
+    assert!(cut.errors.is_empty(), "{:?}", cut.errors);
+    assert!(cut.model.solid_volume(piece).unwrap() < before.solid_volume(piece).unwrap());
+    assert!(loaded.history.undo(&mut loaded.model));
+    assert_eq!(loaded.model, before);
+    assert!(loaded.history.redo(&mut loaded.model));
+    let mut copy = Model::default();
+    copy.paste_entities(
+        &loaded.model.copy_entities(&BTreeSet::from([piece])),
+        DVec3::X,
+    );
+    assert_eq!(copy.routes.values().next(), Some(&bit));
+    assert!(copy.evaluate_joinery().errors.is_empty());
+}
+
+#[test]
+fn invalid_library_profiles_fail_without_changing_the_stock() {
+    let (mut model, _, [edge, _]) = board();
+    let before = model.clone();
+    let mut bad = Settings::matched_bit(Pattern::Ogee);
+    std::sync::Arc::make_mut(bad.bit.as_mut().unwrap()).clearance = bad.width;
+    for settings in [
+        bad,
+        Settings::matched_bit(Pattern::Drawn(vec![])),
+        Settings::matched_bit(Pattern::Drawn(vec![
+            Node::new(0.01, 0.),
+            Node::new(0.003, 0.05),
+            Node::new(0., 0.01905),
+        ])),
+        Settings::matched_bit(Pattern::Drawn(vec![
+            Node::new(0.01, 0.),
+            Node {
+                depth: 0.003,
+                height: 0.005,
+                bend: -0.01,
+            },
+            Node::new(0., 0.01905),
+        ])),
+    ] {
+        assert!(!settings.valid());
+        model.routes.insert(edge, settings);
+        assert!(model.validate_routes().is_err());
+        let result = model.evaluate_joinery();
+        assert!(!result.errors.is_empty());
+        assert_eq!(result.model.vertices, before.vertices);
+        assert_eq!(result.model.faces, before.faces);
+    }
+}
+
+#[test]
+fn matched_bits_split_clearance_evenly_and_require_room_in_the_actual_stock() {
+    let mut s = Settings::matched_bit(Pattern::Shaker);
+    let bit = std::sync::Arc::make_mut(s.bit.as_mut().unwrap());
+    bit.cope = true;
+    bit.clearance = 0.0002;
+    let path = s.bit_contour(0.01905).unwrap();
+    assert!((path[3].y - s.offset - 0.0001).abs() < 1e-10);
+    assert!((path[4].y - path[3].y - s.width + 0.0002).abs() < 1e-10);
+    assert!(s.bit_contour(0.012).is_err());
+    let legacy: Settings = serde_json::from_str(r#"{"profile":"Ogee"}"#).unwrap();
+    assert!(legacy.valid());
+    assert!(legacy.bit.is_none());
+    assert!(serde_json::to_value(legacy).unwrap().get("bit").is_none());
 }

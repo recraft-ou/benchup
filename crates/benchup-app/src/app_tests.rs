@@ -1724,7 +1724,7 @@ fn shaping_rail_applies_the_chosen_profile_to_successive_edges_without_selecting
             assert_eq!(h.app.router.settings.width, 0.007);
             assert!(h.app.doc.history.is_empty());
         }
-        let settings = h.app.router.settings;
+        let settings = h.app.router.settings.clone();
         let mut applied = BTreeSet::new();
         for (index, x) in [0.5, 1.75].into_iter().enumerate() {
             let point = h.at(DVec3::new(x, 0., 0.2));
@@ -2232,7 +2232,7 @@ fn shaping_clean_removes_only_clicked_profiles_and_keeps_stock_undoable() {
     });
     assert_eq!(edges.map(|edge| h.app.doc.model.parent(edge)), boards.map(Some));
     let settings = Settings { profile: Profile::Roundover, ..Settings::default() };
-    h.app.doc.model.routes.extend(edges.map(|edge| (edge, settings)));
+    h.app.doc.model.routes.extend(edges.map(|edge| (edge, settings.clone())));
     h.app.doc.model.locked.insert(boards[2]);
     let before = h.app.doc.model.clone();
 
