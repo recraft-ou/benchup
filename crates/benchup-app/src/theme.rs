@@ -18,6 +18,11 @@ pub(crate) const JOINERY_PART_COLORS: [Color32; 2] = [
     Color32::from_rgb(245, 155, 45),
 ];
 pub(crate) const JOINERY_PART_TINT: f32 = 0.44;
+/// Constrained and reference faces retain the underlying wood finish.
+pub(crate) const CONSTRAINT_PART_TINTS: [(Color32, f32); 2] = [
+    (Color32::from_rgb(87, 175, 255), 0.27),
+    (Color32::from_rgb(255, 179, 66), 0.22),
+];
 
 pub(crate) fn warning_colors(dark: bool) -> (Color32, Color32) {
     if dark {

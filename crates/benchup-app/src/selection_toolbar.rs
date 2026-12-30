@@ -420,6 +420,10 @@ impl BenchUpApp {
         if let Some(rail) = rail {
             available.max.y = available.bottom().min(rail.top() - GAP);
         }
+        if self.relationships.is_some() {
+            self.relationship_card(ui, available);
+            return None;
+        }
         let width = available.width().min(WIDTH);
         if width < 216. || available.height() < HEIGHT {
             return None;
@@ -452,7 +456,7 @@ impl BenchUpApp {
             // hints that can wrap. Keep the pointer aligned as its height changes.
             let height = self.selection_toolbar.constraint_height.unwrap_or(HEIGHT);
             let size = egui::vec2(width, height.min(available.height()));
-            let placement = card_position(selection, available, size, compass, &[])?;
+            let placement = card_position(selection, available, size, compass, self.constraint_badges.obstacles())?;
             let layer = layer_id();
             egui::Area::new(layer.id)
                 .order(layer.order)

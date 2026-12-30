@@ -429,6 +429,7 @@ impl Model {
     /// Solve a candidate edit before committing it. Discard the candidate
     /// on error, including any followers that had already moved.
     pub fn resolve_relations(&mut self, before: &Self) -> Result<()> {
+        self.distribute_shelves()?;
         if self.relations.is_empty() {
             return Ok(());
         }

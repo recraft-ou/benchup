@@ -4,6 +4,13 @@ use super::workshop_controls as controls;
 use super::*;
 use benchup_core::{Constraint, tr};
 
+#[path = "constraint_badges.rs"]
+mod badges;
+pub(super) use badges::Badges;
+#[path = "constraint_relationships.rs"]
+mod relationships;
+pub(super) use relationships::Relationships;
+
 const SCROLL: &str = "toolbar_variables/results";
 const BLUE: Color32 = Color32::from_rgb(32, 115, 240);
 
@@ -18,6 +25,8 @@ fn length_text(value: f64) -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    Overall,
+    EqualSpacing,
     Length,
     Direction,
     Plane,
@@ -28,6 +37,8 @@ enum Kind {
 impl Kind {
     fn of(c: &Constraint) -> Self {
         match c {
+            Constraint::Overall { .. } => Self::Overall,
+            Constraint::EqualSpacing(_) => Self::EqualSpacing,
             Constraint::Length(_) | Constraint::Variable(_) => Self::Length,
             Constraint::Direction(_) => Self::Direction,
             Constraint::Plane { .. } => Self::Plane,
@@ -47,6 +58,8 @@ impl Kind {
     }
     fn label(self) -> &'static str {
         match self {
+            Self::Overall => tr!("pv.overall"),
+            Self::EqualSpacing => tr!("pv.equal_spacing"),
             Self::Length => tr!("app.length"),
             Self::Direction => tr!("sidebar.direction"),
             Self::Plane => tr!("pv.plane"),
@@ -56,6 +69,8 @@ impl Kind {
     }
     fn hint(self) -> &'static str {
         match self {
+            Self::Overall => tr!("pv.overall_hint"),
+            Self::EqualSpacing => tr!("pv.equal_hint"),
             Self::Length => tr!("pv.length_hint"),
             Self::Direction => tr!("pv.direction_hint"),
             Self::Plane => tr!("pv.plane_hint"),
@@ -65,7 +80,7 @@ impl Kind {
     }
     fn icon(self, ui: &egui::Ui, rect: Rect, ink: Color32) {
         let icon = match self {
-            Self::Length => "dimension",
+            Self::Length | Self::Overall | Self::EqualSpacing => "dimension",
             Self::Direction => "edge",
             Self::Plane => "face",
             Self::Fixed => "lock",
@@ -84,6 +99,7 @@ impl Kind {
     }
     fn capture(self, model: &Model, id: u64) -> Option<Constraint> {
         Some(match self {
+            Self::Overall | Self::EqualSpacing => return None,
             Self::Length => Constraint::Length(model.edge_length(model.edges.get(&id)?)),
             Self::Direction => {
                 let (a, b) = model.points(model.edges.get(&id)?);
@@ -158,7 +174,7 @@ impl BenchUpApp {
             && owner == part
             && self.selected.len() == 1
             && m.edges.contains_key(&edge)
-            && self.has_relation(edge)
+            && (self.has_relation(edge) || m.constraints.contains_key(&edge))
         {
             return Some(edge);
         }
@@ -209,7 +225,7 @@ impl BenchUpApp {
                     .any(|r| r.variable.as_ref() == Some(&name))
                     || m.constraints
                         .values()
-                        .any(|c| matches!(c,Constraint::Variable(key) if key==&name))
+                        .any(|c| c.variable() == Some(name.as_str()))
                 {
                     return false;
                 }
@@ -219,9 +235,16 @@ impl BenchUpApp {
             Edit::Set(id, c) => (tr!("pv.assign"), m.constrain(id, c)),
             Edit::Length(id, text) => (
                 tr!("pv.assign"),
-                parse(&text).and_then(|length| match m.constraints.get(&id).cloned() {
-                    Some(Constraint::Variable(name)) => m.define_length(Some(&name), &name, length),
-                    _ => m.constrain(id, Constraint::Length(length)),
+                parse(&text).and_then(|length| {
+                    match m
+                        .constraints
+                        .get(&id)
+                        .and_then(Constraint::variable)
+                        .map(str::to_owned)
+                    {
+                        Some(name) => m.define_length(Some(&name), &name, length),
+                        _ => m.constrain(id, Constraint::Length(length)),
+                    }
                 }),
             ),
             Edit::Remove(id) => {
@@ -300,6 +323,37 @@ impl BenchUpApp {
     }
 
     fn constraint_editor(&mut self, ui: &mut egui::Ui, id: u64, compact: bool) {
+        // An assembly handle measures the entire span, which may be longer
+        // than the edge carrying the badge. Don't offer a local edge length.
+        if let Some(c @ (Constraint::Overall { .. } | Constraint::EqualSpacing(_))) =
+            self.doc.model.constraints.get(&id)
+        {
+            let kind = Kind::of(c);
+            let name = c.variable().map(str::to_owned);
+            let mut remove = false;
+            ui.horizontal(|ui| {
+                ui.label(controls::section_title(
+                    name.as_deref().unwrap_or(kind.label()),
+                ));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    remove = icon_button(ui, "delete", tr!("pv.unlink"), true).clicked();
+                    if let Constraint::EqualSpacing(edges) = c
+                        && let Some(gap) = self.doc.model.shelf_gap(edges)
+                    {
+                        ui.weak(self.doc.display.units.format_length(gap));
+                    }
+                });
+            });
+            if remove {
+                self.edit_constraint(ui.ctx(), Edit::Remove(id));
+            } else if let Some(key) = name {
+                let length = self.doc.model.length_variables[&key];
+                self.dimension_field(ui, id, Some(key), length, false);
+            } else {
+                ui.weak(kind.hint());
+            }
+            return;
+        }
         self.constraint_header(ui, id, compact);
         if let Some(v) = self.doc.model.vertices.get(&id) {
             let units = self.doc.display.units;
@@ -351,6 +405,7 @@ impl BenchUpApp {
         let mut draft = ui
             .data(|d| d.get_temp::<String>(key))
             .unwrap_or_else(|| length_text(length / unit.factor()));
+        let overall = !gap && matches!(m.constraints.get(&id), Some(Constraint::Overall { .. }));
         let mut source = variable.clone();
         let mut apply = false;
         ui.horizontal(|ui| {
@@ -358,7 +413,7 @@ impl BenchUpApp {
                 ui.label(tr!("rel.gap"));
             }
             let width = ui.available_width();
-            let choices = !m.length_variables.is_empty();
+            let choices = !overall && !m.length_variables.is_empty();
             if choices {
                 egui::ComboBox::from_id_salt(("source", id))
                     .width(width * 0.43)
@@ -382,7 +437,9 @@ impl BenchUpApp {
                 || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
         });
         ui.label(
-            RichText::new(if variable.is_some() {
+            RichText::new(if overall {
+                tr!("pv.overall_hint")
+            } else if variable.is_some() {
                 tr!("pv.shared_hint")
             } else {
                 if gap {
@@ -476,9 +533,13 @@ impl BenchUpApp {
                 controls::group_heading(ui, tr!("pv.lengths"), Some(unit.symbol()));
                 self.variable_row(ui, None, None, 0);
                 let mut counts = std::collections::BTreeMap::new();
+                let mut axes = std::collections::BTreeMap::new();
                 for c in self.doc.model.constraints.values() {
-                    if let Constraint::Variable(name) = c {
-                        *counts.entry(name.clone()).or_insert(0usize) += 1;
+                    if let Constraint::Overall { variable, axis, .. } = c {
+                        axes.insert(variable, *axis);
+                    }
+                    if let Some(name) = c.variable() {
+                        *counts.entry(name.to_owned()).or_insert(0usize) += 1;
                     }
                 }
                 for name in self
@@ -490,8 +551,23 @@ impl BenchUpApp {
                 {
                     *counts.entry(name.clone()).or_insert(0usize) += 1;
                 }
-                let edge = target.filter(|id| self.doc.model.edges.contains_key(id));
-                for (name, length) in self.doc.model.length_variables.clone() {
+                let edge = target.filter(|id| {
+                    self.doc.model.edges.contains_key(id)
+                        && !matches!(
+                            self.doc.model.constraints.get(id),
+                            Some(Constraint::Overall { .. } | Constraint::EqualSpacing(_))
+                        )
+                });
+                // Keep width, depth and height together in every language.
+                let mut variables: Vec<_> = self
+                    .doc
+                    .model
+                    .length_variables
+                    .clone()
+                    .into_iter()
+                    .collect();
+                variables.sort_by_key(|(name, _)| axes.get(name).copied().unwrap_or(3));
+                for (name, length) in variables {
                     ui.separator();
                     ui.push_id(&name, |ui| {
                         self.variable_row(
@@ -617,8 +693,19 @@ impl BenchUpApp {
         let mut remove = None;
         for (&id, c) in &m.constraints {
             let kind = Kind::of(c);
-            let title = target_name(m, id);
+            let title = match c {
+                Constraint::Overall { variable, .. } => variable.clone(),
+                Constraint::EqualSpacing(_) => kind.label().to_owned(),
+                _ => target_name(m, id),
+            };
             let detail = match c {
+                Constraint::Overall { variable, .. } => {
+                    units.format_length(m.length_variables[variable])
+                }
+                Constraint::EqualSpacing(edges) => m
+                    .shelf_gap(edges)
+                    .map(|gap| units.format_length(gap))
+                    .unwrap_or_default(),
                 Constraint::Variable(name) => {
                     format!("{name} · {}", units.format_length(m.length_variables[name]))
                 }
@@ -679,7 +766,14 @@ impl BenchUpApp {
         }
         self.relation_rows(ui);
         if let Some(id) = select {
-            self.select_constraint(id, ui.ctx());
+            if matches!(
+                self.doc.model.constraints.get(&id),
+                Some(Constraint::Overall { .. } | Constraint::EqualSpacing(_))
+            ) {
+                self.select_relation_edge(id, ui.ctx());
+            } else {
+                self.select_constraint(id, ui.ctx());
+            }
         }
         if let Some((id, kind)) = change {
             self.choose_constraint(ui.ctx(), id, kind);

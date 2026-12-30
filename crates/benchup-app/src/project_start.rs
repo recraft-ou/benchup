@@ -476,6 +476,23 @@ impl BenchUpApp {
     }
 
     pub(super) fn open_template(&mut self, mut doc: Document, name: &str, ctx: &egui::Context) {
+        // Seed editable names in the current language only for new starter
+        // projects. Opening a saved document always keeps the user's names.
+        for (key, length) in doc.model.length_variables.clone() {
+            let localized = match key.as_str() {
+                "Width" => tr!("app.width"),
+                "Depth" => tr!("router.depth"),
+                "Height" => tr!("app.height"),
+                "Headboard height" => tr!("pv.headboard_height"),
+                _ => continue,
+            };
+            if key != localized
+                && let Err(error) = doc.model.define_length(Some(&key), localized, length)
+            {
+                self.project.error = Some(error.to_owned());
+                return;
+            }
+        }
         doc.name = name.into();
         doc.camera.projection = benchup_core::Projection::Perspective;
         doc.display = self.doc.display.clone();
@@ -898,6 +915,208 @@ mod tests {
         assert_eq!(legs.len(), 4);
         let evaluation = model.evaluate_joinery();
         assert!(evaluation.errors.is_empty(), "{:?}", evaluation.errors);
+    }
+
+    #[test]
+    fn example_variables_resize_matching_parts_and_keep_joinery_valid() {
+        use benchup_core::Constraint;
+        for card in project_cards() {
+            let mut doc = crate::project_files::decode(card.project)
+                .unwrap_or_else(|e| panic!("{}: {e}", card.name));
+            let m = &mut doc.model;
+            let mut expected = vec!["Depth", "Width"];
+            match doc.name.as_str() {
+                "Birdhouse" | "Box with lid" | "Side table" | "Wall coat rack" => {}
+                "Bed frame" => expected.insert(1, "Headboard height"),
+                _ => expected.insert(1, "Height"),
+            }
+            assert_eq!(
+                m.length_variables
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                expected,
+                "{}",
+                doc.name
+            );
+            let base = m.clone();
+            for factor in [1.1, 0.9] {
+                for (name, initial) in &base.length_variables {
+                    let requested = initial * factor;
+                    let prior = m.clone();
+                    m.define_length(Some(name), name, requested)
+                        .unwrap_or_else(|err| panic!("{} / {name} {requested}: {err}", doc.name));
+                    let axis = match name.as_str() {
+                        "Width" => 0,
+                        "Depth" => 1,
+                        "Height" | "Headboard height" => 2,
+                        _ => panic!("{name}"),
+                    };
+                    let (min, max) = m.bounds().unwrap();
+                    assert!(
+                        ((max - min)[axis] - requested).abs() < 1e-7,
+                        "{} / {name}",
+                        doc.name
+                    );
+                    if name == "Headboard height" {
+                        for part in m.objects.values() {
+                            let changed = m
+                                .selection_vertices(&[part.id].into())
+                                .iter()
+                                .any(|v| m.vertices[v] != prior.vertices[v]);
+                            assert_eq!(
+                                changed,
+                                matches!(part.name.as_str(), "Head post" | "Headboard panel"),
+                                "{}",
+                                part.name
+                            );
+                        }
+                    }
+                    m.validate().unwrap();
+                }
+                let evaluation = m.evaluate_joinery();
+                assert!(
+                    evaluation.errors.is_empty(),
+                    "{}: {:?}",
+                    doc.name,
+                    evaluation.errors
+                );
+                assert_eq!(m.connections, base.connections);
+            }
+            let before = m.clone();
+            assert!(m.define_length(Some("Width"), "Width", 0.001).is_err());
+            assert_eq!(*m, before);
+            doc.history
+                .record_attributed("Resize", base.clone(), m, None, None);
+            let saved =
+                crate::project_files::encode(&serde_json::to_string(&doc).unwrap()).unwrap();
+            let mut loaded = crate::project_files::decode(&saved).unwrap();
+            assert_eq!(loaded.model.constraints, doc.model.constraints);
+            assert!(loaded.history.undo(&mut loaded.model));
+            assert_eq!(loaded.model.length_variables, base.length_variables);
+            assert!(loaded.history.redo(&mut loaded.model));
+            loaded.model.validate().unwrap();
+        }
+        let mut standalone =
+            crate::project_files::decode(include_bytes!("../../../assets/examples/Example.bup"))
+                .unwrap();
+        let m = &mut standalone.model;
+        m.define_length(Some("Plank width"), "Plank width", 0.15)
+            .unwrap();
+        assert_eq!(
+            m.constraints
+                .values()
+                .filter(|c| matches!(c, Constraint::Variable(_)))
+                .count(),
+            10
+        );
+        m.validate().unwrap();
+    }
+
+    #[test]
+    fn starter_minimum_dimensions_keep_the_assembly_valid() {
+        use benchup_core::Constraint;
+        for card in project_cards() {
+            let mut m = crate::project_files::decode(card.project).unwrap().model;
+            let rules = m.constraints.clone();
+            for constraint in rules.values() {
+                if let Constraint::Overall {
+                    variable, minimum, ..
+                } = constraint
+                {
+                    m.define_length(Some(variable), variable, *minimum)
+                        .unwrap_or_else(|err| panic!("{} / {variable}: {err}", card.name));
+                }
+            }
+            m.validate().unwrap();
+            let errors = m.evaluate_joinery().errors;
+            assert!(errors.is_empty(), "{}: {:?}", card.name, errors);
+        }
+    }
+
+    #[test]
+    fn resized_bookshelf_keeps_its_dimensions_and_spacing_after_rotation() {
+        let mut rotated =
+            crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup"))
+                .unwrap().model;
+        let mut upright = rotated.clone();
+        let turn = |m: &mut Model| {
+            m.rotate_selection(&m.root_entities(), DVec3::new(1., 2., 3.), DVec3::X, 90.)
+                .unwrap();
+        };
+        let resize = |m: &mut Model| {
+            for (name, value) in [("Depth", 0.34), ("Height", 1.95)] {
+                m.define_length(Some(name), name, value).unwrap();
+            }
+            m.validate().unwrap();
+        };
+        turn(&mut rotated);
+        resize(&mut rotated);
+        resize(&mut upright);
+        turn(&mut upright);
+        for (id, v) in &upright.vertices {
+            assert!(v.position.distance(rotated.vertices[id].position) < 1e-7);
+        }
+    }
+
+    #[test]
+    fn example_variables_distribute_clear_shelf_openings() {
+        let mut doc =
+            crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup"))
+                .unwrap();
+        let m = &mut doc.model;
+        m.define_length(Some("Height"), "Cabinet height", 1.6)
+            .unwrap();
+        for height in [1.6, 2.1, 1.25] {
+            m.define_length(Some("Cabinet height"), "Cabinet height", height)
+                .unwrap();
+            let mut boards: Vec<_> = m
+                .objects
+                .values()
+                .filter(|o| matches!(o.name.as_str(), "Bottom" | "Shelf" | "Top"))
+                .map(|o| m.selection_bounds(&[o.id].into()).unwrap())
+                .collect();
+            boards.sort_by(|a, b| a.0.z.total_cmp(&b.0.z));
+            assert_eq!(boards.len(), 5);
+            let gap = (height - 0.04 - 5. * 0.018) / 4.;
+            for pair in boards.windows(2) {
+                assert!((pair[1].0.z - pair[0].1.z - gap).abs() < 1e-7);
+                assert!((pair[1].1.z - pair[1].0.z - 0.018).abs() < 1e-7);
+            }
+        }
+        let shelf = m.objects.values().find(|o| o.name == "Shelf").unwrap().id;
+        m.locked.insert(shelf);
+        let before = m.clone();
+        assert!(
+            m.define_length(Some("Cabinet height"), "Cabinet height", 1.7)
+                .is_err()
+        );
+        assert_eq!(*m, before);
+    }
+
+    #[test]
+    fn example_variables_use_the_template_language_and_keep_saved_names() {
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let ctx = egui::Context::default();
+        benchup_core::i18n::set_language("fr_FR");
+        let shelf = project_cards()
+            .into_iter()
+            .find(|c| c.name == tr!("start.shelf"))
+            .unwrap();
+        app.choose_template(&shelf, &ctx);
+        let names = [tr!("app.width"), tr!("router.depth"), tr!("app.height")];
+        benchup_core::i18n::set_language("en_US");
+        let m = &mut app.doc.model;
+        for name in names {
+            assert!(m.length_variables.contains_key(name));
+            assert!(m.constraints.values().any(|c| c.variable() == Some(name)));
+        }
+        m.define_length(Some(names[2]), names[2], 1.85).unwrap();
+        let saved =
+            crate::project_files::encode(&serde_json::to_string(&app.doc).unwrap()).unwrap();
+        let loaded = crate::project_files::decode(&saved).unwrap();
+        assert_eq!(loaded.model.length_variables[names[2]], 1.85);
+        assert!(loaded.history.is_empty());
     }
 
     #[test]

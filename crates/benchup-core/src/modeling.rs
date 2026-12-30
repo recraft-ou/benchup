@@ -177,6 +177,9 @@ impl Model {
             changed.anchor.point = anchor;
             changed.offset = f(b) - anchor;
         }
+        if !self.constraints.is_empty() {
+            self.transform_assembly_axes(&vertices, update(Default::default()).linear());
+        }
         for id in vertices {
             let vertex = self.vertices.get_mut(&id).unwrap();
             vertex.position = f(vertex.position);

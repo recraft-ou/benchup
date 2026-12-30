@@ -59,6 +59,8 @@ pub struct DisplaySettings {
     pub dimensions: bool,
     /// Number parts in isometric shop drawings and their bill of materials.
     pub drawing_part_indicators: bool,
+    /// Draw the relationship diagram when inspecting a constraint badge.
+    pub show_relationships: bool,
     /// Show dimensions for selected parts, faces, and edges in Design.
     pub selected_dimensions: bool,
     /// Show the dimension being typed in a floating box next to the active geometry.
@@ -130,6 +132,7 @@ impl Default for DisplaySettings {
             guides: true,
             dimensions: true,
             drawing_part_indicators: true,
+            show_relationships: true,
             selected_dimensions: false,
             dimension_input_overlay: true,
             hidden_geometry: false,

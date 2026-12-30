@@ -383,6 +383,7 @@ impl BenchUpApp {
 
         // Only the rendered frame uses the interpolated camera. The document
         // and the shared preferences keep the exact destination.
+        self.sync_relationships(&ctx);
         let destination = motion.map(|camera| std::mem::replace(&mut self.doc.camera, camera));
         if self.gpu_ready {
             self.paint_scene_with_background(ui, rect, true, show_live_snap, tool_options);
@@ -395,6 +396,10 @@ impl BenchUpApp {
                 ACCENT,
             );
         }
+        // Input can move the camera this frame. Project annotations with
+        // the same camera as the scene, including interpolated views.
+        self.prepare_constraint_badges(ui, rect, view_bar, rail);
+        self.show_constraint_badges(ui, rect, touch_navigation || transitioning);
         if self.main_section == MainSection::Joinery { self.stage_joint_labels(ui, rect); }
         if !touch_navigation && !transitioning {
             self.fastener_face_handles(ui, rect);

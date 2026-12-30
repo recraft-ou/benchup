@@ -582,3 +582,333 @@ fn relational_pick_birdhouse_menu_keeps_stock_edge_on_machined_boards() {
         assert_eq!(h.app.picked_part_edge, Some((owner, id)));
     }
 }
+
+#[test]
+fn constraint_badges_hover_both_edges_and_edit_from_a_closed_assembly() {
+    let (mut h, assembly, edges) = relation_rails(&[0., 3.]);
+    let source = edges[0];
+    h.app.doc.model.relate_edges(source, edges[1], benchup_core::RelationKind::Parallel).unwrap();
+    h.app.changed(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let bounds = h.app.constraint_badges.obstacles();
+    assert_eq!(bounds.len(), 2);
+    let badge = bounds[1].center();
+    assert!(badge.distance(h.at(DVec3::new(2., 3., 0.))) > 12.);
+    hover(&mut h, badge);
+    assert!(h.app.relation_overlay.is_some());
+    assert!(h.app.selected.is_empty());
+    h.click(badge);
+    assert_eq!(h.app.selected, BTreeSet::from([assembly]));
+    assert_eq!(h.app.constraint_target(), Some(edges[1]));
+    assert_eq!(h.app.doc.model.edit_context, None);
+    let row = accessible_control_position(&mut h, &format!("{} · Rail · #{source}", tr!("rel.parallel")));
+    hover(&mut h, row);
+    h.click(row);
+    let remove = accessible_control_position(&mut h, tr!("pv.unlink"));
+    h.click(remove);
+    assert!(h.app.doc.model.relations.contains_key(&source));
+    let confirm = accessible_control_position(&mut h, tr!("pv.unlink"));
+    h.click(confirm);
+    h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.constraint_badges.obstacles().is_empty());
+    assert!(h.app.doc.model.relations.is_empty());
+}
+
+#[test]
+fn constraint_badges_share_coincident_edges_and_follow_visibility() {
+    let (mut h, _, edges) = relation_rails(&[0., 3.]);
+    let m = &mut h.app.doc.model;
+    m.relate_edges(edges[0], edges[1], benchup_core::RelationKind::Coincident).unwrap();
+    m.define_length(None, "Rail", 4.).unwrap();
+    m.constrain(edges[0], benchup_core::Constraint::Variable("Rail".into())).unwrap();
+    h.app.changed(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let badges = h.app.constraint_badges.obstacles();
+    assert_eq!(badges.len(), 2);
+    assert!(!badges[0].intersects(badges[1]));
+    h.app.doc.model.hidden.insert(edges[0]);
+    h.app.changed(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    assert_eq!(h.app.constraint_badges.obstacles().len(), 1);
+    h.app.doc.display.edges = false;
+    h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.constraint_badges.obstacles().is_empty());
+}
+
+fn side_table_badges() -> Harness {
+    let mut h = Harness::new();
+    h.app.doc =
+        crate::project_files::decode(include_bytes!("../../../assets/start/side-table.bup"))
+            .unwrap();
+    h.app.doc.display.x_ray = false;
+    h.app.set_tool(Tool::Select);
+    h.app.changed(&h.ctx);
+    h.app.fit(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    h
+}
+
+#[test]
+fn exploded_inspection_clears_relationships_and_their_hit_targets() {
+    let mut h = side_table_badges();
+    h.click(h.app.constraint_badges.obstacles()[0].center());
+    let output = h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.relationships.is_some());
+    let selection = h.app.selected.clone();
+    let button = find_text_position(&output, tr!("design.exploded_view")).unwrap();
+    h.click(button);
+    assert!(h.app.design_exploded());
+    assert!(h.app.relationships.is_none());
+    assert!(h.app.constraint_badges.obstacles().is_empty());
+    assert_eq!(h.app.selected, selection);
+}
+
+#[test]
+fn constraint_badges_follow_surface_visibility_while_orbiting_the_table() {
+    let mut h = side_table_badges();
+    h.app.set_tool(Tool::Orbit);
+    let start = h.app.viewport.center();
+    for projection in [
+        benchup_core::Projection::Parallel,
+        benchup_core::Projection::Perspective,
+    ] {
+        h.app.doc.camera.projection = projection;
+        // Start above the front right corner. Both anchored edges are exposed.
+        h.app.doc.camera.pitch = 0.62;
+        h.app.doc.camera.yaw = -0.9;
+        h.frame(vec![], Modifiers::NONE);
+        assert_eq!(h.app.constraint_badges.obstacles().len(), 2);
+        h.pointer(start, PointerButton::Primary, true, false);
+        // Look across the table from the opposite corner, just below the
+        // tabletop. Its top front edge is now hidden by the board.
+        let end = start + egui::vec2(-415., -100.);
+        let output = h.frame(vec![Event::PointerMoved(end)], Modifiers::NONE);
+        assert!(h.app.navigating());
+        assert!(h.app.constraint_badges.obstacles().len() < 2);
+        let hidden = h.app.constraint_badges.obstacles().to_vec();
+        h.pointer(end, PointerButton::Primary, false, false);
+        assert_eq!(h.app.constraint_badges.obstacles(), hidden);
+        if hidden.is_empty() {
+            assert!(find_text_position(&output, "fx").is_none());
+        }
+        h.app.doc.display.x_ray = true;
+        h.frame(vec![], Modifiers::NONE);
+        assert_eq!(h.app.constraint_badges.obstacles().len(), 2);
+        h.app.doc.display.x_ray = false;
+    }
+}
+
+#[test]
+fn constraint_badges_move_to_visible_spans_and_leave_no_hit_target_behind_a_board() {
+    let (mut h, _, edges) = relation_rails(&[0.]);
+    h.app.doc.camera.projection = benchup_core::Projection::Parallel;
+    let m = &mut h.app.doc.model;
+    m.define_length(None, "Rail", 4.).unwrap();
+    m.constrain(edges[0], benchup_core::Constraint::Variable("Rail".into()))
+        .unwrap();
+    let cover = ui_solid_box(m, DVec3::new(1.25, -0.5, 0.5), DVec3::new(2.75, 0.5, 1.));
+    h.app.changed(&h.ctx);
+    h.app.fit(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let midpoint = h.at(DVec3::X * 2.);
+    let badge = h.app.constraint_badges.obstacles()[0];
+    assert!((badge.center().x - midpoint.x).abs() > (h.at(DVec3::X * 1.25).x - midpoint.x).abs());
+    h.app.doc.model.hidden.insert(cover);
+    h.app.changed(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let pos = h.app.constraint_badges.obstacles()[0].center();
+    assert!((pos.x - midpoint.x).abs() < 1.);
+    assert!(h.app.constraint_badge_at(pos));
+    ui_solid_box(
+        &mut h.app.doc.model,
+        DVec3::new(-1., -1., 1.1),
+        DVec3::new(5., 1., 1.2),
+    );
+    h.app.changed(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.constraint_badges.obstacles().is_empty());
+    assert!(!h.app.constraint_badge_at(pos));
+    h.app.doc.display.face_style = benchup_core::FaceStyle::Wireframe;
+    h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.constraint_badge_at(pos));
+}
+
+#[test]
+fn constraint_badges_track_the_rendered_camera_during_orbit_without_stealing_drags() {
+    for (tool, button) in [
+        (Tool::Select, PointerButton::Middle),
+        (Tool::Orbit, PointerButton::Primary),
+    ] {
+        let mut h = side_table_badges();
+        h.app.set_tool(tool);
+        h.frame(vec![], Modifiers::NONE);
+        let initial = h.app.constraint_badges.obstacles().to_vec();
+        assert_eq!(initial.len(), 2);
+        let start = initial[0].center();
+        let yaw = h.app.doc.camera.yaw;
+        h.pointer(start, button, true, false);
+        let end = start + egui::vec2(-42., -35.);
+        let output = h.frame(vec![Event::PointerMoved(end)], Modifiers::NONE);
+        assert!(h.app.navigating());
+        assert_ne!(h.app.doc.camera.yaw, yaw);
+        let during = h.app.constraint_badges.obstacles().to_vec();
+        assert_eq!(during.len(), 2);
+        assert_ne!(initial, during);
+        for &rect in &during {
+            text_position_in(&output, "fx", rect);
+        }
+        h.pointer(end, button, false, false);
+        assert_eq!(h.app.constraint_badges.obstacles(), during);
+        assert!(h.app.selected.is_empty());
+    }
+}
+
+#[test]
+fn relationship_badge_traces_shared_reference_edits_preview_and_undo() {
+    use benchup_core::RelationKind::{Distance, Parallel};
+    let (mut h, assembly, edges) = relation_rails(&[0., 3., 6.]);
+    let [a, b, c] = [edges[0], edges[1], edges[2]];
+    h.app.doc.display.units.length = benchup_core::LengthUnit::Meters;
+    h.app.doc.model.relate_edges(a, b, Distance).unwrap();
+    h.app.doc.model.relate_edges(c, b, Parallel).unwrap();
+    h.app.changed(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let original = h.app.doc.model.clone();
+    let position = h.app.doc.history.position();
+    let badge = h.app.constraint_badges.obstacles()[1].center();
+    h.click(badge);
+    assert_eq!(h.app.constraint_target(), Some(b));
+    let _ = accessible_control_position(&mut h, &format!("{} · Rail · #{c}", tr!("rel.parallel")));
+    let line = h.at(DVec3::new(2., 0.75, 0.));
+    assert!(h.app.constraint_badge_at(line));
+    h.click(line);
+    assert_eq!(h.app.selected, BTreeSet::from([assembly]));
+    let edit = |h: &mut Harness, text: &str| {
+        let pos = accessible_control_position(h, &format!("{} (m)", tr!("rel.distance")));
+        hover(h, pos);
+        h.click(pos);
+        let modifiers = Modifiers::COMMAND;
+        for pressed in [true, false] {
+            h.frame(vec![Event::Key {
+                key: Key::A, pressed, physical_key: None, repeat: false, modifiers,
+            }], modifiers);
+        }
+        h.frame(vec![Event::Text(text.into())], Modifiers::NONE);
+        h.frame(vec![], Modifiers::NONE);
+    };
+    edit(&mut h, "2");
+    assert_eq!(h.app.doc.model, original);
+    assert_eq!(h.app.doc.history.position(), position);
+    let preview = h.app.relationship_preview().unwrap();
+    assert_eq!(preview.relations[&a].gap(preview), 2.);
+    assert_eq!(preview.points(&preview.edges[&a]).0.y, 1.);
+    let cancel = accessible_control_position(&mut h, tr!("common.cancel"));
+    h.click(cancel);
+    assert!(h.app.relationship_preview().is_none());
+    assert_eq!(h.app.doc.model, original);
+    let row = accessible_control_position(&mut h, &format!("{} · Rail · #{a}", tr!("rel.distance")));
+    h.click(row);
+    edit(&mut h, "-1");
+    assert!(h.app.relationship_preview().is_none());
+    edit(&mut h, "4");
+    let apply = accessible_control_position(&mut h, tr!("common.apply"));
+    h.click(apply);
+    assert_eq!(h.app.doc.history.position(), position + 1);
+    assert_eq!(h.app.doc.model.relations[&a].gap(&h.app.doc.model), 4.);
+    assert_eq!(h.app.doc.model.relations[&c], original.relations[&c]);
+    let bytes = crate::project_files::encode(&serde_json::to_string(&h.app.doc).unwrap()).unwrap();
+    let restored = crate::project_files::decode(&bytes).unwrap();
+    assert_eq!(restored.model.relations, h.app.doc.model.relations);
+    let undo = accessible_control_position(&mut h, tr!("common.undo"));
+    h.click(undo);
+    assert_eq!(h.app.doc.model, original);
+    h.key(Key::Escape);
+    assert!(h.app.relationships.is_none());
+}
+
+#[test]
+fn relationship_visibility_keeps_rows_editable_without_invisible_hit_targets() {
+    let (mut h, _, edges) = relation_rails(&[0., 3.]);
+    let (a, b) = (edges[0], edges[1]);
+    h.app
+        .doc
+        .model
+        .relate_edges(a, b, benchup_core::RelationKind::Distance)
+        .unwrap();
+    h.app.changed(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    h.click(h.app.constraint_badges.obstacles()[0].center());
+    let toggle = accessible_control_position(&mut h, tr!("rel.hide_on_model"));
+    let line = h.at(DVec3::new(2., 0.75, 0.));
+    assert!(h.app.constraint_badge_at(line));
+    let original = h.app.doc.model.clone();
+    let pos = h.app.doc.history.position();
+    h.click(toggle);
+    assert!(!h.app.doc.display.show_relationships);
+    let row =
+        accessible_control_position(&mut h, &format!("{} · Rail · #{b}", tr!("rel.distance")));
+    assert!(!h.app.constraint_badge_at(line));
+    assert_eq!(h.app.constraint_badges.obstacles().len(), 1);
+    h.click(row);
+    let toggle = accessible_control_position(&mut h, tr!("rel.show_on_model"));
+    h.click(toggle);
+    let cancel = accessible_control_position(&mut h, tr!("common.cancel"));
+    h.click(cancel);
+    assert!(h.app.doc.display.show_relationships);
+    // Cancel invalidates the editor's hit targets. The overview rebuilds them on repaint.
+    h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.constraint_badge_at(line));
+    assert_eq!(h.app.doc.history.position(), pos);
+    assert_eq!(h.app.doc.model, original);
+}
+
+#[test]
+fn relationship_scroll_keeps_header_legend_and_camera_fixed() {
+    let (mut h, _, edges) = relation_rails(&[0., 2., 4., 6., 8., 10., 12.]);
+    let root = edges[0];
+    for &edge in &edges[1..] {
+        h.app
+            .doc
+            .model
+            .relate_edges(edge, root, benchup_core::RelationKind::Parallel)
+            .unwrap();
+    }
+    h.app.changed(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    h.click(h.app.constraint_badges.obstacles()[1].center());
+    assert_eq!(h.app.constraint_target(), Some(root));
+    let header = accessible_control_position(&mut h, tr!("rel.hide_on_model"));
+    let row = |id| format!("{} · Rail · #{id}", tr!("rel.parallel"));
+    let middle = accessible_control_position(&mut h, &row(edges[2]));
+    let before = hover(&mut h, middle);
+    let legend = find_text_position(&before, tr!("rel.reference_edge")).unwrap();
+    let camera = h.app.doc.camera.clone();
+    h.frame(
+        vec![viewport_scroll_event(
+            egui::MouseWheelSource::Wheel,
+            egui::TouchPhase::Move,
+            egui::vec2(0., -16.),
+            false,
+        )],
+        Modifiers::NONE,
+    );
+    for _ in 0..15 {
+        h.frame(vec![], Modifiers::NONE);
+    }
+    let end = accessible_control_position(&mut h, &row(edges[6]));
+    assert!(end.y > middle.y && end.y < legend.y);
+    assert_eq!(
+        header,
+        accessible_control_position(&mut h, tr!("rel.hide_on_model"))
+    );
+    let after = h.frame(vec![], Modifiers::NONE);
+    assert_eq!(
+        legend,
+        find_text_position(&after, tr!("rel.reference_edge")).unwrap()
+    );
+    assert_eq!(h.app.doc.camera, camera);
+    h.click(end);
+    let back = accessible_control_position(&mut h, tr!("common.cancel"));
+    h.click(back);
+    assert_eq!(end, accessible_control_position(&mut h, &row(edges[6])));
+}

@@ -6668,6 +6668,29 @@ mod preference_tests {
     }
 
     #[test]
+    fn relationship_visibility_defaults_on_and_survives_reloads_without_model_edits() {
+        let legacy: DisplaySettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.show_relationships);
+        let ctx = egui::Context::default();
+        let mut storage = SavedPreferences::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        assert!(app.doc.display.show_relationships);
+        for shown in [false, true] {
+            app.doc.display.show_relationships = shown;
+            storage.flushed = false;
+            app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+            assert!(storage.flushed && !app.project.modified);
+            let mut restored = BenchUpApp::with_document(Document::default(), None, true);
+            restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+            assert_eq!(restored.doc.display.show_relationships, shown);
+            let mut other = Document::default();
+            other.display.show_relationships = !shown;
+            restored.replace_project(other, None, &ctx);
+            assert_eq!(restored.doc.display.show_relationships, shown);
+        }
+    }
+
+    #[test]
     fn parametric_menu_and_section_restore_without_model_edits() {
         let legacy: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert!(!legacy.variables_menu_open);

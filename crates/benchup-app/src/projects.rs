@@ -271,6 +271,7 @@ impl BenchUpApp {
         doc.display.ground_shadow = self.doc.display.ground_shadow;
         doc.display.tool_tooltips = self.doc.display.tool_tooltips;
         doc.display.drawing_part_indicators = self.doc.display.drawing_part_indicators;
+        doc.display.show_relationships = self.doc.display.show_relationships;
         // Snapping targets are app preferences, including when an older project
         // carries the former geometry master switch in its document.
         doc.snap_to_geometry = self.snap_to_edge
@@ -288,6 +289,7 @@ impl BenchUpApp {
         self.constraint_point = None;
         self.pending_relation = None;
         self.picked_part_edge = None;
+        self.relationships = None;
         self.doc = doc;
         self.doc_epoch += 1;
         self.view_transition = None;
