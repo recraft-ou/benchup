@@ -277,11 +277,11 @@ struct StockLine {
 }
 
 impl StockLine {
-    fn detail(&self) -> String {
+    fn detail(&self, units: benchup_core::UnitSettings) -> String {
         if self.excluded > 0 {
             tr!("time_estimates.cuts_excluded_label", count = self.excluded)
         } else {
-            cutting_view::dimensions_mm(self.dimensions)
+            cutting_view::dimensions(self.dimensions, units)
         }
     }
 }
@@ -904,6 +904,7 @@ fn table<T>(
 
 fn material_table(
     ui: &mut Ui,
+    units: benchup_core::UnitSettings,
     p: Paper,
     d: &Data,
     catalog: &mut stock_settings::Settings,
@@ -932,7 +933,7 @@ fn material_table(
         |i, r, ui| match i {
             0 => {
                 ui.text_label(&r.name);
-                ui.text_label(RichText::new(r.detail()).small().color(p.muted));
+                ui.text_label(RichText::new(r.detail(units)).small().color(p.muted));
             }
             1 => {
                 ui.text_label(r.count.to_string());
@@ -1541,7 +1542,7 @@ impl BenchUpApp {
         stage_panel(ui, p, d, curr);
         ui.add_space(3.);
         let width = ui.available_width().max(600.);
-        material_table(ui, p, d, &mut self.general_settings.stock, reveal, width);
+        material_table(ui, self.doc.display.units, p, d, &mut self.general_settings.stock, reveal, width);
         operations(ui, p, self, d, reveal, width);
         ui.add_space(10.);
         self.show_breakdown_notes(ui, p, d);
@@ -1627,13 +1628,13 @@ impl BenchUpApp {
             ),
             tr!("time_estimates.finishing_applies_only_to_objects_assigned_a_material").into(),
             tr!("time_estimates.includes_final_drying_objects_dry_together_between_steps").into(),
-            tr!("wood_glue.estimate_note", area = glue_area_value(d.glue)),
+            tr!("wood_glue.estimate_note", area = glue_area_value(d.glue, self.doc.display.units)),
             tr!(
                 "time_estimates.kerf_rotation",
                 self.doc
                     .display
                     .units
-                    .format_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
+                    .format_workshop_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
                 if self.project.cutting_plan_layout.allow_rotation {
                     tr!("time_estimates.rotation_on")
                 } else {

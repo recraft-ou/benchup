@@ -3,7 +3,7 @@ use super::*;
 use crate::cutting_plan::cnc::{Job, Part, Role};
 use crate::inspector_table::{Column, InspectorTable};
 use crate::renderer::cnc_view;
-use benchup_core::{i18n, tr};
+use benchup_core::{UnitSettings, i18n, tr};
 use std::sync::Arc;
 #[path = "cnc_preview.rs"]
 mod drawing;
@@ -183,7 +183,7 @@ impl BenchUpApp {
         workshop_controls::report_body(ui, "cnc/report", |ui| {
             if let Some(p) = job.parts.get(focus) {
                 let highlighted = hovered.filter(|(id, _)| *id == focus).map(|(_, op)| op);
-                drawing::preview(ui, p, &mut cache.drawing, highlighted);
+                drawing::preview(ui, p, &mut cache.drawing, highlighted, self.doc.display.units);
             } else {
                 ui.heading(tr!("cnc.empty"));
                 if self.cnc_selection {
@@ -216,12 +216,12 @@ impl BenchUpApp {
 }
 
 // Keep display rounding independent of CAM precision.
-fn mm(x: f64) -> String {
+fn component(x: f64) -> String {
     let x = (x * 1000.).round() / 1000.;
     if x == 0. { "0".into() } else { x.to_string() }
 }
-fn dimensions(v: DVec3) -> String {
-    format!("{} × {} × {} mm", mm(v.x), mm(v.y), mm(v.z))
+fn dimensions(v: DVec3, units: UnitSettings) -> String {
+    v.to_array().map(|mm| units.format_workshop_length(mm / 1000.)).join(" × ")
 }
 
 fn status(ui: &egui::Ui, ready: bool) -> Color32 {
@@ -364,8 +364,8 @@ impl Sections<'_> {
     }
 }
 
-fn part_row(ui: &mut egui::Ui, p: &Part, i: usize, active: &mut usize, design: &mut Option<u64>) {
-    let size = dimensions(p.size);
+fn part_row(ui: &mut egui::Ui, units: UnitSettings, p: &Part, i: usize, active: &mut usize, design: &mut Option<u64>) {
+    let size = dimensions(p.size, units);
     let (name, mark) = if p.name.is_empty() {
         (p.id.as_str(), "")
     } else {
@@ -474,6 +474,7 @@ impl SectionContents<Section> for Sections<'_> {
 
     fn section_contents(&mut self, ui: &mut egui::Ui, section: Section, _fill: bool) {
         workshop_controls::controls(ui);
+        let units = self.app.doc.display.units;
         let parts = &self.job.parts;
         let current = parts.get(self.active);
         match section {
@@ -488,7 +489,7 @@ impl SectionContents<Section> for Sections<'_> {
                     }
                     visible = true;
                     ui.push_id(&p.id, |ui| {
-                        part_row(ui, p, i, &mut self.active, &mut self.design);
+                        part_row(ui, units, p, i, &mut self.active, &mut self.design);
                     });
                 }
                 if !visible {
@@ -561,16 +562,16 @@ impl SectionContents<Section> for Sections<'_> {
                                 cell.label(
                                     RichText::new(format!(
                                         "Ø{}   X {}   Y {}",
-                                        mm(d),
-                                        mm(c.x),
-                                        mm(c.y)
+                                        units.format_workshop_length(d / 1000.),
+                                        units.format_workshop_length(c.x / 1000.),
+                                        units.format_workshop_length(c.y / 1000.)
                                     ))
                                     .size(text_size::SMALL)
                                     .color(workshop_controls::muted(cell)),
                                 );
                             }
                         }
-                        _ => right_value(cell, &format!("{} mm", mm(op.depth))),
+                        _ => right_value(cell, &units.format_workshop_length(op.depth / 1000.)),
                     });
                     if ui.rect_contains_pointer(row) {
                         ui.painter().rect_filled(row, 6, color.gamma_multiply(0.07));
@@ -614,20 +615,12 @@ impl SectionContents<Section> for Sections<'_> {
                         if col == 0 {
                             cell.text_weak(name);
                         } else {
-                            right_value(
-                                cell,
-                                &format!(
-                                    "({}, {}, {}){}",
-                                    mm(v.x),
-                                    mm(v.y),
-                                    mm(v.z),
-                                    if name == tr!("core.inference.origin") {
-                                        " mm"
-                                    } else {
-                                        ""
-                                    }
-                                ),
-                            );
+                            let values = if name == tr!("core.inference.origin") {
+                                v.to_array().map(|mm| units.format_workshop_length(mm / 1000.))
+                            } else {
+                                v.to_array().map(component)
+                            };
+                            right_value(cell, &format!("({})", values.join(", ")));
                         }
                     });
                 }

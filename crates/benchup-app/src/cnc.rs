@@ -390,28 +390,28 @@ impl Part {
             }
         }
     }
-    pub fn source_dimensions(&self) -> String {
+    pub fn source_dimensions(&self, units: benchup_core::UnitSettings) -> String {
         self.source_planes
             .iter()
-            .map(|(id, [x, y])| format!("#{id}  {x:.3} × {y:.3} mm"))
+            .map(|(id, [x, y])| format!("#{id}  {} × {}", units.format_workshop_length(x / 1000.), units.format_workshop_length(y / 1000.)))
             .collect::<Vec<_>>()
             .join("  ·  ")
     }
 
-    pub fn footprints(&self) -> String {
+    pub fn footprints(&self, units: benchup_core::UnitSettings) -> String {
         let extent = |loops: &[Vec<DVec2>]| {
             let (lo, hi) = loops.iter().flatten().fold(
                 (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
                 |(lo, hi), &p| (lo.min(p), hi.max(p)),
             );
             if lo.is_finite() {
-                format!("{:.3} × {:.3}", hi.x - lo.x, hi.y - lo.y)
+                format!("{} × {}", units.format_workshop_length((hi.x - lo.x) / 1000.), units.format_workshop_length((hi.y - lo.y) / 1000.))
             } else {
                 "—".to_string()
             }
         };
         format!(
-            "A   {} mm    ·    B   {} mm",
+            "A   {}    ·    B   {}",
             extent(&self.face_a),
             extent(&self.face_b)
         )

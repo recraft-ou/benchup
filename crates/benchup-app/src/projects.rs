@@ -507,7 +507,7 @@ impl BenchUpApp {
                 self.document_revision(ctx);
                 pdf_export::Request::CutReport {
                     report, name: self.doc.name.clone(), model: self.document_model.shared(),
-                    selected, layout: self.project.cutting_plan_layout,
+                    selected, layout: self.project.cutting_plan_layout, units: self.doc.display.units,
                 }
             }
         };

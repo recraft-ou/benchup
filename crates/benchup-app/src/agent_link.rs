@@ -1512,6 +1512,7 @@ impl BenchUpApp {
                         let model = synced.as_ref().unwrap_or(&self.doc.model);
                         plan_stage::AgentPlan::compute(
                             model, catalog, layout, &self.time_estimates, joinery_rates, router_rates,
+                            self.doc.display.units,
                         )
                     };
                     match name.as_str() {

@@ -38,6 +38,7 @@ pub(super) fn preview(
     p: &Part,
     drawing: &mut Drawing,
     highlighted: Option<usize>,
+    units: UnitSettings,
 ) {
     let ready = p.ready();
     let tint = status(ui, ready);
@@ -74,7 +75,7 @@ pub(super) fn preview(
             ui.text_label(material);
             ui.text_weak("·");
         }
-        ui.text_weak(dimensions(p.size));
+        ui.text_weak(dimensions(p.size, units));
     });
     ui.add_space(4.);
     if !ready {
@@ -106,7 +107,7 @@ pub(super) fn preview(
             );
             let (bounds, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
             if ui.is_rect_visible(bounds) {
-                plot(ui, bounds, p, drawing, highlighted);
+                plot(ui, bounds, p, drawing, highlighted, units);
             }
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -155,28 +156,28 @@ pub(super) fn preview(
                 }
             });
         };
-        field(tr!("cnc.finished"), dimensions(p.size));
+        field(tr!("cnc.finished"), dimensions(p.size, units));
         if let Some(v) = p.stock_lwt {
-            field(tr!("drawings.stock"), dimensions(DVec3::from_array(v)));
+            field(tr!("drawings.stock"), dimensions(DVec3::from_array(v), units));
         }
         if let Some(g) = p.grain_local {
             let i = g.abs().max_position();
             let value = if g[i].abs() > 0.99999 {
                 ["X", "Y", "Z"][i].to_string()
             } else {
-                format!("({}, {}, {})", mm(g.x), mm(g.y), mm(g.z))
+                format!("({}, {}, {})", component(g.x), component(g.y), component(g.z))
             };
             field(tr!("cnc.grain"), value);
         }
         if !p.angled_faces.is_empty() {
             ui.separator();
-            ui.text_label(p.footprints());
-            ui.text_weak(p.source_dimensions());
+            ui.text_label(p.footprints(units));
+            ui.text_weak(p.source_dimensions(units));
         }
     });
 }
 
-fn plot(ui: &egui::Ui, bounds: Rect, part: &Part, drawing: &Drawing, highlighted: Option<usize>) {
+fn plot(ui: &egui::Ui, bounds: Rect, part: &Part, drawing: &Drawing, highlighted: Option<usize>, units: UnitSettings) {
     let painter = ui
         .painter()
         .with_clip_rect(ui.clip_rect().intersect(bounds));
@@ -202,14 +203,14 @@ fn plot(ui: &egui::Ui, bounds: Rect, part: &Part, drawing: &Drawing, highlighted
         &painter,
         rect.left_top(),
         rect.right_top(),
-        &mm(part.size.x),
+        &units.format_workshop_length(part.size.x / 1000.),
         palette.muted,
     );
     dimension(
         &painter,
         rect.left_bottom(),
         rect.left_top(),
-        &mm(part.size.y),
+        &units.format_workshop_length(part.size.y / 1000.),
         palette.muted,
     );
     for (i, op) in part.operations.iter().enumerate() {
@@ -304,7 +305,7 @@ fn dimension(painter: &egui::Painter, a: Pos2, b: Pos2, value: &str, color: Colo
     painter.line_segment([a + offset, b + offset], stroke);
     let vertical = along.y != 0.;
     let center = a + (b - a) * 0.5 + outward * 32.;
-    let galley = painter.layout_no_wrap(format!("{value} mm"), medium(text_size::SMALL), color);
+    let galley = painter.layout_no_wrap(value.to_owned(), medium(text_size::SMALL), color);
     let position = if vertical {
         center + egui::vec2(-galley.size().y, galley.size().x) * 0.5
     } else {

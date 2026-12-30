@@ -195,10 +195,14 @@ fn a_late_layout_for_an_older_key_does_not_replace_the_matching_one() {
 }
 
 #[test]
-fn table_sizes_stay_in_millimetres_even_when_long() {
-    assert_eq!(millimetres(7700), tr!("cutting_plan.mm", 770));
-    assert_eq!(millimetres(200), tr!("cutting_plan.mm", 20));
-    assert_eq!(millimetres(2905), tr!("cutting_plan.mm_2", 290, 5));
+fn table_sizes_follow_fractional_feet_and_the_selected_denominator() {
+    let units = UnitSettings {
+        length: benchup_core::LengthUnit::Feet,
+        length_format: benchup_core::LengthFormat::Fractional,
+        fraction_denominator: 8,
+        ..Default::default()
+    };
+    assert_eq!(dimensions([191, 889, 6255], units), "2 ft 5/8 in × 0 ft 3 1/2 in × 0 ft 3/4 in");
 }
 
 #[test]
@@ -254,7 +258,7 @@ fn selected_pieces_have_a_readable_outline_on_light_and_dark_materials() {
             ctx.set_theme(theme);
             let outlines = |selected: BTreeSet<u64>| {
                 let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
-                    draw_sheet(ui, &section.layout.stock[0], &rows, &selected, material);
+                    draw_sheet(ui, &section.layout.stock[0], &rows, &selected, material, UnitSettings::default());
                 });
                 output
                     .shapes
