@@ -335,11 +335,26 @@
       const labelColor=c||muted;
       draw(`<line x1="${x}" y1="${y}" x2="${px}" y2="${py}" stroke="${labelColor}" stroke-width="${chosen?1.5:1.2}"/><circle cx="${x}" cy="${y}" r="${chosen?4.4:3}" fill="${labelColor}" stroke="white" stroke-width="1.3"/>`);
       const absy=ty+v.svg.getBoundingClientRect().top-v.svg.parentElement.getBoundingClientRect().top;
-      if(label)$('labels').insertAdjacentHTML('beforeend',`<div class="pintext" style="left:${tx}px;top:${absy}px;color:${c}">${label}</div>`);
+      if(label){
+        const text=document.createElement('div');
+        text.className='pintext';
+        text.textContent=label;
+        Object.assign(text.style,{left:tx+'px',top:absy+'px',color:labelColor});
+        $('labels').append(text);
+      }
       if(idx!==undefined){
-        const state=groupColor(idx);
-        const num=fixed(idx)?'✓':idx+1;
-        $('labels').insertAdjacentHTML('beforeend',`<button title="${issues[idx].title}" aria-label="${issues[idx].title}" data-do="issue:${idx}" class="pin ${state} ${chosen?'chosen':''}" style="--pin:${labelColor};left:${px}px;top:${absy}px">${num}</button>`);
+        const pin=document.createElement('button');
+        pin.type='button';
+        pin.title=issues[idx].title;
+        pin.setAttribute('aria-label',pin.title);
+        pin.dataset.do='issue:'+idx;
+        pin.classList.add('pin',groupColor(idx));
+        if(chosen)pin.classList.add('chosen');
+        pin.style.setProperty('--pin',labelColor);
+        pin.style.left=px+'px';
+        pin.style.top=absy+'px';
+        pin.textContent=fixed(idx)?'✓':String(idx+1);
+        $('labels').append(pin);
       }
     };
     if(i===0){
