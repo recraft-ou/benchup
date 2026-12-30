@@ -84,6 +84,10 @@ impl Preferences {
 
     fn remember_brush(&mut self, settings: Settings) {
         self.settings = settings.clone();
+        self.remember_preset(settings);
+    }
+
+    fn remember_preset(&mut self, settings: Settings) {
         if let Some(preset) = self
             .brush_presets
             .iter_mut()
@@ -120,7 +124,6 @@ pub(super) struct Editor {
     pub(super) reveal: bool,
     pub(super) scroll_to: bool,
     duplicate: Option<Settings>,
-    picking: bool,
     selection: BTreeSet<u64>,
     board: Option<Target>,
     scope: Option<u64>,
@@ -1086,9 +1089,6 @@ impl BenchUpApp {
 
     pub(super) fn arm_shaping_brush(&mut self, profile: Profile) {
         self.set_tool(Tool::Router);
-        if self.router_editor.picking {
-            self.router_editor = Editor { reveal: true, ..Default::default() };
-        }
         self.router_editor.duplicate = None;
         self.router.brush = true;
         self.router.select_profile(profile);
@@ -1227,10 +1227,6 @@ impl BenchUpApp {
             );
             return;
         };
-        if self.router_editor.picking {
-            self.pick_profile_edge(edge, ctx);
-            return;
-        }
         if brush.is_some() {
             let brush_settings = duplicate.clone().unwrap_or_else(|| self.router.settings.clone());
             let applied = self.apply_shaping_profile(BTreeSet::from([edge]), ctx, |settings| {
@@ -1292,7 +1288,6 @@ impl BenchUpApp {
             .collect();
         self.router_editor = Editor {
             drill: None,
-            picking: false,
             last_drill_target: None,
             adjusting_drill: false,
             active: self.router_editor.active,
@@ -1752,10 +1747,6 @@ impl BenchUpApp {
 
     pub(super) fn router_contents(&mut self, ui: &mut egui::Ui) {
         let shaping = self.main_section == MainSection::Shaping;
-        if self.router_editor.picking {
-            self.profile_picker(ui);
-            return;
-        }
         if self.drilling() {
             self.library_button(ui);
             drill_grid::controls(&mut self.router.grid, ui, false, self.doc.display.units);

@@ -14,8 +14,6 @@ const NAVIGATION_TOOLS: [Tool; 2] = [Tool::Select, Tool::Orbit];
 enum RailItem {
     Tool(Tool),
     Profile(Profile),
-    Saved(usize),
-    Library,
     Drill,
 }
 
@@ -95,14 +93,10 @@ impl MainSection {
 }
 
 impl BenchUpApp {
-    fn tool_rail_width(&self, viewport: Rect) -> f32 {
+    fn tool_rail_width(&self) -> f32 {
         match self.main_section {
             MainSection::Joinery => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
-            MainSection::Shaping => {
-                let (count, separators) = self.shaping_rail_layout();
-                let full = Self::rail_width(count, separators);
-                (viewport.width() - EDGE_GAP * 2.).clamp(full - (BUTTON_SIZE.x - 48.) * count as f32, full)
-            }
+            MainSection::Shaping => Self::rail_width(NAVIGATION_TOOLS.len() + 3, 1),
             _ => Self::rail_width(self.tool_rail_order.len(), self.tool_rail_separators.len()),
         }
     }
@@ -115,7 +109,7 @@ impl BenchUpApp {
     }
 
     pub(super) fn tool_rail_rect(&self, viewport: Rect) -> Option<Rect> {
-        Self::rail_rect(viewport, self.tool_rail_width(viewport))
+        Self::rail_rect(viewport, self.tool_rail_width())
     }
 
     fn rail_rect(viewport: Rect, content_width: f32) -> Option<Rect> {
@@ -138,7 +132,7 @@ impl BenchUpApp {
     pub(super) fn tool_rail(&mut self, ui: &mut egui::Ui, viewport: Rect) -> Option<Rect> {
         let rect = self.tool_rail_rect(viewport)?;
         let navigation = self.main_section.has_navigation_rail();
-        let overflow = rect.width() < self.tool_rail_width(viewport);
+        let overflow = rect.width() < self.tool_rail_width();
         let inspecting = self.design_exploded();
         let enabled = ui.is_enabled() && self.gesture.is_none() && self.section_drag.is_none();
         let area = egui::Area::new(egui::Id::unique("floating_tool_rail"))
@@ -175,7 +169,7 @@ impl BenchUpApp {
                         let mut draw_tools = |ui: &mut egui::Ui| {
                             ui.horizontal(|ui| {
                                 if navigation {
-                                    self.navigation_rail_contents(ui, width);
+                                    self.navigation_rail_contents(ui);
                                     return (Vec::new(), Vec::new());
                                 }
                                 self.tool_rail_contents(
@@ -538,39 +532,25 @@ impl BenchUpApp {
         (tools, separators)
     }
 
-    fn shaping_rail_layout(&self) -> (usize, usize) {
-        let saved = self.router.library.saved.len();
-        (NAVIGATION_TOOLS.len() + 4 + saved, 1 + usize::from(saved != 0))
-    }
-
-    fn navigation_rail_contents(&mut self, ui: &mut egui::Ui, width: f32) {
+    fn navigation_rail_contents(&mut self, ui: &mut egui::Ui) {
         let content_left = ui.cursor().left();
         let selection = ui.painter().add(egui::Shape::Noop);
         let shaping = self.main_section == MainSection::Shaping;
-        let saved = self.router.library.saved.len();
         let current = if self.drilling() {
             RailItem::Drill
-        } else if self.profile_dialog.is_some() {
-            RailItem::Library
-        } else if self.shaping_brush_profile() == Some(Profile::Library) {
-            self.router.library.matching(&self.router.settings).map_or(RailItem::Library, RailItem::Saved)
         } else {
             self.shaping_brush_profile().map_or(RailItem::Tool(self.tool), RailItem::Profile)
         };
-        let profile_choice = if router::SHAPING_PROFILES.contains(&self.router.settings.profile) {
+        let saved = self.router.library.saved.len();
+        let profile_choice = if self.router.settings.bit.is_some() {
+            Profile::Library
+        } else if router::SHAPING_PROFILES.contains(&self.router.settings.profile) {
             self.router.settings.profile
         } else {
             router::SHAPING_PROFILES[0]
         };
-        let mut size = BUTTON_SIZE;
-        if shaping {
-            let (count, separators) = self.shaping_rail_layout();
-            let gaps = (count + separators - 1) as f32 * ITEM_GAP;
-            size.x = ((width - gaps - SEPARATOR_WIDTH * separators as f32) / count as f32)
-                .clamp(48., BUTTON_SIZE.x);
-        }
         let mut button = |ui: &mut egui::Ui, item: RailItem| {
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let (rect, response) = ui.allocate_exact_size(BUTTON_SIZE, Sense::click());
             let active = current == item;
             if active {
                 let rect = slide(
@@ -584,17 +564,6 @@ impl BenchUpApp {
             }
             let color = self.paint_rail_slot(ui, &response, item, None, active, false);
             match item {
-                RailItem::Saved(i) => {
-                    let label = router::library::name(&self.router.library.saved[i]);
-                    if response.on_hover_text(label).clicked() {
-                        self.choose_saved_profile(i, ui.ctx());
-                    }
-                }
-                RailItem::Library => {
-                    if response.on_hover_text(tr!("bits.library")).clicked() {
-                        self.open_profile_library();
-                    }
-                }
                 RailItem::Drill => {
                     if self.doc.display.tool_tooltips {
                         response.clone().on_hover_text(self.router.grid.hint());
@@ -614,6 +583,7 @@ impl BenchUpApp {
                         if saved > 0 {
                             ui.separator();
                         }
+                        let selected = self.router.library.matching(&self.router.settings);
                         for i in 0..saved {
                             let s = &self.router.library.saved[i];
                             let icon = egui::Atom::paint(Vec2::splat(ui.spacing().icon_width), |ui, a| {
@@ -621,7 +591,7 @@ impl BenchUpApp {
                             });
                             let item = egui::Button::new((icon, router::library::name(s)))
                                 .gap(ui.spacing().icon_spacing)
-                                .selected(current == RailItem::Saved(i));
+                                .selected(active && selected == Some(i));
                             if ui.add(item).menu_activated() {
                                 self.choose_saved_profile(i, ui.ctx());
                                 ui.close();
@@ -630,12 +600,20 @@ impl BenchUpApp {
                     });
                     if self.doc.display.tool_tooltips {
                         response.clone().on_hover_ui(|ui| {
-                            ui.text_strong(profile.label());
+                            ui.text_strong(if profile == Profile::Library {
+                                router::library::name(&self.router.settings)
+                            } else {
+                                profile.label()
+                            });
                             ui.text_label(tr!("shaping.apply_profile"));
                         });
                     }
                     if response.clicked() {
-                        self.choose_shaping_profile(profile, ui.ctx());
+                        if profile == Profile::Library {
+                            self.arm_shaping_brush(profile);
+                        } else {
+                            self.choose_shaping_profile(profile, ui.ctx());
+                        }
                     }
                 }
                 RailItem::Tool(tool) => {
@@ -650,24 +628,14 @@ impl BenchUpApp {
         }
         if shaping {
             button(ui, RailItem::Tool(Tool::Clean));
-            let separator = |ui: &mut egui::Ui| {
-                let (_, rect) = ui.allocate_space(egui::vec2(SEPARATOR_WIDTH, BUTTON_SIZE.y));
-                ui.painter().vline(
-                    rect.center().x,
-                    rect.shrink2(egui::vec2(0., 6.)).y_range(),
-                    Stroke::new(1., Palette::for_ui(ui).border),
-                );
-            };
-            separator(ui);
+            let (_, rect) = ui.allocate_space(egui::vec2(SEPARATOR_WIDTH, BUTTON_SIZE.y));
+            ui.painter().vline(
+                rect.center().x,
+                rect.shrink2(egui::vec2(0., 6.)).y_range(),
+                Stroke::new(1., Palette::for_ui(ui).border),
+            );
             button(ui, RailItem::Profile(profile_choice));
-            button(ui, RailItem::Library);
             button(ui, RailItem::Drill);
-            if saved != 0 {
-                separator(ui);
-                for i in 0..saved {
-                    button(ui, RailItem::Saved(i));
-                }
-            }
         }
     }
 
@@ -682,8 +650,6 @@ impl BenchUpApp {
     ) -> Color32 {
         let rect = response.rect;
         let label = match (item, group) {
-            (RailItem::Saved(i), _) => router::library::name(&self.router.library.saved[i]),
-            (RailItem::Library, _) => tr!("bits.library"),
             (RailItem::Drill, _) => tr!("drill.tool"),
             (RailItem::Profile(_), _) => tr!("sidebar.profiles"),
             (RailItem::Tool(_), Some(GroupKind::Drawing)) => tr!("sketch.tool"),
@@ -723,9 +689,8 @@ impl BenchUpApp {
             label,
             color,
             |painter, icon| match item {
-                RailItem::Saved(i) => router::library::section(ui, icon, &self.router.library.saved[i]),
-                RailItem::Library => crate::stroke_icons::paint(painter, icon, crate::stroke_icons::LAYERS, color),
                 RailItem::Drill => drill::drill_icon(painter, icon, color),
+                RailItem::Profile(Profile::Library) => router::library::section(ui, icon, &self.router.settings),
                 RailItem::Profile(profile) => router::profile_tile_icon(painter, icon, profile, color),
                 // The group shows its open tool once that tool is in use.
                 RailItem::Tool(_) if group == Some(GroupKind::Advanced) && !active => {
@@ -1111,7 +1076,7 @@ pub(super) fn paint_rail_button(
     color: Color32,
     icon: impl FnOnce(&egui::Painter, Rect),
 ) {
-    let galley = tool_label_galley(ui, label, color, rect.width() - 6., 2);
+    let galley = tool_label_galley(ui, label, color, BUTTON_SIZE.x - 6., 2);
     let icon_size = 20.;
     let label_gap = 4.;
     let top = rect.center().y - (icon_size + label_gap + galley.size().y) * 0.5;

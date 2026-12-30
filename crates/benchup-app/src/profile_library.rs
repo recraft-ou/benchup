@@ -111,7 +111,6 @@ pub(in crate::app) struct Dialog {
     search: String,
     edit: Option<Sketch>,
     delete: bool,
-    error: Option<String>,
     working: Settings,
     detail: detail::Detail,
 }
@@ -358,7 +357,175 @@ pub(in crate::app) fn section(ui: &egui::Ui, rect: Rect, s: &Settings) {
     art::joint(ui, rect, s, 0.45, None);
 }
 
+const ACTION_HEIGHT: f32 = 32.;
+const DIVIDER: f32 = 7.;
+
+// Reserve the same bottom row on both sides, independent of content length.
+fn sidebar_scroll(ui: &egui::Ui, id: &str, divider: bool) -> egui::ScrollArea {
+    let gap = ui.spacing().item_spacing.y;
+    let reserved = ACTION_HEIGHT + gap + if divider { 1. + gap } else { 0. };
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height((ui.available_height() - reserved).max(1.))
+        .auto_shrink([false, false])
+}
+
+// Give each label its natural width and share the remaining space evenly.
+fn button_widths<const N: usize>(ui: &egui::Ui, labels: [&str; N]) -> [f32; N] {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widths = labels.map(|label| {
+        ui.painter()
+            .layout_no_wrap(label.into(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let available = ui.available_width() - ui.spacing().item_spacing.x * (N - 1) as f32;
+    let extra = (available - widths.iter().sum::<f32>()) / N as f32;
+    let mut widths = widths.map(|w| (w + extra).round());
+    // Absorb rounding in the last segment so the row meets both edges.
+    widths[N - 1] += available - widths.iter().sum::<f32>();
+    widths
+}
+
+impl Dialog {
+    fn actions(&mut self, ui: &mut egui::Ui, choice: Choice, valid: bool) {
+        let labels = [
+            tr!("context_menu.duplicate"),
+            tr!("router.edit"),
+            tr!("common.delete"),
+        ];
+        let widths = if matches!(choice, Choice::Personal(_)) {
+            button_widths(ui, labels)
+        } else {
+            [ui.available_width(), 0., 0.]
+        };
+        let button = |ui: &mut egui::Ui, i: usize| {
+            ui.add_sized(
+                [widths[i], ACTION_HEIGHT],
+                egui::Button::new(labels[i]).truncate(),
+            )
+        };
+        if ui.add_enabled_ui(valid, |ui| button(ui, 0)).inner.clicked() {
+            self.edit = Some(Sketch::new(Some(&self.working), None));
+        }
+        if let Choice::Personal(i) = choice {
+            if button(ui, 1).clicked() {
+                self.edit = Some(Sketch::new(Some(&self.working), Some(i)));
+            }
+            if button(ui, 2).clicked() {
+                self.delete = true;
+            }
+        }
+    }
+}
+
 impl Preferences {
+    fn library_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        dialog: &mut Dialog,
+        unit: UnitSettings,
+        speed: f64,
+    ) -> bool {
+        workshop_controls::controls(ui);
+        let available = ui.available_width().max(840.);
+        let height = ui.available_height().max(350.);
+        let side = (available * 0.23).round().clamp(252., 300.);
+        let middle = available - 2. * side - 4. * ui.spacing().item_spacing.x - 2. * DIVIDER;
+        ui.horizontal_top(|ui| {
+            ui.set_height(height);
+            ui.vertical(|ui| {
+                ui.set_width(side);
+                self.catalog(ui, dialog);
+            });
+            ui.add(egui::Separator::default().vertical().spacing(DIVIDER));
+            let s = &dialog.working;
+            let lib = &mut self.library;
+            ui.vertical(|ui| {
+                ui.set_width(middle);
+                let reserve = if paired(s) && lib.view != 2 {
+                    124.
+                } else {
+                    90.
+                };
+                preview(
+                    ui,
+                    s,
+                    lib,
+                    unit,
+                    height - reserve,
+                    &mut dialog.detail,
+                    speed,
+                );
+                ui.text_weak(tr!("bits.note"));
+            });
+            ui.add(egui::Separator::default().vertical().spacing(DIVIDER));
+
+            ui.vertical(|ui| {
+                ui.set_width(side);
+                let valid = sidebar_scroll(ui, "bit_settings", true)
+                    .show(ui, |ui| self.profile_details(ui, &mut dialog.working, unit))
+                    .inner;
+                ui.add(egui::Separator::default().horizontal().spacing(1.));
+                ui.horizontal(|ui| dialog.actions(ui, self.library.current, valid));
+                valid
+            })
+            .inner
+        })
+        .inner
+    }
+
+    fn profile_details(&mut self, ui: &mut egui::Ui, s: &mut Settings, unit: UnitSettings) -> bool {
+        let lib = &mut self.library;
+        ui.colored_label(
+            Palette::for_ui(ui).accent,
+            if paired(s) {
+                tr!("bits.pair")
+            } else {
+                tr!("router.profile")
+            },
+        );
+        ui.text_heading(name(s));
+        pass(ui, s);
+        let (rect, r) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 85.), Sense::click());
+        ui.painter()
+            .rect_filled(rect, 8, Palette::for_ui(ui).canvas);
+        section(ui, rect, s);
+        if r.clicked() {
+            lib.view = 1;
+        }
+        if paired(s) {
+            if matches!(lib.current, Choice::Set(_)) {
+                dimensions(ui, s, unit);
+            } else {
+                ui.label(format!(
+                    "{} × {} · {}",
+                    length(s.width, unit),
+                    length(s.depth, unit),
+                    length(s.offset, unit)
+                ));
+            }
+        } else if s.bit.is_none() {
+            profile_dimensions(ui, unit, s, false);
+        } else {
+            ui.label(format!("{} · {}", tr!("bits.cut"), length(s.depth, unit)));
+        }
+        if s.bit.is_some() {
+            ui.control_checkbox(&mut s.reverse, tr!("router.reverse"));
+        }
+
+        let valid = status(ui, s, unit);
+        if valid {
+            match lib.current {
+                Choice::Set(i) => lib.sets[i] = s.clone(),
+                Choice::Personal(i) => lib.saved[i] = s.clone(),
+                Choice::Standard(_) => self.remember_preset(s.clone()),
+            }
+        }
+        valid
+    }
+
     fn lookup(&self, key: Choice) -> Settings {
         match key {
             Choice::Set(i) => self.library.sets[i].clone(),
@@ -376,113 +543,115 @@ impl Preferences {
     }
 
     fn catalog(&mut self, ui: &mut egui::Ui, dialog: &mut Dialog) {
-        ui.add(
-            egui::TextEdit::singleline(&mut dialog.search)
-                .hint_text(tr!("bits.search"))
-                .desired_width(f32::INFINITY),
+        sidebar::search_field(
+            ui,
+            tr!("bits.search"),
+            egui::TextEdit::singleline(&mut dialog.search),
         );
         let lib = &mut self.library;
-        choose(
-            ui,
-            &mut lib.filter,
-            &[tr!("shaping.both"), tr!("bits.sets"), tr!("bits.mine")],
-        );
+        workshop_controls::group(ui, |ui| {
+            let filters = [tr!("shaping.both"), tr!("bits.sets"), tr!("bits.mine")];
+            let widths = button_widths(ui, filters);
+            for (i, label) in filters.into_iter().enumerate() {
+                if ui
+                    .add_sized(
+                        [widths[i], 28.],
+                        egui::Button::selectable(lib.filter == i, label).truncate(),
+                    )
+                    .on_hover_text(label)
+                    .clicked()
+                {
+                    lib.filter = i;
+                }
+            }
+        });
         let q = dialog.search.trim().to_lowercase();
         let mut picked = None;
-        egui::ScrollArea::vertical()
-            .id_salt("bit_catalog")
-            .max_height(380.)
-            .min_scrolled_height(380.)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let mut found = false;
-                for (heading, items, custom) in [
-                    (tr!("bits.matched"), lib.sets.as_slice(), false),
-                    (tr!("bits.mine"), lib.saved.as_slice(), true),
-                ] {
-                    if !custom && lib.filter == 2 {
+        sidebar_scroll(ui, "bit_catalog", false).show(ui, |ui| {
+            let mut found = false;
+            for (heading, items, custom) in [
+                (tr!("bits.matched"), lib.sets.as_slice(), false),
+                (tr!("bits.mine"), lib.saved.as_slice(), true),
+            ] {
+                if !custom && lib.filter == 2 {
+                    continue;
+                }
+                let mut first = true;
+                for (i, item) in items.iter().enumerate() {
+                    let key = if custom {
+                        Choice::Personal(i)
+                    } else {
+                        Choice::Set(i)
+                    };
+                    let subtitle = if paired(item) {
+                        tr!("bits.pair")
+                    } else {
+                        tr!("bits.custom")
+                    };
+                    if (lib.filter == 1 && !paired(item))
+                        || !format!("{} {subtitle}", name(item))
+                            .to_lowercase()
+                            .contains(&q)
+                    {
                         continue;
                     }
-                    let mut first = true;
-                    for (i, item) in items.iter().enumerate() {
-                        let key = if custom {
-                            Choice::Personal(i)
-                        } else {
-                            Choice::Set(i)
-                        };
-                        let subtitle = if paired(item) {
-                            tr!("bits.pair")
-                        } else {
-                            tr!("bits.custom")
-                        };
-                        if (lib.filter == 1 && !paired(item))
-                            || !format!("{} {subtitle}", name(item))
-                                .to_lowercase()
-                                .contains(&q)
-                        {
-                            continue;
-                        }
-                        if first {
-                            workshop_controls::group_heading(ui, heading, None);
-                            first = false;
-                        }
-                        found = true;
-                        let r = workshop_controls::list_row(
-                            ui,
-                            "",
-                            name(item),
-                            subtitle,
-                            lib.current == key,
-                        );
-                        let icon = Rect::from_center_size(
-                            r.rect.left_center() + egui::vec2(19., 0.),
-                            egui::vec2(34., 30.),
-                        );
-                        section(ui, icon, item);
-                        if r.clicked() {
-                            picked = Some(key);
-                        }
+                    if first {
+                        workshop_controls::group_heading(ui, heading, None);
+                        first = false;
                     }
-                }
-                let choices: Vec<_> = SHAPING_PROFILES
-                    .into_iter()
-                    .filter(|p| p.label().to_lowercase().contains(&q))
-                    .collect();
-                if lib.filter == 0 && !choices.is_empty() {
                     found = true;
-                    workshop_controls::group_heading(
+                    let r = workshop_controls::list_row(
                         ui,
-                        tr!("finish_settings.standard_formula"),
-                        None,
+                        "",
+                        name(item),
+                        subtitle,
+                        lib.current == key,
                     );
-                    let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
-                    for row in choices.chunks(2) {
-                        ui.horizontal(|ui| {
-                            for &profile in row {
-                                let key = Choice::Standard(profile);
-                                let item = Settings {
-                                    profile,
-                                    ..Default::default()
-                                };
-                                if workshop_controls::tile(
-                                    ui,
-                                    profile.label(),
-                                    lib.current == key,
-                                    egui::vec2(width, 58.),
-                                    |ui, rect, _| section(ui, rect.expand(4.), &item),
-                                )
-                                .clicked()
-                                {
-                                    picked = Some(key);
-                                }
-                            }
-                        });
+                    let icon = Rect::from_center_size(
+                        r.rect.left_center() + egui::vec2(19., 0.),
+                        egui::vec2(34., 30.),
+                    );
+                    section(ui, icon, item);
+                    if r.clicked() {
+                        picked = Some(key);
                     }
                 }
-                if !found {
-                    ui.text_weak(tr!("bits.empty"));
+            }
+            let choices: Vec<_> = SHAPING_PROFILES
+                .into_iter()
+                .filter(|p| p.label().to_lowercase().contains(&q))
+                .collect();
+            if lib.filter == 0 && !choices.is_empty() {
+                found = true;
+                workshop_controls::group_heading(ui, tr!("finish_settings.standard_formula"), None);
+                let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+                for row in choices.chunks(2) {
+                    ui.horizontal(|ui| {
+                        for &profile in row {
+                            let key = Choice::Standard(profile);
+                            let item = Settings {
+                                profile,
+                                ..Default::default()
+                            };
+                            if workshop_controls::tile(
+                                ui,
+                                profile.label(),
+                                lib.current == key,
+                                egui::vec2(width, 58.),
+                                |ui, rect, _| section(ui, rect.expand(4.), &item),
+                            )
+                            .clicked()
+                            {
+                                picked = Some(key);
+                            }
+                        }
+                    });
                 }
-            });
+            }
+            if !found {
+                ui.text_weak(tr!("bits.empty"));
+            }
+        });
         let plus = egui::Atom::paint(Vec2::splat(14.), |ui, a| {
             let center = a.rect.center();
             for dir in [Vec2::X, Vec2::Y] {
@@ -494,7 +663,7 @@ impl Preferences {
         });
         if ui
             .add_sized(
-                [ui.available_width(), 32.],
+                [ui.available_width(), ACTION_HEIGHT],
                 egui::Button::new((plus, tr!("bits.new"))),
             )
             .clicked()
@@ -504,7 +673,6 @@ impl Preferences {
         if let Some(key) = picked {
             lib.current = key;
             dialog.working = self.lookup(key);
-            dialog.error = None;
         }
     }
 }
@@ -623,141 +791,29 @@ impl BenchUpApp {
             }
             dialog.delete &= !remove && !response.should_close();
         } else {
-            let mut pick = false;
-            let mut apply = false;
+            let mut select = false;
             let mut valid = false;
-            let edges = self.library_edges();
-            let response = Modal::new("profile_library", 1160.).show(ctx, |modal| {
-                modal.header(|ui| {
-                    ui.text_heading(tr!("bits.library"));
-                });
-                modal.body(|ui| {
-                    workshop_controls::controls(ui);
-                    let available = ui.available_width();
-                    let side = (available * 0.23).clamp(210., 264.);
-                    ui.horizontal_top(|ui| {
-                        ui.set_max_height(516.);
-                        ui.vertical(|ui| {
-                            ui.set_width(side);
-                            self.router.catalog(ui, &mut dialog);
+            let response =
+                Modal::new("profile_library", 1160.)
+                    .resizable(true)
+                    .show(ctx, |modal| {
+                        modal.header(|ui| {
+                            ui.text_heading(tr!("bits.library"));
                         });
-                        ui.separator();
-                        let s = &mut dialog.working;
-                        let lib = &mut self.router.library;
-                        ui.vertical(|ui| {
-                            ui.set_width((available - 2. * side - 38.).max(180.));
-                            preview(ui, s, lib, unit, 386., &mut dialog.detail, speed);
-                            if let Some(error) = &dialog.error {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
-                            } else {
-                                ui.text_weak(tr!("bits.note"));
-                            }
-                        });
-                        ui.separator();
-                        ui.vertical(|ui| {
-                            ui.set_width(side);
-                            ui.colored_label(
-                                Palette::for_ui(ui).accent,
-                                if paired(s) {
-                                    tr!("bits.pair")
-                                } else {
-                                    tr!("router.profile")
-                                },
-                            );
-                            ui.text_heading(name(s));
-                            pass(ui, s);
-                            let (rect, r) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 85.),
-                                Sense::click(),
-                            );
-                            ui.painter()
-                                .rect_filled(rect, 8, Palette::for_ui(ui).canvas);
-                            section(ui, rect, s);
-                            if r.clicked() {
-                                lib.view = 1;
-                            }
-                            if paired(s) {
-                                if matches!(lib.current, Choice::Set(_)) {
-                                    dimensions(ui, s, unit);
-                                } else {
-                                    ui.label(format!(
-                                        "{} × {} · {}",
-                                        length(s.width, unit),
-                                        length(s.depth, unit),
-                                        length(s.offset, unit)
-                                    ));
-                                }
-                            } else if s.bit.is_none() {
-                                profile_dimensions(ui, unit, s, false);
-                            } else {
-                                ui.label(format!(
-                                    "{} · {}",
-                                    tr!("bits.cut"),
-                                    length(s.depth, unit)
-                                ));
-                            }
-                            if s.bit.is_some() {
-                                ui.control_checkbox(&mut s.reverse, tr!("router.reverse"));
-                            }
-                            valid = status(ui, s, unit);
-                            if valid {
-                                match lib.current {
-                                    Choice::Set(i) => lib.sets[i] = s.clone(),
-                                    Choice::Personal(i) => lib.saved[i] = s.clone(),
-                                    Choice::Standard(p) => {
-                                        if let Some(preset) = self
-                                            .router
-                                            .brush_presets
-                                            .iter_mut()
-                                            .find(|a| a.profile == p)
-                                        {
-                                            *preset = s.clone();
-                                        } else {
-                                            self.router.brush_presets.push(s.clone());
-                                        }
-                                    }
-                                }
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add_enabled(
-                                        valid,
-                                        egui::Button::new(tr!("context_menu.duplicate")),
-                                    )
-                                    .clicked()
-                                {
-                                    dialog.edit = Some(Sketch::new(Some(s), None));
-                                }
-                                if let Choice::Personal(i) = lib.current {
-                                    if ui.button(tr!("router.edit")).clicked() {
-                                        dialog.edit = Some(Sketch::new(Some(s), Some(i)));
-                                    }
-                                    if ui.button(tr!("common.delete")).clicked() {
-                                        dialog.delete = true;
-                                    }
-                                }
-                            });
+                        modal.body_with_scroll(
+                            egui::ScrollArea::both().id_salt("profile_columns"),
+                            |ui| {
+                                valid = self.router.library_body(ui, &mut dialog, unit, speed);
+                            },
+                        );
+                        modal.footer(|ui| {
+                            close = ui.button(tr!("common.close")).clicked();
+                            select = primary_button(ui, tr!("tools.select"), valid).clicked();
                         });
                     });
-                });
-                modal.footer(|ui| {
-                    close = ui.button(tr!("common.close")).clicked();
-                    if !edges.is_empty() {
-                        apply = primary_button(ui, tr!("bits.apply"), valid).clicked();
-                    }
-                    pick = primary_button(ui, tr!("bits.select"), valid).clicked();
-                });
-            });
             close |= response.should_close();
-            if apply {
-                close = self.apply_shaping_profile(edges, ctx, |settings| {
-                    *settings = dialog.working.clone()
-                });
-                if !close {
-                    dialog.error = self.notice.as_ref().map(|notice| notice.text.clone());
-                }
-            } else if pick {
-                self.start_profile_picker(dialog.working.clone());
+            if select {
+                self.select_library_tool(dialog.working.clone());
                 close = true;
             }
         }
@@ -772,8 +828,7 @@ impl BenchUpApp {
         // A grouped pick selects its owner in the document. The inspector
         // retains the actual rim edges for the same selection and scope.
         let editor = &self.router_editor;
-        if !editor.picking
-            && editor.selection == self.selected
+        if editor.selection == self.selected
             && editor.scope == self.doc.model.edit_context
             && !editor.draft.is_empty()
         {
@@ -787,149 +842,17 @@ impl BenchUpApp {
         let settings = self.router.library.saved[i].clone();
         self.router.library.current = Choice::Personal(i);
         self.router.library.filter = 2;
-        if self.router_editor.picking {
-            self.router.settings = settings;
-            return;
-        }
         let edges = self.library_edges();
         if edges.is_empty() {
-            self.arm_shaping_brush(Profile::Library);
-            self.router.settings = settings;
+            self.select_library_tool(settings);
         } else if self.apply_shaping_profile(edges, ctx, |s| *s = settings.clone()) {
             self.router.settings = settings;
         }
     }
 
-    fn start_profile_picker(&mut self, s: Settings) {
-        self.set_tool(Tool::Router);
-        self.router.brush = true;
-        self.router.settings = s;
-        self.router_editor = Editor {
-            picking: true,
-            reveal: true,
-            ..Default::default()
-        };
-    }
-
-    pub(super) fn pick_profile_edge(&mut self, edge: u64, ctx: &egui::Context) {
-        let Some(board) = Target::for_edge(&self.doc.model, edge) else {
-            return;
-        };
-        if !self.route_edges_editable(ctx, board, &BTreeSet::from([edge])) {
-            self.say(ctx, tr!("router.protected"));
-            return;
-        }
-        let draft = &mut self.router_editor.draft;
-        if draft.get(&edge) == Some(&self.router.settings) {
-            draft.remove(&edge);
-        } else {
-            draft.insert(edge, self.router.settings.clone());
-        }
-    }
-
-    fn apply_picked_profiles(&mut self, ctx: &egui::Context) -> bool {
-        let mut boards = BTreeSet::new();
-        for &edge in self.router_editor.draft.keys() {
-            let Some(board) = Target::for_edge(&self.doc.model, edge) else {
-                return false;
-            };
-            if !self.route_edges_editable(ctx, board, &BTreeSet::from([edge])) {
-                self.say(ctx, tr!("router.protected"));
-                return false;
-            }
-            boards.insert(self.doc.model.parent(edge));
-        }
-        if boards.is_empty() {
-            return false;
-        }
-        self.validate_router_draft(ctx);
-        let validation = self.router_editor.validation.as_ref().unwrap();
-        if let Some((id, error)) = validation.result.errors.iter().find(|(id, _)| {
-            self.doc.model.edges.contains_key(id) && boards.contains(&self.doc.model.parent(*id))
-        }) {
-            self.say(ctx, tr!("router.edge_error", id = id, error = error));
-            return false;
-        }
-        self.commit_route_draft(tr!("router.applied"), ctx)
-    }
-
-    pub(super) fn profile_picker(&mut self, ui: &mut egui::Ui) {
-        self.library_button(ui);
-        let settings = &mut self.router.settings;
-        ui.text_strong(name(settings));
-        let last_pass = cope(settings);
-        pass(ui, settings);
-        if last_pass != cope(settings) {
-            let lib = &mut self.router.library;
-            let current = match lib.current {
-                Choice::Set(i) => Some(&mut lib.sets[i]),
-                Choice::Personal(i) => lib.saved.get_mut(i),
-                Choice::Standard(_) => None,
-            };
-            if let Some(current) = current
-                && paired(current)
-                && name(current) == name(settings)
-            {
-                bit_mut(current).cope = cope(settings);
-            }
-        }
-        let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 104.), Sense::hover());
-        if settings.bit.is_some() {
-            section(ui, rect, settings);
-        } else {
-            profile_icon(
-                ui.painter(),
-                rect.shrink(16.),
-                settings.profile,
-                Palette::for_ui(ui).ink,
-                true,
-            );
-        }
-        ui.text_weak(tr!("bits.pick_hint"));
-        let count = self.router_editor.draft.len();
-        let mut remove = None;
-        if paired(settings) {
-            let ends = self
-                .router_editor
-                .draft
-                .values()
-                .filter(|s| cope(s))
-                .count();
-            ui.label(format!(
-                "{} · {}     {} · {}",
-                tr!("bits.stick"),
-                count - ends,
-                tr!("bits.cope"),
-                ends
-            ));
-        }
-        self.outliner_hover.extend(self.router_editor.draft.keys());
-        for (&edge, s) in &self.router_editor.draft {
-            let part = self
-                .doc
-                .model
-                .parent(edge)
-                .and_then(|p| self.doc.model.objects.get(&p))
-                .map_or("", |p| p.name.as_str());
-            let label = format!("{}  {}", part, tr!("router.edge", id = edge));
-            if workshop_controls::list_row(ui, "×", &label, &s.title(), true).clicked() {
-                remove = Some(edge);
-            }
-        }
-        if let Some(edge) = remove {
-            self.router_editor.draft.remove(&edge);
-        }
-        ui.horizontal_wrapped(|ui| {
-            let apply =
-                primary_button(ui, &format!("{} ({count})", tr!("common.apply")), count > 0)
-                    .clicked();
-            if (apply && self.apply_picked_profiles(ui.ctx()))
-                || ui.button(tr!("common.cancel")).clicked()
-            {
-                self.set_tool(Tool::Select);
-            }
-        });
+    fn select_library_tool(&mut self, settings: Settings) {
+        self.arm_shaping_brush(settings.profile);
+        self.router.settings = settings;
     }
 }
 
@@ -1095,57 +1018,25 @@ impl Sketch {
 mod tests {
     use super::*;
     #[test]
-    fn shaping_profile_picker_validates_and_undoes_both_passes_together() {
+    fn shaping_library_select_arms_tool_without_applying_or_replacing_inspector() {
         let ctx = egui::Context::default();
-        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let doc =
+            crate::project_files::decode(include_bytes!("../../../assets/start/side-table.bup"))
+                .unwrap();
+        let mut app = BenchUpApp::with_document(doc, None, true);
         app.main_section = MainSection::Shaping;
-        let model = &mut app.doc.model;
-        let mut edges = vec![];
-        for x in [0., 1.] {
-            let root = DVec3::X * x;
-            let (a, b) = (DVec3::X * 0.35, DVec3::Y * 0.055);
-            let mut piece = Model::default();
-            piece
-                .draw_polyline(&[root, root + a, root + a + b, root + b, root], false)
-                .unwrap();
-            piece
-                .push_pull_along(*piece.faces.keys().next().unwrap(), DVec3::Z * 0.01905)
-                .unwrap();
-            let ids = model.paste_entities(&piece, DVec3::ZERO);
-            let board = model.make_object(&ids, false, "Frame").unwrap();
-            edges.push(
-                *model.objects[&board]
-                    .entities
-                    .iter()
-                    .find(|id| {
-                        model.edges.get(id).is_some_and(|edge| {
-                            let (p, q) = model.points(edge);
-                            p.z.abs() < 1e-7
-                                && q.z.abs() < 1e-7
-                                && (p.distance(q) - if x == 0. { 0.35 } else { 0.055 }).abs() < 1e-7
-                        })
-                    })
-                    .unwrap(),
-            );
-        }
-        app.start_profile_picker(Settings::matched_bit(Pattern::Shaker));
-        app.pick_profile_edge(edges[0], &ctx);
-        bit_mut(&mut app.router.settings).cope = true;
-        app.pick_profile_edge(edges[1], &ctx);
+        app.inspect_router_edge(549, &ctx);
+        let selection = app.selected.clone();
+        let draft = app.router_editor.draft.clone();
+        let mut settings = Settings::matched_bit(Pattern::Ogee);
+        bit_mut(&mut settings).cope = true;
+        app.select_library_tool(settings.clone());
+        assert_eq!(app.shaping_brush_profile(), Some(Profile::Library));
+        assert_eq!(app.router.settings, settings);
+        assert_eq!(app.selected, selection);
+        assert_eq!(app.router_editor.draft, draft);
         assert!(app.doc.model.routes.is_empty());
-        app.doc
-            .model
-            .locked
-            .insert(app.doc.model.parent(edges[1]).unwrap());
-        assert!(!app.apply_picked_profiles(&ctx));
-        assert!(app.doc.model.routes.is_empty());
-        app.doc.model.locked.clear();
-        assert!(app.apply_picked_profiles(&ctx));
-        assert!(!cope(&app.doc.model.routes[&edges[0]]));
-        assert!(cope(&app.doc.model.routes[&edges[1]]));
-        assert_eq!(app.doc.history.position(), 1);
-        assert!(app.doc.history.undo(&mut app.doc.model));
-        assert!(app.doc.model.routes.is_empty());
+        assert!(app.doc.history.is_empty());
     }
 
     #[test]

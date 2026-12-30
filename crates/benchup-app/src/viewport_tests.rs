@@ -154,7 +154,7 @@ fn shaping_rail_places_profiles_and_tools_after_navigation_and_remembers_clicks(
 }
 
 #[test]
-fn shaping_saved_profile_follows_drill_and_arms_its_full_settings() {
+fn shaping_saved_profiles_only_appear_in_the_profiles_flyout_and_arm_their_full_settings() {
     use benchup_core::router::{Node, Pattern, Settings};
     let mut h = UiHarness::new();
     h.app.main_section = MainSection::Shaping;
@@ -168,12 +168,12 @@ fn shaping_saved_profile_follows_drill_and_arms_its_full_settings() {
     h.app.router.library.saved.push(settings.clone());
     h.frame(vec![]);
     let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
-    assert!(rail.width() > native.width());
-    let saved = h.label_in("My bevel", rail);
-    let drill = h.label_in(tr!("drill.tool"), rail);
-    let orbit = h.label_in(Tool::Orbit.label(), rail);
-    let select = h.label_in(Tool::Select.label(), rail);
-    assert!(saved.x - drill.x > orbit.x - select.x + 5.);
+    assert_eq!(rail, native);
+    let profiles = h.label_in(tr!("sidebar.profiles"), rail);
+    h.frame(vec![egui::Event::PointerMoved(profiles)]);
+    h.frame(vec![]);
+    let saved = h.label_in("My bevel", Rect::from_min_max(Pos2::ZERO, rail.right_top()+egui::vec2(200.,0.)));
+    assert!(saved.y < rail.top());
     h.click(saved);
     assert_eq!(h.app.router.settings, settings);
     assert_eq!(h.app.shaping_brush_profile(), Some(settings.profile));
@@ -213,7 +213,6 @@ fn check_navigation_rail(section: MainSection) {
         profile.map_or_else(|| tool.label(), |_| tr!("sidebar.profiles"))).collect();
     if section == MainSection::Shaping {
         choices.push((Tool::Router, None));
-        expected.push(tr!("bits.library"));
         expected.push(tr!("drill.tool"));
     }
     assert_eq!(labels, expected);
@@ -221,7 +220,7 @@ fn check_navigation_rail(section: MainSection) {
     let mut storage = MemoryStorage::default();
     // Change the initial selection so even the first click must be saved.
     harness.app.set_tool(Tool::Orbit);
-    for ((tool, profile), label) in choices.into_iter().zip(expected.into_iter().filter(|l| *l != tr!("bits.library"))) {
+    for ((tool, profile), label) in choices.into_iter().zip(expected) {
         let button = harness.label_in(label, rail);
         harness.click(button);
         if harness.app.drilling() {

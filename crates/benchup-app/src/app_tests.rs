@@ -2347,6 +2347,39 @@ fn shaping_viewport_context_menu_only_offers_shaping_actions() {
 }
 
 #[test]
+fn shaping_library_resizes_with_aligned_actions_and_selects_the_brush() {
+    let mut h = Harness::new();
+    h.app.main_section = MainSection::Shaping;
+    h.size = egui::vec2(1440., 960.);
+    h.app.open_profile_library();
+    let mut distances = Vec::new();
+    let mut select = Pos2::ZERO;
+    for size in [egui::vec2(960., 600.), egui::vec2(1160., 790.)] {
+        remember_modal_size(&h.ctx, "profile_library", size);
+        for _ in 0..3 {
+            h.frame(vec![], egui::Modifiers::NONE);
+        }
+        let output = h.frame(vec![], egui::Modifiers::NONE);
+        let search = text_position(&output, tr!("bits.search"));
+        let new = text_position(&output, tr!("bits.new"));
+        let duplicate = text_position(&output, tr!("context_menu.duplicate"));
+        assert!((duplicate.y - new.y).abs() < 2., "{duplicate:?} {new:?}");
+        distances.push(new.y - search.y);
+        let footer = Rect::from_min_max(egui::pos2(800., new.y + 24.), egui::pos2(1300., 890.));
+        select = text_position_in(&output, tr!("tools.select"), footer);
+    }
+    assert!((distances[1] - distances[0] - 190.).abs() < 2., "{distances:?}");
+    h.click(select);
+    assert!(h.app.profile_dialog.is_none());
+    assert_eq!(h.app.shaping_brush_profile(), Some(benchup_core::router::Profile::Library));
+    assert!(h.app.doc.history.is_empty());
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    assert!(find_text_position(&output, tr!("bits.library")).is_some());
+    assert!(find_text_position(&output, tr!("common.apply")).is_none());
+    assert!(find_text_position(&output, tr!("common.cancel")).is_none());
+}
+
+#[test]
 fn shaping_rail_reuses_bead_after_drill_on_a_narrow_viewport() {
     let mut h = Harness::new();
     h.app.main_section = MainSection::Shaping;

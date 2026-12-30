@@ -16,7 +16,7 @@ pub(super) use outliner::{OutlinerCache, PartSize, PartsGrouping, format_part_si
 
 #[path = "sidebar_list.rs"]
 mod list_section;
-pub(super) use list_section::{ListSearch, SidebarList};
+pub(super) use list_section::{ListSearch, SidebarList, search_field};
 
 #[path = "inspector_docking.rs"]
 mod docking;
