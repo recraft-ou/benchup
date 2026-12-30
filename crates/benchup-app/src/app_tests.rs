@@ -1102,20 +1102,21 @@ fn planning_tabs_ignore_loose_geometry_and_use_all_project_parts() {
     assert!(h.app.doc.model.objects.is_empty());
     assert_eq!(h.app.main_section, MainSection::Design);
     assert!(!h.app.section_available(MainSection::Drawings));
-    h.app.undo(&h.ctx, false);
-    assert_eq!(h.app.main_section, MainSection::Design);
-    // Drawings has its own undo stack. Replay the model deletion explicitly
-    // there, then exercise the normal model redo command from CNC.
-    h.app.switch_main_section(MainSection::Drawings, &h.ctx);
-    assert_eq!(h.app.main_section, MainSection::Drawings);
-    h.app.navigate_history(&h.ctx, h.app.doc.history.position() + 1);
-    assert_eq!(h.app.main_section, MainSection::Design);
-    h.app.undo(&h.ctx, false);
-    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
-    assert_eq!(h.app.main_section, MainSection::Cnc);
-    h.app.undo(&h.ctx, true);
-    assert!(h.app.doc.model.objects.is_empty());
-    assert_eq!(h.app.main_section, MainSection::Design);
+    // Both workspaces have local undo stacks. Only explicit model history
+    // navigation should replay the deletion and return the user to Design.
+    for section in [MainSection::Drawings, MainSection::Cnc] {
+        h.app.undo(&h.ctx, false);
+        assert_eq!(h.app.main_section, MainSection::Design);
+        h.app.switch_main_section(section, &h.ctx);
+        assert_eq!(h.app.main_section, section);
+        let position = h.app.doc.history.position();
+        h.app.undo(&h.ctx, true);
+        assert_eq!(h.app.doc.history.position(), position);
+        assert!(h.app.doc.model.objects.contains_key(&part));
+        h.app.navigate_history(&h.ctx, position + 1);
+        assert!(h.app.doc.model.objects.is_empty());
+        assert_eq!(h.app.main_section, MainSection::Design);
+    }
 }
 
 #[test]
