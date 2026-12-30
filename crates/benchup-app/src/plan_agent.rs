@@ -59,9 +59,10 @@ impl AgentPlan {
         recipe: &time_estimates::Settings,
         joinery_rates: &time_estimates::JoineryRates,
         router_rates: time_estimates::RouterRates,
+        units: benchup_core::UnitSettings,
     ) -> Self {
         let view = cutting_view::compute(model, &BTreeSet::new(), layout);
-        let mut steps = steps(model, view.as_ref().ok(), joinery_rates, router_rates);
+        let mut steps = steps(model, view.as_ref().ok(), joinery_rates, router_rates, units);
         let (duration, finishing) = time_estimates::EstimateCache::single_use().plan_timing(
             model,
             catalog,

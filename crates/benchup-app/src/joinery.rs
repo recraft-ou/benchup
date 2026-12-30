@@ -1,4 +1,4 @@
-use benchup_core::tr;
+use benchup_core::{UnitSettings, tr};
 use super::*;
 use crate::inspector_table::inspector_field;
 use crate::theme::{JOINERY_PART_COLORS, warning_colors};
@@ -596,13 +596,10 @@ fn fraction(ui: &mut egui::Ui, id: &str, label: &str, value: &mut f64) {
         *value = percentage / 100.;
     }
 }
-fn pocket_dimension(ui: &mut egui::Ui, id: &str, label: &str, value: &mut f64) {
-    let mut mm = *value * 1000.;
-    if inspector_field(ui, id, label, |ui| {
-        ui.add(egui::DragValue::new(&mut mm).range(0.1..=10000.).speed(0.1).suffix(tr!("joinery.mm")))
-    }).changed() {
-        *value = mm / 1000.;
-    }
+fn pocket_dimension(ui: &mut egui::Ui, units: UnitSettings, id: &str, label: &str, value: &mut f64) {
+    inspector_field(ui, id, label, |ui| {
+        ui.add(precision::length_drag(value, units).range(0.0001..=10.))
+    });
 }
 fn orientation_depth_choices(
     supported: &[(usize, usize)],
@@ -658,7 +655,7 @@ fn orientation_axis(
     choice
 }
 
-fn fields(ui: &mut egui::Ui, settings: &mut JointSettings, model: &Model, members: [u64; 2],
+fn fields(ui: &mut egui::Ui, units: UnitSettings, settings: &mut JointSettings, model: &Model, members: [u64; 2],
     orientations: &mut OrientationCache, revision: u64, new_joint: bool, extension: Option<JoineryExtension>) {
     #[cfg(not(target_arch = "wasm32"))]
     let _profile = super::viewport_benchmark::scope("joinery_fields");
@@ -727,16 +724,16 @@ fn fields(ui: &mut egui::Ui, settings: &mut JointSettings, model: &Model, member
     (settings.depth_axis, settings.width_axis) = selected;
     if !new_joint {
         ui.add_space(4.);
-        palette::group_heading(ui, palette::short_label(settings.kind, false), Some(tr!("joinery.mm")));
+        palette::group_heading(ui, palette::short_label(settings.kind, false), Some(units.length.symbol()));
     }
     let valid_axes = selected.0 < 3 && selected.1 < 3 && selected.0 != selected.1;
     if let Some(stock) = stock.filter(|_| valid_axes && settings.kind == JointKind::MortiseTenon) {
         let (lo, hi) = stock.overlap().bounds;
-        let size = (hi - lo) * 1000.;
+        let size = hi - lo;
         let [_,b] = stock.board_bounds();
         let d = selected.0;
         let available = if stock.forward(d) { b.1[d]-lo[d] } else { hi[d]-b.0[d] };
-        palette::tenon_fields(ui, settings, size, available*1000.);
+        palette::tenon_fields(ui, units, settings, size, available);
     } else {
         if matches!(
             settings.kind,
@@ -765,15 +762,15 @@ fn fields(ui: &mut egui::Ui, settings: &mut JointSettings, model: &Model, member
         inspector_field(ui, "joint_screw_count", tr!("joinery.screw_count"), |ui| {
             ui.add(egui::DragValue::new(&mut settings.pocket_count).range(1..=16))
         });
-        pocket_dimension(ui, "joint_screw_diameter", tr!("joinery.diameter"), &mut settings.pocket_thickness);
-        pocket_dimension(ui, "joint_screw_length", tr!("joinery.screw_length"), &mut settings.screw_length);
-        pocket_dimension(ui, "joint_screw_head", tr!("joinery.screw_head"), &mut settings.screw_head);
+        pocket_dimension(ui, units, "joint_screw_diameter", tr!("joinery.diameter"), &mut settings.pocket_thickness);
+        pocket_dimension(ui, units, "joint_screw_length", tr!("joinery.screw_length"), &mut settings.screw_length);
+        pocket_dimension(ui, units, "joint_screw_head", tr!("joinery.screw_head"), &mut settings.screw_head);
         if settings.pocket_count > 1 {
-            pocket_dimension(ui, "joint_screw_end_distance", tr!("joinery.screw_end_distance"), &mut settings.screw_end_distance);
+            pocket_dimension(ui, units, "joint_screw_end_distance", tr!("joinery.screw_end_distance"), &mut settings.screw_end_distance);
         }
         if let Some(spacing) = spacing {
             inspector_field(ui, "joint_screw_spacing", tr!("joinery.screw_spacing"), |ui| {
-                ui.label(format!("{}{}", (spacing * 10_000.).round() / 10., tr!("joinery.mm")))
+                ui.label(units.format_workshop_length(spacing))
             });
         }
     } else if settings.kind.uses_pockets() {
@@ -783,10 +780,10 @@ fn fields(ui: &mut egui::Ui, settings: &mut JointSettings, model: &Model, member
             inspector_field(ui, "joint_pocket_count", tr!("joinery.insert_count"), |ui| {
                 ui.add(egui::DragValue::new(&mut settings.pocket_count).range(1..=16))
             });
-            if !matches!(settings.kind, JointKind::Dowel | JointKind::PocketScrew) { pocket_dimension(ui, "joint_pocket_width", tr!("joinery.insert_width"), &mut settings.pocket_width); }
+            if !matches!(settings.kind, JointKind::Dowel | JointKind::PocketScrew) { pocket_dimension(ui, units, "joint_pocket_width", tr!("joinery.insert_width"), &mut settings.pocket_width); }
         }
-        pocket_dimension(ui, "joint_pocket_thickness", if matches!(settings.kind, JointKind::Dowel | JointKind::PocketScrew) { tr!("joinery.diameter") } else { tr!("joinery.slot_thickness") }, &mut settings.pocket_thickness);
-        pocket_dimension(ui, "joint_pocket_depth", tr!("joinery.depth_per_board"), &mut settings.pocket_depth);
+        pocket_dimension(ui, units, "joint_pocket_thickness", if matches!(settings.kind, JointKind::Dowel | JointKind::PocketScrew) { tr!("joinery.diameter") } else { tr!("joinery.slot_thickness") }, &mut settings.pocket_thickness);
+        pocket_dimension(ui, units, "joint_pocket_depth", tr!("joinery.depth_per_board"), &mut settings.pocket_depth);
     }
     if settings.kind == JointKind::Finger {
         inspector_field(ui, "joint_fingers", tr!("joinery.fingers_on_first_part"), |ui| {
@@ -799,42 +796,36 @@ fn fields(ui: &mut egui::Ui, settings: &mut JointSettings, model: &Model, member
             hi - lo
         });
         let span = if valid_axes { size[selected.1] } else { 0. };
-        let mut width_mm = settings.dovetail_width.unwrap_or_else(||
-            settings.dovetail_layout(span).map_or(0.025, |(_, width)| width)) * 1000.;
+        let mut width = settings.dovetail_width.unwrap_or_else(||
+            settings.dovetail_layout(span).map_or(0.025, |(_, width)| width));
         // New joints use the same fixed-width mode shown by the editor.
         // Leave saved count-based joints intact until the user edits spacing.
         if new_joint && settings.dovetail_width.is_none() {
-            settings.dovetail_width = Some(width_mm / 1000.);
+            settings.dovetail_width = Some(width);
         }
         if inspector_field(ui, "joint_dovetail_width", tr!("joinery.tail_width"), |ui| {
-            ui.add(egui::DragValue::new(&mut width_mm).range(0.1..=10000.).speed(0.5).suffix(tr!("joinery.mm")))
+            ui.add(precision::length_drag(&mut width, units).range(0.0001..=10.).speed(0.0005))
         }).changed() {
-            settings.dovetail_width = Some(width_mm / 1000.);
+            settings.dovetail_width = Some(width);
         }
         if valid_axes && size[selected.0] > 0. {
-            let depth_mm = size[selected.0] * 1000.;
-            let mut length_mm = settings.dovetail_length.map_or(depth_mm, |length| length * 1000.);
+            let depth = size[selected.0];
+            let mut length = settings.dovetail_length.unwrap_or(depth);
             if inspector_field(ui, "joint_dovetail_length", tr!("joinery.tail_length"), |ui| {
-                ui.add(egui::DragValue::new(&mut length_mm)
-                    .range(0.001..=depth_mm)
-                    .clamp_existing_to_range(false)
-                    .speed(0.5)
-                    .suffix(tr!("joinery.mm")))
+                ui.add(precision::length_drag(&mut length, units).range(0.000001..=depth).speed(0.0005))
             }).changed() {
-                settings.dovetail_length = (length_mm < depth_mm).then_some(length_mm / 1000.);
+                settings.dovetail_length = (length < depth).then_some(length);
             }
         }
-        let mut pin_mm = settings.dovetail_pin_width * 1000.;
         if inspector_field(ui, "joint_dovetail_pin_width", tr!("joinery.minimum_pin_width"), |ui| {
-            ui.add(egui::DragValue::new(&mut pin_mm).range(0.1..=10000.).speed(0.5).suffix(tr!("joinery.mm")))
+            ui.add(precision::length_drag(&mut settings.dovetail_pin_width, units).range(0.0001..=10.).speed(0.0005))
                 .on_hover_text(tr!("joinery.minimum_wood_left_between_receiving_sockets_after_clearance"))
         }).changed() {
-            settings.dovetail_pin_width = pin_mm / 1000.;
-            settings.dovetail_width = Some(width_mm / 1000.);
+            settings.dovetail_width = Some(width);
         }
         if settings.dovetail_width.is_none() && ui.button(tr!("joinery.fit_maximum_tails"))
             .on_hover_text(tr!("joinery.keep_the_tail_width_and_fit_as_many")).clicked() {
-            settings.dovetail_width = Some(width_mm / 1000.);
+            settings.dovetail_width = Some(width);
         }
         if let Some((count, _)) = settings.dovetail_layout(span) {
             ui.text_weak(if settings.dovetail_width.is_some() {
@@ -845,31 +836,19 @@ fn fields(ui: &mut egui::Ui, settings: &mut JointSettings, model: &Model, member
         }
         inspector_field(ui, "joint_taper", tr!("joinery.dovetail_angle"), |ui| {
             ui.add(
-                egui::DragValue::new(&mut settings.taper_degrees)
-                    .range(1. ..=30.)
-                    .suffix(tr!("joinery.degree_symbol")),
+                precision::angle_drag(&mut settings.taper_degrees, units).range(1. ..=30.),
             )
         });
     }
-    clearance_and_trim(ui, settings);
+    clearance_and_trim(ui, settings, units);
 }
 
-fn clearance_and_trim(ui: &mut egui::Ui, settings: &mut JointSettings) {
+fn clearance_and_trim(ui: &mut egui::Ui, settings: &mut JointSettings, units: UnitSettings) {
     palette::group_separator(ui);
     palette::group_heading(ui, tr!("joinery.clearance_and_trim"), None);
-    let mut mm = settings.clearance * 1000.;
-    if inspector_field(ui, "joint_clearance", tr!("joinery.receiver_clearance_per_side"), |ui| {
-        ui.add(
-            egui::DragValue::new(&mut mm)
-                .range(0. ..=10.)
-                .speed(0.01)
-                .suffix(tr!("joinery.mm")),
-        )
-    })
-    .changed()
-    {
-        settings.clearance = mm / 1000.;
-    }
+    inspector_field(ui, "joint_clearance", tr!("joinery.receiver_clearance_per_side"), |ui| {
+        ui.add(precision::length_drag(&mut settings.clearance, units).range(0. ..=0.01).speed(0.00001))
+    });
     inspector_field(ui, "joint_trim_board", tr!("joinery.trim_excess"), |ui| {
         crate::theme::select_box("joint_trim_board").selected_text(settings.trim.label())
             .show_ui(ui, |ui| {
@@ -1734,14 +1713,14 @@ impl BenchUpApp {
                 ui.control_checkbox(&mut self.joinery.create_overlap, tr!("joinery.create_overlap"));
                 if self.joinery.create_overlap {
                     let board = stage_board_name(&self.doc.model, extension.member);
-                    let distance = format!("{:.2}", extension.distance * 1000.);
+                    let distance = self.doc.display.units.format_workshop_length(extension.distance);
                     ui.text_weak(tr!("joinery.overlap_extension_length", board = board, distance = distance));
                 }
             } else if self.joinery_dialog.orientations.entries[&ordered].stock.is_none() {
                 ui.text_weak(tr!("joinery.overlap_extension_unavailable"));
             }
             let extension = extension.filter(|_| self.joinery.create_overlap);
-            fields(ui, &mut self.joinery.settings, &self.doc.model, ordered,
+            fields(ui, self.doc.display.units, &mut self.joinery.settings, &self.doc.model, ordered,
                 &mut self.joinery_dialog.orientations, revision, true, extension);
         });
         self.joinery_dialog.initial_creation.get_or_insert_with(|| (self.joinery.settings.clone(), self.joinery.reverse));
@@ -2114,6 +2093,7 @@ mod tests {
     #[test]
     fn annotations_follow_both_boards_and_preserve_measurements_through_orbit_and_reversal() {
         let (mut app, ctx, members) = fixture();
+        app.doc.display.units.length = benchup_core::LengthUnit::Inches;
         for (id, name) in members.into_iter().zip(["Rail", "Leg"]) {
             app.doc.model.objects.get_mut(&id).unwrap().name = name.into();
         }
@@ -2139,7 +2119,7 @@ mod tests {
             }).collect::<Vec<_>>();
             labels.sort_by(|a,b| a.0.cmp(&b.0));
             let names = labels.iter().map(|(s,_)| s.as_str()).collect::<Vec<_>>();
-            assert_eq!(names, ["20.0", "50.0", "50.0", "Leg", "Rail"]);
+            assert_eq!(names, ["0.787 in", "1.969 in", "1.969 in", "Leg", "Rail"]);
             let positions = [labels[3].1, labels[4].1];
             let start = assembled.get_or_insert(positions);
             if t == 0. { assert_eq!(*start, positions); }
@@ -2397,6 +2377,58 @@ mod tests {
         assert_eq!(app.doc.model.connections.len(), 1);
         assert_eq!(app.doc.model.connections[&id].members, [members[1], members[0]]);
         assert_eq!(rendered_triangles(&mut app, &ctx), preview);
+        assert!(app.doc.history.undo(&mut app.doc.model));
+        assert_eq!(app.doc.model, original);
+    }
+
+    #[test]
+    fn flush_corner_pocket_screws_preview_and_apply_without_extending_either_board() {
+        use benchup_core::joinery::JointFault;
+
+        let (mut app, ctx, members) = fixture();
+        let side = BTreeSet::from([members[1]]);
+        app.doc.model.rotate_selection(&side, DVec3::new(0.25, 0., 0.), DVec3::Y, -90.).unwrap();
+        app.doc.model.move_selection(&side, DVec3::X * 0.09).unwrap();
+        let original = app.doc.model.clone();
+        assert!(original.touching_joinery_extension(members).is_some());
+        app.main_section = MainSection::Joinery;
+        app.connection_sidebar_selection(&ctx);
+        app.joinery.settings = JointSettings {
+            kind: JointKind::PocketScrew, depth_axis: 1, width_axis: 0, ..Default::default()
+        };
+        let render_editor = |app: &mut BenchUpApp| {
+            let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| app.wood_joinery_contents(ui));
+        };
+
+        // With the side first the drill would have to enter a narrow edge.
+        app.joinery.reverse = true;
+        render_editor(&mut app);
+        assert_eq!(app.defect_message(), tr!("joinery.swap_first_and_second_boards"));
+        assert!(!app.apply_joint_preview(&ctx));
+
+        app.joinery.reverse = false;
+        app.joinery.settings.pocket_depth = 0.05;
+        render_editor(&mut app);
+        assert_eq!(app.active_defect(members).unwrap().fault, JointFault::InvalidCut);
+        assert!(!app.apply_joint_preview(&ctx));
+
+        app.joinery.settings.pocket_depth = 0.01;
+        for create_overlap in [false, true] {
+            app.joinery.create_overlap = create_overlap;
+            render_editor(&mut app);
+            let preview = app.active_joint_preview().unwrap();
+            assert!(preview.extension.is_none());
+            assert_eq!((preview.settings.depth_axis, preview.settings.width_axis), (0, 1));
+            assert!(app.active_defect(members).is_none());
+            assert_eq!(app.doc.model, original);
+        }
+        let preview = app.joinery_dialog.preview_model().unwrap().clone();
+        assert!(app.apply_joint_preview(&ctx));
+        assert_eq!(app.doc.model.connections.len(), 1);
+        assert_eq!(app.doc.model.vertices, original.vertices);
+        let result = app.doc.model.evaluate_joinery();
+        assert!(result.errors.is_empty());
+        assert_eq!(result.model, preview);
         assert!(app.doc.history.undo(&mut app.doc.model));
         assert_eq!(app.doc.model, original);
     }
@@ -2779,7 +2811,15 @@ mod tests {
             assert!(shown.iter().any(|text| text == label), "{label}: {shown:?}");
         }
         // The second board is 100 mm wide, less 20 mm at each end.
-        assert!(shown.iter().any(|text| text.trim() == "60 mm"), "{shown:?}");
+        assert!(shown.iter().any(|text| text.trim() == "0.060 m"), "{shown:?}");
+        let before = app.joinery.settings.clone();
+        app.doc.display.units.length = benchup_core::LengthUnit::Inches;
+        app.doc.display.units.length_format = benchup_core::LengthFormat::Fractional;
+        let imperial = texts(&mut app);
+        for expected in ["2 3/8 in", "5 7/8 in", "13/16 in"] {
+            assert!(imperial.iter().any(|text| text.trim() == expected), "{expected}: {imperial:?}");
+        }
+        assert_eq!(before, app.joinery.settings);
         assert!(!shown.contains(&short));
         assert!(app.joinery_dialog.preview.as_ref().unwrap().result.is_ok());
 
@@ -2791,7 +2831,7 @@ mod tests {
 
     #[test]
     fn joints_between_touching_boards_draw_with_highlights_on() {
-        for kind in [JointKind::Biscuit, JointKind::Domino, JointKind::Dowel, JointKind::Groove, JointKind::LooseTongue, JointKind::Screw] {
+        for kind in [JointKind::Biscuit, JointKind::Domino, JointKind::Dowel, JointKind::Groove, JointKind::LooseTongue, JointKind::Screw, JointKind::PocketScrew] {
             let (mut app, ctx, members) = fixture();
             app.doc.model.move_selection(&BTreeSet::from([members[1]]), DVec3::X * 0.05).unwrap();
             app.main_section = MainSection::Joinery;
@@ -2973,7 +3013,7 @@ mod tests {
         for (settings, new_joint) in [(&mut saved, false), (&mut draft, true)] {
             let mut orientations = OrientationCache::default();
             let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
-                fields(ui, settings, &app.doc.model, members, &mut orientations, 1, new_joint, None);
+                fields(ui, app.doc.display.units, settings, &app.doc.model, members, &mut orientations, 1, new_joint, None);
             });
         }
         assert_eq!(saved.dovetail_width, None);

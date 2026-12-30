@@ -468,7 +468,7 @@ fn reference_location(point: DVec3, normal: DVec3, units: UnitSettings) -> Strin
 fn length_fields(units: UnitSettings, fields: &[(&str, f64)]) -> Vec<String> {
     fields
         .iter()
-        .map(|(label, value)| format!("{label} {}", units.format_length(*value)))
+        .map(|(label, value)| format!("{label} {}", units.format_workshop_length(*value)))
         .collect()
 }
 
@@ -787,11 +787,13 @@ fn joint_dimensions(
                 for (enabled, label) in [
                     (settings.mitred, tr!("joinery.mitred")),
                     (settings.haunched, tr!("joinery.haunched")),
-                    (settings.pegged, tr!("joinery.pegged")),
                 ] {
                     if enabled {
                         details.push(label.into());
                     }
+                }
+                if settings.pegged {
+                    details.push(tr!("joinery.pegged", diameter = units.format_workshop_length(benchup_core::joinery::PEG_DIAMETER)));
                 }
             }
             Dovetail => {

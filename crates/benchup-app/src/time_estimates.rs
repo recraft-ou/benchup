@@ -662,13 +662,13 @@ fn finishing_cost_rows(
     }
 }
 
-fn glue_area_value(area: f64) -> String {
-    let value = if area > 0. && area < 0.0001 {
-        format!("{area:.2e}")
+fn glue_area_value(area: f64, units: benchup_core::UnitSettings) -> String {
+    let text = units.format_area(area);
+    if area > 0. && text == units.format_area(0.) {
+        format!("{:.2e} {}", area / units.area.factor(), units.area.symbol())
     } else {
-        format!("{area:.4}")
-    };
-    tr!("wood_glue.area_m2", value = value)
+        text
+    }
 }
 
 pub(super) fn format_minutes(minutes: f64) -> String {
@@ -871,62 +871,56 @@ fn finish_controls(
     filter: &mut String,
     stage: finish_settings::FinishType,
 ) {
-    sidebar::inspector_section(ui, title, key, false, |ui| {
-        ui.control_checkbox(&mut step.enabled, tr!("finish_settings.apply_step"));
-        if !step.enabled {
-            return;
-        }
-        let mut table =
-            InspectorTable::new(ui.available_width(), [Column::flex(0.4), Column::flex(0.6)])
-                .centered();
-        for (row, label) in [
-            tr!("time_estimates.product"),
-            tr!("time_estimates.minutes_m2"),
-            tr!("time_estimates.coats"),
-            wait_label,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            table.row(ui, (key, row), |column, ui| {
-                if column == 0 {
-                    ui.text_label(label);
-                } else {
-                    match row {
-                        0 => {
-                            finish_settings::selector(
-                                ui,
-                                key,
-                                &mut step.product_id,
-                                products,
-                                filter,
-                            );
-                        }
-                        1 => rate_input(ui, &mut step.minutes_per_m2),
-                        2 => {
-                            ui.add(egui::DragValue::new(&mut step.coats).range(1..=100));
-                        }
-                        _ => wait_input(ui, &mut step.drying_hours),
-                    }
+    let summary = products
+        .iter()
+        .find(|p| Some(p.id) == step.product_id)
+        .map(|p| p.name.as_str())
+        .unwrap_or_default();
+    settings_ui::finish_step(ui, key, title, summary, &mut step.enabled, |ui| {
+        settings_ui::fields(
+            ui,
+            "application",
+            [
+                tr!("time_estimates.product"),
+                tr!("time_estimates.minutes_m2"),
+                tr!("time_estimates.coats"),
+                wait_label,
+            ],
+            |column, ui| match column {
+                0 => {
+                    finish_settings::selector(ui, key, &mut step.product_id, products, filter);
                 }
-            });
-        }
+                1 => rate_input(ui, &mut step.minutes_per_m2),
+                2 => {
+                    ui.add(egui::DragValue::new(&mut step.coats).range(1..=100));
+                }
+                _ => wait_input(ui, &mut step.drying_hours),
+            },
+        );
         if products.is_empty() {
-            ui.text_weak(tr!("time_estimates.add_finishing_products_in_settings_material"));
+            ui.text_weak(tr!(
+                "time_estimates.add_finishing_products_in_settings_material"
+            ));
         } else if step
             .product_id
             .is_some_and(|id| !products.iter().any(|product| product.id == id))
         {
-            ui.text_weak(tr!("time_estimates.the_selected_product_is_no_longer_in_settings"));
+            ui.text_weak(tr!(
+                "time_estimates.the_selected_product_is_no_longer_in_settings"
+            ));
         }
         let mut separate = step.final_drying_hours.is_some();
         if ui
-            .control_checkbox(&mut separate, tr!("time_estimates.different_wait_after_final_coat"))
+            .control_checkbox(
+                &mut separate,
+                tr!("time_estimates.different_wait_after_final_coat"),
+            )
             .changed()
         {
             step.final_drying_hours = separate.then_some(step.drying_hours);
         }
         if let Some(hours) = &mut step.final_drying_hours {
+            let mut table = InspectorTable::new(ui.available_width(), [Column::flex(1.); 2]);
             table.row(ui, (key, "final_wait"), |column, ui| {
                 if column == 0 {
                     ui.text_label(tr!("time_estimates.final_wait"));
@@ -935,26 +929,35 @@ fn finish_controls(
                 }
             });
         }
-        let product = products.iter().find(|product| Some(product.id) == step.product_id);
+        let product = products
+            .iter()
+            .find(|product| Some(product.id) == step.product_id);
         let (tint, strength, sheen) = product.map_or_else(|| stage.preset(), |p| p.visual_preset());
         let visual = product.map_or_else(Default::default, |p| p.appearance);
-        for (row, label) in [
-            tr!("finish_settings.appearance_color"),
-            tr!("finish_settings.coat_strength"),
-            tr!("finish_settings.sheen"),
-        ].into_iter().enumerate() {
-            table.row(ui, (key, "appearance", row), |column, ui| {
-                if column == 0 {
-                    ui.text_label(label);
-                } else {
-                    match row {
-                        0 => finish_settings::tint_input(ui, &mut step.appearance.tint, visual.tint.or(tint)),
-                        1 => finish_settings::strength_input(ui, &mut step.appearance.strength, visual.strength.unwrap_or(strength)),
-                        _ => finish_settings::sheen_input(ui, &mut step.appearance.sheen, visual.sheen.unwrap_or(sheen)),
-                    }
+        settings_ui::fields(
+            ui,
+            "appearance",
+            [
+                tr!("finish_settings.appearance_color"),
+                tr!("finish_settings.coat_strength"),
+                tr!("finish_settings.sheen"),
+            ],
+            |column, ui| match column {
+                0 => {
+                    finish_settings::tint_input(ui, &mut step.appearance.tint, visual.tint.or(tint))
                 }
-            });
-        }
+                1 => finish_settings::strength_input(
+                    ui,
+                    &mut step.appearance.strength,
+                    visual.strength.unwrap_or(strength),
+                ),
+                _ => finish_settings::sheen_input(
+                    ui,
+                    &mut step.appearance.sheen,
+                    visual.sheen.unwrap_or(sheen),
+                ),
+            },
+        );
     });
 }
 
@@ -964,153 +967,164 @@ pub(super) fn treatment_controls(
     settings: &mut Settings,
     products: &[finish_settings::Finish],
     filters: &mut std::collections::BTreeMap<String, String>,
+    finishing: &mut bool,
 ) {
-    let colors = Palette::for_ui(ui);
-    let keys = [
-        "settings/treatment/sanding",
-        "settings/treatment/finishing",
-        "settings/treatment/pre_stain",
-        "settings/treatment/stain",
-        "settings/treatment/varnish",
-    ];
-    sidebar::inspector_section(ui, tr!("time_estimates.sanding"), keys[0], false, |ui| {
-        settings.sanitize();
-        let mut remove = None;
-        let mut swap = None;
-        for i in 0..settings.sanding_grits.len() {
-            let mut grit = settings.sanding_grits[i];
-            let alias = format!("{}/grit/{grit}", keys[0]);
-            let section_key = sidebar::item_section_key(ui.ctx(), &alias);
-            if sidebar::inspector_section_with_remove(
+    settings_ui::tabs(ui, |ui| {
+        settings_ui::tab(ui, finishing, false, tr!("time_estimates.sanding"));
+        settings_ui::tab(ui, finishing, true, tr!("time_estimates.finishing"));
+    });
+    settings.sanitize();
+    if !*finishing {
+        let add = settings_ui::heading_add(
+            ui,
+            tr!("settings.sanding_sequence"),
+            tr!("time_estimates.add_grit"),
+        );
+        ui.add_space(8.);
+        settings_ui::table_panel(ui, |ui| {
+            let mut remove = None;
+            let mut swap = None;
+            let mut table = InspectorTable::new(
+                ui.available_width(),
+                [
+                    Column::fixed(114.),
+                    Column::flex(1.),
+                    Column::flex(1.2),
+                    Column::flex(1.5),
+                    Column::flex(1.7),
+                    Column::fixed(75.),
+                ],
+            )
+            .settings_rows(if settings.sanding.len() > 4 { 46. } else { 60. });
+            table.header(
                 ui,
-                &tr!("time_estimates.grit_2", grit = grit),
-                &section_key,
-                |ui| {
-                    ui.control_checkbox(&mut settings.sanding[i].enabled, tr!("finish_settings.apply_step"));
-                    let mut table = InspectorTable::new(
-                        ui.available_width(),
-                        [Column::flex(0.4), Column::flex(0.6)],
-                    )
-                    .centered();
-                    for (row, label) in [tr!("time_estimates.grit_3"), tr!("time_estimates.minutes_m2"), tr!("time_estimates.between_coats")]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        table.row(ui, ("sanding", row), |column, ui| {
-                            if column == 0 {
-                                ui.text_label(label);
-                            } else {
-                                match row {
-                                    0 => {
-                                        ui.add(
-                                            egui::DragValue::new(&mut grit)
-                                                .range(1..=u32::MAX)
-                                                .speed(1.),
-                                        )
-                                        .on_hover_text(tr!("time_estimates.enter_any_positive_grit_number_including_values_above"));
-                                    }
-                                    1 => {
-                                        ui.add_enabled_ui(settings.sanding[i].enabled, |ui| {
-                                            rate_input(ui, &mut settings.sanding[i].minutes_per_m2);
-                                        });
-                                }
-                                _ => {
-                                    ui.control_checkbox(&mut settings.sanding_after_varnish[i], "")
-                                        .on_hover_text(tr!("time_estimates.between_varnish_coats_sand_after_each_coat_except"));
-                                }
+                [
+                    tr!("settings.order"),
+                    tr!("common.apply"),
+                    tr!("time_estimates.grit_3"),
+                    tr!("time_estimates.minutes_m2"),
+                    tr!("time_estimates.between_coats"),
+                    "",
+                ],
+            );
+            for i in 0..settings.sanding_grits.len() {
+                let mut grit = settings.sanding_grits[i];
+                table.row(ui, ("sanding", i), |column, ui| match column {
+                    0 => {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(i > 0, egui::Button::new("↑").frame(false))
+                                .on_hover_text(tr!("finish_settings.move_sanding_up"))
+                                .clicked()
+                            {
+                                swap = Some((i, i - 1));
                             }
-                        }
-                    });
+                            if ui
+                                .add_enabled(
+                                    i + 1 < settings.sanding.len(),
+                                    egui::Button::new("↓").frame(false),
+                                )
+                                .on_hover_text(tr!("finish_settings.move_sanding_down"))
+                                .clicked()
+                            {
+                                swap = Some((i, i + 1));
+                            }
+                        });
                     }
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(i > 0, egui::Button::new("↑"))
-                            .on_hover_text(tr!("finish_settings.move_sanding_up")).clicked()
-                        {
-                            swap = Some((i, i - 1));
+                    1 => {
+                        ui.control_checkbox(&mut settings.sanding[i].enabled, "");
+                    }
+                    2 => {
+                        ui.add(
+                            egui::DragValue::new(&mut grit)
+                                .range(1..=u32::MAX)
+                                .speed(1.),
+                        )
+                        .on_hover_text(tr!(
+                            "time_estimates.enter_any_positive_grit_number_including_values_above"
+                        ));
+                    }
+                    3 => {
+                        ui.add_enabled_ui(settings.sanding[i].enabled, |ui| {
+                            rate_input(ui, &mut settings.sanding[i].minutes_per_m2)
+                        });
+                    }
+                    4 => {
+                        ui.control_checkbox(&mut settings.sanding_after_varnish[i], "")
+                            .on_hover_text(tr!(
+                                "time_estimates.between_varnish_coats_sand_after_each_coat_except"
+                            ));
+                    }
+                    _ => {
+                        if settings_ui::remove(ui).clicked() {
+                            remove = Some(i);
                         }
-                        if ui.add_enabled(i + 1 < settings.sanding_grits.len(), egui::Button::new("↓"))
-                            .on_hover_text(tr!("finish_settings.move_sanding_down")).clicked()
-                        {
-                            swap = Some((i, i + 1));
-                        }
-                    });
-                },
-            ) {
-                remove = Some(i);
-            }
-            if !settings
-                .sanding_grits
-                .iter()
-                .enumerate()
-                .any(|(j, value)| j != i && *value == grit)
-            {
-                if settings.sanding_grits[i] != grit {
-                    sidebar::rename_item_section(
-                        ui.ctx(),
-                        &alias,
-                        &format!("{}/grit/{grit}", keys[0]),
-                    );
+                    }
+                });
+                if !settings.sanding_grits.contains(&grit) {
                     settings.sanding_grits[i] = grit;
                 }
             }
-        }
-        if let Some(i) = remove {
-            settings.sanding_grits.remove(i);
-            settings.sanding.remove(i);
-            settings.sanding_after_varnish.remove(i);
-        } else if let Some((i, j)) = swap {
-            settings.sanding_grits.swap(i, j);
-            settings.sanding.swap(i, j);
-            settings.sanding_after_varnish.swap(i, j);
-        }
-        if ui
-            .add_sized(
-                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
-                egui::Button::new(tr!("time_estimates.add_grit")),
-            )
-            .clicked()
-        {
-            let mut grit = settings
-                .sanding_grits
-                .iter()
-                .copied()
-                .max()
-                .unwrap_or(0)
-                .saturating_add(80)
-                .max(1);
-            if settings.sanding_grits.contains(&grit) {
-                grit = (1..=u32::MAX)
-                    .find(|value| !settings.sanding_grits.contains(value))
-                    .unwrap_or(1);
+            if let Some(i) = remove {
+                settings.sanding_grits.remove(i);
+                settings.sanding.remove(i);
+                settings.sanding_after_varnish.remove(i);
+            } else if let Some((i, j)) = swap {
+                settings.sanding_grits.swap(i, j);
+                settings.sanding.swap(i, j);
+                settings.sanding_after_varnish.swap(i, j);
             }
-            settings.sanding_grits.push(grit);
-            settings.sanding.push(Step {
-                enabled: true,
-                ..Step::default()
-            });
-            settings.sanding_after_varnish.push(false);
-        }
-        ui.text_label(
-            RichText::new(
-                tr!("time_estimates.between_coats_applies_to_varnish_only_enable_varnish"),
-            )
-            .small()
-            .color(colors.muted),
+            if add {
+                let mut grit = settings
+                    .sanding_grits
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(80)
+                    .max(1);
+                if settings.sanding_grits.contains(&grit) {
+                    grit = (1..=u32::MAX)
+                        .find(|value| !settings.sanding_grits.contains(value))
+                        .unwrap_or(1);
+                }
+                settings.sanding_grits.push(grit);
+                settings.sanding.push(Step {
+                    enabled: true,
+                    ..Step::default()
+                });
+                settings.sanding_after_varnish.push(false);
+            }
+        });
+        ui.add_space(8.);
+        settings_ui::note(
+            ui,
+            tr!("time_estimates.between_coats_applies_to_varnish_only_enable_varnish"),
         );
-    });
-    ui.add_space(8.);
-    sidebar::inspector_section(ui, tr!("time_estimates.finishing"), keys[1], false, |ui| {
+    } else {
         let wait = tr!("time_estimates.wait_per_coat");
         for (title, wait_label, key, step, stage) in [
             (
                 tr!("time_estimates.pre_stain"),
                 tr!("time_estimates.soak_per_coat"),
-                keys[2],
+                "settings/treatment/pre_stain",
                 &mut settings.pre_stain,
                 finish_settings::FinishType::PreStain,
             ),
-            (tr!("time_estimates.stain"), wait, keys[3], &mut settings.stain, finish_settings::FinishType::Stain),
-            (tr!("time_estimates.varnish"), wait, keys[4], &mut settings.varnish, finish_settings::FinishType::Varnish),
+            (
+                tr!("time_estimates.stain"),
+                wait,
+                "settings/treatment/stain",
+                &mut settings.stain,
+                finish_settings::FinishType::Stain,
+            ),
+            (
+                tr!("time_estimates.varnish"),
+                wait,
+                "settings/treatment/varnish",
+                &mut settings.varnish,
+                finish_settings::FinishType::Varnish,
+            ),
         ] {
             finish_controls(
                 ui,
@@ -1124,8 +1138,7 @@ pub(super) fn treatment_controls(
             );
         }
         ui.text_weak(tr!("finish_settings.viewport_preview_help"));
-    });
-    ui.add_space(8.);
+    }
     settings.sanitize();
 }
 
@@ -1277,7 +1290,7 @@ impl BenchUpApp {
             JOINERY_ALLOWANCE_NOTE = joinery_allowance_note(),
         ));
         report.notes.push(tr!("time_estimates.kerf_rotation_stock_uses_each_part_s_full",
-            self.doc.display.units.format_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
+            self.doc.display.units.format_workshop_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
             if self.project.cutting_plan_layout.allow_rotation { tr!("time_estimates.rotation_on") } else { tr!("time_estimates.rotation_off") }));
         report.notes.push(tr!("time_estimates.finishes_whole_containers_purchased_surface_area_and_coats").into());
         match self.estimate_cache.materials(
@@ -1383,7 +1396,7 @@ impl BenchUpApp {
             }
         }
         report.notes.push(tr!("wood_glue.estimate_note", area = glue_area_value(
-            self.estimate_cache.glue_area(&self.doc.model, &self.selected)
+            self.estimate_cache.glue_area(&self.doc.model, &self.selected), self.doc.display.units
         )));
         if area <= 0. {
             report.notes.push(
@@ -1567,7 +1580,7 @@ impl BenchUpApp {
             ui.add_space(6.);
         }
         ui.text_label(RichText::new(tr!("time_estimates.kerf_rotation",
-            self.doc.display.units.format_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
+            self.doc.display.units.format_workshop_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
             if self.project.cutting_plan_layout.allow_rotation { tr!("time_estimates.rotation_on") } else { tr!("time_estimates.rotation_off") }
         )).small().color(colors.muted))
             .on_hover_text(tr!("time_estimates.uses_each_part_s_full_bounding_box_with"));
@@ -1661,7 +1674,7 @@ impl BenchUpApp {
                 (
                     "wood_glue",
                     tr!("wood_glue.estimate_label"),
-                    glue_area_value(self.estimate_cache.glue_area(&self.doc.model, &self.selected)),
+                    glue_area_value(self.estimate_cache.glue_area(&self.doc.model, &self.selected), self.doc.display.units),
                     colors.muted,
                 ),
             ] {

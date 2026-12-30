@@ -256,14 +256,6 @@ pub(super) fn price_input<'a>(currency: &str, value: &'a mut f64) -> egui::DragV
         .prefix(format!("{} ", code(currency)))
 }
 
-pub(super) fn selector(
-    ui: &mut egui::Ui,
-    currency: &mut String,
-    filter: &mut String,
-) -> egui::Response {
-    selector_with_width(ui, currency, filter, 220.)
-}
-
 pub(super) fn selector_with_width(
     ui: &mut egui::Ui,
     currency: &mut String,
@@ -273,6 +265,7 @@ pub(super) fn selector_with_width(
     let current = resolve_symbol(currency);
     let mut choices = Vec::with_capacity(CURRENCIES.len() + 1);
     let selected = match find_currency(current) {
+        Some(entry) if width < 120. => entry.code.to_owned(),
         Some(entry) => entry.label(),
         None => {
             choices.push(Choice::new(current.to_owned(), current));
@@ -331,7 +324,7 @@ mod tests {
                 events,
                 ..Default::default()
             },
-            |ui| center = selector(ui, currency, filter).rect.center(),
+            |ui| center = selector_with_width(ui, currency, filter, 220.).rect.center(),
         );
         let mut labels = Vec::new();
         for shape in &output.shapes {

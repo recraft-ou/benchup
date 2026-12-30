@@ -955,7 +955,7 @@ fn footer(
                 format!(
                     "{} · {}",
                     tr!("app.assign_stock_material"),
-                    material_label(material)
+                    material_label(material, app.doc.display.units)
                 ),
                 Some(catalog.wood_color(Some(id), material)),
                 summary.material == Some(id),
@@ -1022,7 +1022,7 @@ fn footer(
                                 let selected = summary.material == Some(id);
                                 if ui
                                     .add(
-                                        egui::Button::new((swatch, material_label(material)))
+                                        egui::Button::new((swatch, material_label(material, app.doc.display.units)))
                                             .selected(selected)
                                             .wrap(),
                                     )
@@ -1110,9 +1110,9 @@ fn footer(
     action
 }
 
-pub(super) fn material_label(material: &StockMaterial) -> String {
-    let [thickness, width, length] = material.dimensions.map(|value| value as f64 / 10.);
-    tr!("stock_settings.mm", material.name, thickness, width, length)
+pub(super) fn material_label(material: &StockMaterial, units: benchup_core::UnitSettings) -> String {
+    let size = stock_settings::size(material.dimensions.map(|value| value as f64 / 10_000.), units);
+    tr!("stock_settings.mm", material.name, size)
 }
 
 fn compact_button(

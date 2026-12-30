@@ -1,29 +1,5 @@
 use super::*;
-use benchup_core::{DisplaySettings, Projection, StandardView};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SurfaceView {
-    Wood,
-    Grain,
-    XRay,
-}
-
-impl SurfaceView {
-    fn current(display: &DisplaySettings) -> Self {
-        if display.x_ray {
-            Self::XRay
-        } else if display.grain_direction {
-            Self::Grain
-        } else {
-            Self::Wood
-        }
-    }
-
-    fn apply(self, display: &mut DisplaySettings) {
-        display.grain_direction = self == Self::Grain;
-        display.x_ray = self == Self::XRay;
-    }
-}
+use benchup_core::{Projection, StandardView};
 
 pub(super) const VIEW_TRANSITION_DURATION: f64 = 0.28;
 const VIEW_CONTROL_HEIGHT: f32 = 36.;
@@ -283,11 +259,7 @@ impl BenchUpApp {
             return None;
         }
         let show_navigation = show_navigation && navigation_fits;
-        let modes = [
-            (SurfaceView::Wood, tr!("design.wood")),
-            (SurfaceView::Grain, tr!("design.grain")),
-            (SurfaceView::XRay, tr!("sidebar.x_ray")),
-        ];
+        let modes = [tr!("design.wood"), tr!("sidebar.x_ray")];
         let joinery_modes = [tr!("joinery.see_inside"), tr!("joinery.solid")];
         let explode = if design && self.doc.display.design_exploded {
             tr!("design.reassemble")
@@ -306,17 +278,14 @@ impl BenchUpApp {
         let surface_width = if joinery {
             view_strip_width(ui, joinery_modes) + icon_width + gap + explode_width
         } else {
-            view_strip_width(ui, modes.map(|(_, label)| label))
-                + if design { gap + explode_width } else { 0. }
+            view_strip_width(ui, modes) + if design { gap + explode_width } else { 0. }
         };
-        let stock_width = (inset.width() - surface_width - gap).clamp(80., 225.);
         let contextual_width = if show_navigation {
             match self.tool {
                 Tool::Orbit => {
                     view_strip_width(ui, [tr!("orbit.set_focus"), self.orbit_origin.label()]) + 40.
                 }
                 Tool::Polygon => view_strip_width(ui, [tr!("app.polygon_sides"), ": 64"]),
-                Tool::Sketch => stock_width,
                 _ => 0.,
             }
         } else {
@@ -346,7 +315,7 @@ impl BenchUpApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().button_padding = egui::vec2(8., 3.);
                     if show_navigation {
-                        self.viewport_navigation_options(ui, stock_width);
+                        self.viewport_navigation_options(ui);
                     }
                     if joinery {
                         if show_navigation && ui.available_size_before_wrap().x < surface_width {
@@ -356,12 +325,11 @@ impl BenchUpApp {
                         return;
                     }
                     view_strip(ui, |ui| {
-                        let display = &mut self.doc.display;
-                        for (mode, label) in modes {
-                            if view_button(ui, label, SurfaceView::current(display) == mode, None)
+                        for (label, x_ray) in modes.into_iter().zip([false, true]) {
+                            if view_button(ui, label, self.doc.display.x_ray == x_ray, None)
                                 .clicked()
                             {
-                                mode.apply(display);
+                                self.doc.display.x_ray = x_ray;
                             }
                         }
                     });
@@ -489,20 +457,5 @@ mod tests {
                 assert!((wood.rect.height() - 28.).abs() <= 0.5);
             });
         });
-    }
-
-    #[test]
-    fn viewport_modes_use_existing_display_preferences() {
-        let mut display = DisplaySettings::default();
-        assert_eq!(SurfaceView::current(&display), SurfaceView::Grain);
-        for mode in [SurfaceView::Wood, SurfaceView::XRay, SurfaceView::Grain] {
-            mode.apply(&mut display);
-            assert_eq!(SurfaceView::current(&display), mode);
-            let saved = serde_json::to_string(&display).unwrap();
-            assert_eq!(
-                serde_json::from_str::<DisplaySettings>(&saved).unwrap(),
-                display
-            );
-        }
     }
 }

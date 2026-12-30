@@ -471,12 +471,12 @@ fn grain_tool_previews_and_edits_multiple_selected_parts_in_one_step() {
 #[test]
 fn view_menu_stays_open_while_toggling_display_preferences() {
     let mut h = Harness::new();
-    assert!(h.app.doc.display.grain_direction);
+    assert!(!h.app.doc.display.grain_direction);
     assert!(h.app.doc.display.tool_tooltips);
     let selected_dimensions = h.app.doc.display.selected_dimensions;
     let output = h.open_main_menu_section("View");
     h.click(menu_text_position(&output, "Show Grain Direction"));
-    assert!(!h.app.doc.display.grain_direction);
+    assert!(h.app.doc.display.grain_direction);
     let output = h.frame(vec![], egui::Modifiers::NONE);
     h.click(menu_text_position(&output, tr!("sidebar.selected_dimensions")));
     assert_ne!(h.app.doc.display.selected_dimensions, selected_dimensions);
@@ -950,6 +950,28 @@ fn theme_toggle_applies_before_the_next_frame() {
                     && rect.fill == toolbar_fill)
         }));
     }
+}
+
+#[test]
+fn settings_switch_and_navigation_tabs_respond_to_clicks() {
+    let mut h = Harness::new();
+    h.app.settings_open = true;
+    let autosave = h.app.general_settings.autosave;
+    let mut select = |label: &str| {
+        h.frame(vec![], egui::Modifiers::NONE);
+        let output = h.frame(vec![], egui::Modifiers::NONE);
+        h.click(text_position(&output, label));
+    };
+    select(tr!("settings.autosave_project_locally"));
+    select(tr!("settings.navigation"));
+    select(tr!("settings.3d_mouse"));
+    select(tr!("settings.walking_person"));
+    assert_ne!(h.app.general_settings.autosave, autosave);
+    assert!(h.app.general_settings.walking_tab);
+    assert_eq!(
+        h.app.general_settings.navigation_type,
+        settings::NavigationType::SpaceMouse
+    );
 }
 
 #[test]
@@ -1657,6 +1679,7 @@ fn choose_rail_profile(h: &mut Harness, button: Pos2, profile: benchup_core::rou
 fn shaping_rail_applies_the_chosen_profile_to_successive_edges_without_selecting() {
     for profile in router::SHAPING_PROFILES {
         let mut h = Harness::new();
+        h.app.doc.display.units.length = benchup_core::LengthUnit::Millimeters;
         h.app.main_section = MainSection::Shaping;
         ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::new(1., 1., 0.2));
         ui_solid_box(
@@ -3666,9 +3689,12 @@ fn settings_fits_a_small_viewport_and_scrolls_to_the_last_section() {
     h.frame(vec![], egui::Modifiers::NONE);
     let output = h.frame(vec![], egui::Modifiers::NONE);
     let modal = egui::AreaState::load(&h.ctx, id).unwrap().rect();
-    assert!(Rect::from_min_size(Pos2::ZERO, h.size).contains_rect(modal));
+    assert!(
+        Rect::from_min_size(Pos2::ZERO, h.size).contains_rect(modal),
+        "{modal:?}"
+    );
     let header = text_position(&output, "Language");
-    let sidebar = text_position(&output, "Workspace");
+    let sidebar = text_position(&output, "WORKSPACE");
     let footer = text_position(&output, "Close");
     assert!(header.y < sidebar.y && sidebar.y < footer.y);
     assert!(modal.contains(header) && modal.contains(footer));
@@ -5999,7 +6025,7 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
                 if frame == 2 {
                     replacement_submenu = Some(menu_text_position(&output, tr!("design.replace_material_with")));
                 } else if frame == frame_count - 1 {
-                    menu_text_position(&output, "Black walnut (19 × 89 × 2440 mm)");
+                    menu_text_position(&output, "Black walnut (0.019 × 0.089 × 2.440 m)");
                 }
             }
             if audit && frame == 3 {
@@ -10830,7 +10856,7 @@ fn project_materials_replacement_from_context_menu_is_atomic_and_saved() {
         h.frame(vec![egui::Event::PointerMoved(item)], egui::Modifiers::NONE);
         h.frame(vec![], egui::Modifiers::NONE)
     };
-    let walnut_label = selection_toolbar::material_label(&walnut.definition());
+    let walnut_label = selection_toolbar::material_label(&walnut.definition(), h.app.doc.display.units);
     h.app.doc.model.locked.insert(inherited);
     let locked = h.app.doc.model.clone();
     let output = open_menu(&mut h);
@@ -10843,7 +10869,7 @@ fn project_materials_replacement_from_context_menu_is_atomic_and_saved() {
     let history = h.app.doc.history.position();
     let selected = h.app.selected.clone();
     let output = open_menu(&mut h);
-    let ash_label = selection_toolbar::material_label(&ash.definition());
+    let ash_label = selection_toolbar::material_label(&ash.definition(), h.app.doc.display.units);
     menu_text_position(&output, &ash_label);
     assert_eq!(
         output
@@ -10857,14 +10883,14 @@ fn project_materials_replacement_from_context_menu_is_atomic_and_saved() {
     );
     menu_text_position(
         &output,
-        &selection_toolbar::material_label(&maple.definition()),
+        &selection_toolbar::material_label(&maple.definition(), h.app.doc.display.units),
     );
     menu_text_position(&output, &walnut_label);
     for stock in [&oak, &thick_oak] {
         assert!(
             find_text_position(
                 &output,
-                &selection_toolbar::material_label(&stock.definition())
+                &selection_toolbar::material_label(&stock.definition(), h.app.doc.display.units)
             )
             .is_none()
         );
@@ -10978,7 +11004,7 @@ fn project_materials_add_opens_settings_and_catalog_stock_can_be_used_as_a_brush
         egui::Modifiers::NONE,
     );
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    text_position(&output, "Test oak (19 × 89 × 2440 mm)");
+    text_position(&output, "Test oak (0.019 × 0.089 × 2.440 m)");
     assert_eq!(h.app.doc.model, before);
     assert_eq!(h.app.stock_material_filter, "TeSt oak");
     h.key(Key::Enter);
@@ -11034,9 +11060,9 @@ fn settings_finishing_editor_selects_products_for_defaults() {
     h.frame(vec![], egui::Modifiers::NONE);
     let before = h.app.doc.model.clone();
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(text_position(&output, &tr!("time_estimates.finishing").to_uppercase()));
+    h.click(text_position(&output, tr!("time_estimates.finishing")));
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(text_position(&output, "STAIN"));
+    h.click(text_position(&output, tr!("time_estimates.stain")));
     let output = h.frame(vec![], egui::Modifiers::NONE);
     h.click(text_position(&output, "No product"));
     h.frame(vec![], egui::Modifiers::NONE);
@@ -13624,6 +13650,7 @@ fn cnc_from_cut_list_preserves_selection_and_refreshes_the_report() {
 fn cnc_depth_values_align_in_the_operations_panel() {
     let mut h = Harness::new();
     h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
+    h.app.doc.display.units.length = benchup_core::LengthUnit::Inches;
     h.app.switch_main_section(MainSection::Cnc, &h.ctx);
     for width in [1024., 1280., 1600.] {
         h.size = egui::vec2(width, 960.);
@@ -13635,7 +13662,7 @@ fn cnc_depth_values_align_in_the_operations_panel() {
         let header = text_position(&frame, tr!("router.depth"));
         let ends: Vec<_> = frame.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Text(t) if t.pos.x > header.x - 80. && t.pos.y > header.y
-                && t.galley.text().ends_with(" mm") => Some(t.visual_bounding_rect().right()),
+                && t.galley.text().ends_with(" in") => Some(t.visual_bounding_rect().right()),
             _ => None,
         }).collect();
         assert!(ends.len() >= 2, "{width} {ends:?}");
@@ -13730,6 +13757,7 @@ fn birdhouse_diameter_edit_through_shaping_keeps_selected_rim_and_history() {
     h.size = egui::vec2(1600., 1280.);
     h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
         .unwrap();
+    h.app.doc.display.units.length = benchup_core::LengthUnit::Centimeters;
     h.app.main_section = MainSection::Shaping;
     let (id, hole) = h.app.doc.model.drills().into_iter().next().unwrap();
     let vertex = hole.top[0];
@@ -13753,7 +13781,7 @@ fn birdhouse_diameter_edit_through_shaping_keeps_selected_rim_and_history() {
     let label = menu_text_position(&frame, tr!("joinery.diameter"));
     h.click(label + egui::vec2(140., 0.));
     h.frame(vec![], egui::Modifiers::NONE);
-    modeling_number(&mut h, "36");
+    modeling_number(&mut h, "3.6");
     let frame = h.frame(vec![], egui::Modifiers::NONE);
     let (target, settings) = h.app.draft_preview().unwrap();
     assert!((settings.diameter - 0.036).abs() < 1e-7);

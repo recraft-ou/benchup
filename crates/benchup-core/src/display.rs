@@ -140,7 +140,7 @@ impl Default for DisplaySettings {
             hidden_objects: false,
             group_emphasis: true,
             group_names: false,
-            grain_direction: true,
+            grain_direction: false,
             face_style: FaceStyle::default(),
             x_ray: false,
             move_wireframe: false,

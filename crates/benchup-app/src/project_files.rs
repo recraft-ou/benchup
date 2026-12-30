@@ -705,6 +705,7 @@ pub(crate) fn render_cut_report(
     model: &benchup_core::Model,
     selected: &std::collections::BTreeSet<u64>,
     layout_settings: crate::cutting_layout::Settings,
+    units: benchup_core::UnitSettings,
 ) -> Result<Vec<u8>, String> {
     if report == CutReport::CuttingPlan {
         layout_settings.validate()?;
@@ -715,8 +716,8 @@ pub(crate) fn render_cut_report(
     })?;
     let selection = !selected.is_empty();
     match report {
-        CutReport::CuttingPlan => Ok(plan.pdf_with_layout(name, selection, true, layout_settings)),
-        CutReport::WorkshopLabels => plan.workshop_labels_pdf(name, selection),
+        CutReport::CuttingPlan => Ok(plan.pdf_with_layout(name, selection, true, layout_settings, units)),
+        CutReport::WorkshopLabels => plan.workshop_labels_pdf(name, selection, units),
     }
 }
 

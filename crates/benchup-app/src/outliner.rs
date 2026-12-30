@@ -3717,7 +3717,7 @@ impl BenchUpApp {
                     .map(|(id, stock)| {
                         (
                             id,
-                            selection_toolbar::material_label(&stock),
+                            selection_toolbar::material_label(&stock, self.doc.display.units),
                             catalog.wood_color(Some(id), &stock),
                         )
                     })

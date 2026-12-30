@@ -147,11 +147,11 @@ impl SectionContents<CutListSection> for Sections<'_> {
                     crate::theme::warning_card(ui, message, |_| {});
                 }
                 Report::Ready(view, totals) if section == CutListSection::Stock => {
-                    cutting_view::stock_to_buy(ui, view, totals, &currency);
+                    cutting_view::stock_to_buy(ui, view, totals, &currency, self.app.doc.display.units);
                 }
                 Report::Ready(_, totals) => {
                     let used_cost = self.app.project.cutting_plan_used_area_cost;
-                    cutting_view::summary(ui, totals, &currency, used_cost);
+                    cutting_view::summary(ui, totals, &currency, used_cost, self.app.doc.display.units);
                 }
             },
             CutListSection::Layout => {
@@ -256,7 +256,7 @@ impl BenchUpApp {
             match &view {
                 Ok(view) => {
                     let (pick, revealed) =
-                        cutting_view::show(ui, view, &self.general_settings.stock, &highlighted, layout.kerf_mm, reveal_table);
+                        cutting_view::show(ui, view, &self.general_settings.stock, &highlighted, layout.kerf_mm, reveal_table, self.doc.display.units);
                     table_pick = pick;
                     self.project.cut_list.reveal_table &= !revealed;
                 }
@@ -299,16 +299,14 @@ impl BenchUpApp {
         ui.add_space(4.);
         self.cut_allowance_field(ui);
         let fill = |ui: &egui::Ui| [ui.available_width(), ui.spacing().interact_size.y];
-        let millimetres = |value| {
-            egui::DragValue::new(value).speed(0.1).range(0. ..=100.).suffix(tr!("projects.mm"))
-        };
+        let units = self.doc.display.units;
         let layout = &mut self.project.cutting_plan_layout;
         inspector_field(ui, "cut_list_kerf", tr!("projects.saw_kerf_cut_width"), |ui| {
-            ui.add_sized(fill(ui), millimetres(&mut layout.kerf_mm))
+            ui.add_sized(fill(ui), precision::mm_drag(&mut layout.kerf_mm, units).range(0. ..=100.))
         });
         inspector_field(ui, "cut_list_edge_trim", tr!("projects.edge_trim"), |ui| {
-            ui.add_sized(fill(ui), millimetres(&mut layout.edge_trim_mm))
-                .on_hover_text(tr!("projects.edge_trim_hint"))
+            ui.add_sized(fill(ui), precision::mm_drag(&mut layout.edge_trim_mm, units).range(0. ..=100.))
+                .on_hover_text(tr!("projects.edge_trim_hint", threshold = units.format_length(0.6)))
         });
         inspector_field(ui, "cut_list_strategy", tr!("projects.cut_layout_strategy"), |ui| {
             crate::theme::select_box("cut_layout_strategy")
@@ -367,7 +365,8 @@ impl BenchUpApp {
         };
         let object = &self.doc.model.objects[&id];
         let current = object.cut_allowance_tenths_mm;
-        let display = format!("{:.1}", object.cut_allowance_mm());
+        let units = self.doc.display.units;
+        let display = units.format_workshop_length(object.cut_allowance_mm() / 1000.);
         let editable = self.selected_part_edit_allowed(ui.ctx()) && !self.doc.model.is_hidden(id);
         let label = tr!("cutting_view.cut_allowance");
         let hint = tr!("cutting_view.cut_allowance_hint");
@@ -388,7 +387,7 @@ impl BenchUpApp {
             );
         });
         let Some(input) = input else { return };
-        let allowance = precision::length(&input, benchup_core::LengthUnit::Millimeters)
+        let allowance = precision::length(&input, units.length)
             .ok()
             .and_then(|metres| benchup_core::Object::cut_allowance_from_mm(metres * 1000.));
         match allowance {

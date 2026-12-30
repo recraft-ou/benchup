@@ -158,7 +158,7 @@ fn cutting_plan_draws_actual_joinery_only_on_the_machined_pieces() {
     assert!(!plan.joinery_omitted);
     assert!(group.joinery.values().flatten().flatten().all(|[x, y]| *x <= 3000 && *y <= 1000));
 
-    let pdf = plan.pdf_with_layout("Workshop joinery", false, true, options);
+    let pdf = plan.pdf_with_layout("Workshop joinery", false, true, options, test_units());
     let text = std::str::from_utf8(&pdf).unwrap();
     assert_eq!(text.matches("[1.6 1.4] 0 d").count(), 2);
     assert!(text.contains("Dashed outlines show joinery"));
@@ -210,15 +210,15 @@ fn groups_twenty_rails_and_two_posts_with_nominal_stock_and_real_cut_lengths() {
         "4x4 nominal",
         "38 mm \\327 89 mm",
         "89 mm \\327 89 mm",
-        "60 cm",
-        "210 cm",
+        "600 mm",
+        "2100 mm",
     ] {
         assert!(pdf.contains(text), "Missing {text}");
     }
     assert!(!pdf.contains("TOTAL LENGTH"));
     assert_eq!(model, before, "Planning must never edit the document");
 
-    let labels = String::from_utf8(plan.workshop_labels_pdf("Workbench", false).unwrap()).unwrap();
+    let labels = String::from_utf8(plan.workshop_labels_pdf("Workbench", false, test_units()).unwrap()).unwrap();
     // Posts sort before rails by name, even though the raw groups are ordered
     // by dimensions. Every repeated piece gets a label with its group's mark.
     let cut_list_order = ["(P001) Tj", "(Post) Tj", "(P002) Tj", "(Rail) Tj"]
@@ -226,10 +226,10 @@ fn groups_twenty_rails_and_two_posts_with_nominal_stock_and_real_cut_lengths() {
     assert!(cut_list_order.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(labels.matches("(P001) Tj").count(), 2);
     assert_eq!(labels.matches("(Post) Tj").count(), 2);
-    assert_eq!(labels.matches("(89 mm \\327 89 mm \\327 210 cm) Tj").count(), 2);
+    assert_eq!(labels.matches("(89 mm \\327 89 mm \\327 2100 mm) Tj").count(), 2);
     assert_eq!(labels.matches("(P002) Tj").count(), 20);
     assert_eq!(labels.matches("(Rail) Tj").count(), 20);
-    assert_eq!(labels.matches("(38 mm \\327 89 mm \\327 60 cm) Tj").count(), 20);
+    assert_eq!(labels.matches("(38 mm \\327 89 mm \\327 600 mm) Tj").count(), 20);
     assert_eq!(labels.matches("re S Q").count(), 22);
     assert_eq!(labels.matches("/Type /Page ").count(), 2);
     assert_eq!(labels.matches("/Logo Do").count(), 2);
@@ -291,7 +291,7 @@ fn nested_assembly_and_part_selection_count_each_instance_once() {
         1,
         "Selected assemblies exclude hidden children"
     );
-    let labels = String::from_utf8(plan.workshop_labels_pdf("Frame", true).unwrap()).unwrap();
+    let labels = String::from_utf8(plan.workshop_labels_pdf("Frame", true, test_units()).unwrap()).unwrap();
     assert!(labels.contains("Selected parts"));
     assert_eq!(labels.matches("(P001) Tj").count(), 1);
     assert!(labels.contains("(Frame/Rail) Tj"));
@@ -394,11 +394,11 @@ fn short_steps_keep_the_group_width_and_cut_direction_even_when_selected_alone()
         assert_eq!(rotated, before, "Planning must never edit the document");
         for group_stock in [false, true] {
             let pdf = String::from_utf8(plan.pdf("Steps", false, group_stock)).unwrap();
-            assert!(pdf.contains("(38 mm \\327 30 cm)"));
-            assert!(pdf.contains("(20 cm)"));
+            assert!(pdf.contains("(38 mm \\327 300 mm)"));
+            assert!(pdf.contains("(200 mm)"));
             if group_stock {
                 assert!(pdf.contains("Material: Catalog oak"));
-                assert!(pdf.contains("- 30 cm \\327 20 cm"));
+                assert!(pdf.contains("- 300 mm \\327 200 mm"));
             }
         }
     }
@@ -562,20 +562,10 @@ fn notches_and_holes_purchase_the_same_full_blank_as_an_uncut_panel() {
 
 #[test]
 fn fractional_dimensions_are_retained_and_nominal_labels_never_replace_actual_sizes() {
-    for (tenths, expected) in [
-        (0, "0 mm"),
-        (381, "38.1 mm"),
-        (999, "99.9 mm"),
-        (1000, "100 mm"),
-        (1001, "10.01 cm"),
-        (1010, "10.1 cm"),
-        (1100, "11 cm"),
-        (6000, "60 cm"),
-        (6004, "60.04 cm"),
-        (10000, "100 cm"),
-    ] {
-        assert_eq!(metric_length(tenths), expected);
-    }
+    let mut units = test_units();
+    units.precision.length = Some(1);
+    assert_eq!(cut_length(units, 381), "38.1 mm");
+    assert_eq!(cut_length(units, 6004), "600.4 mm");
     assert_eq!(nominal_stock(381, 889), Some("2x4"));
     assert_eq!(nominal_stock(889, 889), Some("4x4"));
     assert_eq!(
@@ -589,13 +579,38 @@ fn fractional_dimensions_are_retained_and_nominal_labels_never_replace_actual_si
     let plan = CuttingPlan::collect(&model, &BTreeSet::new()).unwrap();
     assert_eq!(plan.groups[0].dimensions, [381, 889, 6004]);
     for group_stock in [false, true] {
-        let pdf = String::from_utf8(plan.pdf("Fractional cuts", false, group_stock)).unwrap();
-        assert!(pdf.contains("Dimensions in mm or cm"));
+        let pdf = String::from_utf8(plan.pdf_with_layout("Fractional cuts", false, group_stock, LayoutSettings::default(), units)).unwrap();
+        assert!(!pdf.contains("Dimensions in mm or cm"));
         assert!(pdf.contains("(38.1 mm \\327 88.9 mm)"));
-        assert!(pdf.contains("(60.04 cm)"));
+        assert!(pdf.contains("(600.4 mm)"));
         if group_stock {
-            assert!(pdf.contains("Stock: 244 cm \\327 122 cm"));
-            assert!(pdf.contains("- 88.9 mm \\327 60.04 cm"));
+            assert!(pdf.contains("Stock: 2440.0 mm \\327 1220.0 mm"));
+            assert!(pdf.contains("- 88.9 mm \\327 600.4 mm"));
+        }
+    }
+}
+
+#[test]
+fn cut_report_and_labels_use_project_fractions_and_area_units() {
+    let mut model = blank(DVec3::new(0.0381, 0.0889, 0.6096));
+    assign_raw(&mut model);
+    let units = UnitSettings {
+        length: benchup_core::LengthUnit::Inches,
+        length_format: benchup_core::LengthFormat::Fractional,
+        area: benchup_core::AreaUnit::SquareFeet,
+        ..Default::default()
+    };
+    for report in [CutReport::CuttingPlan, CutReport::WorkshopLabels] {
+        let bytes = crate::project_files::render_cut_report(
+            report, "Shelf", &model, &BTreeSet::new(), LayoutSettings::default(), units,
+        ).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("1 1/2 in \\327 3 1/2 in"));
+        assert!(text.contains("24 in"));
+        assert!(!text.contains(" mm"));
+        if report == CutReport::CuttingPlan {
+            assert!(text.contains("0.583 ft"));
+            assert!(text.contains("Kerf: 1/8 in"));
         }
     }
 }
@@ -851,21 +866,22 @@ fn cut_list_sorts_by_group_then_descending_quantity_and_cut_length() {
                 board_length_mm: 1000.,
                 ..LayoutSettings::default()
             },
+            test_units(),
         ))
         .unwrap();
         let mut remaining = pdf.as_str();
-        for (index, length) in [70, 50, 90, 60, 80].into_iter().enumerate() {
+        for (index, length) in [700, 500, 900, 600, 800].into_iter().enumerate() {
             remaining = remaining
                 .split_once(&format!("(P{:03})", index + 1))
                 .expect("Part labels follow the sorted rows")
                 .1;
-            let (row, tail) = remaining.split_once(&format!("({length} cm)")).unwrap();
+            let (row, tail) = remaining.split_once(&format!("({length} mm)")).unwrap();
             assert!(!row.contains("(P00"), "Cut lengths follow the sorted rows");
             remaining = tail;
         }
         if group_stock {
-            for (index, (length, quantity)) in [(70,1), (50,3), (90,2), (60,2), (80,4)].into_iter().enumerate() {
-                assert!(pdf.contains(&format!("P{:03} \\327{quantity} - 89 mm \\327 {length} cm", index + 1)));
+            for (index, (length, quantity)) in [(700,1), (500,3), (900,2), (600,2), (800,4)].into_iter().enumerate() {
+                assert!(pdf.contains(&format!("P{:03} \\327{quantity} - 89 mm \\327 {length} mm", index + 1)));
             }
         }
     }
@@ -881,7 +897,7 @@ fn stock_grouping_preserves_visible_only_collection() {
     let plan = CuttingPlan::collect(&model, &BTreeSet::new()).unwrap();
     let pdf = String::from_utf8(plan.pdf("Cabinet", false, true)).unwrap();
     assert!(pdf.contains("Material: Catalog oak"));
-    assert!(pdf.contains("1 piece | Net cut area: 0.18 m\\262"));
+    assert!(pdf.contains("1 piece | Net cut area: 0.180 m\\262"));
 }
 
 #[test]
@@ -909,7 +925,7 @@ fn stock_pdf_includes_colored_coded_diagrams_and_uses_the_selected_kerf() {
         ..LayoutSettings::default()
     };
     let with_kerf =
-        String::from_utf8(plan.pdf_with_layout("Bench", false, true, settings)).unwrap();
+        String::from_utf8(plan.pdf_with_layout("Bench", false, true, settings, test_units())).unwrap();
     assert!(with_kerf.contains("Stock required: 2 sheets"));
     let required = plan.material_requirements(settings);
     assert_eq!(required.len(), 1);
@@ -919,7 +935,7 @@ fn stock_pdf_includes_colored_coded_diagrams_and_uses_the_selected_kerf() {
     assert!(with_kerf.contains("STOCK 1 of 2"));
     assert!(with_kerf.contains("STOCK 2 of 2"));
     assert!(with_kerf.contains("Kerf: 3 mm"));
-    assert!(with_kerf.contains("P001 \\3271 - 89 mm \\327 50 cm"));
+    assert!(with_kerf.contains("P001 \\3271 - 89 mm \\327 500 mm"));
     assert!(
         with_kerf.contains(" re B Q"),
         "Diagrams and color swatches use vector rectangles"
@@ -932,11 +948,12 @@ fn stock_pdf_includes_colored_coded_diagrams_and_uses_the_selected_kerf() {
             kerf_mm: 0.,
             ..settings
         },
+        test_units(),
     ))
     .unwrap();
     assert!(no_kerf.contains("Stock required: 1 sheet"));
     assert!(!no_kerf.contains("STOCK 2"));
-    let plain = String::from_utf8(plan.pdf_with_layout("Bench", false, false, settings)).unwrap();
+    let plain = String::from_utf8(plan.pdf_with_layout("Bench", false, false, settings, test_units())).unwrap();
     assert!(!plain.contains("STOCK 1"));
     assert!(!plain.contains(" re B Q"));
     for i in 0..100 {
@@ -964,7 +981,7 @@ fn oversized_cuts_are_reported_without_silently_increasing_the_stock_size() {
     };
     let pdf = String::from_utf8(plan.pdf("Cabinet", false, true)).unwrap();
     assert!(pdf.contains("DOES NOT FIT SELECTED STOCK"));
-    assert!(pdf.contains("P001: 1 piece, 130 cm \\327 300 cm"));
+    assert!(pdf.contains("P001: 1 piece, 1300 mm \\327 3000 mm"));
     assert!(!pdf.contains("STOCK 1"));
 }
 
@@ -1096,6 +1113,7 @@ fn assigned_stock_rejects_cuts_that_exceed_thickness_or_width() {
                 allow_rotation: false,
                 ..Default::default()
             },
+            test_units(),
         ))
         .unwrap();
         let required = plan.material_requirements(LayoutSettings {

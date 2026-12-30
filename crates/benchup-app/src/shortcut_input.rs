@@ -69,8 +69,9 @@ pub(super) fn shortcut_input(
         };
         let response = ui
             .add_sized(
-                [width, 32.],
-                egui::Button::new(egui::RichText::new(label).monospace())
+                [width, 28.],
+                egui::Button::new(crate::theme::semibold_text(label, 13.))
+                    .fill(crate::theme::Palette::for_ui(ui).canvas)
                     .selected(listening && !finished),
             )
             .on_hover_text(tr!("shortcuts.recorder_tooltip"));

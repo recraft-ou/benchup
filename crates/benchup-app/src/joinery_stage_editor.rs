@@ -278,6 +278,7 @@ impl BenchUpApp {
             palette::selector(ui, &mut edit.settings.kind);
             fields(
                 ui,
+                self.doc.display.units,
                 &mut edit.settings,
                 &self.doc.model,
                 edit.members,
@@ -308,8 +309,9 @@ impl BenchUpApp {
         {
             let s = self.draft_settings();
             let overlap = stock.overlap();
-            let span = (overlap.bounds.1 - overlap.bounds.0) * 1000.;
-            let length = s.tenon_length.map_or(span[s.depth_axis], |l| l * 1000.);
+            let units = self.doc.display.units;
+            let span = overlap.bounds.1 - overlap.bounds.0;
+            let length = s.tenon_length.unwrap_or(span[s.depth_axis]);
             sidebar::inspector_section(
                 ui,
                 tr!("joinery.machining"),
@@ -317,21 +319,19 @@ impl BenchUpApp {
                 false,
                 |ui| {
                     ui.label(format!(
-                        "{}  {:.1} × {:.1} × {:.1}{}",
+                        "{}  {} × {} × {}",
                         tr!("core.joinery.first_board"),
-                        span[s.width_axis] * s.width_ratio,
-                        span[3 - s.width_axis - s.depth_axis] * s.height_ratio,
-                        length,
-                        tr!("joinery.mm")
+                        units.format_workshop_length(span[s.width_axis] * s.width_ratio),
+                        units.format_workshop_length(span[3 - s.width_axis - s.depth_axis] * s.height_ratio),
+                        units.format_workshop_length(length),
                     ));
                     ui.label(format!(
-                        "{}  {:.1}{}",
+                        "{}  {}",
                         tr!("joinery.depth"),
-                        length + s.mortise_extra_depth * 1000.,
-                        tr!("joinery.mm")
+                        units.format_workshop_length(length + s.mortise_extra_depth),
                     ));
                     if s.pegged {
-                        ui.label(tr!("joinery.pegged"));
+                        ui.label(tr!("joinery.pegged", diameter = units.format_workshop_length(benchup_core::joinery::PEG_DIAMETER)));
                     }
                 },
             );
@@ -450,7 +450,7 @@ impl BenchUpApp {
             let midpoint = a.lerp(b, 0.5) + offset;
             let label = chip(
                 midpoint,
-                format!("{:.1}", delta.abs() * 1000.),
+                self.doc.display.units.format_workshop_length(delta.abs()),
                 ink, false,
             );
             if label.distance(midpoint) > 12. {

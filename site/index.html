@@ -2,6 +2,14 @@
 <html lang="en" prefix="og: https://ogp.me/ns#">
   <head>
     <meta charset="utf-8" />
+    <template id="analytics-tag">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-TXTN6DBD"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+    </template>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#f7f5ee" />
     <meta name="description" content="Free, open-source 3D woodworking and furniture design with procedural wood materials, dynamic joinery, and router tools. On desktop or in your browser." />
@@ -331,6 +339,15 @@
             <summary>Is BenchUp free?</summary>
             <p>Yes. BenchUp is open source under the MIT license and written in Rust. <a href="https://github.com/zerobuck3d/benchup">Explore the code, read the full guide, or contribute on GitHub.</a></p>
           </details>
+          <details>
+            <summary>Privacy and analytics</summary>
+            <div id="privacy">
+              <p>With your permission, this page loads Google Tag Manager to run Google Analytics. We use reports about visits, clicks and downloads to improve the website. The browser editor and desktop app do not load this tag or send your project files to Google Analytics.</p>
+              <p>Google may read or set cookies to distinguish visits and collect the page URL, referring site, browser and device details, and interactions with this page. Google receives your IP address and may use it to estimate your general location. Learn <a href="https://policies.google.com/technologies/partner-sites">how Google uses this information</a>.</p>
+              <p>We remember your choice in this browser’s local storage. You can withdraw permission here at any time to stop future measurement. To remove existing analytics cookies, delete the cookies starting with <code>_ga</code> in your browser settings. Clearing all site data can also erase autosaved projects.</p>
+              <p><span id="analytics-status" role="status">Analytics are off.</span> <button id="analytics-change" hidden></button></p>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -345,7 +362,85 @@
     <footer class="site-footer wrap">
       <a class="brand" href="./"><img src="assets/branding/logo.svg" alt="" width="28" height="28" /><span>BenchUp<span class="accent">.</span></span></a>
       <span>Free 3D modeling for woodworking and furniture design.</span>
-      <div><a href="https://github.com/zerobuck3d/benchup">Source &amp; documentation</a><a href="https://github.com/zerobuck3d/benchup/blob/main/LICENSE">MIT license</a><a href="llms.txt">Application facts</a><a href="sitemap.xml">Sitemap</a></div>
+      <div><a href="#privacy" rel="privacy-policy">Privacy and analytics</a><a href="https://github.com/zerobuck3d/benchup">Source &amp; documentation</a><a href="https://github.com/zerobuck3d/benchup/blob/main/LICENSE">MIT license</a><a href="llms.txt">Application facts</a><a href="sitemap.xml">Sitemap</a></div>
+      <aside class="analytics" id="analytics-notice" aria-label="Optional analytics" hidden>
+        <div class="wrap">
+          <p>Allow <strong>Google Analytics</strong> cookies to measure visits and clicks? If you agree, Google receives your IP address and browser details. <a href="#privacy">Privacy details</a></p>
+          <div class="analytics-actions">
+            <button class="button button-small" data-analytics="allow">Confirm</button>
+            <button class="button button-small" data-analytics="decline">Close</button>
+          </div>
+        </div>
+      </aside>
     </footer>
+    <script>
+      (() => {
+        const key = "benchup.site.analytics";
+        const notice = document.getElementById("analytics-notice");
+        const status = document.getElementById("analytics-status");
+        const change = document.getElementById("analytics-change");
+        const privacy = status.closest("details");
+        if (location.hash === "#privacy") privacy.open = true;
+
+        let choice;
+        try {
+          choice = localStorage.getItem(key);
+        } catch {
+          return; // Keep analytics off when storage is blocked.
+        }
+
+        function update() {
+          const allowed = choice === "allow";
+          const decided = allowed || choice === "decline";
+          notice.hidden = decided;
+          status.textContent = allowed ? "Analytics are on." : "Analytics are off.";
+          change.hidden = !decided;
+          change.textContent = allowed ? "Withdraw consent" : "Allow analytics";
+        }
+
+        function loadAnalytics() {
+          const tag = document.getElementById("analytics-tag");
+          document.head.append(document.importNode(tag.content, true));
+        }
+
+        function saveChoice(next) {
+          try {
+            localStorage.setItem(key, next);
+          } catch {
+            notice.hidden = true;
+            status.textContent = "Your browser could not save this choice.";
+            privacy.open = true;
+            status.scrollIntoView();
+            return;
+          }
+          if (choice === "allow" && next !== choice) {
+            location.reload(); // Unload the running container.
+            return;
+          }
+          choice = next;
+          update();
+          if (choice === "allow") loadAnalytics();
+        }
+
+        for (const button of notice.querySelectorAll("[data-analytics]")) {
+          button.addEventListener("click", () => saveChoice(button.dataset.analytics));
+        }
+        change.addEventListener("click", () => saveChoice(choice === "allow" ? "decline" : "allow"));
+
+        // Leave room to scroll the footer links above the fixed notice.
+        new ResizeObserver(() => {
+          document.documentElement.style.setProperty("--notice-height", notice.offsetHeight + "px");
+        }).observe(notice);
+
+        window.addEventListener("storage", event => {
+          if (event.key === key || event.key === null) location.reload();
+        });
+        window.addEventListener("pageshow", event => {
+          if (event.persisted && localStorage.getItem(key) !== choice) location.reload();
+        });
+        update();
+        if (choice === "allow") loadAnalytics();
+      })();
+    </script>
   </body>
 </html>

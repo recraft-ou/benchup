@@ -132,6 +132,7 @@ pub(super) fn selector(ui: &mut egui::Ui, current: &mut JointKind) {
 
 fn dimension(
     ui: &mut egui::Ui,
+    units: UnitSettings,
     label: &str,
     value: &mut f64,
     range: Option<std::ops::RangeInclusive<f64>>,
@@ -143,55 +144,19 @@ fn dimension(
             ui.spacing_mut().interact_size.y = 20.;
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.label(RichText::new(label).size(text_size::SMALL).color(muted(ui)));
-                ui.horizontal(|ui| {
-                    let unit = tr!("joinery.mm").trim();
-                    let unit_font = FontId::proportional(text_size::SMALL);
-                    let width = ui
-                        .painter()
-                        .layout_no_wrap(unit.to_owned(), unit_font.clone(), muted(ui))
-                        .size()
-                        .x;
-                    ui.spacing_mut().item_spacing.x = 3.;
-                    let available = (ui.available_width() - width - 3.).max(1.);
-                    let response = ui
-                        .allocate_ui_with_layout(
-                            egui::vec2(available, 21.),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.set_min_width(available);
-                                if let Some(range) = range {
-                                    ui.style_mut().drag_value_text_style = egui::TextStyle::Body;
-                                    ui.style_mut()
-                                        .text_styles
-                                        .insert(egui::TextStyle::Body, semibold(text_size::VALUE));
-                                    ui.spacing_mut().button_padding = Vec2::ZERO;
-                                    ui.spacing_mut().interact_size.x = 0.;
-                                    ui.add(
-                                        egui::DragValue::new(value)
-                                            .speed(0.1)
-                                            .range(range)
-                                            .custom_formatter(|value, _| {
-                                                format!("{}", (value * 100.).round() / 100.)
-                                            }),
-                                    )
-                                    .accessible_name(label)
-                                } else {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{}",
-                                            (*value * 100.).round() / 100.
-                                        ))
-                                        .font(semibold(text_size::VALUE))
-                                        .color(muted(ui)),
-                                    )
-                                }
-                            },
-                        )
-                        .inner;
-                    ui.label(RichText::new(unit).font(unit_font).color(muted(ui)));
-                    response
-                })
-                .inner
+                if let Some(range) = range {
+                    ui.style_mut().drag_value_text_style = egui::TextStyle::Body;
+                    ui.style_mut().text_styles.insert(egui::TextStyle::Body, semibold(text_size::VALUE));
+                    ui.spacing_mut().button_padding = Vec2::ZERO;
+                    ui.spacing_mut().interact_size.x = 0.;
+                    ui.add_sized(
+                        [ui.available_width(), 21.],
+                        precision::length_drag(value, units).range(range).clip_text(true),
+                    ).accessible_name(label)
+                } else {
+                    ui.label(RichText::new(units.format_workshop_length(*value))
+                        .font(semibold(text_size::VALUE)).color(muted(ui)))
+                }
             })
             .inner
         })
@@ -235,6 +200,7 @@ fn segment_row<T: Copy + PartialEq>(
 
 pub(super) fn tenon_fields(
     ui: &mut egui::Ui,
+    units: UnitSettings,
     s: &mut JointSettings,
     size: DVec3,
     receiver_depth: f64,
@@ -246,9 +212,9 @@ pub(super) fn tenon_fields(
     let mut table = InspectorTable::new(ui.available_width(), [Column::flex(1.); 3]);
     table.row(ui, "tenon_profile", |col, ui| {
         if col == 2 {
-            let mut length = s.tenon_length.map_or(size[d], |l| l * 1000.);
-            if dimension(ui, tr!("app.length"), &mut length, Some(0.01..=size[d])) {
-                s.tenon_length = Some(length / 1000.);
+            let mut length = s.tenon_length.unwrap_or(size[d]);
+            if dimension(ui, units, tr!("app.length"), &mut length, Some(0.00001..=size[d])) {
+                s.tenon_length = Some(length);
             }
         } else {
             let (span, ratio, label) = if col == 0 {
@@ -257,7 +223,7 @@ pub(super) fn tenon_fields(
                 (size[v], &mut s.height_ratio, tr!("app.width"))
             };
             let mut value = span * *ratio;
-            if dimension(ui, label, &mut value, Some(span * 0.1..=span * 0.9)) {
+            if dimension(ui, units, label, &mut value, Some(span * 0.1..=span * 0.9)) {
                 *ratio = (value / span).clamp(0.1, 0.9);
             }
         }
@@ -265,7 +231,7 @@ pub(super) fn tenon_fields(
     table.row(ui, "tenon_shoulders", |col, ui| {
         if col == 2 {
             dimension(
-                ui,
+                ui, units,
                 tr!("joinery.cheeks"),
                 &mut (size[u] * (1. - s.width_ratio) * 0.5),
                 None,
@@ -279,7 +245,7 @@ pub(super) fn tenon_fields(
                 (tr!("joinery.bottom_shoulder"), lower, total - lower)
             };
             if dimension(
-                ui,
+                ui, units,
                 label,
                 &mut value,
                 Some((size[v] * 0.1 - other).max(0.)..=(size[v] * 0.9 - other).max(0.)),
@@ -289,7 +255,7 @@ pub(super) fn tenon_fields(
             }
         }
     });
-    let normal = format!("0.2{}", tr!("joinery.mm"));
+    let normal = units.format_workshop_length(0.0002);
     segment_row(
         ui,
         "tenon_fit",
@@ -301,6 +267,7 @@ pub(super) fn tenon_fields(
             (0.0005, tr!("joinery.loose")),
         ],
     );
+    let pegged = tr!("joinery.pegged", diameter = units.format_workshop_length(benchup_core::joinery::PEG_DIAMETER));
     for (key, label, field, off, on) in [
         (
             "ends",
@@ -321,26 +288,26 @@ pub(super) fn tenon_fields(
             tr!("joinery.peg"),
             &mut s.pegged,
             tr!("common.none"),
-            tr!("joinery.pegged"),
+            pegged.as_str(),
         ),
     ] {
         segment_row(ui, key, label, field, &[(false, off), (true, on)]);
     }
-    let length = s.tenon_length.map_or(size[d], |l| l * 1000.);
+    let length = s.tenon_length.unwrap_or(size[d]);
     let mut depth = InspectorTable::new(ui.available_width(), [Column::flex(1.); 2]);
     depth.row(ui, "tenon_mortise_depth", |col, ui| {
-        let mut extra = s.mortise_extra_depth * 1000.;
+        let mut extra = s.mortise_extra_depth;
         if col == 0 {
             if dimension(
-                ui,
+                ui, units,
                 tr!("joinery.extra_depth"),
                 &mut extra,
                 Some(0. ..=(receiver_depth - length).max(0.)),
             ) {
-                s.mortise_extra_depth = extra / 1000.;
+                s.mortise_extra_depth = extra;
             }
         } else {
-            dimension(ui, tr!("joinery.depth"), &mut (length + extra), None);
+            dimension(ui, units, tr!("joinery.depth"), &mut (length + extra), None);
         }
     });
 }

@@ -1,7 +1,7 @@
 //! Settings → Agent connection, the toolbar control indicator and the
 //! dialog that asks the designer to grant or deny access.
 use super::*;
-use crate::inspector_table::inspector_field;
+
 
 /// The token with all but its last characters hidden.
 pub(crate) fn masked(token: &str) -> String {
@@ -68,72 +68,138 @@ impl AgentLink {
 impl BenchUpApp {
     pub(crate) fn agent_link_settings(&mut self, ui: &mut egui::Ui) {
         let colors = Palette::for_ui(ui);
-        ui.text_weak(tr!("agent_link.help"));
+        settings_ui::intro(ui, tr!("settings.connection_hint"));
         let prefs = &mut self.general_settings.agent;
-        ui.control_checkbox(&mut prefs.enabled, tr!("agent_link.allow")).on_hover_text(tr!("agent_link.allow_help"));
-        inspector_field(ui, "settings/agent_connection/port", tr!("agent_link.port"), |ui| {
-            ui.add(egui::DragValue::new(&mut prefs.port).range(1024..=65535).speed(1))
-                .on_hover_text(tr!("agent_link.port_help"))
+        settings_ui::panel(ui, egui::Margin::symmetric(17, 12), |ui| {
+            let status = match &self.agent_link.status {
+                Status::Off => tr!("agent_link.status.off").to_owned(),
+                Status::Connecting => tr!("agent_link.status.connecting").to_owned(),
+                Status::Connected { client: None } => tr!("agent_link.status.waiting").to_owned(),
+                Status::Connected {
+                    client: Some(client),
+                } => tr!("agent_link.status.connected", client = client),
+                Status::Error(message) => tr!("agent_link.status.error", message = message),
+            };
+            settings_ui::toggle(ui, &mut prefs.enabled, tr!("agent_link.allow"), &status)
+                .on_hover_text(tr!("agent_link.allow_help"));
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.text_strong(tr!("settings.local_address"));
+                ui.text_weak("127.0.0.1")
+                    .on_hover_text(tr!("agent_link.help"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_sized(
+                        [137., 34.],
+                        egui::DragValue::new(&mut prefs.port)
+                            .range(1024..=65535)
+                            .speed(1),
+                    )
+                    .on_hover_text(tr!("agent_link.port_help"));
+                    ui.text_weak(tr!("agent_link.port"));
+                });
+            });
+            prefs.normalize();
         });
-        prefs.normalize();
         let port = prefs.port;
-        let status = match &self.agent_link.status {
-            Status::Off => tr!("agent_link.status.off").to_owned(),
-            Status::Connecting => tr!("agent_link.status.connecting").to_owned(),
-            Status::Connected { client: None } => tr!("agent_link.status.waiting").to_owned(),
-            Status::Connected { client: Some(client) } => tr!("agent_link.status.connected", client = client),
-            Status::Error(message) => tr!("agent_link.status.error", message = message),
-        };
-        let status_color = if self.agent_link.connected() { colors.ink } else { colors.muted };
-        ui.text_label(RichText::new(status).color(status_color));
-
-        ui.separator();
-        ui.text_strong(tr!("agent_link.token"));
-        self.agent_link.load_token();
-        match self.agent_link.token.clone() {
-            None => {
-                ui.text_weak(tr!("agent_link.token_none"));
-            }
-            Some(token) => {
-                let shown = if self.agent_link.show_token { token } else { masked(&token) };
-                ui.text_label(RichText::new(shown).monospace());
-            }
-        }
-        if let Some(error) = &self.agent_link.token_error {
-            ui.text_label(RichText::new(tr!("agent_link.token_save_failed", error = error)).color(colors.accent));
-        }
-        ui.text_weak(tr!("agent_link.token_help"));
-        let has_token = self.agent_link.token.is_some();
+        ui.add_space(16.);
+        settings_ui::heading(ui, tr!("agent_link.token"));
         ui.horizontal_wrapped(|ui| {
-            let label = if self.agent_link.show_token { tr!("agent_link.hide") } else { tr!("agent_link.show") };
-            if ui.add_enabled(has_token, egui::Button::new(label)).clicked() {
+            ui.spacing_mut().item_spacing.x = 10.;
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .corner_radius(7)
+                .stroke((1., colors.border))
+                .show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 354.).max(310.));
+                    self.agent_link.load_token();
+                    match self.agent_link.token.clone() {
+                        None => {
+                            ui.text_weak(tr!("agent_link.token_none"));
+                        }
+                        Some(token) => {
+                            let shown = if self.agent_link.show_token {
+                                token
+                            } else {
+                                masked(&token)
+                            };
+                            ui.text_label(RichText::new(shown).monospace());
+                        }
+                    }
+                });
+            if let Some(error) = &self.agent_link.token_error {
+                ui.text_label(
+                    RichText::new(tr!("agent_link.token_save_failed", error = error))
+                        .color(colors.accent),
+                );
+            }
+
+            let has_token = self.agent_link.token.is_some();
+            let label = if self.agent_link.show_token {
+                tr!("agent_link.hide")
+            } else {
+                tr!("agent_link.show")
+            };
+            if ui
+                .add_enabled(has_token, egui::Button::new(label))
+                .clicked()
+            {
                 self.agent_link.show_token = !self.agent_link.show_token;
             }
-            if ui.add_enabled(has_token, egui::Button::new(tr!("agent_link.copy_token"))).clicked()
+            if ui
+                .add_enabled(has_token, egui::Button::new(tr!("agent_link.copy_token")))
+                .clicked()
                 && let Some(token) = self.agent_link.token.clone()
             {
                 self.agent_link.copy(ui.ctx(), token, CopiedText::Token);
             }
-            let label = if has_token { tr!("agent_link.regenerate") } else { tr!("agent_link.generate") };
-            if ui.button(label).on_hover_text(tr!("agent_link.regenerate_help")).clicked() {
+            let label = if has_token {
+                tr!("agent_link.regenerate")
+            } else {
+                tr!("agent_link.generate")
+            };
+            if ui
+                .button(label)
+                .on_hover_text(tr!("agent_link.regenerate_help"))
+                .clicked()
+            {
                 self.agent_link.request_token_refresh();
             }
             self.agent_link.copied_label(ui, CopiedText::Token);
         });
-
-        ui.separator();
-        ui.text_strong(tr!("agent_link.setup"));
+        ui.horizontal(|ui| {
+            let warning = crate::theme::warning_colors(ui.visuals().dark_mode)
+                .0
+                .lerp_to_gamma(colors.ink, 0.16);
+            settings_ui::icon(ui, "lock", warning);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(tr!("agent_link.token_help"))
+                        .size(13.)
+                        .color(warning),
+                )
+                .wrap(),
+            );
+        });
+        ui.add_space(20.);
+        ui.horizontal(|ui| {
+            settings_ui::heading(ui, tr!("agent_link.setup"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::theme::select_box("agent_setup")
+                    .width(177.)
+                    .selected_text(self.agent_link.setup_tab.label())
+                    .show_ui(ui, |ui| {
+                        for tab in SetupTab::ALL {
+                            ui.selectable_value(&mut self.agent_link.setup_tab, tab, tab.label());
+                        }
+                    });
+            });
+        });
         // The snippets name the tool shipped with this app when they can.
         let tool = setup_tool();
         ui.text_weak(if tool == TOOL_ON_PATH {
             tr!("agent_link.setup_help")
         } else {
             tr!("agent_link.setup_help_bundled")
-        });
-        crate::theme::segment_group_sized(ui, 2, ui.spacing().interact_size.y, ui.spacing().button_padding, |ui| {
-            for tab in SetupTab::ALL {
-                ui.selectable_value(&mut self.agent_link.setup_tab, tab, tab.label());
-            }
         });
         let tab = self.agent_link.setup_tab;
         ui.text_weak(tab.help());
@@ -142,8 +208,13 @@ impl BenchUpApp {
             // Mask only the token when painting. Keep character counts identical
             // so selection and keyboard copying still use the complete command.
             let displayed_command = tab.command(tool, &"•".repeat(token.chars().count()), port);
+            let (background, foreground) = if ui.visuals().dark_mode {
+                (colors.canvas, colors.ink)
+            } else {
+                (colors.ink, colors.surface)
+            };
             egui::Frame::new()
-                .fill(colors.canvas)
+                .fill(background)
                 .stroke(Stroke::new(1., colors.border))
                 .corner_radius(8)
                 .inner_margin(12)
@@ -152,8 +223,13 @@ impl BenchUpApp {
                     // Share one top-aligned row so Copy never reserves a header
                     // above the command or vertically centers it beside the code.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        if ui.small_button(tr!("context_menu.copy")).on_hover_text(tr!("system_info.copy_to_clipboard")).clicked() {
-                            self.agent_link.copy(ui.ctx(), command.clone(), CopiedText::Setup(tab));
+                        if ui
+                            .small_button(tr!("context_menu.copy"))
+                            .on_hover_text(tr!("system_info.copy_to_clipboard"))
+                            .clicked()
+                        {
+                            self.agent_link
+                                .copy(ui.ctx(), command.clone(), CopiedText::Setup(tab));
                         }
                         self.agent_link.copied_label(ui, CopiedText::Setup(tab));
                         // Isolate the textarea from the right-to-left button row.
@@ -161,26 +237,30 @@ impl BenchUpApp {
                             egui::vec2(ui.available_width(), 0.),
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
-                                let mut layouter = |ui: &egui::Ui, _text: &dyn egui::TextBuffer, width: f32| {
-                                    ui.fonts_mut(|fonts| fonts.layout(
-                                        displayed_command.clone(),
-                                        egui::TextStyle::Monospace.resolve(ui.style()),
-                                        colors.ink,
-                                        width,
-                                    ))
-                                };
+                                let mut layouter =
+                                    |ui: &egui::Ui, _text: &dyn egui::TextBuffer, width: f32| {
+                                        ui.fonts_mut(|fonts| {
+                                            fonts.layout(
+                                                displayed_command.clone(),
+                                                egui::TextStyle::Monospace.resolve(ui.style()),
+                                                colors.ink,
+                                                width,
+                                            )
+                                        })
+                                    };
                                 let mut text = command.as_str();
                                 ui.add(
                                     egui::TextEdit::multiline(&mut text)
                                         .id_salt(("agent_setup_command", tab))
                                         .align(egui::Align2::LEFT_TOP)
                                         .font(egui::TextStyle::Monospace)
-                                        .text_color(colors.ink)
+                                        .text_color(foreground)
                                         .layouter(&mut layouter)
                                         .desired_width(ui.available_width())
                                         .desired_rows(if tab == SetupTab::Mcp { 12 } else { 4 })
                                         .frame(egui::Frame::NONE),
-                                ).on_hover_text(tab.help());
+                                )
+                                .on_hover_text(tab.help());
                             },
                         );
                     });

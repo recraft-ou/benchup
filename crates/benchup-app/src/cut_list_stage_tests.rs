@@ -350,18 +350,16 @@ fn find_text(output: &egui::FullOutput, label: &str) -> Option<Pos2> {
 }
 
 #[test]
-fn cut_allowance_edit_from_the_stage_is_saved_and_undoable() {
+fn fractional_kerf_and_cut_allowance_use_their_original_storage_units() {
     let (mut app, bench) = app_with_bench();
     app.selected.insert(bench.shelf);
+    app.doc.display.units.length = benchup_core::LengthUnit::Inches;
+    app.doc.display.units.length_format = benchup_core::LengthFormat::Fractional;
     let mut stage = Stage::new(app);
     let output = stage.frame(vec![]);
-    let label = find_text(&output, tr!("cutting_view.cut_allowance")).unwrap();
-    let field = texts(&output, "0.0")
-        .into_iter()
-        .find(|position| position.x > label.x && (position.y - label.y).abs() < 20.)
-        .expect("cut allowance field in the layout sidebar");
-    stage.click(field, egui::Modifiers::NONE);
-    stage.frame(vec![egui::Event::Text("8".into())]);
+    let kerf = find_text(&output, "1/8 in").expect("fractional kerf");
+    stage.click(kerf, egui::Modifiers::NONE);
+    stage.frame(vec![egui::Event::Text("1/16".into())]);
     stage.frame(vec![egui::Event::Key {
         key: Key::Enter,
         physical_key: None,
@@ -369,10 +367,27 @@ fn cut_allowance_edit_from_the_stage_is_saved_and_undoable() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     }]);
-    assert_eq!(stage.app.doc.model.objects[&bench.shelf].cut_allowance_mm(), 8.);
+    let output = stage.frame(vec![]);
+    assert!((stage.app.project.cutting_plan_layout.kerf_mm - 1.5875).abs() < 1e-10);
+    assert!(!stage.app.project.modified);
+    let label = find_text(&output, tr!("cutting_view.cut_allowance")).unwrap();
+    let field = texts(&output, "0 in")
+        .into_iter()
+        .find(|position| position.x > label.x && (position.y - label.y).abs() < 20.)
+        .expect("cut allowance field in the layout sidebar");
+    stage.click(field, egui::Modifiers::NONE);
+    stage.frame(vec![egui::Event::Text("1/2".into())]);
+    stage.frame(vec![egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    assert_eq!(stage.app.doc.model.objects[&bench.shelf].cut_allowance_mm(), 12.7);
     assert!(stage.app.project.modified);
     let saved = serde_json::to_string(&stage.app.doc).unwrap();
-    assert_eq!(Document::from_json(&saved).unwrap().model.objects[&bench.shelf].cut_allowance_mm(), 8.);
+    assert_eq!(Document::from_json(&saved).unwrap().model.objects[&bench.shelf].cut_allowance_mm(), 12.7);
 
     stage.app.undo(&stage.ctx, false);
     assert_eq!(stage.app.doc.model.objects[&bench.shelf].cut_allowance_mm(), 0.);
@@ -572,7 +587,9 @@ fn right_edges(output: &egui::FullOutput, label: &str, min_x: f32, max_x: f32) -
 
 #[test]
 fn the_cut_table_has_one_right_aligned_column_per_dimension() {
-    let (app, _) = many_boards(3);
+    let (mut app, _) = many_boards(3);
+    app.doc.display.units.length = benchup_core::LengthUnit::Millimeters;
+    app.doc.display.units.precision.length = Some(0);
     let mut stage = Stage::new(app);
     let output = stage.frame(vec![]);
     let [left, right] = side_widths(1440., Some(stage.app.left_inspector_width), Some(stage.app.inspector_width));
@@ -663,17 +680,21 @@ fn cut_list_sections_dock_like_design_and_their_layout_is_remembered() {
 }
 
 #[test]
-fn areas_use_square_metres_and_the_summary_names_the_total_of_several_materials() {
+fn area_and_length_units_are_independent_and_the_summary_names_the_total() {
     let (mut app, _) = app_with_bench();
+    app.doc.display.units.area = benchup_core::AreaUnit::SquareFeet;
+    app.doc.display.units.precision.area = Some(2);
+    app.doc.display.units.length = benchup_core::LengthUnit::Inches;
+    app.doc.display.units.precision.length = Some(2);
     let mut stage = Stage::new(app);
     let output = stage.frame(vec![]);
     // One material: the Summary's net area is the one under its heading.
-    let area = tr!("cutting_view.area_m2", area = 0.508);
-    assert!(find_text(&output, &area).is_some(), "{area}");
+    let area = "5.47 ft²";
+    assert!(find_text(&output, area).is_some(), "{area}");
     assert!(find_text(&output, tr!("cutting_view.net_area")).is_some());
-    let line = tr!("cutting_plan.net_cut_area_m2", pieces = tr!("common.pieces", count = 4), area = 0.508);
-    assert!(line.ends_with("m²") && find_text(&output, &line).is_some(), "{line}");
-    let heading = tr!("cutting_view.material_heading", "Oak", tr!("cutting_view.dimensions_mm", 2440, 1220, 20));
+    let line = tr!("cutting_plan.net_cut_area_m2", pieces = tr!("common.pieces", count = 4), area = area);
+    assert!(line.ends_with("ft²") && find_text(&output, &line).is_some(), "{line}");
+    let heading = tr!("cutting_view.material_heading", "Oak", "96.06 in × 48.03 in × 0.79 in");
     assert!(heading.contains('×') && find_text(&output, &heading).is_some(), "{heading}");
 
     // A second material gets its own net area, and the Summary labels the sum as a total.
@@ -686,7 +707,7 @@ fn areas_use_square_metres_and_the_summary_names_the_total_of_several_materials(
     let mut stage = Stage::new(app);
     let output = stage.frame(vec![]);
     assert!(find_text(&output, tr!("cutting_view.net_area_total")).is_some());
-    assert!(find_text(&output, &tr!("cutting_view.area_m2", area = 0.608)).is_some());
+    assert!(find_text(&output, "0.608 m²").is_some());
 }
 
 #[test]
@@ -819,6 +840,8 @@ fn duplicating_from_cut_list_parts_starts_the_move_in_design() {
 #[test]
 fn sizes_read_length_width_thickness_in_millimetres_like_the_cut_table() {
     let mut app = BenchUpApp::with_document(Document::default(), None, true);
+    app.doc.display.units.length = benchup_core::LengthUnit::Millimeters;
+    app.doc.display.units.precision.length = Some(0);
     add_board(&mut app.doc.model, DVec3::new(0.5913, 0.363, 0.015), DVec3::ZERO, "Costado izquierdo");
     add_board(&mut app.doc.model, DVec3::new(3., 0.1, 0.02), DVec3::new(0., 1., 0.), "Larguero");
     let mut stage = Stage::new(app);
@@ -832,12 +855,12 @@ fn sizes_read_length_width_thickness_in_millimetres_like_the_cut_table() {
     let columns = [tr!("app.length"), tr!("app.width"), tr!("stock_settings.thickness")].map(|h| column(h.to_uppercase()));
     assert!(columns[0] < columns[1] && columns[1] < columns[2], "{columns:?}");
 
-    let stock = tr!("cutting_view.dimensions_mm", 2440, 1220, 20);
+    let stock = "2440 mm × 1220 mm × 20 mm".to_owned();
     let heading = tr!("cutting_view.material_heading", "Oak", stock.as_str());
     assert!(texts(&output, &heading).iter().any(|pos| pos.x > min_x && pos.x < max_x), "{heading} in the centre");
     assert!(texts(&output, &stock).iter().any(|pos| pos.x > max_x), "{stock} in Stock to buy");
     // A piece longer than the stock is reported with the same size text.
-    let too_long = tr!("cutting_view.dimensions_mm", 3000, 100, 20);
+    let too_long = "3000 mm × 100 mm × 20 mm".to_owned();
     let reported = (0..2).any(|index| {
         let line = tr!(
             "cutting_view.oversized_piece",
@@ -886,9 +909,9 @@ fn layout_options_use_the_shared_scope_control_and_one_value_column() {
     ]
     .map(|label| in_right(&output, label));
     let values = [
-        "0.0",
-        "3.0",
-        "0.0",
+        "0.000 m",
+        "0.003 m",
+        "0.000 m",
         stage.app.project.cutting_plan_layout.strategy.label(),
     ];
     let middle = right_left + right_width / 2.;

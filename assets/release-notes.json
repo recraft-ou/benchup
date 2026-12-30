@@ -1,5 +1,43 @@
 [
   {
+    "version": "0.8.4",
+    "date": "2026-12-28",
+    "title": "Exploded views and editable drill grids",
+    "sections": [
+      {
+        "title": "Design and Sketch",
+        "changes": [
+          "Open Exploded view in Design to see how an assembly fits together. Orbit, zoom, and select parts while they are spread apart. The view is read-only and leaves the model unchanged.",
+          "Right-click a part in the viewport or sidebar to assign tags and materials. Use Copy dimensions to copy the selected part’s measurements in project units.",
+          "Choose wood stock and lock dimensions beside the Sketch axis controls. New projects and templates open in perspective, while existing projects keep their saved views."
+        ]
+      },
+      {
+        "title": "Drilling and joinery",
+        "changes": [
+          "Edit a dynamic drill grid as one operation in Shaping. Preview changes to the whole grid, unlink it into individual holes, or link matching holes in an older project.",
+          "Edit supported grids up to 12 × 12 holes. Scaling a board preserves the grid’s spacing and anchor, and BenchUp flags edits that would leave a hole outside the board.",
+          "Rotating an assembly keeps joint axes aligned. Move and Scale previews now respect fixed points and constrained edge lengths."
+        ]
+      },
+      {
+        "title": "Settings and appearance",
+        "changes": [
+          "Preview light and dark themes in Settings, including the new Blueprint, Forest, and Plum themes.",
+          "Start with a selection of wood species and stock sizes. Material editors adapt to narrower windows, and thin stock dimensions stay visible in compact part lists."
+        ]
+      },
+      {
+        "title": "Performance and compatibility",
+        "changes": [
+          "Drill large patterns, draw disconnected lines, and move the pointer between parts in large scenes with fewer delays.",
+          "The Linux AppImage now includes keyboard libraries needed to start on X11.",
+          "The BenchUp landing page now asks before enabling Google Analytics."
+        ]
+      }
+    ]
+  },
+  {
     "version": "0.8.3",
     "date": "2026-12-27",
     "title": "CNC preparation and drill grids",

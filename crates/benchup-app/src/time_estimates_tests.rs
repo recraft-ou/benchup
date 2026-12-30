@@ -1402,7 +1402,7 @@ fn wood_glue_area_appears_in_the_estimate_report_independent_of_selection() {
     );
     app.selected = BTreeSet::from([second]);
     let report = app.time_estimate_report();
-    assert!(report.notes.iter().any(|note| note == "Wood glue coverage (whole project): 6.0000 m²"));
+    assert!(report.notes.iter().any(|note| note == "Wood glue coverage (whole project): 6.000 m²"));
 }
 
 
@@ -1582,5 +1582,5 @@ fn wood_glue_estimate_counts_touching_coated_faces_once() {
     );
     // Each face is 6 m², with a 3 m² matching patch between them.
     let report = app.time_estimate_report();
-    assert!(report.notes.iter().any(|note| note == "Wood glue coverage (whole project): 9.0000 m²"));
+    assert!(report.notes.iter().any(|note| note == "Wood glue coverage (whole project): 9.000 m²"));
 }

@@ -43,7 +43,7 @@ pub(super) enum PickTarget {
     Connection(u64),
 }
 
-fn fields(ui: &mut egui::Ui, settings: &mut FastenerSettings) {
+fn fields(ui: &mut egui::Ui, units: benchup_core::UnitSettings, settings: &mut FastenerSettings) {
     inspector_field(ui, "fastener_kind", tr!("fasteners.fastener"), |ui| {
         crate::theme::select_box("kind")
             .selected_text(settings.kind.label())
@@ -82,13 +82,12 @@ fn fields(ui: &mut egui::Ui, settings: &mut FastenerSettings) {
         inspector_field(ui, "fastener_count", tr!("fasteners.count_per_row"), |ui| {
             ui.add(egui::DragValue::new(&mut settings.count).range(1..=100))
         });
-        millimetres(
-            ui,
+        dimension(
+            ui, units,
             "spacing",
             tr!("fasteners.spacing_0_auto"),
             &mut settings.spacing,
-            0.,
-            10000.,
+            0. ..=10.,
         );
     }
     if matches!(settings.pattern, Pattern::Grid | Pattern::DoubleRow) {
@@ -97,45 +96,39 @@ fn fields(ui: &mut egui::Ui, settings: &mut FastenerSettings) {
                 ui.add(egui::DragValue::new(&mut settings.rows).range(1..=100))
             });
         }
-        millimetres(
-            ui,
+        dimension(
+            ui, units,
             "row_spacing",
             tr!("fasteners.row_spacing_0_auto"),
             &mut settings.row_spacing,
-            0.,
-            10000.,
+            0. ..=10.,
         );
     }
-    millimetres(
-        ui,
+    dimension(
+        ui, units,
         "diameter",
         tr!("fasteners.preview_diameter"),
         &mut settings.diameter,
-        0.1,
-        100.,
+        0.0001..=0.1,
     );
-    millimetres(
-        ui,
+    dimension(
+        ui, units,
         "length",
         tr!("fasteners.length_0_geometry"),
         &mut settings.length,
-        0.,
-        10000.,
+        0. ..=10.,
     );
-    millimetres(
-        ui,
+    dimension(
+        ui, units,
         "clearance",
         tr!("fasteners.geometric_clearance"),
         &mut settings.clearance,
-        0.,
-        1000.,
+        0. ..=1.,
     );
     if settings.kind == FastenerKind::InclinedScrew {
         inspector_field(ui, "inclination", tr!("fasteners.angle_from_face_normal"), |ui| {
             ui.add(
-                egui::DragValue::new(&mut settings.angle_degrees)
-                    .range(0. ..=60.)
-                    .suffix("°"),
+                precision::angle_drag(&mut settings.angle_degrees, units).range(0. ..=60.),
             )
         });
         ui.text_weak(
@@ -143,23 +136,22 @@ fn fields(ui: &mut egui::Ui, settings: &mut FastenerSettings) {
         );
     }
 }
-fn millimetres(ui: &mut egui::Ui, id: &str, label: &str, value: &mut f64, min: f64, max: f64) {
-    let mut mm = *value * 1000.;
-    if inspector_field(ui, id, label, |ui| {
-        ui.add(
-            egui::DragValue::new(&mut mm)
-                .speed(0.1)
-                .range(min..=max)
-                .suffix(" mm"),
-        )
-    })
-    .changed()
-    {
-        *value = mm / 1000.;
-    }
+fn dimension(
+    ui: &mut egui::Ui,
+    units: benchup_core::UnitSettings,
+    id: &str,
+    label: &str,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+) {
+    inspector_field(ui, id, label, |ui| {
+        ui.add(precision::length_drag(value, units).range(range))
+    });
 }
+
 impl BenchUpApp {
     pub(super) fn fastener_contents(&mut self, ui: &mut egui::Ui) {
+        let units = self.doc.display.units;
         let Some(members) = self.fastener_dialog.members else {
             ui.text_weak(
                 tr!("fasteners.select_exactly_two_objects_and_reopen_automatic_fasteners"),
@@ -200,7 +192,7 @@ impl BenchUpApp {
             ui.text_label(tr!("fasteners.entry_face", face = face));
         }
         ui.text_weak(tr!("fasteners.select_exactly_two_touching_closed_solid_parts_the"));
-        ui.push_id("draft", |ui| fields(ui, &mut self.fasteners.settings));
+        ui.push_id("draft", |ui| fields(ui, units, &mut self.fasteners.settings));
         if self.fasteners.reverse {
             objects.reverse();
         }
@@ -318,7 +310,7 @@ impl BenchUpApp {
                             }
                         });
                     let ConnectionOperation::Fasteners(settings) = &mut connection.operation else { return; };
-                    fields(ui, settings);
+                    fields(ui, units, settings);
                 });
                 let evaluation = connection.evaluate(&self.doc.model);
                 for error in &evaluation.errors {
@@ -337,15 +329,15 @@ impl BenchUpApp {
                     "fasteners.hardware_mm",
                     evaluation.placements.len(),
                     settings.kind.label(),
-                    settings.diameter * 1000.
+                    units.format_workshop_length(settings.diameter)
                 ));
                 for (index, p) in evaluation.placements.iter().enumerate().take(8) {
                     ui.text_weak(tr!(
                         "fasteners.length_first_part_penetration_mm",
                         index + 1,
-                        p.head.distance(p.tip) * 1000.,
-                        p.first_depth * 1000.,
-                        p.penetration * 1000.
+                        units.format_workshop_length(p.head.distance(p.tip)),
+                        units.format_workshop_length(p.first_depth),
+                        units.format_workshop_length(p.penetration)
                     ));
                 }
                 if evaluation.placements.len() > 8 {
@@ -364,6 +356,7 @@ impl BenchUpApp {
         self.hardware_summary(ui);
     }
     fn hardware_summary(&self, ui: &mut egui::Ui) {
+        let units = self.doc.display.units;
         use crate::inspector_table::{Column, InspectorTable};
         let mut items = std::collections::BTreeMap::<(String, u64, u64), u32>::new();
         let mut invalid = 0;
@@ -401,8 +394,8 @@ impl BenchUpApp {
                 if column == 0 {
                     ui.text_label(tr!(
                         "fasteners.hardware_dimensions",
-                        diameter as f64 / 1000.,
-                        length as f64 / 1000.,
+                        units.format_workshop_length(diameter as f64 / 1e6),
+                        units.format_workshop_length(length as f64 / 1e6),
                         kind = kind,
                     ));
                 } else {

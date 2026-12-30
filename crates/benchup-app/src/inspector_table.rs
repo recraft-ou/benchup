@@ -86,6 +86,7 @@ pub(crate) struct InspectorTable<const N: usize> {
     row_height: f32,
     row_radius: u8,
     centered: bool,
+    settings: bool,
 }
 
 impl<const N: usize> InspectorTable<N> {
@@ -117,6 +118,7 @@ impl<const N: usize> InspectorTable<N> {
             row_height: ROW_HEIGHT,
             row_radius: 0,
             centered: true,
+            settings: false,
         }
     }
 
@@ -147,8 +149,51 @@ impl<const N: usize> InspectorTable<N> {
         self
     }
 
+    /// Use roomier rows without stretching their inputs. The label and input
+    /// columns keep the same insets in the header and body.
+    pub(crate) fn settings_rows(mut self, height: f32) -> Self {
+        self.settings = true;
+        self.row_height = height;
+        self.cell_padding = 14.;
+        self
+    }
+
+    pub(crate) fn field_labels(&mut self, ui: &mut egui::Ui, labels: [&str; N]) {
+        let body_height = self.row_height;
+        self.row_height = 17.;
+        self.row(ui, "labels", |i, cell| {
+            cell.add(
+                crate::natural_text::Label::new(
+                    egui::RichText::new(labels[i]).semibold().size(12.).weak(),
+                )
+                .truncate(),
+            );
+        });
+        self.row_height = body_height;
+    }
+
     pub(crate) fn header(&mut self, ui: &mut egui::Ui, labels: [&str; N]) {
-        self.header_aligned(ui, labels, [egui::Align::Min; N]);
+        if self.settings {
+            let body_height = self.row_height;
+            self.row_height = 39.;
+            let colors = crate::theme::Palette::for_ui(ui);
+            self.row_radius = 7;
+            self.row_filled(ui, "header", Some(colors.canvas), |i, cell| {
+                cell.add(
+                    crate::natural_text::Label::new(
+                        egui::RichText::new(labels[i])
+                            .semibold()
+                            .size(12.)
+                            .color(colors.muted),
+                    )
+                    .truncate(),
+                );
+            });
+            self.row_height = body_height;
+            self.row_radius = 0;
+        } else {
+            self.header_aligned(ui, labels, [egui::Align::Min; N]);
+        }
     }
 
     /// A header whose labels line up with right-aligned columns, such as numbers.
@@ -223,7 +268,10 @@ impl<const N: usize> InspectorTable<N> {
             );
             cell.set_width(content_width);
             cell.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            cell.spacing_mut().interact_size.y = self.row_height;
+            cell.spacing_mut().interact_size.y = if self.settings { 34. } else { self.row_height };
+            if self.settings {
+                cell.spacing_mut().item_spacing.y = 8.;
+            }
             cell.spacing_mut().text_edit_width = content_width;
             cell.spacing_mut().combo_width = content_width;
             let clip = ui.clip_rect();
@@ -253,6 +301,13 @@ impl<const N: usize> InspectorTable<N> {
             (x - origin.x - self.column_spacing).max(0.),
             height,
         ));
+        if self.settings && self.row > 1 {
+            ui.painter().hline(
+                (row.left() + 17.)..=(row.right() - 17.),
+                row.top(),
+                (1., crate::theme::Palette::for_ui(ui).border),
+            );
+        }
         let fill = fill
             .or_else(|| (self.striped && self.row % 2 == 1).then_some(ui.visuals().faint_bg_color));
         if let Some(fill) = fill {

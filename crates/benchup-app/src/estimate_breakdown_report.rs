@@ -45,7 +45,7 @@ impl BenchUpApp {
                 material_columns.clone(),
                 data.stocks.iter().map(|row| {
                     [
-                        format!("{}\n{}", row.name, row.detail()),
+                        format!("{}\n{}", row.name, row.detail(self.doc.display.units)),
                         row.count.to_string(),
                         row.price
                             .map(|value| currency::format_value(curr, value))

@@ -206,6 +206,21 @@ impl UnitSettings {
             .format_with_precision(meters, self.precision.length.unwrap_or(3))
     }
 
+    /// A nonzero clearance or kerf can be smaller than the chosen fraction
+    /// or decimal precision. Show it in the same unit with enough digits to
+    /// distinguish it from zero.
+    pub fn format_workshop_length(self, meters: f64) -> String {
+        let text = self.format_length(meters);
+        if meters != 0. && meters.is_finite() && text.trim_start_matches('-') == self.format_length(0.) {
+            let value = meters / self.length.factor();
+            let places = (1. - value.abs().log10().floor()).clamp(0., 12.) as usize;
+            let number = format!("{value:.places$}");
+            let number = number.trim_end_matches('0').trim_end_matches('.');
+            return format!("{number} {}", self.length.symbol());
+        }
+        text
+    }
+
     pub fn format_area(self, square_meters: f64) -> String {
         self.area
             .format_with_precision(square_meters, self.precision.area.unwrap_or(3))
@@ -280,6 +295,19 @@ mod tests {
             assert_eq!(units.fraction_denominator(), expected);
         }
         assert!(!units.format_length(f64::MAX).is_empty());
+    }
+
+    #[test]
+    fn workshop_clearance_does_not_disappear_at_coarse_precision() {
+        let mut units = UnitSettings::default();
+        assert_eq!(units.format_workshop_length(0.0002), "0.0002 m");
+        units.length = LengthUnit::Inches;
+        units.length_format = LengthFormat::Fractional;
+        assert_eq!(units.format_workshop_length(0.0002), "0.0079 in");
+        assert_eq!(units.format_workshop_length(0.), "0 in");
+        assert_eq!(units.format_workshop_length(0.003), "1/8 in");
+        units.length = LengthUnit::Feet;
+        assert_eq!(units.format_workshop_length(-0.0002), "-0.00066 ft");
     }
 
     #[test]

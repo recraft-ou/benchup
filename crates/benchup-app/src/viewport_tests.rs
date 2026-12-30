@@ -82,12 +82,48 @@ impl UiHarness {
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.job.text == label => {
-                    let pos = text.pos + text.galley.size() * 0.5;
+                    let pos = text.pos + text.galley.rect.center().to_vec2();
                     rect.contains(pos).then_some(pos)
                 }
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing {label}"))
+    }
+
+    fn stock_more_icon(&mut self, panel: Rect) -> Pos2 {
+        let output = self.frame(vec![]);
+        let mut dots = Vec::new();
+        for shape in &output.shapes {
+            match &shape.shape {
+                egui::Shape::Circle(dot)
+                    if panel.contains(dot.center) && dot.center.x > panel.right() - 40. =>
+                {
+                    dots.push(dot.center)
+                }
+                egui::Shape::Text(text) if panel.contains(text.pos) => {
+                    assert_ne!(text.galley.job.text, tr!("sketch.more"));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(dots.len(), 3);
+        let center = dots[1];
+        assert!(
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(button)
+                if button.rect.contains(center) && button.rect.center().distance(center) < 1.)
+            }),
+            "ellipsis must be centered in its button"
+        );
+        if let Some(stock) = self.app.sketch_stock() {
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(swatch)
+                    if panel.contains_rect(swatch.rect) && swatch.fill == stock.color()
+                        && swatch.rect.width() <= 34. && swatch.rect.right() < center.x
+                        && (swatch.rect.center().y - center.y).abs() < 1.)
+            }));
+        }
+        center
     }
 }
 
@@ -259,6 +295,173 @@ fn materials_appearance_keeps_the_design_tool_active() {
         assert_eq!(harness.app.tool, Tool::Move);
         assert!(harness.app.active_material_tool().is_none());
     }
+}
+
+#[test]
+fn stock_picker_is_separate_from_axis_locks_and_selects_without_drawing() {
+    use stock_settings::Stock;
+
+    for width in [1100., 520., 260.] {
+        let mut h = UiHarness::new();
+        h.ctx
+            .style_mut_of(h.ctx.theme(), |style| style.animation_time = 0.);
+        h.size.x = width;
+        h.app.general_settings.stock.wood = ["White oak", "Black walnut", "Birch", "Pine", "Maple"]
+            .map(|name| Stock {
+                name: name.into(),
+                ..Default::default()
+            })
+            .to_vec();
+        h.app.set_tool(Tool::Sketch);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let panel = |layer: egui::LayerId| egui::AreaState::load(&h.ctx, layer.id).unwrap().rect();
+        let stock = panel(sketch_tool::stock_layer_id());
+        let axes = panel(axis_lock_layer_id());
+        let viewport = h.app.viewport;
+        assert!(viewport.contains_rect(stock) && !stock.intersects(axes));
+        assert!((stock.width() - (viewport.width() - 24.).min(282.)).abs() < 1.);
+        assert!(stock.bottom() < h.app.tool_rail_rect(viewport).unwrap().top());
+        if width > 600. {
+            assert!(stock.right() < axes.left());
+            assert!((stock.bottom() - axes.bottom()).abs() < 1.);
+        } else {
+            assert!(stock.bottom() < axes.top());
+            assert!((stock.center().x - axes.center().x).abs() < 1.);
+        }
+        h.label_in(tr!("viewports.axis_lock"), axes);
+        h.label_in(tr!("stock_settings.wood_stock"), stock);
+        let mut last_x = stock.left();
+        for name in ["White oak", "Black walnut", "Birch", "Pine", "Maple"] {
+            let label = h.label_in(name, stock);
+            assert!(label.x > last_x);
+            last_x = label.x;
+        }
+        let more = h.stock_more_icon(stock);
+        h.click(more);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        let walnut = h.label_in("Black walnut", stock);
+        h.click(walnut - egui::vec2(0., 18.));
+        assert_eq!(h.app.sketch_stock().unwrap().name, "Black walnut");
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert!(h.app.drawing.is_none() && !h.app.project.modified);
+
+        h.app.general_settings.stock.wood.push(Stock {
+            name: "Elm".into(),
+            ..Default::default()
+        });
+        h.frame(vec![]);
+        h.click(more);
+        h.frame(vec![]);
+        let elm = h.label_in("Elm", viewport);
+        h.click(elm);
+        assert_eq!(h.app.sketch_stock().unwrap().name, "Elm");
+        h.label_in("Elm", stock);
+        assert!(h.app.drawing.is_none() && !h.app.project.modified);
+    }
+}
+
+#[test]
+fn stock_picker_more_keeps_every_entry_reachable_and_restores_the_choice() {
+    let mut h = UiHarness::new();
+    h.ctx
+        .style_mut_of(h.ctx.theme(), |style| style.animation_time = 0.);
+    h.app.general_settings.stock.wood =
+        ["Oak", "Ash", "Birch", "Pine", "Maple", "Elm", "Teak", "Fir"]
+            .map(|name| stock_settings::Stock {
+                name: name.into(),
+                ..Default::default()
+            })
+            .to_vec();
+    let catalog = h.app.general_settings.stock.wood.clone();
+    h.app.set_tool(Tool::Sketch);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let viewport = h.app.viewport;
+    let stock = egui::AreaState::load(&h.ctx, sketch_tool::stock_layer_id().id)
+        .unwrap()
+        .rect();
+    let mut storage = MemoryStorage::default();
+    h.app
+        .persist_inspector_changes(&h.ctx, Some(&mut storage), false);
+    let more = h.stock_more_icon(stock);
+    h.click(more);
+    h.frame(vec![]);
+    let teak = h.label_in("Teak", viewport);
+    assert!(!stock.contains(teak));
+    let menu = h.frame(vec![]);
+    let dimensions = "0.019 × 0.089 × 2.440 m";
+    let mut left_edges = menu.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text)
+            if text.pos.y < stock.top()
+                && (text.galley.job.text == dimensions
+                    || matches!(text.galley.job.text.as_str(), "Elm" | "Teak" | "Fir")) =>
+        {
+            Some(text.pos.x + text.galley.rect.left())
+        }
+        _ => None,
+    });
+    let first = left_edges.next().unwrap();
+    assert_eq!(left_edges.clone().count(), 5);
+    assert!(left_edges.all(|x| (x - first).abs() < 1.));
+    h.click(teak);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.app.sketch_stock().unwrap().id, catalog[6].id);
+    h.label_in("Teak", stock);
+    assert!(h.app.drawing.is_none() && !h.app.project.modified);
+    h.app
+        .persist_inspector_changes(&h.ctx, Some(&mut storage), false);
+    let mut restored = BenchUpApp::with_document(Document::default(), None, true);
+    restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+    assert_eq!(restored.sketch_stock().unwrap().id, catalog[6].id);
+    assert_eq!(restored.general_settings.stock.wood, catalog);
+    h.click(more);
+    h.frame(vec![]);
+    let maple = h.label_in("Maple", viewport);
+    assert!(!stock.contains(maple));
+    h.label_in("Elm", viewport);
+    h.label_in("Fir", viewport);
+    h.click(maple);
+    assert_eq!(h.app.sketch_stock().unwrap().id, catalog[4].id);
+    assert!(h.app.drawing.is_none() && !h.app.project.modified);
+}
+
+#[test]
+fn stock_picker_dimension_locks_are_independent_of_more() {
+    let mut h = UiHarness::new();
+    h.ctx
+        .style_mut_of(h.ctx.theme(), |style| style.animation_time = 0.);
+    h.app.set_tool(Tool::Sketch);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let stock = egui::AreaState::load(&h.ctx, sketch_tool::stock_layer_id().id)
+        .unwrap()
+        .rect();
+    let viewport = h.app.viewport;
+    let more = h.stock_more_icon(stock);
+    h.click(more);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    h.app
+        .general_settings
+        .stock
+        .wood
+        .push(stock_settings::Stock::default());
+    h.stock_more_icon(stock);
+    h.label_in("0.019 × 0.089 × 2.440 m", stock);
+    h.app.doc.display.units.length = benchup_core::LengthUnit::Inches;
+    h.app.doc.display.units.length_format = benchup_core::LengthFormat::Fractional;
+    let size = h.label_in("3/4 × 3 1/2 × 96 1/16 in", stock);
+    h.click(size);
+    h.frame(vec![]);
+    for key in [
+        tr!("stock_settings.thickness"),
+        tr!("stock_settings.width"),
+        tr!("stock_settings.length"),
+    ] {
+        h.label_in(key, viewport);
+    }
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    assert!(h.app.drawing.is_none() && !h.app.project.modified);
 }
 
 #[test]
@@ -787,14 +990,15 @@ fn appearance_buttons_save_without_editing_the_project() {
     let revision = harness.app.document_model.revision();
     let mut storage = MemoryStorage::default();
 
-    for (label, grain, x_ray) in [
-        ("Wood", false, false),
-        ("X-Ray", false, true),
-        ("Grain", true, false),
-    ] {
+    // A saved grain overlay must not add a third mode or change when switching views.
+    harness.app.doc.display.grain_direction = true;
+    assert!(!harness.frame(vec![]).shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == tr!("design.grain"))
+    }));
+    for (label, x_ray) in [(tr!("sidebar.x_ray"), true), (tr!("design.wood"), false)] {
         let button = harness.label_in(label, rect);
         harness.click(button);
-        assert_eq!(harness.app.doc.display.grain_direction, grain);
+        assert!(harness.app.doc.display.grain_direction);
         assert_eq!(harness.app.doc.display.x_ray, x_ray);
         assert_eq!(harness.app.document_model.revision(), revision);
         assert!(!harness.app.project.modified);

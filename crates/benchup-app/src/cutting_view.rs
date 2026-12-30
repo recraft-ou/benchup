@@ -4,12 +4,12 @@ use super::workshop_controls::{report_card, section_title};
 use super::{currency, stock_settings};
 use crate::cutting_layout::{self, Settings as LayoutSettings};
 use crate::cutting_plan::{
-    self, CutRow, CutView, Grain, MaterialSection, metric_length, piece_mark,
+    self, CutRow, CutView, Grain, MaterialSection, cut_length, piece_mark,
 };
 use crate::inspector_table::{Column, InspectorTable};
 use crate::natural_text::TextUi as _;
 use crate::theme::{TextWeight as _, section_label, text_size};
-use benchup_core::{Model, tr};
+use benchup_core::{Model, UnitSettings, tr};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Shape, Stroke, Vec2};
 use std::{
     collections::BTreeSet,
@@ -140,6 +140,7 @@ pub(crate) fn show(
     selected: &BTreeSet<u64>,
     kerf_mm: f64,
     reveal: bool,
+    units: UnitSettings,
 ) -> (Option<Pick>, bool) {
     let mut picked = None;
     let mut revealed = !reveal;
@@ -155,7 +156,7 @@ pub(crate) fn show(
     if view.joinery_omitted {
         ui.text_weak(tr!("cutting_plan.joinery_omitted"));
     }
-    let kerf = metric_length(cutting_layout::tenths(kerf_mm));
+    let kerf = units.format_workshop_length(kerf_mm / 1000.);
     for (index, section) in view.sections.iter().enumerate() {
         let material_color = catalog.wood_color(section.material_id, &section.material);
         let sheets = section.sheets();
@@ -163,7 +164,7 @@ pub(crate) fn show(
             ui.text_label(section_title(tr!(
                 "cutting_view.material_heading",
                 section.material.name.as_str(),
-                dimensions_mm(section.material.dimensions)
+                dimensions(section.material.dimensions, units)
             )));
             let pieces: usize = section.rows.iter().map(|row| row.quantity).sum();
             ui.text_weak(tr!(
@@ -174,9 +175,9 @@ pub(crate) fn show(
             ui.text_weak(tr!(
                 "cutting_plan.net_cut_area_m2",
                 pieces = tr!("common.pieces", count = pieces),
-                area = section.area
+                area = units.format_area(section.area)
             ));
-            // One column per dimension, always in millimetres and right-aligned, so
+            // One column per dimension, right-aligned, so
             // sizes can be compared down the table.
             let mut table = InspectorTable::new(
                 ui.available_width(),
@@ -234,9 +235,9 @@ pub(crate) fn show(
                         }
                     }
                     2 => number(cell, row.quantity.to_string()),
-                    3 => number(cell, millimetres(length)),
-                    4 => number(cell, millimetres(width)),
-                    _ => number(cell, millimetres(thickness)),
+                    3 => number(cell, cut_length(units, length)),
+                    4 => number(cell, cut_length(units, width)),
+                    _ => number(cell, cut_length(units, thickness)),
                 });
                 ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1., colors.border));
                 if row.objects.iter().any(Option::is_some) {
@@ -280,7 +281,7 @@ pub(crate) fn show(
                 if joined {
                     ui.text_weak(tr!("cutting_plan.joinery_dashed_outlines"));
                 }
-                if let Some(pick) = draw_sheet(ui, stock, &section.rows, selected, material_color) {
+                if let Some(pick) = draw_sheet(ui, stock, &section.rows, selected, material_color, units) {
                     picked = Some(pick);
                 }
             });
@@ -295,7 +296,7 @@ pub(crate) fn show(
                         "cutting_view.oversized_piece",
                         count = piece.quantity,
                         mark = piece_mark(piece.mark),
-                        size = row_for(&section.rows, piece.mark).map(size_text).unwrap_or_default()
+                        size = row_for(&section.rows, piece.mark).map(|row| dimensions(row.dimensions, units)).unwrap_or_default()
                     ));
                 }
             });
@@ -382,14 +383,14 @@ fn value_table(ui: &mut egui::Ui, rows: &[(String, String)]) {
 }
 
 /// Stock pieces to buy per material, with the price of the whole sheets.
-pub(crate) fn stock_to_buy(ui: &mut egui::Ui, view: &CutView, totals: &Totals, currency_name: &str) {
+pub(crate) fn stock_to_buy(ui: &mut egui::Ui, view: &CutView, totals: &Totals, currency_name: &str, units: UnitSettings) {
     let mut table = InspectorTable::new(ui.available_width(), [Column::flex(1.), Column::fixed(VALUE_WIDTH)]);
     for (index, (section, cost)) in view.sections.iter().zip(&totals.costs.rows).enumerate() {
         if cost.sheets == 0 { continue; }
         table.row(ui, ("cut_stock", index), |column, cell| {
             if column == 0 {
                 cell.text_label(section.material.name.as_str());
-                cell.text_weak(dimensions_mm(section.material.dimensions));
+                cell.text_weak(dimensions(section.material.dimensions, units));
             } else {
                 cell.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                     ui.text_label(
@@ -412,14 +413,14 @@ pub(crate) fn stock_to_buy(ui: &mut egui::Ui, view: &CutView, totals: &Totals, c
 }
 
 /// Pieces, area, waste and material cost of the whole cut list.
-pub(crate) fn summary(ui: &mut egui::Ui, totals: &Totals, currency_name: &str, used_cost: bool) {
+pub(crate) fn summary(ui: &mut egui::Ui, totals: &Totals, currency_name: &str, used_cost: bool, units: UnitSettings) {
     let mut rows = vec![
         (tr!("cutting_view.pieces").to_owned(), totals.pieces.to_string()),
         (
             // Each material in the centre shows its own net area; this is their sum.
             if totals.materials > 1 { tr!("cutting_view.net_area_total") } else { tr!("cutting_view.net_area") }
                 .to_owned(),
-            tr!("cutting_view.area_m2", area = totals.area),
+            units.format_area(totals.area),
         ),
     ];
     if let Some(waste) = totals.waste {
@@ -448,32 +449,10 @@ fn row_for(rows: &[CutRow], mark: usize) -> Option<&CutRow> {
     rows.iter().find(|row| row.mark == mark)
 }
 
-
-
-/// A length in tenths of a millimetre, in millimetres even when it is long, so a
-/// column of sizes keeps one unit.
-fn millimetres(tenths: u64) -> String {
-    if tenths.is_multiple_of(10) {
-        tr!("cutting_plan.mm", tenths / 10)
-    } else {
-        tr!("cutting_plan.mm_2", tenths / 10, tenths % 10)
-    }
+/// Stored as thickness, width, length. Report in the cut table's column order.
+pub(super) fn dimensions([t, w, l]: [u64; 3], units: UnitSettings) -> String {
+    [l, w, t].map(|n| cut_length(units, n)).join(" × ")
 }
-
-/// A piece's size as the stage writes it everywhere: length × width × thickness,
-/// the order of the cut table's columns, in millimetres with the unit written once.
-fn size_text(row: &CutRow) -> String {
-    dimensions_mm(row.dimensions)
-}
-
-/// Thickness, width and length in tenths of a millimetre, written as length ×
-/// width × thickness in millimetres, such as "591.3 × 363 × 15 mm". Pieces and
-/// stock share this order and unit so they read like the cut table's columns.
-pub(super) fn dimensions_mm(dimensions: [u64; 3]) -> String {
-    let [t, w, l] = dimensions.map(cutting_plan::millimetre_value);
-    tr!("cutting_view.dimensions_mm", l, w, t)
-}
-
 
 struct CostRow {
     sheets: usize,
@@ -544,6 +523,7 @@ fn draw_sheet(
     rows: &[CutRow],
     selected: &BTreeSet<u64>,
     material_color: Color32,
+    units: UnitSettings,
 ) -> Option<Pick> {
     // Fill the dialog width, capped in height so narrow stock stays on screen.
     let scale = (ui.available_width() / stock.length as f32).min(480. / stock.width as f32);
@@ -588,7 +568,7 @@ fn draw_sheet(
             let corners = [edge.left_top(), edge.right_top(), edge.right_bottom(), edge.left_bottom(), edge.left_top()];
             clipped.extend(Shape::dashed_line(&corners, Stroke::new(1., green), 4., 3.));
         }
-        let label = cutting_plan::offcut_label(r);
+        let label = cutting_plan::offcut_label(r, units);
         let galley = clipped.layout_no_wrap(
             label.clone(),
             FontId::proportional(text_size::SMALL),
@@ -671,7 +651,7 @@ fn draw_sheet(
         "{} · {}\n{}",
         piece_mark(row.mark),
         row.names.join(", "),
-        size_text(row)
+        dimensions(row.dimensions, units)
     ));
     clicked.then(|| pick(ui, [object])).flatten()
 }
