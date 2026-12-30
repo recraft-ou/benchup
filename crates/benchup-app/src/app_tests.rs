@@ -1679,6 +1679,7 @@ fn choose_rail_profile(h: &mut Harness, button: Pos2, profile: benchup_core::rou
 fn shaping_rail_applies_the_chosen_profile_to_successive_edges_without_selecting() {
     for profile in router::SHAPING_PROFILES {
         let mut h = Harness::new();
+        h.app.doc.display.units.length = benchup_core::LengthUnit::Millimeters;
         h.app.main_section = MainSection::Shaping;
         ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::new(1., 1., 0.2));
         ui_solid_box(
@@ -13574,6 +13575,7 @@ fn birdhouse_diameter_edit_through_shaping_keeps_selected_rim_and_history() {
     h.size = egui::vec2(1600., 1280.);
     h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
         .unwrap();
+    h.app.doc.display.units.length = benchup_core::LengthUnit::Centimeters;
     h.app.main_section = MainSection::Shaping;
     let (id, hole) = h.app.doc.model.drills().into_iter().next().unwrap();
     let vertex = hole.top[0];
@@ -13597,7 +13599,7 @@ fn birdhouse_diameter_edit_through_shaping_keeps_selected_rim_and_history() {
     let label = menu_text_position(&frame, tr!("joinery.diameter"));
     h.click(label + egui::vec2(140., 0.));
     h.frame(vec![], egui::Modifiers::NONE);
-    modeling_number(&mut h, "36");
+    modeling_number(&mut h, "3.6");
     let frame = h.frame(vec![], egui::Modifiers::NONE);
     let (target, settings) = h.app.draft_preview().unwrap();
     assert!((settings.diameter - 0.036).abs() < 1e-7);
