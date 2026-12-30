@@ -34,7 +34,17 @@ pub(super) fn rectangular_faces(
     model: &Model,
     id: u64,
     frame: JoineryFrame,
+    bounds: (DVec3, DVec3),
+) -> Option<[[u64; 2]; 3]> {
+    rectangular_faces_within(model, id, frame, bounds, EPS)
+}
+
+fn rectangular_faces_within(
+    model: &Model,
+    id: u64,
+    frame: JoineryFrame,
     (lo, hi): (DVec3, DVec3),
+    tolerance: f64,
 ) -> Option<[[u64; 2]; 3]> {
     let mut sides = [[None; 2]; 3];
     let corners = box_points(lo, hi);
@@ -51,7 +61,7 @@ pub(super) fn rectangular_faces(
             let p = frame.local(model.vertices[id].position);
             let corner = corners
                 .iter()
-                .position(|corner| p.distance(*corner) <= EPS)?;
+                .position(|corner| p.distance(*corner) <= tolerance)?;
             mask |= 1 << corner;
         }
         // Each mask identifies the four actual vertices of one box face.
@@ -70,6 +80,51 @@ pub(super) fn rectangular_faces(
     }
     let [[x0, x1], [y0, y1], [z0, z1]] = sides;
     Some([[x0?, x1?], [y0?, y1?], [z0?, z1?]])
+}
+
+/// A slight tilt can put a long board's bounding corner well past a short
+/// support even though their faces meet. Check the planes over the common
+/// patch, without snapping vertices or relaxing the stock extension rules.
+pub(super) fn flush_seam(
+    model: &Model,
+    members: [u64; 2],
+    frame: JoineryFrame,
+    bounds: [(DVec3, DVec3); 2],
+) -> Option<(usize, f64)> {
+    // Allow up to 0.1 mm of corner drift for identifying the six faces only.
+    const DRIFT: f64 = 0.0001;
+    let [a, b] = bounds;
+    let (lo, hi) = (a.0.max(b.0), a.1.min(b.1));
+    let span = hi - lo;
+    let d = (0..3).find(|&d| span[d] >= -EPS && span[d] <= DRIFT
+        && (0..3).all(|i| i == d || span[i] > 2. * DRIFT))?;
+    let forward = a.0[d] < b.0[d];
+    let surface = |i: usize, high: bool| {
+        let (low, high_corner) = bounds[i];
+        let drift = DRIFT.min((high_corner - low).min_element() * 0.01);
+        let faces = rectangular_faces_within(model, members[i], frame, bounds[i], drift)?;
+        let face = &model.faces[&faces[d][usize::from(high)]];
+        let plane = crate::faces::plane(model, &face.vertices)?;
+        let normal = frame.local(plane.normal);
+        let origin = frame.local(plane.origin);
+        Some(move |p: DVec3| p[d] + normal.dot(origin - p) / normal[d])
+    };
+    let first = surface(0, forward)?;
+    let second = surface(1, !forward)?;
+    // Plane separation is affine. Check its extrema, requiring actual
+    // contact somewhere and at most one micron of variation across the patch.
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    for p in box_points(lo, hi) {
+        let delta = first(p) - second(p);
+        min = min.min(delta);
+        max = max.max(delta);
+    }
+    if min > EPS || max < -EPS || max - min > crate::faces::TOL {
+        return None;
+    }
+    let center = (lo + hi) * 0.5;
+    Some((d, (first(center) + second(center)) * 0.5))
 }
 
 fn longest_axis(size: DVec3) -> usize {

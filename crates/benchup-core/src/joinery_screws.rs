@@ -126,12 +126,12 @@ pub(super) fn drill(stock: &JointStock, settings: &JointSettings, incoming: &[Po
     let ends = [profile[0], *profile.last()?];
     // The first board is drilled through. The pilot stays closed at its tip.
     let opened = if member == 0 { &ends[..] } else { &ends[..1] };
-    let mut openings: Vec<Vec<Polygon>> = vec![Vec::new(); opened.len()];
+    let mut openings = vec![Vec::new(); opened.len()];
     let mut result = Vec::new();
     for &entry in &layout.entries {
         let mut hole = turned(entry, layout.direction, u, &profile, stock.geometry.frame, stock.frame).ok()?;
         for (opening, cap) in openings.iter_mut().zip(hole.drain(..opened.len())) {
-            opening.push(cap);
+            opening.push(cap.vertices);
         }
         for wall in &mut hole { wall.flip(); }
         result.extend(hole);
@@ -166,7 +166,7 @@ pub(super) fn drill(stock: &JointStock, settings: &JointSettings, incoming: &[Po
 }
 
 /// Replace the facets of one plane with the same surface around new openings.
-fn open_face(facets: Vec<Polygon>, openings: Vec<Polygon>, frame: Frame) -> Option<Vec<Polygon>> {
+pub(super) fn open_face(facets: Vec<Polygon>, openings: Vec<Vec<DVec3>>, frame: Frame) -> Option<Vec<Polygon>> {
     let normal = facets.first()?.normal;
     let color = facets[0].color;
     // Overlapping, opposed or differently painted patches need clipping.
@@ -208,18 +208,21 @@ fn open_face(facets: Vec<Polygon>, openings: Vec<Polygon>, frame: Frame) -> Opti
         outlines.iter_mut().find(|(ring, _)| contains(ring, hole[0]))?.1.push(hole);
     }
     for opening in openings {
-        let center = opening.vertices.iter().copied().sum::<DVec3>() / opening.vertices.len() as f64;
-        let radius = opening.vertices[0].distance(center) + frame.epsilon;
+        let center = opening.iter().copied().sum::<DVec3>() / opening.len() as f64;
         let clear = |ring: &[DVec3]| (0..ring.len()).all(|i| {
             let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
             let along = ((center - a).dot(b - a) / a.distance_squared(b)).clamp(0., 1.);
-            a.lerp(b, along).distance(center) > radius
+            // A separating line through the nearest point on this edge
+            // works for elongated mortises as well as circular screw holes.
+            let nearest = a.lerp(b, along);
+            let axis = (nearest - center).normalize_or_zero();
+            opening.iter().all(|&p| (nearest - p).dot(axis) > frame.epsilon)
         });
         let (outline, holes) = outlines.iter_mut().find(|(ring, _)| contains(ring, center))?;
         if !clear(outline) || holes.iter().any(|hole| !clear(hole) || contains(hole, center)) {
             return None;
         }
-        holes.push(opening.vertices);
+        holes.push(opening);
     }
     let world = |ring: Vec<DVec3>| ring.into_iter().map(|p| frame.world(p)).collect::<Vec<_>>();
     let mut result = Vec::new();

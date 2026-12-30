@@ -2402,6 +2402,58 @@ mod tests {
     }
 
     #[test]
+    fn flush_corner_pocket_screws_preview_and_apply_without_extending_either_board() {
+        use benchup_core::joinery::JointFault;
+
+        let (mut app, ctx, members) = fixture();
+        let side = BTreeSet::from([members[1]]);
+        app.doc.model.rotate_selection(&side, DVec3::new(0.25, 0., 0.), DVec3::Y, -90.).unwrap();
+        app.doc.model.move_selection(&side, DVec3::X * 0.09).unwrap();
+        let original = app.doc.model.clone();
+        assert!(original.touching_joinery_extension(members).is_some());
+        app.main_section = MainSection::Joinery;
+        app.connection_sidebar_selection(&ctx);
+        app.joinery.settings = JointSettings {
+            kind: JointKind::PocketScrew, depth_axis: 1, width_axis: 0, ..Default::default()
+        };
+        let render_editor = |app: &mut BenchUpApp| {
+            let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| app.wood_joinery_contents(ui));
+        };
+
+        // With the side first the drill would have to enter a narrow edge.
+        app.joinery.reverse = true;
+        render_editor(&mut app);
+        assert_eq!(app.defect_message(), tr!("joinery.swap_first_and_second_boards"));
+        assert!(!app.apply_joint_preview(&ctx));
+
+        app.joinery.reverse = false;
+        app.joinery.settings.pocket_depth = 0.05;
+        render_editor(&mut app);
+        assert_eq!(app.active_defect(members).unwrap().fault, JointFault::InvalidCut);
+        assert!(!app.apply_joint_preview(&ctx));
+
+        app.joinery.settings.pocket_depth = 0.01;
+        for create_overlap in [false, true] {
+            app.joinery.create_overlap = create_overlap;
+            render_editor(&mut app);
+            let preview = app.active_joint_preview().unwrap();
+            assert!(preview.extension.is_none());
+            assert_eq!((preview.settings.depth_axis, preview.settings.width_axis), (0, 1));
+            assert!(app.active_defect(members).is_none());
+            assert_eq!(app.doc.model, original);
+        }
+        let preview = app.joinery_dialog.preview_model().unwrap().clone();
+        assert!(app.apply_joint_preview(&ctx));
+        assert_eq!(app.doc.model.connections.len(), 1);
+        assert_eq!(app.doc.model.vertices, original.vertices);
+        let result = app.doc.model.evaluate_joinery();
+        assert!(result.errors.is_empty());
+        assert_eq!(result.model, preview);
+        assert!(app.doc.history.undo(&mut app.doc.model));
+        assert_eq!(app.doc.model, original);
+    }
+
+    #[test]
     fn touching_half_lap_previews_then_applies_stock_and_joint_in_one_edit() {
         let (mut app, ctx, members) = fixture();
         let stem = BTreeSet::from([members[1]]);
@@ -2791,7 +2843,7 @@ mod tests {
 
     #[test]
     fn joints_between_touching_boards_draw_with_highlights_on() {
-        for kind in [JointKind::Biscuit, JointKind::Domino, JointKind::Dowel, JointKind::Groove, JointKind::LooseTongue, JointKind::Screw] {
+        for kind in [JointKind::Biscuit, JointKind::Domino, JointKind::Dowel, JointKind::Groove, JointKind::LooseTongue, JointKind::Screw, JointKind::PocketScrew] {
             let (mut app, ctx, members) = fixture();
             app.doc.model.move_selection(&BTreeSet::from([members[1]]), DVec3::X * 0.05).unwrap();
             app.main_section = MainSection::Joinery;

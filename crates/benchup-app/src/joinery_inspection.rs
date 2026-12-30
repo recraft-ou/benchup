@@ -125,8 +125,10 @@ impl BenchUpApp {
             {
                 Some(JointFault::ReversedTee)
             } else {
-                // A proposed extension failed, so mark the contact faces as an invalid cut.
-                key.extension.map(|_| JointFault::InvalidCut)
+                // A failed cut on a usable seam does not need more overlap.
+                (key.extension.is_some() || (key.settings.kind.supports_face_contact()
+                    && options.is_some_and(|stock| stock.has_face_contact())))
+                    .then_some(JointFault::InvalidCut)
             };
             if let Some(fault) = fault {
                 for region in &mut regions {
