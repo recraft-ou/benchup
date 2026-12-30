@@ -1042,13 +1042,19 @@ fn planning_tabs_require_a_part_in_both_full_and_compact_layouts() {
         h.frame(vec![], egui::Modifiers::NONE);
         let frame = h.frame(vec![], egui::Modifiers::NONE);
         let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
-        for section in MainSection::NUMBERED.into_iter().chain(MainSection::PLANNING) {
+        let mut previous_right = 0.;
+        let planning_order = [
+            MainSection::CutList, MainSection::Estimate, MainSection::Drawings, MainSection::Cnc,
+        ];
+        for section in MainSection::NUMBERED.into_iter().chain(planning_order) {
             let (_, node) = nodes.iter().find(|(_, node)| {
                 node.label() == Some(section.label()) && node.bounds().is_some_and(|r| r.y1 <= 64.)
             }).unwrap_or_else(|| panic!("Missing {section:?} at {width}"));
             let planning = MainSection::PLANNING.contains(&section);
             assert_eq!(node.is_disabled(), planning, "{section:?} at {width}");
             let bounds = node.bounds().unwrap();
+            assert!(bounds.x0 >= previous_right, "{section:?} out of order at {width}");
+            previous_right = bounds.x1;
             h.click(egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, 32.));
             assert_eq!(h.app.main_section, if planning { MainSection::Shaping } else { section });
         }
