@@ -4306,27 +4306,45 @@ fn design_checks_hover_links_all_related_rows_and_all_joint_members() {
 }
 
 #[test]
-fn design_checks_hover_counts_are_visible_in_parts_and_checks() {
-    let mut h = Harness::new();
-    h.app.open_template(Document {
-        model: benchup_core::design_checks::hall_bench().unwrap(),
-        ..Default::default()
-    }, "Bench", &h.ctx);
-    for checks in [false, true] {
-        if checks { h.app.open_design_checks(); }
-        for _ in 0..3 { h.frame_events(vec![]); }
-        let output = h.frame_events(vec![]);
-        let label = text_position_in(&output, tr!("joinery.checks"), h.app.viewport);
-        let circles: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
-            egui::Shape::Circle(c) if c.radius == 10. && c.center.x > label.x
-                && (c.center.y - label.y).abs() < 2. => Some(c),
-            _ => None,
-        }).collect();
-        assert_eq!(circles.len(), 2);
-        assert_ne!(circles[0].fill, circles[1].fill);
-        for circle in circles {
-            let area = Rect::from_center_size(circle.center, Vec2::splat(20.));
-            assert!(area.contains(text_position_in(&output, "2", area)));
+fn design_checks_tab_shows_one_icon_per_open_severity_in_both_views() {
+    use benchup_core::design_checks::{hall_bench, scan};
+    let bench = hall_bench().unwrap();
+    let report = scan(&bench, &bench.stock_materials);
+    for (errors, warnings) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut model = bench.clone();
+        for finding in &report.findings {
+            match finding.kind.severity() {
+                0 if !errors => model = finding.preview(&model, 0, &model.stock_materials).unwrap(),
+                1 if !warnings => finding.record(&mut model, false),
+                _ => {}
+            }
+        }
+        let mut h = Harness::new();
+        h.app.open_template(Document { model, ..Default::default() }, "Bench", &h.ctx);
+        for checks in [false, true] {
+            if checks { h.app.open_design_checks(); }
+            for _ in 0..3 { h.frame_events(vec![]); }
+            let output = h.frame_events(vec![]);
+            let tabs = h.ctx.memory(|m| m.area_rect(egui::Id::unique("design/viewport-tabs"))).unwrap();
+            let label = text_position_in(&output, tr!("joinery.checks"), tabs);
+            let after_label = |p: Pos2| p.x > label.x && tabs.contains(p);
+            let accent = Palette::new(Appearance::of(&h.ctx)).accent;
+            let mut indicators = Vec::new();
+            for shape in &output.shapes {
+                match &shape.shape {
+                    egui::Shape::Mesh(m) if after_label(m.calc_bounds().center()) => {
+                        let error = m.vertices.iter().any(|v| v.color == accent);
+                        indicators.push(if error { "error" } else { "warning" });
+                    }
+                    egui::Shape::Text(t) if after_label(t.pos + t.galley.rect.center().to_vec2()) => {
+                        assert!(t.galley.job.text.parse::<usize>().is_err(), "unexpected count on Checks");
+                    }
+                    _ => {}
+                }
+            }
+            let expected: Vec<_> = [errors.then_some("error"), warnings.then_some("warning")]
+                .into_iter().flatten().collect();
+            assert_eq!(indicators, expected, "Checks active={checks}, errors={errors}, warnings={warnings}");
         }
     }
 }

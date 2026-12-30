@@ -888,6 +888,12 @@ fn paint_line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Color32) {
                 p.rect_filled(Rect::from_min_max(at(3., -6.), at(8., 6.)), 0, color);
             }
         }
+        "error" => {
+            p.circle_filled(c, 8., color);
+            let cross = Stroke::new(1.8, Color32::WHITE);
+            p.line_segment([at(-3., -3.), at(3., 3.)], cross);
+            p.line_segment([at(-3., 3.), at(3., -3.)], cross);
+        }
         "warning" => {
             p.add(egui::Shape::convex_polygon(
                 vec![at(0., -9.), at(9., 7.), at(-9., 7.)],
@@ -939,7 +945,7 @@ pub(crate) const ALL_TOOLS: [Tool; 32] = [
     Tool::Clean,
 ];
 #[cfg(test)]
-pub(crate) const LINE_ICONS: [&str; 90] = [
+pub(crate) const LINE_ICONS: [&str; 91] = [
     "cut_list",
     "receipt",
     "plan_list",
@@ -1028,6 +1034,7 @@ pub(crate) const LINE_ICONS: [&str; 90] = [
     "sidebar_open",
     "sidebar_closed",
     "home",
+    "error",
     "warning",
     "reference_volume",
 ];

@@ -1,6 +1,6 @@
 # Design validation
 
-Blank projects and templates open in **Design** with **Parts** selected. Choose **Checks** beside **Parts** at the top left of the viewport, before the camera views. The red and amber circles show the counts of open errors and warnings in both views. The application menu also offers **Check project**. To try an example, start a blank project, open **Checks** and choose **Insert Hall bench**.
+Blank projects and templates open in **Design** with **Parts** selected. Choose **Checks** beside **Parts** at the top left of the viewport, before the camera views. A red circle with a cross appears for open errors and an amber triangle for open warnings. Hover over **Checks** in either view to see the counts. The application menu also offers **Check project**. To try an example, start a blank project, open **Checks** and choose **Insert Hall bench**.
 
 ## Inspect a finding
 

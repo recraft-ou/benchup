@@ -540,24 +540,20 @@ impl BenchUpApp {
                             text = text.color(colors.surface);
                         }
                         let ink = if selected { colors.surface } else { colors.muted };
-                        let button = if checks {
-                            let accent = Palette::for_ui(ui).accent;
-                            let badges = egui::Atom::paint(egui::vec2(44., 20.), move |ui, args| {
-                                for (offset, count, color) in [
-                                    (-12., errors, accent), (12., warnings, WARNING),
-                                ] {
-                                    let center = args.rect.center() + egui::vec2(offset, 0.);
-                                    ui.painter().circle_filled(center, 10., color);
-                                    let text = count.to_string();
-                                    let size = (28. / text.len() as f32).min(12.);
-                                    ui.painter().text(center, Align2::CENTER_CENTER, text,
-                                        FontId::proportional(size), Color32::WHITE);
+                        let mut contents = egui::Atoms::new((icons::button_icon(icon, ink), text));
+                        if checks {
+                            for (count, kind, color) in [
+                                (errors, "error", Palette::for_ui(ui).accent),
+                                (warnings, "warning", WARNING),
+                            ] {
+                                if count > 0 {
+                                    contents.push_right(egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
+                                        icons::line_icon(ui.painter(), args.rect.center(), kind, color);
+                                    }));
                                 }
-                            });
-                            egui::Button::new((icons::button_icon(icon, ink), text, badges)).gap(6.)
-                        } else {
-                            icons::labeled_button(icon, text, ink)
-                        };
+                            }
+                        }
+                        let button = egui::Button::new(contents).gap(6.);
                         let button = if selected { button.fill(colors.ink) } else { button };
                         let mut response = ui.add(button.selected(selected));
                         if checks {
