@@ -746,15 +746,19 @@ pub(super) fn section_icon(id: &str) -> &str {
     }
 }
 
+pub(crate) fn button_icon(icon: &'static str, color: Color32) -> egui::Atom<'static> {
+    egui::Atom::paint(egui::Vec2::splat(16.), move |ui, args| {
+        sized_line_icon(ui.painter(), args.rect.center(), icon, color, 18.);
+    })
+}
+
 /// Text and a compact line icon, with the same spacing as sidebar action buttons.
 pub(crate) fn labeled_button(
     icon: &'static str,
     label: impl Into<egui::WidgetText>,
     color: Color32,
 ) -> egui::Button<'static> {
-    let icon = egui::Atom::paint(egui::Vec2::splat(16.), move |ui, args| {
-        sized_line_icon(ui.painter(), args.rect.center(), icon, color, 18.);
-    });
+    let icon = button_icon(icon, color);
     egui::Button::new((icon, label.into())).gap(6.)
 }
 

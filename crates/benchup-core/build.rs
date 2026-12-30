@@ -9,6 +9,9 @@ const LANGUAGE: &str = "$crate::i18n::Language";
 // Keep their serialized text intact (including signed attribution), and resolve
 // recognized names for the current language only when displaying history.
 const HISTORY_LABEL_KEYS: &[&str] = &[
+    "checks.apply",
+    "checks.insert",
+    "checks.project",
     "pv.edit",
     "pv.add",
     "pv.assign",

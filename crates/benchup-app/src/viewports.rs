@@ -128,7 +128,7 @@ impl TouchZoom {
 }
 
 impl BenchUpApp {
-    fn viewport_gestures_allowed(&self, ctx: &egui::Context, response: &egui::Response) -> bool {
+    pub(super) fn viewport_gestures_allowed(&self, ctx: &egui::Context, response: &egui::Response) -> bool {
         let allowed = self.tool != Tool::Walk
             && response.enabled()
             && ctx.input(|i| i.focused)
@@ -148,7 +148,7 @@ impl BenchUpApp {
 
     // Read raw contacts before synthesized pointer events reach modeling tools.
     // Capture lasts until every finger lifts, including cancellation and 2 -> 1.
-    fn touch_viewport_zoom(&mut self, ctx: &egui::Context, response: &egui::Response) -> bool {
+    pub(super) fn touch_viewport_zoom(&mut self, ctx: &egui::Context, response: &egui::Response) -> bool {
         if self.tool == Tool::Walk {
             return false;
         }
@@ -402,6 +402,11 @@ impl BenchUpApp {
         }
         let notice = self.paint_viewport_notice(ui, rect, view_bar);
         let top_overlays = notice.map_or(view_bar, |notice| view_bar.union(notice));
+        if self.main_section == MainSection::Design && self.gpu_ready {
+            let mut warning_area = rect;
+            warning_area.min.y = top_overlays.bottom();
+            self.paint_joinery(&ui.painter().with_clip_rect(rect), warning_area);
+        }
         self.paint_sketch_feedback(ui, rect, top_overlays);
         self.paint_shared_presence(ui, rect);
         self.paint_compass(ui, &response);

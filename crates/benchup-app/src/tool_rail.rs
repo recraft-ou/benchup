@@ -95,6 +95,7 @@ impl MainSection {
 impl BenchUpApp {
     fn tool_rail_width(&self) -> f32 {
         match self.main_section {
+            MainSection::Design if self.checking_design() => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
             MainSection::Joinery => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
             MainSection::Shaping => Self::rail_width(NAVIGATION_TOOLS.len() + 3, 1),
             _ => Self::rail_width(self.tool_rail_order.len(), self.tool_rail_separators.len()),
@@ -131,7 +132,7 @@ impl BenchUpApp {
 
     pub(super) fn tool_rail(&mut self, ui: &mut egui::Ui, viewport: Rect) -> Option<Rect> {
         let rect = self.tool_rail_rect(viewport)?;
-        let navigation = self.main_section.has_navigation_rail();
+        let navigation = self.main_section.has_navigation_rail() || self.checking_design();
         let overflow = rect.width() < self.tool_rail_width();
         let inspecting = self.design_exploded();
         let enabled = ui.is_enabled() && self.gesture.is_none() && self.section_drag.is_none();
@@ -157,6 +158,7 @@ impl BenchUpApp {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing = egui::vec2(ITEM_GAP, 0.);
                         let scroll_key = match self.main_section {
+                            MainSection::Design if self.checking_design() => "checks/rail",
                             MainSection::Joinery => "joinery_stage/rail",
                             MainSection::Shaping => "shaping/rail",
                             _ => "sidebar_left",
@@ -536,7 +538,10 @@ impl BenchUpApp {
         let content_left = ui.cursor().left();
         let selection = ui.painter().add(egui::Shape::Noop);
         let shaping = self.main_section == MainSection::Shaping;
-        let current = if self.drilling() {
+        let checks = self.checking_design();
+        let current = if checks {
+            RailItem::Tool(if self.checks.options.orbit { Tool::Orbit } else { Tool::Select })
+        } else if self.drilling() {
             RailItem::Drill
         } else {
             self.shaping_brush_profile().map_or(RailItem::Tool(self.tool), RailItem::Profile)
@@ -590,7 +595,11 @@ impl BenchUpApp {
                 }
                 RailItem::Tool(tool) => {
                     if self.tool_tooltip(response, tool).clicked() {
-                        self.set_tool(tool);
+                        if checks {
+                            self.checks.options.orbit = tool == Tool::Orbit;
+                        } else {
+                            self.set_tool(tool);
+                        }
                     }
                 }
             }

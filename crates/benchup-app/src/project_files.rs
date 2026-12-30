@@ -825,24 +825,32 @@ pub fn extract_preview(path: &std::path::Path, output: &std::path::Path) -> Resu
 
 
 pub(crate) fn export_cnc(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
-    let file = exchange_name(name, "zip");
+    export_attachment(ctx, name, bytes, "zip", "application/zip", tr!("cnc.export"))
+}
+
+pub(crate) fn export_report(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
+    export_attachment(ctx, name, bytes, "txt", "text/plain;charset=utf-8", tr!("checks.save"))
+}
+
+fn export_attachment(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>, ext: &'static str, _mime: &str, _title: &'static str) -> Pending {
+    let file = exchange_name(name, ext);
     #[cfg(not(target_arch = "wasm32"))]
     return run(ctx, move || {
         let Some(path) = rfd::FileDialog::new()
-            .set_title(tr!("cnc.export"))
-            .add_filter("ZIP", &["zip"])
+            .set_title(_title)
+            .add_filter(ext.to_uppercase(), &[ext])
             .set_file_name(file)
             .save_file()
         else {
             return Ok(Outcome::Cancelled);
         };
-        write(&extension_path(path, "zip")?, &bytes)?;
+        write(&extension_path(path, ext)?, &bytes)?;
         Ok(Outcome::Exported)
     });
     #[cfg(target_arch = "wasm32")]
     {
         let (tx, rx) = mpsc::channel();
-        let result = download_bytes(&file, &bytes, "application/zip")
+        let result = download_bytes(&file, &bytes, _mime)
             .map(|_| Outcome::Exported)
             .map_err(browser_save_error);
         let _ = tx.send(result);
