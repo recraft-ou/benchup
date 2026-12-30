@@ -5757,6 +5757,7 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
             point
         });
         let mut replacement_submenu = None;
+        let mut audit_rect = Rect::NOTHING;
         let frame_count = if snapshot == "materials-replacement" { 6 } else { 4 };
         for frame in 0..frame_count {
             time += 0.1;
@@ -5854,6 +5855,21 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
                 }
             }
             if audit && frame == 3 {
+                // CNC renders the assembly in the left panel and sheets in the center.
+                // Its Design viewport is empty, so compare the relevant region instead.
+                audit_rect = if snapshot.starts_with("audit-cnc_exploded-") {
+                    output.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Callback(c) if c.rect.left() < app.left_inspector_width => Some(c.rect),
+                        _ => None,
+                    }).expect("CNC assembly viewport")
+                } else if app.main_section == MainSection::Cnc {
+                    Rect::from_min_max(
+                        egui::pos2(app.left_inspector_width, 0.),
+                        egui::pos2(width as f32 - app.inspector_width, height as f32),
+                    )
+                } else {
+                    app.viewport
+                };
                 eprintln!(
                     "DISPLAY_CPU {snapshot} {:.3} ms",
                     cpu_start.elapsed().as_secs_f64() * 1000.
@@ -5953,10 +5969,10 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
                 let (previous_pair, before) = previous_audit.take().unwrap();
                 assert_eq!(previous_pair, pair);
                 let mut changed = 0;
-                for y in app.viewport.top().ceil() as usize..app.viewport.bottom().floor() as usize
+                for y in audit_rect.top().ceil() as usize..audit_rect.bottom().floor() as usize
                 {
                     for x in
-                        app.viewport.left().ceil() as usize..app.viewport.right().floor() as usize
+                        audit_rect.left().ceil() as usize..audit_rect.right().floor() as usize
                     {
                         let offset = (y * width as usize + x) * 4;
                         changed +=
