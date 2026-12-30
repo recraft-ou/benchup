@@ -577,7 +577,7 @@ impl BenchUpApp {
                     let rows = router::SHAPING_PROFILES.len() + saved + usize::from(saved != 0);
                     Self::rail_flyout(ui, &response, false, rows, |ui| {
                         if let Some(choice) = router::profile_menu_items(ui, self.shaping_brush_profile()) {
-                            self.choose_shaping_profile(choice, ui.ctx());
+                            self.arm_shaping_brush(choice);
                             ui.close();
                         }
                         if saved > 0 {
@@ -593,7 +593,7 @@ impl BenchUpApp {
                                 .gap(ui.spacing().icon_spacing)
                                 .selected(active && selected == Some(i));
                             if ui.add(item).menu_activated() {
-                                self.choose_saved_profile(i, ui.ctx());
+                                self.arm_saved_profile(i);
                                 ui.close();
                             }
                         }
@@ -609,11 +609,7 @@ impl BenchUpApp {
                         });
                     }
                     if response.clicked() {
-                        if profile == Profile::Library {
-                            self.arm_shaping_brush(profile);
-                        } else {
-                            self.choose_shaping_profile(profile, ui.ctx());
-                        }
+                        self.arm_shaping_brush(profile);
                     }
                 }
                 RailItem::Tool(tool) => {

@@ -22,33 +22,6 @@ fn spans(p: &Painter, path: &[Pos2], far: impl Fn(Pos2) -> Pos2, fill: Color32) 
     p.add(Shape::mesh(mesh));
 }
 
-fn grain(p: &Painter, a: Pos2, b: Pos2, across: Vec2) {
-    let n = (across.length() / 2.2).min(110.) as usize;
-    for i in 1..n {
-        let origin = a + across * (i as f32 / n as f32);
-        let offset = (b - a).rot90().normalized();
-        let path = (0..=14)
-            .map(|j| {
-                let t = j as f32 / 14.;
-                origin
-                    + (b - a) * t
-                    + offset * ((i as f32 * 0.3 + t * 6.).sin() + (t * 14. + i as f32).cos() * 0.4)
-            })
-            .collect();
-        p.add(Shape::line(
-            path,
-            Stroke::new(
-                0.7,
-                if i % 3 == 0 {
-                    Color32::from_white_alpha(60)
-                } else {
-                    Color32::from_black_alpha(22)
-                },
-            ),
-        ));
-    }
-}
-
 pub(super) fn joint(ui: &egui::Ui, rect: Rect, s: &Settings, gap: f32, unit: Option<UnitSettings>) {
     let pair = paired(s);
     let Ok(left) = contour(s, false) else {
@@ -227,64 +200,6 @@ pub(super) fn joint(ui: &egui::Ui, rect: Rect, s: &Settings, gap: f32, unit: Opt
             label(b + vec2(20., 16.), &thickness);
         }
     }
-}
-
-pub(super) fn door(ui: &egui::Ui, rect: Rect, s: &Settings) {
-    let p = ui.painter_at(rect);
-    let h = (rect.height() - 40.).min(rect.width() * 1.1);
-    let door = Rect::from_center_size(rect.center(), vec2(h * 0.81, h));
-    let w = h * 0.14;
-    let panel = door.shrink(w);
-    p.rect_filled(
-        door.translate(vec2(4., 6.)),
-        3,
-        Color32::from_black_alpha(45),
-    );
-    p.rect_filled(door, 0, WOOD);
-    grain(
-        &p,
-        door.left_top(),
-        door.left_bottom(),
-        vec2(door.width(), 0.),
-    );
-    p.rect_filled(panel, 0, Color32::from_black_alpha(28));
-    p.text(
-        panel.center(),
-        Align2::CENTER_CENTER,
-        tr!("bits.panel"),
-        semibold(14.),
-        EDGE,
-    );
-    for y in [door.top(), panel.bottom()] {
-        let rail = Rect::from_min_size(pos2(panel.left(), y), vec2(panel.width(), w));
-        p.rect_filled(rail, 0, RAIL);
-        grain(&p, rail.left_top(), rail.right_top(), vec2(0., w));
-        for x in [panel.left(), panel.right()] {
-            p.line_segment(
-                [pos2(x, y), pos2(x, y + w)],
-                Stroke::new(
-                    if cope(s) { 3.5 } else { 1. },
-                    if cope(s) { RED } else { EDGE },
-                ),
-            );
-        }
-    }
-    p.rect_stroke(door, 1, Stroke::new(1., EDGE), egui::StrokeKind::Inside);
-    p.rect_stroke(
-        panel,
-        0,
-        Stroke::new(7., Color32::from_black_alpha(32)),
-        egui::StrokeKind::Inside,
-    );
-    p.rect_stroke(
-        panel,
-        0,
-        Stroke::new(
-            if cope(s) { 1. } else { 3.5 },
-            if cope(s) { EDGE } else { RED },
-        ),
-        egui::StrokeKind::Outside,
-    );
 }
 
 pub(super) fn draw(

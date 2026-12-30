@@ -1,6 +1,7 @@
 //! Personal router bits live in inspector preferences. A project receives a
 //! snapshot only when a validated group of edge cuts is committed.
 use super::*;
+use crate::app::viewports::quick_views;
 use benchup_core::{
     LengthUnit,
     router::{Bit, Node, Pattern},
@@ -25,7 +26,6 @@ pub(in crate::app) struct Library {
     pub(in crate::app) saved: Vec<Settings>,
     sets: [Settings; 2],
     current: Choice,
-    filter: usize,
     view: usize,
     gap: f32,
     angles: Option<[f64; 2]>,
@@ -42,7 +42,6 @@ impl Default for Library {
                 Settings::matched_bit(Pattern::Ogee),
             ],
             current: Choice::Set(0),
-            filter: 0,
             view: 0,
             gap: 0.8,
             angles: None,
@@ -69,8 +68,10 @@ impl Library {
         } {
             self.current = Choice::Set(0);
         }
-        self.filter = self.filter.min(2);
-        self.view = self.view.min(2);
+        // Retired Door (2) and unknown views fall back to 3D detail.
+        if self.view > 1 {
+            self.view = 0;
+        }
         self.tool = self.tool.min(2);
         self.angles = self
             .angles
@@ -102,13 +103,14 @@ impl Library {
             0
         };
         self.current = Choice::Personal(i);
-        self.filter = 2;
     }
 }
 
 #[derive(Default)]
 pub(in crate::app) struct Dialog {
+    // Search and category last only until the library closes.
     search: String,
+    filter: usize,
     edit: Option<Sketch>,
     delete: bool,
     working: Settings,
@@ -314,42 +316,53 @@ fn preview(
     detail: &mut detail::Detail,
     speed: f64,
 ) {
-    choose(
-        ui,
-        &mut lib.view,
-        &[tr!("bits.detail"), tr!("bits.section"), tr!("bits.door")],
-    );
-    let sense = if lib.view == 0 {
-        Sense::click_and_drag()
-    } else {
-        Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+    let size = egui::vec2(ui.available_width(), height);
+    let (mut rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter()
         .rect_filled(rect, 10, Palette::for_ui(ui).canvas);
+
+    // Keep the view strip inside the canvas, outside the orbit hit area.
+    let mut bar = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink(8.))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    quick_views::view_strip(&mut bar, |ui| {
+        if quick_views::view_button(
+            ui,
+            tr!("bits.detail"),
+            lib.view == 0,
+            Some(quick_views::cube_icon),
+        )
+        .clicked()
+        {
+            lib.view = 0;
+        }
+        if quick_views::view_button(ui, tr!("bits.section"), lib.view == 1, None).clicked() {
+            lib.view = 1;
+        }
+    });
+    rect.min.y = bar.min_rect().bottom();
     if contour(s, false).is_err() || !s.valid() {
         return;
     }
-    if lib.view == 2 {
-        art::door(ui, rect, s);
+    if lib.view == 0 {
+        let response = ui.interact(rect, ui.scope_id().with("profile_orbit"), Sense::click_and_drag());
+        detail.show(ui, response, s, lib, speed);
     } else {
-        if lib.view == 0 {
-            detail.show(ui, response, s, lib, speed);
-        } else {
-            art::joint(ui, rect, s, lib.gap, Some(unit));
-        }
-        if paired(s) {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(tr!("bits.assembled")).clicked() {
-                    lib.gap = 0.;
-                }
-                ui.spacing_mut().slider_width = (rect.width() - 205.).clamp(60., 180.);
-                ui.add(egui::Slider::new(&mut lib.gap, 0. ..=1.).show_value(false));
-                if ui.button(tr!("bits.exploded")).clicked() {
-                    lib.gap = 1.;
-                }
-            });
-        }
+        art::joint(ui, rect, s, lib.gap, Some(unit));
+    }
+    if paired(s) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tr!("bits.assembled")).clicked() {
+                lib.gap = 0.;
+            }
+            ui.spacing_mut().slider_width = (rect.width() - 205.).clamp(60., 180.);
+            ui.add(egui::Slider::new(&mut lib.gap, 0. ..=1.).show_value(false));
+            if ui.button(tr!("bits.exploded")).clicked() {
+                lib.gap = 1.;
+            }
+        });
     }
 }
 
@@ -385,6 +398,43 @@ fn button_widths<const N: usize>(ui: &egui::Ui, labels: [&str; N]) -> [f32; N] {
     // Absorb rounding in the last segment so the row meets both edges.
     widths[N - 1] += available - widths.iter().sum::<f32>();
     widths
+}
+
+fn point_button(label: &str, add: bool) -> egui::Button<'_> {
+    let icon = egui::Atom::paint(Vec2::splat(14.), move |ui, args| {
+        let center = args.rect.center();
+        let line = |dir: Vec2| {
+            ui.painter().line_segment(
+                [center - dir * 5., center + dir * 5.],
+                Stroke::new(1.5, args.fallback_text_color),
+            );
+        };
+        line(Vec2::X);
+        if add {
+            line(Vec2::Y);
+        }
+    });
+    egui::Button::new((icon, label))
+}
+
+fn point_arrow(ui: &mut egui::Ui, width: f32, next: bool) -> bool {
+    let label = if next {
+        tr!("bits.next")
+    } else {
+        tr!("bits.previous")
+    };
+    let icon = egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
+        let path = if next {
+            "M9 5l7 7-7 7"
+        } else {
+            "M15 5l-7 7 7 7"
+        };
+        crate::stroke_icons::paint(ui.painter(), args.rect, path, args.fallback_text_color);
+    });
+    ui.add_sized([width, ACTION_HEIGHT], egui::Button::new(icon))
+        .accessible_name(label)
+        .on_hover_text(label)
+        .clicked()
 }
 
 impl Dialog {
@@ -443,11 +493,7 @@ impl Preferences {
             let lib = &mut self.library;
             ui.vertical(|ui| {
                 ui.set_width(middle);
-                let reserve = if paired(s) && lib.view != 2 {
-                    124.
-                } else {
-                    90.
-                };
+                let reserve = if paired(s) { 84. } else { 50. };
                 preview(
                     ui,
                     s,
@@ -556,12 +602,12 @@ impl Preferences {
                 if ui
                     .add_sized(
                         [widths[i], 28.],
-                        egui::Button::selectable(lib.filter == i, label).truncate(),
+                        egui::Button::selectable(dialog.filter == i, label).truncate(),
                     )
                     .on_hover_text(label)
                     .clicked()
                 {
-                    lib.filter = i;
+                    dialog.filter = i;
                 }
             }
         });
@@ -573,7 +619,7 @@ impl Preferences {
                 (tr!("bits.matched"), lib.sets.as_slice(), false),
                 (tr!("bits.mine"), lib.saved.as_slice(), true),
             ] {
-                if !custom && lib.filter == 2 {
+                if !custom && dialog.filter == 2 {
                     continue;
                 }
                 let mut first = true;
@@ -588,7 +634,7 @@ impl Preferences {
                     } else {
                         tr!("bits.custom")
                     };
-                    if (lib.filter == 1 && !paired(item))
+                    if (dialog.filter == 1 && !paired(item))
                         || !format!("{} {subtitle}", name(item))
                             .to_lowercase()
                             .contains(&q)
@@ -621,7 +667,7 @@ impl Preferences {
                 .into_iter()
                 .filter(|p| p.label().to_lowercase().contains(&q))
                 .collect();
-            if lib.filter == 0 && !choices.is_empty() {
+            if dialog.filter == 0 && !choices.is_empty() {
                 found = true;
                 workshop_controls::group_heading(ui, tr!("finish_settings.standard_formula"), None);
                 let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
@@ -652,19 +698,10 @@ impl Preferences {
                 ui.text_weak(tr!("bits.empty"));
             }
         });
-        let plus = egui::Atom::paint(Vec2::splat(14.), |ui, a| {
-            let center = a.rect.center();
-            for dir in [Vec2::X, Vec2::Y] {
-                ui.painter().line_segment(
-                    [center - dir * 5., center + dir * 5.],
-                    Stroke::new(1.5, a.fallback_text_color),
-                );
-            }
-        });
         if ui
             .add_sized(
                 [ui.available_width(), ACTION_HEIGHT],
-                egui::Button::new((plus, tr!("bits.new"))),
+                point_button(tr!("bits.new"), true),
             )
             .clicked()
         {
@@ -760,6 +797,7 @@ impl BenchUpApp {
                 let bit = bit_mut(&mut sketch.draft);
                 bit.name = bit.name.trim().into();
                 dialog.search.clear();
+                dialog.filter = 0;
                 dialog.working = sketch.draft.clone();
                 self.router.library.save(sketch.index, sketch.draft);
             } else if !cancel && !response.should_close() {
@@ -785,7 +823,7 @@ impl BenchUpApp {
                 let lib = &mut self.router.library;
                 lib.saved.remove(i);
                 lib.current = Choice::Set(0);
-                lib.filter = 0;
+                dialog.filter = 0;
                 dialog.search.clear();
                 dialog.working = lib.sets[0].clone();
             }
@@ -813,7 +851,7 @@ impl BenchUpApp {
                     });
             close |= response.should_close();
             if select {
-                self.select_library_tool(dialog.working.clone());
+                self.arm_shaping_settings(dialog.working.clone());
                 close = true;
             }
         }
@@ -821,38 +859,10 @@ impl BenchUpApp {
             self.profile_dialog = Some(dialog);
         }
     }
-}
 
-impl BenchUpApp {
-    fn library_edges(&self) -> BTreeSet<u64> {
-        // A grouped pick selects its owner in the document. The inspector
-        // retains the actual rim edges for the same selection and scope.
-        let editor = &self.router_editor;
-        if editor.selection == self.selected
-            && editor.scope == self.doc.model.edit_context
-            && !editor.draft.is_empty()
-        {
-            editor.draft.keys().copied().collect()
-        } else {
-            self.selected_route_edges()
-        }
-    }
-
-    pub(in crate::app) fn choose_saved_profile(&mut self, i: usize, ctx: &egui::Context) {
-        let settings = self.router.library.saved[i].clone();
+    pub(in crate::app) fn arm_saved_profile(&mut self, i: usize) {
         self.router.library.current = Choice::Personal(i);
-        self.router.library.filter = 2;
-        let edges = self.library_edges();
-        if edges.is_empty() {
-            self.select_library_tool(settings);
-        } else if self.apply_shaping_profile(edges, ctx, |s| *s = settings.clone()) {
-            self.router.settings = settings;
-        }
-    }
-
-    fn select_library_tool(&mut self, settings: Settings) {
-        self.arm_shaping_brush(settings.profile);
-        self.router.settings = settings;
+        self.arm_shaping_settings(self.router.library.saved[i].clone());
     }
 }
 
@@ -905,14 +915,14 @@ impl Sketch {
                         let bit = bit_mut(&mut self.draft);
                         if let Pattern::Drawn(nodes) = &mut bit.pattern {
                             if ui
-                                .add_enabled(nodes.len() < 64, egui::Button::new(tr!("bits.add")))
+                                .add_enabled(nodes.len() < 64, point_button(tr!("bits.add"), true))
                                 .clicked()
                             {
                                 self.point = split_segment(nodes, self.point);
                             }
                             let interior = self.point > 0 && self.point + 1 < nodes.len();
                             let remove = ui
-                                .add_enabled(interior, egui::Button::new(tr!("bits.remove")))
+                                .add_enabled(interior, point_button(tr!("bits.remove"), false))
                                 .on_disabled_hover_text(tr!("bits.anchors"));
                             let delete = interior
                                 && !ui.ctx().egui_wants_keyboard_input()
@@ -980,11 +990,19 @@ impl Sketch {
         };
         let n = nodes.len();
         ui.horizontal(|ui| {
-            if ui.button("‹").clicked() {
+            let width = (ui.available_width() * 0.24).round();
+            let center = ui.available_width() - 2. * (width + ui.spacing().item_spacing.x);
+            if point_arrow(ui, width, false) {
                 self.point = (self.point + n - 1) % n;
             }
-            ui.text_strong(format!("{} {} / {n}", tr!("pv.point"), self.point + 1));
-            if ui.button("›").clicked() {
+            ui.allocate_ui_with_layout(
+                egui::vec2(center, ACTION_HEIGHT),
+                egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                |ui| {
+                    ui.text_strong(format!("{} {} / {n}", tr!("pv.point"), self.point + 1));
+                },
+            );
+            if point_arrow(ui, width, true) {
                 self.point = (self.point + 1) % n;
             }
         });
@@ -1018,6 +1036,29 @@ impl Sketch {
 mod tests {
     use super::*;
     #[test]
+    fn shaping_library_reopens_unfiltered_and_retires_door_view() {
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let mut library: Library = serde_json::from_str(r#"{"filter":2,"view":2}"#).unwrap();
+        library.sanitize();
+        assert_eq!(library.view, 0);
+        library.view = 1;
+        library.save(None, Sketch::new(None, None).draft);
+        app.router.library = library;
+        for filter in [1, 2] {
+            app.open_profile_library();
+            let dialog = app.profile_dialog.as_mut().unwrap();
+            dialog.filter = filter;
+            dialog.search = "trim".into();
+            app.open_profile_library();
+            let dialog = app.profile_dialog.take().unwrap();
+            assert_eq!(dialog.filter, 0);
+            assert!(dialog.search.is_empty());
+            assert_eq!(dialog.working, app.router.library.saved[0]);
+            assert_eq!(app.router.library.view, 1);
+        }
+    }
+
+    #[test]
     fn shaping_library_select_arms_tool_without_applying_or_replacing_inspector() {
         let ctx = egui::Context::default();
         let doc =
@@ -1030,7 +1071,7 @@ mod tests {
         let draft = app.router_editor.draft.clone();
         let mut settings = Settings::matched_bit(Pattern::Ogee);
         bit_mut(&mut settings).cope = true;
-        app.select_library_tool(settings.clone());
+        app.arm_shaping_settings(settings.clone());
         assert_eq!(app.shaping_brush_profile(), Some(Profile::Library));
         assert_eq!(app.router.settings, settings);
         assert_eq!(app.selected, selection);
@@ -1086,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    fn shaping_saved_profile_applies_to_inspected_edge_and_survives_undo() {
+    fn shaping_saved_profile_leaves_inspected_edge_intact_until_applied() {
         let ctx = egui::Context::default();
         let doc =
             crate::project_files::decode(include_bytes!("../../../assets/start/side-table.bup"))
@@ -1096,8 +1137,21 @@ mod tests {
         let settings = Sketch::new(None, None).draft;
         app.router.library.save(None, settings.clone());
         let edge = 549;
+        app.set_tool(Tool::Clean);
         app.inspect_router_edge(edge, &ctx);
-        app.choose_saved_profile(0, &ctx);
+        let selection = app.selected.clone();
+        let draft = app.router_editor.draft.clone();
+        app.arm_saved_profile(0);
+        assert_eq!(app.shaping_brush_profile(), Some(Profile::Library));
+        assert_eq!(app.router.settings, settings);
+        assert!(!app.router.shaping_clean);
+        assert_eq!(app.selected, selection);
+        assert_eq!(app.router_editor.draft, draft);
+        assert!(app.doc.model.routes.is_empty());
+        assert!(app.doc.history.is_empty());
+
+        app.router_editor.draft.insert(edge, settings.clone());
+        assert!(app.apply_router_profile(&ctx));
         let saved = &app.doc.model.routes[&edge];
         assert_eq!(saved, &settings);
         assert_eq!(app.router.library.matching(saved), Some(0));

@@ -134,7 +134,6 @@ pub(super) struct Editor {
     original: BTreeMap<u64, Option<Settings>>,
     draft: BTreeMap<u64, Settings>,
     validation: Option<Validation>,
-    evaluation: benchup_core::joinery::EvaluationCache,
 }
 
 /// A grouped piece or the loose geometry at the document root. This is editor
@@ -169,6 +168,7 @@ impl Target {
 }
 
 struct Validation {
+    candidate: Model,
     source: (u64, Option<u64>, JoineryScope),
     draft: BTreeMap<u64, Settings>,
     result: benchup_core::joinery::GeometryEvaluation,
@@ -1094,13 +1094,9 @@ impl BenchUpApp {
         self.router.select_profile(profile);
     }
 
-    pub(super) fn choose_shaping_profile(&mut self, profile: Profile, ctx: &egui::Context) {
-        let edges = self.selected_route_edges();
-        if edges.is_empty() {
-            self.arm_shaping_brush(profile);
-        } else if self.apply_shaping_profile(edges, ctx, |settings| settings.profile = profile) {
-            self.router.select_profile(profile);
-        }
+    fn arm_shaping_settings(&mut self, settings: Settings) {
+        self.arm_shaping_brush(settings.profile);
+        self.router.settings = settings;
     }
 
     fn duplicate_shaping_profile(&mut self, settings: Settings, ctx: &egui::Context) {
@@ -1304,7 +1300,6 @@ impl BenchUpApp {
             original,
             draft,
             validation: None,
-            evaluation: Default::default(),
         };
     }
 
@@ -1352,14 +1347,12 @@ impl BenchUpApp {
             return;
         }
         let mut source = self.doc.model.clone();
-        if scope == JoineryScope::EditContext {
-            super::joinery::scope_joints_for_view(&mut source);
-        }
         apply_draft(&mut source, &editor.draft);
         editor.validation = Some(Validation {
             source: stamp,
             draft: editor.draft.clone(),
-            result: editor.evaluation.evaluate(&source),
+            result: self.joinery_geometry.evaluate_route_draft(&source, scope),
+            candidate: source,
         });
     }
 
@@ -2006,6 +1999,22 @@ impl BenchUpApp {
         {
             return self.commit_route_draft(tr!("router.removed"), ctx);
         }
+        let unchanged = self.router_editor.draft.iter()
+            .all(|(id, settings)| self.doc.model.routes.get(id) == Some(settings));
+        if !unchanged && !self.apply_checked_route(board, ctx) {
+            return false;
+        }
+        // Clean should stay active for erasing, but choosing a replacement
+        // on a selected edge arms that exact cut for the next click.
+        if self.tool == Tool::Clean
+            && let Some(settings) = self.router_editor.draft.values().next().cloned()
+        {
+            self.arm_shaping_settings(settings);
+        }
+        true
+    }
+
+    fn apply_checked_route(&mut self, board: Target, ctx: &egui::Context) -> bool {
         self.validate_router_draft(ctx);
         if let Some((id, error)) = self
             .router_editor
@@ -2035,7 +2044,20 @@ impl BenchUpApp {
             self.say(ctx, error);
             return false;
         }
-        self.finish_edit(label, before, ctx);
+        if !self.commit_changed_edit(label, before, ctx) {
+            return false;
+        }
+        // A constraint or relation may have moved stock during commit. Reuse
+        // the exact validated mesh only if the complete input still matches.
+        if let Some(validation) = self.router_editor.validation.take()
+            && validation.candidate == self.doc.model
+        {
+            self.joinery_geometry.update_geometry(
+                &self.doc.model,
+                validation.source.2,
+                Some(validation.result),
+            );
+        }
         for (id, original) in &mut self.router_editor.original {
             *original = self.doc.model.routes.get(id).cloned();
         }
@@ -2504,7 +2526,9 @@ mod tests {
         };
         render(&mut app);
         let stock = app.doc.model.vertices.clone();
+        let validated = app.router_editor.validation.as_ref().unwrap().result.model.clone();
         app.commit_route_draft(tr!("router.applied"), &ctx);
+        assert_eq!(app.joinery_geometry.result.as_ref().unwrap().model, validated);
         assert!(app.doc.model.routes.contains_key(&edge));
         assert_eq!(app.doc.model.vertices, stock);
         render(&mut app);

@@ -2270,10 +2270,15 @@ fn shaping_clean_removes_only_clicked_profiles_and_keeps_stock_undoable() {
 }
 
 #[test]
-fn shaping_profile_controls_apply_to_multiple_selected_edges_in_one_edit() {
+fn shaping_rail_arms_the_tool_and_sidebar_applies_to_selected_edges_in_one_edit() {
     use benchup_core::router::Profile;
 
-    for use_rail in [false, true] {
+    for (use_rail, tool) in [
+        (false, Tool::Select),
+        (true, Tool::Select),
+        (false, Tool::Clean),
+        (true, Tool::Clean),
+    ] {
         let mut h = Harness::new();
         h.size = egui::vec2(1440., 1000.);
         h.app.main_section = MainSection::Shaping;
@@ -2296,17 +2301,35 @@ fn shaping_profile_controls_apply_to_multiple_selected_edges_in_one_edit() {
         h.app.select_click(&h.ctx, Pos2::ZERO, Some(edges[1]), true);
         let selected = BTreeSet::from(edges);
         assert_eq!(h.app.selected, selected);
+        if tool == Tool::Clean {
+            h.app.set_tool(tool);
+        }
         h.frame(vec![], egui::Modifiers::NONE);
         let output = h.frame(vec![], egui::Modifiers::NONE);
         let profile = Profile::Chamfer;
         if use_rail {
-            choose_rail_profile(&mut h, text_position(&output, tr!("sidebar.profiles")), profile);
-            assert_eq!(h.app.router.settings.profile, profile);
-        } else {
-            h.click(menu_text_position(&output, profile.label()));
+            let button = text_position(&output, tr!("sidebar.profiles"));
+            h.click(button);
+            assert_eq!(h.app.shaping_brush_profile(), Some(Profile::Roundover));
+            assert_eq!(h.app.selected, selected);
+            assert!(h.app.doc.model.routes.is_empty());
+            assert!(h.app.doc.history.is_empty());
+
+            choose_rail_profile(&mut h, button, profile);
+            assert_eq!(h.app.shaping_brush_profile(), Some(profile));
+            assert_eq!(h.app.selected, selected);
+            assert!(h.app.doc.model.routes.is_empty());
+            assert!(h.app.doc.history.is_empty());
         }
+        let output = h.frame(vec![], egui::Modifiers::NONE);
+        let sidebar = Rect::from_min_max(h.app.viewport.right_top(), h.size.to_pos2());
+        h.click(text_position_in(&output, profile.label(), sidebar));
         assert_eq!(h.app.selected, selected);
         assert_eq!(h.app.doc.model.routes.len(), selected.len());
+        if tool == Tool::Clean {
+            assert_eq!(h.app.shaping_brush_profile(), Some(profile));
+            assert!(!h.app.router.shaping_clean);
+        }
         for edge in selected {
             assert_eq!(h.app.doc.model.routes[&edge].profile, profile);
         }
