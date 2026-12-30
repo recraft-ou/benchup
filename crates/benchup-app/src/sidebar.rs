@@ -3847,18 +3847,20 @@ mod preference_tests {
     }
 
     #[test]
-    fn selected_dimensions_restore_without_model_edits_and_default_off() {
+    fn selected_dimensions_restore_without_model_edits_and_default_on() {
         let old: DisplaySettings = serde_json::from_str("{}").unwrap();
-        assert!(!old.selected_dimensions);
+        assert!(old.selected_dimensions);
         let old: DisplaySettings = serde_json::from_str(r#"{"face_side_lengths":true}"#).unwrap();
-        assert!(!old.selected_dimensions);
+        assert!(old.selected_dimensions);
+        let saved: DisplaySettings = serde_json::from_str(r#"{"selected_dimensions":false}"#).unwrap();
+        assert!(!saved.selected_dimensions);
         let ctx = egui::Context::default();
         let mut storage = SavedPreferences::default();
         storage.set_string(PREFERENCE_KEY, "(display:Some((face_side_lengths:true)))".into());
         let mut app = BenchUpApp::with_document(Document::default(), None, true);
         app.restore_inspector_preferences(&ctx, Some(&storage));
-        assert!(!app.doc.display.selected_dimensions);
-        for enabled in [true, false] {
+        assert!(app.doc.display.selected_dimensions);
+        for enabled in [false, true] {
             app.doc.display.selected_dimensions = enabled;
             storage.flushed = false;
             app.persist_inspector_changes(&ctx, Some(&mut storage), false);
@@ -7523,7 +7525,7 @@ impl BenchUpApp {
 
         // Model annotations and woodworking details.
         Self::menu_checkbox(ui, &mut d.group_names, tr!("sidebar.group_names"));
-        Self::menu_checkbox(ui, &mut d.dimensions, tr!("sidebar.dimensions"));
+        Self::menu_checkbox(ui, &mut d.dimensions, tr!("sidebar.placed_dimensions"));
         if self.main_section == MainSection::Design {
             Self::menu_checkbox(ui, &mut d.selected_dimensions, tr!("sidebar.selected_dimensions"));
         }

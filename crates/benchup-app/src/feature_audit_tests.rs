@@ -404,7 +404,7 @@ macro_rules! option {
 option!(option_axes, "axes", "Axes");
 option!(option_guides, "guides", "Guides");
 option!(option_grid, "grid", "Grid");
-option!(option_dimensions, "dimensions", "Dimensions");
+option!(option_dimensions, "dimensions", "Show Placed Dimensions");
 option!(option_hidden_geometry, "hidden_geometry", "Hidden geometry");
 option!(option_hidden_objects, "hidden_objects", "Hidden objects");
 option!(option_x_ray, "x_ray", "X-Ray");

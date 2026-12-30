@@ -11881,19 +11881,24 @@ fn view_menu_localizes_display_options_and_toggles_selected_dimensions_without_m
     }
     let _reset = ResetLanguage;
     let mut h = Harness::new();
-    for (language, view, wireframe, lengths) in [
-        ("en_US", "View", "Wireframe other objects while moving", "Selected Dimensions"),
-        ("zh_CN", "视图", "移动时以线框形式显示其他对象", "所选对象的尺寸"),
-        ("pt_BR", "Visualizar", "Exibir outros objetos em aramado ao mover", "Dimensões da seleção"),
-        ("es_419", "Vista", "Estructura alámbrica de otros objetos al mover", "Dimensiones de la selección"),
-        ("en_US", "View", "Wireframe other objects while moving", "Selected Dimensions"),
+    for (language, view, wireframe, selection) in [
+        ("en_US", "View", "Wireframe other objects while moving", "Show Dimensions on Selection"),
+        ("zh_CN", "视图", "移动时以线框形式显示其他对象", "显示所选对象的尺寸"),
+        ("pt_BR", "Visualizar", "Exibir outros objetos em aramado ao mover", "Mostrar dimensões da seleção"),
+        ("fr_FR", "Affichage", "Autres objets en filaire pendant le déplacement", "Afficher les dimensions de la sélection"),
+        ("it_IT", "Vista", "Wireframe per gli altri oggetti durante lo spostamento", "Mostra le dimensioni della selezione"),
+        ("vi_VN", "Xem", "Hiển thị khung dây cho đối tượng khác khi di chuyển", "Hiện kích thước của vùng chọn"),
+        ("es_419", "Vista", "Estructura alámbrica de otros objetos al mover", "Mostrar dimensiones de la selección"),
+        ("en_US", "View", "Wireframe other objects while moving", "Show Dimensions on Selection"),
     ] {
         h.app.general_settings.language = language.into();
         benchup_core::i18n::set_language(language);
         let before = h.app.doc.display.selected_dimensions;
         let output = h.open_main_menu_section(view);
         menu_text_position(&output, wireframe);
-        h.click(menu_text_position(&output, lengths));
+        menu_text_position(&output, tr!("sidebar.placed_dimensions"));
+        menu_text_position(&output, tr!("sidebar.floating_dimension_input"));
+        h.click(menu_text_position(&output, selection));
         h.key(Key::Escape);
         assert_eq!(h.app.doc.display.selected_dimensions, !before);
         assert!(!h.app.project.modified);
@@ -11922,8 +11927,6 @@ fn selected_dimensions_measure_geometry_in_design_only() {
         )
     };
     h.app.selected = BTreeSet::from([edge]);
-    assert!(find_text_position(&render(&mut h), "3.00 m").is_none());
-    h.app.doc.display.selected_dimensions = true;
     let output = render(&mut h);
     text_position(&output, "3.00 m");
     assert!(find_text_position(&output, "5.00 m").is_none());
