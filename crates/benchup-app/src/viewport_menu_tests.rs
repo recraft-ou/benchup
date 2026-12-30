@@ -826,8 +826,7 @@ fn relationship_badge_traces_shared_reference_edits_preview_and_undo() {
     assert!(h.app.relationships.is_none());
 }
 
-#[test]
-fn relationship_visibility_keeps_rows_editable_without_invisible_hit_targets() {
+pub(super) fn distance_relationship_workspace() -> (Harness, u64, Pos2) {
     let (mut h, _, edges) = relation_rails(&[0., 3.]);
     let (a, b) = (edges[0], edges[1]);
     h.app
@@ -838,8 +837,14 @@ fn relationship_visibility_keeps_rows_editable_without_invisible_hit_targets() {
     h.app.changed(&h.ctx);
     h.frame(vec![], Modifiers::NONE);
     h.click(h.app.constraint_badges.obstacles()[0].center());
-    let toggle = accessible_control_position(&mut h, tr!("rel.hide_on_model"));
     let line = h.at(DVec3::new(2., 0.75, 0.));
+    (h, b, line)
+}
+
+#[test]
+fn relationship_visibility_keeps_rows_editable_without_invisible_hit_targets() {
+    let (mut h, b, line) = distance_relationship_workspace();
+    let toggle = accessible_control_position(&mut h, tr!("rel.hide_on_model"));
     assert!(h.app.constraint_badge_at(line));
     let original = h.app.doc.model.clone();
     let pos = h.app.doc.history.position();
