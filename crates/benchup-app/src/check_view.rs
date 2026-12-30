@@ -637,10 +637,10 @@ impl BenchUpApp {
             painter.circle(at, 3., color, Stroke::new(1., Color32::WHITE));
             // Fade the disk more than the numeral. Keep the same click target
             // and restore full contrast when the pointer reaches the badge.
-            if res.hovered() && !moving {
+            if !moving && res.hover_pos().is_some() {
                 c.hovered_marker = Some(idx);
             }
-            let linked = res.hovered() || c.linked(idx, f);
+            let linked = c.linked(idx, f);
             let faded = line.behind && !linked;
             let opacity = if faded { 0.68 } else { 1. };
             painter.circle(

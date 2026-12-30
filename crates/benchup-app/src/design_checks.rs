@@ -923,10 +923,13 @@ impl BenchUpApp {
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     let p = ui.painter().with_clip_rect(rect);
                     let color = tint(f, palette);
-                    if res.hovered() {
+                    // A touch release can leave the interaction target alive for
+                    // a frame. Only a pointer still on screen should preview a row.
+                    let pointing = res.hover_pos().is_some();
+                    if pointing {
                         hovered = Some(idx);
                     }
-                    let linked = res.hovered() || c.linked(idx, f);
+                    let linked = pointing || c.linked(idx, f);
                     if active || linked {
                         p.rect_filled(
                             rect,
