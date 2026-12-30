@@ -6,6 +6,18 @@
     <meta name="theme-color" content="#d94836" />
     <meta name="description" content="BenchUp — a precise little space for your next big idea. A Rust 3D modeler for desktop and web." />
     <title>BenchUp</title>
+    <script id="browser-title">
+      {
+        const port = window.location.port;
+        const prefix = port && port !== "80" && port !== "443" ? `${port} - ` : "";
+        // Startup and the WASM editor both supply the unprefixed title.
+        window.benchupSetTitle = title => {
+          const next = prefix + title;
+          if (document.title !== next) document.title = next;
+        };
+        window.benchupSetTitle(document.title);
+      }
+    </script>
     <script>
       // Match theme.rs before the loading screen paints; other values follow the system.
       try {
@@ -119,7 +131,7 @@
           // The app owns the title and any error as soon as it leaves the loading screen.
           const loading = document.getElementById("loading-label");
           if (!loading) return messages;
-          document.title = messages["web.initial_title"];
+          window.benchupSetTitle(messages["web.initial_title"]);
           const phrases = Object.keys(messages).filter(key => key.startsWith("web.loading."));
           loading.textContent = messages[phrases[Math.floor(Math.random() * phrases.length)]];
           return messages;
