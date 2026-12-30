@@ -289,7 +289,7 @@ fn paint_tool(p: &egui::Painter, rect: Rect, tool: Tool, colors: ToolPalette) {
     let xy = |x: f32, y: f32| c + egui::vec2(x * r, y * r);
     let color = match tool {
         Tool::Select => outline,
-        Tool::TapeMeasure | Tool::Protractor => gold,
+        Tool::TapeMeasure | Tool::Protractor | Tool::Chain => gold,
         Tool::Erase
         | Tool::Clean
         | Tool::PushPull
@@ -628,6 +628,17 @@ fn paint_tool(p: &egui::Painter, rect: Rect, tool: Tool, colors: ToolPalette) {
                 p.line_segment([xy(x, 0.9), xy(x, 0.65)], Stroke::new(1.2, outline));
             }
         }
+        Tool::Chain => {
+            let curve: Vec<_> = (0..=16)
+                .map(|i| { let x = i as f32 / 8. - 1.; xy(x * 0.9, 1.7 * x * x - 0.85) })
+                .collect();
+            p.add(egui::Shape::line(curve, Stroke::new(2.2, gold)));
+            p.line_segment([xy(-1., 0.85), xy(1., 0.85)], Stroke::new(1.2, outline));
+            for at in [xy(-0.9, 0.85), xy(0., -0.85), xy(0.9, 0.85)] {
+                p.circle_filled(at, r * 0.16, metal);
+                p.circle_stroke(at, r * 0.16, Stroke::new(1.2, outline));
+            }
+        }
         Tool::Protractor => {
             p.add(egui::Shape::convex_polygon(
                 (0..=24)
@@ -900,7 +911,7 @@ fn paint_line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Color32) {
 
 /// Every icon of the interface, for tests and visual review.
 #[cfg(test)]
-pub(crate) const ALL_TOOLS: [Tool; 32] = [
+pub(crate) const ALL_TOOLS: [Tool; 33] = [
     Tool::Select,
     Tool::Line,
     Tool::Rectangle,
@@ -924,6 +935,7 @@ pub(crate) const ALL_TOOLS: [Tool; 32] = [
     Tool::Paint,
     Tool::TapeMeasure,
     Tool::Protractor,
+    Tool::Chain,
     Tool::Dimensions,
     Tool::Text,
     Tool::Erase,

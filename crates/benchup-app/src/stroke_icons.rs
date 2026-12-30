@@ -47,6 +47,7 @@ pub(crate) fn tool(tool: Tool) -> Option<&'static str> {
             "M11 4l8 8-7 7a2 2 0 0 1-2.8 0L4 13.8a2 2 0 0 1 0-2.8zM8 7L5.5 4.5M3.6 12H19M20.7 15s1.7 2.2 1.7 3.4a1.7 1.7 0 0 1-3.4 0c0-1.2 1.7-3.4 1.7-3.4z"
         }
         Tool::TapeMeasure => "M3 16L16 3l5 5L8 21zM7 12l2 2M10 9l2 2M13 6l2 2",
+        Tool::Chain => "M4 20C6 0 18 0 20 20M2 20h20M12 9v3M12 15v2",
         Tool::Protractor => {
             "M3 17a9 9 0 0 1 18 0zM12 8v2.5M5.6 10.6l1.8 1.8M18.4 10.6l-1.8 1.8M9.5 17a2.5 2.5 0 0 1 5 0"
         }

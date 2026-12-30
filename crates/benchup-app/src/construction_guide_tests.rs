@@ -484,3 +484,156 @@ fn invalid_distances_and_cancel_do_not_leave_guides_behind() {
     assert!(h.app.measurement.is_none());
     assert!(h.app.doc.model.guides.is_empty());
 }
+
+fn chain_harness() -> Harness {
+    let mut h = Harness::new();
+    h.app.set_tool(Tool::Chain);
+    h.app.doc.snap_to_axes = false;
+    h.app.snap_to_grid = false;
+    h
+}
+fn hover(h: &mut Harness, at: DVec3) {
+    let at = h.at(at);
+    h.frame(vec![egui::Event::PointerMoved(at)], egui::Modifiers::NONE);
+}
+fn only_chain(h: &Harness) -> (u64, benchup_core::ConstructionGuide) {
+    let (id, guide) = h.app.doc.model.guides.iter().next().unwrap();
+    assert_eq!(h.app.doc.model.guides.len(), 1);
+    (*id, guide.clone())
+}
+
+#[test]
+fn three_clicks_draw_a_chain_in_the_upright_plane_and_typing_adjusts_it() {
+    let mut h = chain_harness();
+    h.click(h.at(DVec3::X * -2.));
+    h.click(h.at(DVec3::X * 2.));
+    // The pointer beside the middle gives the height; the crown stays above the middle.
+    hover(&mut h, DVec3::new(0.7, 0., 1.5));
+    let preview = h.app.measurement_guide().unwrap();
+    assert!((preview.chain_height().unwrap() - 1.5).abs() < 1e-3, "{preview:?}");
+    h.click(h.at(DVec3::new(0.7, 0., 1.5)));
+    let (id, guide) = only_chain(&h);
+    let chain = guide.chain.as_ref().unwrap();
+    assert!((chain.top - DVec3::new(0., 0., 1.5)).length() < 1e-3, "{chain:?}");
+    assert!((guide.origin - DVec3::X * -2.).length() < 1e-3 && (chain.end - DVec3::X * 2.).length() < 1e-3);
+    assert_eq!(h.app.selected, BTreeSet::from([id]));
+    let drawn = h.app.doc.model.clone();
+    h.app.length_input = "2225mm".into();
+    h.key(Key::Enter);
+    let (same, adjusted) = only_chain(&h);
+    assert_eq!(same, id);
+    assert!((adjusted.chain_height().unwrap() - 2.225).abs() < 1e-9);
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, drawn);
+    assert!(h.app.measurement.is_none());
+    h.app.undo(&h.ctx, false);
+    assert!(h.app.doc.model.guides.is_empty());
+    h.app.undo(&h.ctx, true);
+    assert_eq!(h.app.doc.model, drawn);
+}
+
+#[test]
+fn a_chain_height_can_be_typed_before_the_last_click() {
+    let mut h = chain_harness();
+    h.click(h.at(DVec3::X * -2.));
+    h.click(h.at(DVec3::X * 2.));
+    h.app.length_input = "1800mm".into();
+    h.key(Key::Enter);
+    assert!((only_chain(&h).1.chain_height().unwrap() - 1.8).abs() < 1e-9);
+    // Below the feet is no chain, and the click does not count.
+    let mut h = chain_harness();
+    h.click(h.at(DVec3::X * -2.));
+    h.click(h.at(DVec3::X * 2.));
+    h.click(h.at(DVec3::Z * -1.));
+    assert!(h.app.doc.model.guides.is_empty());
+    assert_eq!(h.app.measurement.as_ref().unwrap().points.len(), 2);
+}
+
+#[test]
+fn a_chain_catches_heights_and_is_caught_by_other_tools() {
+    let mut h = chain_harness();
+    h.app.doc.model.add_edge(DVec3::new(-0.5, 3., 1.25), DVec3::new(0.5, 3., 1.25)).unwrap();
+    h.click(h.at(DVec3::X * -2.));
+    h.click(h.at(DVec3::X * 2.));
+    h.click(h.at(DVec3::new(0.5, 3., 1.25)));
+    let (id, guide) = only_chain(&h);
+    assert!((guide.chain_height().unwrap() - 1.25).abs() < 1e-9);
+    let near = |h: &Harness, p: DVec3| h.app.construction_snap(h.at(p) + egui::vec2(2., -2.), None, None);
+    for p in guide.snap_points() {
+        // The marks are close together on screen, so point straight at each.
+        let snap = h.app.construction_snap(h.at(p), None, None).unwrap();
+        assert!(snap.kind == Inference::GuidePoint && snap.point.distance(p) < 1e-9, "{p}");
+    }
+    let along = guide.points()[60];
+    let snap = near(&h, along).unwrap();
+    assert_eq!(snap.kind, Inference::OnGuide);
+    // On the curve, not merely near it.
+    let (a, b) = (guide.points(), snap.point);
+    assert!(a.windows(2).any(|p| (p[0].distance(b) + b.distance(p[1]) - p[0].distance(p[1])).abs() < 1e-9));
+    // A plane lock catches where the curve passes through the plane.
+    let level = DVec3::new(0., 0., along.z);
+    let snap = h.app.construction_snap(h.at(along), Some(level), Some(AxisConstraint::Plane(Axis::Z))).unwrap();
+    assert!((snap.point.z - along.z).abs() < 1e-9 && snap.point.distance(along) < 1e-3, "{snap:?}");
+    h.app.doc.model.hidden.insert(id);
+    assert!(near(&h, along).is_none());
+}
+
+#[test]
+fn chain_settings_are_remembered_and_drawn() {
+    let mut h = chain_harness();
+    h.app.chain_settings = benchup_core::ChainSettings { own_weight: true, ridge: 0.25, one_side_lighter: true, marks: false };
+    h.click(h.at(DVec3::X * -2.));
+    h.click(h.at(DVec3::X * 2.));
+    h.click(h.at(DVec3::Z * 1.5));
+    let (_, guide) = only_chain(&h);
+    assert_eq!(guide.chain.as_ref().unwrap().settings, h.app.chain_settings);
+    assert!(guide.lighter().is_some());
+}
+
+#[test]
+fn the_selected_chain_is_changed_as_one_undo_step_and_measured_against_timbers() {
+    let mut h = Harness::new();
+    let model = &mut h.app.doc.model;
+    let id = model.add_chain(DVec3::X * -2.7, DVec3::X * 2.7, 2.225, Default::default()).unwrap();
+    let corners = [(-3., -0.1), (3., -0.1), (3., 3.), (-3., 3.)].map(|(x, z)| DVec3::new(x, 0., z));
+    for i in 0..4 { model.add_edge(corners[i], corners[(i + 1) % 4]).unwrap(); }
+    let face = *model.faces.keys().next().unwrap();
+    h.app.selected = BTreeSet::from([id]);
+    h.frame(vec![], egui::Modifiers::NONE);
+    assert!(h.app.chain_fit(id).is_none());
+    let before = h.app.doc.model.clone();
+    let settings = benchup_core::ChainSettings { ridge: 0.5, ..Default::default() };
+    h.app.change_chain(id, 5., 2., settings, &h.ctx.clone());
+    let guide = &h.app.doc.model.guides[&id];
+    assert!((guide.chain_width().unwrap() - 5.).abs() < 1e-9 && (guide.chain_height().unwrap() - 2.).abs() < 1e-9);
+    // Both feet moved, and the next chain gets the same load.
+    assert!((guide.origin.x + 2.5).abs() < 1e-9);
+    assert_eq!(h.app.chain_settings, settings);
+    h.app.selected = BTreeSet::from([id, face]);
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    assert_eq!(h.app.chain_fit(id).unwrap().inside, 1.);
+    let _ = text_position(&output, "100 % inside the selected parts");
+    h.app.undo(&h.ctx.clone(), false);
+    assert_eq!(h.app.doc.model, before);
+    h.app.doc.model.locked.insert(id);
+    let locked = h.app.doc.model.clone();
+    h.app.change_chain(id, 4., 1., settings, &h.ctx.clone());
+    assert_eq!(h.app.doc.model, locked);
+}
+
+#[test]
+fn a_chain_is_drawn_between_the_clicked_feet_with_all_snapping_on() {
+    let mut h = Harness::new();
+    h.app.set_tool(Tool::Chain);
+    h.app.doc.snap_to_axes = true;
+    for snap_to_grid in [false, true] {
+        h.app.snap_to_grid = snap_to_grid;
+        h.app.doc.model.clear_guides();
+        h.click(h.at(DVec3::X * -2.));
+        h.click(h.at(DVec3::X * 2.));
+        h.click(h.at(DVec3::Z * 2.));
+        let (_, guide) = only_chain(&h);
+        assert!((guide.chain_width().unwrap() - 4.).abs() < 0.02, "{guide:?}");
+        assert!((guide.chain_height().unwrap() - 2.).abs() < 0.02, "{guide:?}");
+    }
+}

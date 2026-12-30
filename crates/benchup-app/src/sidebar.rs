@@ -252,6 +252,7 @@ struct ToolPreferences {
     push_pull_new_faces: bool,
     move_copy: bool,
     create_guides: bool,
+    chain: benchup_core::ChainSettings,
     walk_sitting: bool,
     axis_lock: Option<Axis>,
     second_axis_lock: Option<Axis>,
@@ -1285,6 +1286,7 @@ mod guide_preference_tests {
         let mut storage = Storage::default();
         for mode in [false, true] {
             app.create_guides = mode;
+            app.chain_settings = benchup_core::ChainSettings { ridge: 0.25, marks: mode, ..Default::default() };
             app.set_tool(Tool::TapeMeasure);
             storage.flushed = false;
             app.persist_inspector_changes(&ctx, Some(&mut storage), false);
@@ -1295,6 +1297,7 @@ mod guide_preference_tests {
             restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
             assert_eq!(restored.create_guides, mode);
             assert_eq!(restored.tool, Tool::TapeMeasure);
+            assert_eq!(restored.chain_settings, app.chain_settings);
             restored.replace_project(Document::default(), None, &egui::Context::default());
             assert_eq!(restored.create_guides, mode);
             assert!(restored.doc.model.guides.is_empty());
@@ -1314,6 +1317,7 @@ impl Default for ToolPreferences {
             push_pull_new_faces: false,
             move_copy: false,
             create_guides: true,
+            chain: Default::default(),
             walk_sitting: false,
             axis_lock: None,
             second_axis_lock: None,
@@ -1333,6 +1337,7 @@ impl ToolPreferences {
             push_pull_new_faces: app.push_pull_new_faces,
             move_copy: app.move_copy,
             create_guides: app.create_guides,
+            chain: app.chain_settings,
             walk_sitting: app.walk.sitting,
             axis_lock: app.lock,
             second_axis_lock: app.second_lock,
@@ -1371,6 +1376,7 @@ impl ToolPreferences {
         app.push_pull_new_faces = self.push_pull_new_faces;
         app.move_copy = self.move_copy;
         app.create_guides = self.create_guides;
+        app.chain_settings = benchup_core::ChainSettings { ridge: self.chain.ridge.clamp(0., 1.), ..self.chain };
         app.walk.sitting = self.walk_sitting;
         app.lock = self.axis_lock;
         app.second_lock = self.second_axis_lock

@@ -621,7 +621,7 @@ impl Model {
                 .values()
                 .flat_map(|d| d.annotation_points(source))
                 .chain(source.texts.values().flat_map(|t| t.layout(source)))
-                .chain(source.guides.values().map(|g| g.origin))
+                .chain(source.guides.values().flat_map(|g| g.extent()))
                 .any(|p| !(p + offset).is_finite() || (p + offset).abs().max_element() > 1e10)
             || source.vertices.values().any(|v| {
                 !(v.position + offset).is_finite()
@@ -701,7 +701,7 @@ impl Model {
         }
         for (id, guide) in &source.guides {
             let mut guide = guide.clone();
-            guide.origin += offset;
+            guide.shift(offset);
             self.guides.insert(ids[id], guide);
         }
         self.image_assets.extend(source.image_assets.clone());

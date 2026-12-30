@@ -543,7 +543,7 @@ impl Model {
             self.guides
                 .iter()
                 .filter(|(id, _)| !hidden.contains(id))
-                .map(|(_, guide)| guide.origin),
+                .flat_map(|(_, guide)| guide.extent()),
         );
         let first = vertices.next()?;
         Some(vertices.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))

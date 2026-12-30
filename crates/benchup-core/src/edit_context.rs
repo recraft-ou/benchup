@@ -362,6 +362,10 @@ impl Model {
         for guide in self.guides.values_mut() {
             guide.origin = linear * guide.origin + translation;
             guide.direction = guide.direction.map(|d| (linear * d).normalize());
+            if let Some(chain) = &mut guide.chain {
+                chain.end = linear * chain.end + translation;
+                chain.top = linear * chain.top + translation;
+            }
         }
         for vertex in self.vertices.values_mut() {
             vertex.position = linear * vertex.position + translation;

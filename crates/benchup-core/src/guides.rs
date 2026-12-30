@@ -4,8 +4,10 @@ use crate::{Camera, DVec2, DVec3, Model};
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConstructionGuide {
     pub origin: DVec3,
-    /// A unit direction for an infinite line; None denotes a guide point.
+    /// A unit direction for an infinite line; None denotes a guide point or a chain.
     pub direction: Option<DVec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<crate::Chain>,
 }
 
 impl ConstructionGuide {
@@ -21,13 +23,57 @@ impl ConstructionGuide {
         )
     }
 
+    /// The guide with every point moved by `f`; None when that flattens it.
+    pub fn map(&self, f: impl Fn(DVec3) -> DVec3) -> Option<Self> {
+        let origin = f(self.origin);
+        let direction = match self.direction {
+            Some(d) => Some((f(self.origin + d) - origin).try_normalize()?),
+            None => None,
+        };
+        let chain = self.chain.as_ref().map(|c| crate::Chain { end: f(c.end), top: f(c.top), settings: c.settings });
+        let guide = Self { origin, direction, chain };
+        guide.valid().then_some(guide)
+    }
+
+    pub fn shift(&mut self, offset: DVec3) {
+        self.origin += offset;
+        if let Some(chain) = &mut self.chain {
+            chain.end += offset;
+            chain.top += offset;
+        }
+    }
+
+    /// The points that say how much room the guide takes; a line has no end.
+    pub fn extent(&self) -> Vec<DVec3> {
+        if self.chain.is_some() { self.points() } else { vec![self.origin] }
+    }
+
+    /// What is seen of a line or a chain, for drawing and picking; empty for a point.
+    pub fn screen_lines(&self, camera: &Camera, size: DVec2) -> Vec<(DVec2, DVec2)> {
+        if self.chain.is_none() {
+            return self.screen_segment(camera, size).into_iter().collect();
+        }
+        screen_curve(&self.points(), camera, size)
+    }
+
+    pub fn is_point(&self) -> bool {
+        self.direction.is_none() && self.chain.is_none()
+    }
+
     pub fn valid(&self) -> bool {
         self.origin.is_finite()
             && self.origin.abs().max_element() <= 1e10
             && self
                 .direction
                 .is_none_or(|d| d.is_finite() && (d.length() - 1.).abs() < 1e-7)
+            && self.chain.as_ref().is_none_or(|chain| self.direction.is_none() && chain.valid(self.origin))
     }
+}
+
+/// Every fourth point of a curve is enough for the eye.
+pub fn screen_curve(points: &[DVec3], camera: &Camera, size: DVec2) -> Vec<(DVec2, DVec2)> {
+    let points: Vec<_> = points.iter().step_by(4).collect();
+    points.windows(2).filter_map(|p| camera.segment(*p[0], *p[1], size)).collect()
 }
 
 impl Model {
@@ -47,6 +93,13 @@ impl Model {
         origin: DVec3,
         direction: Option<DVec3>,
     ) -> Result<u64, &'static str> {
+        let direction = direction
+            .map(|d| d.try_normalize().ok_or(tr!("core.guides.choose_a_direction_for_the_guide")))
+            .transpose()?;
+        self.insert_guide(ConstructionGuide { origin, direction, chain: None })
+    }
+
+    pub(crate) fn insert_guide(&mut self, guide: ConstructionGuide) -> Result<u64, &'static str> {
         if let Some(context) = self.edit_context {
             if !self.objects.contains_key(&context)
                 || self
@@ -54,16 +107,12 @@ impl Model {
                     .iter()
                     .any(|id| !matches!(self.objects[id].kind, crate::ObjectKind::Group))
             {
-                return self.edit_in_context(|model| model.add_guide(origin, direction));
+                return self.edit_in_context(|model| model.insert_guide(guide));
             }
             if self.is_locked(context) {
                 return Err(tr!("core.edit_context.unlock_the_object_before_editing_it"));
             }
         }
-        let direction = direction
-            .map(|d| d.try_normalize().ok_or(tr!("core.guides.choose_a_direction_for_the_guide")))
-            .transpose()?;
-        let guide = ConstructionGuide { origin, direction };
         if !guide.valid() {
             return Err(tr!("core.guides.invalid_guide_coordinates"));
         }

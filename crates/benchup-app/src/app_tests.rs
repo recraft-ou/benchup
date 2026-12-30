@@ -5094,6 +5094,12 @@ fn gpu_side_table_edge_continuity() {
 }
 
 #[test]
+#[ignore = "Requires a GPU adapter; writes target/qa/chain-tool.png"]
+fn chain_tool_gpu_preview() {
+    render_snapshots(gpu_test_state(), false, Some("chain-tool"));
+}
+
+#[test]
 #[ignore = "Requires a GPU adapter; writes target/qa/species-woods.png"]
 fn gpu_renders_species_woods() {
     render_snapshots(gpu_test_state(), false, Some("species-woods"));
@@ -5650,6 +5656,25 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
                     app.measurement_click(click, &ctx);
                 }
             }
+        }
+        if snapshot == "chain-tool" {
+            egui::Popup::close_all(&ctx);
+            app.doc = Document::default();
+            app.inspector = true;
+            app.notice = None;
+            app.selected.clear();
+            // A bent: two leaning legs, selected together with a chain.
+            for (from, to) in [(-2.8, -0.2), (2.8, 0.2)] {
+                let base = [from, from + 0.25, to + 0.25, to].map(|x| x - 0.125);
+                let corners = [(base[0], 0.), (base[1], 0.), (base[2], 3.4), (base[3], 3.4)].map(|(x, z)| DVec3::new(x, 0., z));
+                for i in 0..4 { app.doc.model.add_edge(corners[i], corners[(i + 1) % 4]).unwrap(); }
+            }
+            app.doc.camera.target = DVec3::new(0., 0., 1.4);
+            app.set_tool(Tool::Select);
+            let settings = benchup_core::ChainSettings { ridge: 0.25, one_side_lighter: true, ..Default::default() };
+            let chain = app.doc.model.add_chain(DVec3::X * -2.7, DVec3::X * 2.7, 2.2, settings).unwrap();
+            app.selected = BTreeSet::from([chain]);
+            app.selected.extend(app.doc.model.faces.keys().copied());
         }
         if snapshot.starts_with("solid-") || snapshot == "flip-planes" {
             egui::Popup::close_all(&ctx);

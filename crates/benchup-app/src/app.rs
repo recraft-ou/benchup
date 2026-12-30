@@ -73,6 +73,8 @@ mod app_updates;
 mod arc_tool;
 #[path = "construction_guides.rs"]
 mod construction_guides;
+#[path = "chain_inspector.rs"]
+mod chain_inspector;
 #[path = "clipboard.rs"]
 mod clipboard;
 #[path = "context_menu.rs"]
@@ -621,6 +623,9 @@ pub struct BenchUpApp {
     last_move_copy: Option<MoveCopy>,
     measurement: Option<measurement_tools::Measurement>,
     create_guides: bool,
+    /// What the next chain carries and shows.
+    chain_settings: benchup_core::ChainSettings,
+    chain_fit_cache: Option<chain_inspector::FitCache>,
     guide_modifier_down: bool,
     guide_toggle_pending: bool,
     text_editor: Option<text_tools::TextEditor>,
@@ -897,6 +902,8 @@ impl BenchUpApp {
             last_move_copy: None,
             measurement: None,
             create_guides: true,
+            chain_settings: Default::default(),
+            chain_fit_cache: None,
             guide_modifier_down: false,
             guide_toggle_pending: false,
             text_editor: None,
@@ -2124,6 +2131,9 @@ impl BenchUpApp {
             && self.selected.contains(&id)
             && let Some(guide) = self.doc.model.guides.get(&id)
         {
+            if let Some((point, exact)) = guide.chain_at(&self.doc.camera, dv(self.viewport.size()), dv(pos - self.viewport.min), 8., |_| true) {
+                return Some(Snap { point, kind: if exact { Inference::GuidePoint } else { Inference::OnGuide } });
+            }
             let ray = self
                 .doc
                 .camera
@@ -5366,6 +5376,7 @@ impl BenchUpApp {
         self.cut_allowance_field(ui);
         self.solid_inspector(ui);
         self.measurement_inspector(ui);
+        self.chain_inspector(ui);
         self.text_entity_info(ui);
         self.selection_geometry_properties(ui, revision);
         if self
@@ -5996,10 +6007,11 @@ impl BenchUpApp {
                 if self.doc.model.is_hidden(*id) || self.doc.model.is_locked(*id) {
                     return None;
                 }
-                let hit = if guide.direction.is_some() {
+                let hit = if !guide.is_point() {
                     guide
-                        .screen_segment(&self.doc.camera, size)
-                        .is_some_and(|(c, d)| selection::segment_distance(a, b, c, d) < 9.)
+                        .screen_lines(&self.doc.camera, size)
+                        .into_iter()
+                        .any(|(c, d)| selection::segment_distance(a, b, c, d) < 9.)
                 } else {
                     self.doc
                         .camera
@@ -7064,6 +7076,7 @@ impl BenchUpApp {
                                 },
                                 Tool::TapeMeasure
                                 | Tool::Protractor
+                                | Tool::Chain
                                 | Tool::Dimensions
                                 | Tool::Text => GestureKind::Measure,
                                 Tool::GrainDirection => GestureKind::GrainDirection,
@@ -8095,7 +8108,7 @@ impl BenchUpApp {
             && self.grain_anchor.is_none()
             && self.paste_preview.is_none()
             && (self.measurement.is_none()
-                || matches!(self.tool, Tool::TapeMeasure | Tool::Protractor))
+                || matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain))
             && self.text_editor.is_none())
         .then(|| renderer::SceneKey {
             stage_joint,

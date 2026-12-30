@@ -158,6 +158,7 @@ pub const SECTIONS: &[&str] = &[
     "joints",
     "dimensions",
     "texts",
+    "guides",
     "tags",
     "stock",
     "loose_geometry",
@@ -758,11 +759,15 @@ pub fn summary_with(
     if profiles > 0 {
         out["profile_count"] = json!(profiles);
     }
+    if !model.guides.is_empty() {
+        out["guides"] = model.guides.keys().take(MAX_LISTED_ANNOTATIONS).filter_map(|id| guide_json(model, *id)).collect();
+    }
     if let Some(map) = out.as_object_mut() {
         for (section, keys) in [
             ("joints", &["joints"][..]),
             ("dimensions", &["dimensions"]),
             ("texts", &["texts"]),
+            ("guides", &["guides"]),
             ("tags", &["tags"]),
             ("stock", &["stock_catalog"]),
             ("loose_geometry", &["loose_geometry"]),
@@ -997,6 +1002,26 @@ pub fn describe(model: &Model, id: u64) -> Option<Value> {
 }
 
 /// A dimension (its points and measured length) or a text note (its anchor and text).
+/// How add_chain names what a chain carries.
+pub fn chain_load(chain: &benchup_core::Chain) -> &'static str {
+    if chain.settings.own_weight { "own_weight" } else { "even" }
+}
+pub fn guide_json(model: &Model, id: u64) -> Option<Value> {
+    let guide = model.guides.get(&id)?;
+    let Some(chain) = &guide.chain else {
+        let mut entry = json!({"id": id, "kind": "point", "origin_mm": point_mm(guide.origin)});
+        if let Some(d) = guide.direction {
+            entry["kind"] = json!("line");
+            entry["direction"] = json!([d.x, d.y, d.z]);
+        }
+        return Some(entry);
+    };
+    Some(json!({
+        "id": id, "kind": "chain", "start_mm": point_mm(guide.origin), "end_mm": point_mm(chain.end), "top_mm": point_mm(chain.top),
+        "width_mm": mm(guide.chain_width()?), "height_mm": mm(guide.chain_height()?), "load": chain_load(chain),
+        "ridge_percent": (chain.settings.ridge * 1e4).round() / 100., "one_side_lighter": chain.settings.one_side_lighter, "marks": chain.settings.marks,
+    }))
+}
 pub fn annotation_json(model: &Model, id: u64) -> Option<Value> {
     if let Some(dimension) = model.dimensions.get(&id) {
         let (a, b) = dimension.points(model);

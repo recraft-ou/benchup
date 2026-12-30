@@ -60,6 +60,7 @@ impl BenchUpApp {
             &self.face_cache, &self.entity_cache, &self.doc.camera, size, point, &BTreeSet::new(),
         );
         let mut nearby = vec![];
+        let (mut chain, mut crossing) = (None, None);
         for (_, guide) in self.doc.model.guides.iter().filter(|(id, _)| {
             !self.doc.model.is_hidden(**id)
                 && self
@@ -67,6 +68,25 @@ impl BenchUpApp {
                     .as_ref()
                     .is_none_or(|edit| !edit.snap_excluded.contains(id))
         }) {
+            if guide.chain.is_some() {
+                // A plane or an axis crosses the curve at points of its own.
+                let on_lock = |p: DVec3| start.zip(constraint).is_none_or(|(start, c)| c.contains(p - start));
+                let hit = guide.chain_at(&self.doc.camera, size, cursor, 8., |p| on_lock(p) && visible(p));
+                let plane = matches!(start.zip(constraint), Some((_, AxisConstraint::Plane(_))));
+                if let Some((point, exact)) = hit.filter(|(_, exact)| *exact || !plane) {
+                    chain.get_or_insert(Snap { point, kind: if exact { Inference::GuidePoint } else { Inference::OnGuide } });
+                } else if let Some((start, AxisConstraint::Plane(normal))) = start.zip(constraint) {
+                    let side = |p: DVec3| (p - start).dot(normal.vector());
+                    crossing = crossing.or_else(|| guide.points().windows(2).find_map(|p| {
+                        let (a, b) = (side(p[0]), side(p[1]));
+                        if a * b > 0. || a == b { return None; }
+                        let point = p[0] + (p[1] - p[0]) * (a / (a - b));
+                        let near = self.doc.camera.project(point, size)?.distance(cursor) < 8.;
+                        (near && visible(point)).then_some(Snap { point, kind: Inference::OnGuide })
+                    }));
+                }
+                continue;
+            }
             let point = match guide.direction {
                 None => guide.origin,
                 Some(direction) => match start.zip(constraint) {
@@ -147,6 +167,9 @@ impl BenchUpApp {
                 }
             }
         }
+        if let Some(snap) = chain.filter(|s| s.kind == Inference::GuidePoint) {
+            return Some(snap);
+        }
         nearby
             .into_iter()
             .min_by(|a, b| {
@@ -163,6 +186,8 @@ impl BenchUpApp {
                     Inference::GuidePoint
                 },
             })
+            .or(chain)
+            .or(crossing)
     }
 
     pub(super) fn tape_reference_direction(&self, snap: Snap) -> Option<DVec3> {
@@ -257,13 +282,13 @@ impl BenchUpApp {
                     continue;
                 }
                 let mut guide = guide.clone();
-                guide.origin += offset;
+                guide.shift(offset);
                 self.paint_construction_guide(p, rect, &guide, GUIDE_COLOR, 1.5);
             }
         }
         if self.history_preview.is_none()
-            && self.create_guides
-            && matches!(self.tool, Tool::TapeMeasure | Tool::Protractor)
+            && (self.tool == Tool::Chain
+                || self.create_guides && matches!(self.tool, Tool::TapeMeasure | Tool::Protractor))
             && self
                 .measurement
                 .as_ref()
@@ -284,7 +309,31 @@ impl BenchUpApp {
     ) {
         let camera = &self.doc.camera;
         let size = dv(rect.size());
-        if guide.direction.is_some() {
+        if guide.chain.is_some() {
+            let dashed = |points: &[DVec3], width: f32| {
+                let mut path: Vec<Pos2> = vec![];
+                for (a, b) in benchup_core::guides::screen_curve(points, camera, size) {
+                    let (a, b) = (rect.min + pv(a), rect.min + pv(b));
+                    if path.last().is_none_or(|last| last.distance(a) > 0.01) {
+                        p.extend(egui::Shape::dashed_line(&path, Stroke::new(width, color), 6., 4.));
+                        path = vec![a];
+                    }
+                    path.push(b);
+                }
+                p.extend(egui::Shape::dashed_line(&path, Stroke::new(width, color), 6., 4.));
+            };
+            dashed(&guide.points(), width);
+            for curve in guide.lighter().into_iter().flatten() {
+                dashed(&curve, width * 0.5);
+            }
+            for mark in guide.marks() {
+                if let Some(at) = camera.project(mark, size) {
+                    let at = rect.min + pv(at);
+                    p.line_segment([at - egui::vec2(3., 0.), at + egui::vec2(3., 0.)], Stroke::new(1., color));
+                    p.line_segment([at - egui::vec2(0., 3.), at + egui::vec2(0., 3.)], Stroke::new(1., color));
+                }
+            }
+        } else if guide.direction.is_some() {
             if let Some((a, b)) = guide.screen_segment(camera, size) {
                 p.extend(egui::Shape::dashed_line(
                     &[rect.min + pv(a), rect.min + pv(b)],

@@ -140,6 +140,8 @@ pub struct MeasurementGeometry {
     pub points: Vec<(u64, DVec3)>,
     pub segments: Vec<(u64, DVec3, DVec3)>,
     pub guide_points: Vec<(u64, DVec3)>,
+    /// The pieces of chains.
+    pub guide_segments: Vec<(u64, DVec3, DVec3)>,
     pub lines: Vec<(u64, DVec3, DVec3)>,
 }
 impl MeasurementGeometry {
@@ -163,7 +165,8 @@ impl MeasurementGeometry {
             }
         }
         for (&id, guide) in &model.guides {
-            result.guide_points.push((id, guide.origin));
+            result.guide_points.extend(guide.snap_points().into_iter().map(|p| (id, p)));
+            result.guide_segments.extend(guide.points().windows(2).map(|p| (id, p[0], p[1])));
             if let Some(direction) = guide.direction { result.lines.push((id, guide.origin, direction)); }
         }
         for &(id, a, b) in &result.segments { result.points.push((id, (a + b) * 0.5)); }
@@ -1098,6 +1101,7 @@ pub fn infer_with_constraint(
     }
     if let Some(measurements) = measurements {
         let segment = measurements.segments.iter().filter(|_| measurements_enabled)
+            .chain(measurements.guide_segments.iter().filter(|_| guides_enabled))
             .map(|&(id, a, b)| (id, a, b - a, true))
             .chain(measurements.lines.iter().filter(|_| guides_enabled)
                 .map(|&(id, a, direction)| (id, a, direction, false)))

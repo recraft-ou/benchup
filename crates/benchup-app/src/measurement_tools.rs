@@ -27,23 +27,61 @@ impl BenchUpApp {
                 reference.or_else(|| (*end - *start).try_normalize())?,
             ),
             (Tool::Protractor, [center, _, end]) => (*center, (*end - *center).try_normalize()?),
+            (Tool::Chain, [start, end, top]) => {
+                let height = top.z - (start.z + end.z) * 0.5;
+                return benchup_core::ConstructionGuide::chain_between(*start, *end, height, self.chain_settings).ok();
+            }
             _ => return None,
         };
         Some(benchup_core::ConstructionGuide {
             origin,
             direction: Some(direction),
+            chain: None,
         })
     }
 
+    /// How many points complete a guide or an angle.
+    fn measurement_clicks(&self) -> usize {
+        if matches!(self.tool, Tool::Protractor | Tool::Chain) { 3 } else { 2 }
+    }
+
     pub(super) fn measurement_precision_available(&self) -> bool {
-        matches!(self.tool, Tool::TapeMeasure | Tool::Protractor)
+        matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain)
             && self.measurement.as_ref().is_some_and(|m| {
                 (!m.complete || m.guide_id.is_some() || m.dimension_id.is_some())
-                    && m.points.len() >= if self.tool == Tool::Protractor { 2 } else { 1 }
+                    && m.points.len() + 1 >= self.measurement_clicks()
             })
     }
 
+    /// Add the drawn chain, or give the one just drawn its typed height.
+    fn finish_chain(&mut self, ctx: &egui::Context) {
+        let Some(mut m) = self.measurement.clone().filter(|m| m.complete) else { return; };
+        let [start, end, top] = m.points[..] else { return; };
+        let height = top.z - (start.z + end.z) * 0.5;
+        let before = self.doc.model.clone();
+        let drawn = m.guide_id.filter(|id| before.guides.contains_key(id));
+        let result = match drawn {
+            Some(id) => self.doc.model.set_chain(id, start, end, height, self.chain_settings).map(|()| id),
+            None => self.doc.model.add_chain(start, end, height, self.chain_settings),
+        };
+        match result {
+            Ok(id) => {
+                self.finish_edit(if drawn.is_some() { tr!("chain.change") } else { tr!("chain.add") }, before, ctx);
+                if !self.doc.model.guides.contains_key(&id) { return; }
+                self.doc.display.guides = true;
+                self.selected = BTreeSet::from([id]);
+                m.guide_id = Some(id);
+                self.measurement = Some(m);
+            }
+            Err(message) => {
+                self.measurement = None;
+                self.say(ctx, message);
+            }
+        }
+    }
+
     fn finish_measurement(&mut self, ctx: &egui::Context) {
+        if self.tool == Tool::Chain { return self.finish_chain(ctx); }
         let Some(mut m) = self.measurement.clone().filter(|m| m.complete) else { return; };
         let angular = self.tool == Tool::Protractor;
         if !angular && !self.create_guides { return; }
@@ -98,8 +136,8 @@ impl BenchUpApp {
                 return;
             }
         };
+        let count = self.measurement_clicks();
         let m = self.measurement.as_mut().unwrap();
-        let count = if self.tool == Tool::Protractor { 3 } else { 2 };
         m.points.truncate(count - 1);
         m.points.push(point);
         m.complete = true;
@@ -126,6 +164,9 @@ impl BenchUpApp {
                 1.
             };
             Ok(origin + glam::DQuat::from_axis_angle(normal, angle * sign) * baseline)
+        } else if self.tool == Tool::Chain {
+            let height = precision::positive_length(&self.length_input, self.doc.display.units.length)?;
+            Ok((origin + m.points[1]) * 0.5 + DVec3::Z * height)
         } else {
             let length =
                 precision::positive_length(&self.length_input, self.doc.display.units.length)?;
@@ -240,6 +281,10 @@ impl BenchUpApp {
             .map(|m| m.points.as_slice())
             .unwrap_or(&[]);
         let cursor = dv(pos - self.viewport.min);
+        if let (Tool::Chain, [start, end]) = (self.tool, points) {
+            self.snap = self.chain_top(pos, *start, *end);
+            return;
+        }
         self.snap = self.infer_snap(
             pos,
             points.first().copied(),
@@ -320,6 +365,36 @@ impl BenchUpApp {
         }
         self.update_drawing_inference(pos);
         self.apply_grid_snap();
+    }
+
+    /// The crown stands straight above the middle, as high as the pointer in the
+    /// upright plane through the feet, or as what the pointer catches.
+    fn chain_top(&mut self, pos: Pos2, start: DVec3, end: DVec3) -> Option<Snap> {
+        let middle = (start + end) * 0.5;
+        let caught = self.infer_snap(pos, None, None, false).filter(|s| matches!(s.kind,
+            Inference::Endpoint | Inference::Midpoint | Inference::FaceCenter | Inference::Origin
+            | Inference::OnEdge | Inference::OnGuide | Inference::GuidePoint));
+        let (z, kind) = if let Some(snap) = caught {
+            (snap.point.z, snap.kind)
+        } else {
+            let ray = self.doc.camera.ray(dv(pos - self.viewport.min), dv(self.viewport.size()));
+            let normal = (end - start).cross(DVec3::Z).normalize();
+            let facing = ray.direction.dot(normal);
+            // Seen from its side the plane is a line; the height is still clear.
+            let z = if facing.abs() > 1e-3 {
+                let t = (middle - ray.origin).dot(normal) / facing;
+                (t > 0.).then(|| (ray.origin + ray.direction * t).z)?
+            } else {
+                ray.axis(middle, DVec3::Z)?.z
+            };
+            if self.snap_to_grid {
+                let step = grid::configured_spacing(&self.doc.camera, &self.doc.display);
+                ((z / step).round() * step, Inference::Plane)
+            } else {
+                (z, Inference::Plane)
+            }
+        };
+        Some(Snap { point: middle.with_z(z), kind })
     }
 
     pub(super) fn measurement_click(&mut self, pos: Pos2, ctx: &egui::Context) {
@@ -411,6 +486,15 @@ impl BenchUpApp {
             );
             return;
         }
+        if let (Tool::Chain, Some(start)) = (self.tool, m.points.first().copied()) {
+            let end = m.points.get(1).copied().unwrap_or(snap.point);
+            // The same checks as for a finished chain, before the click counts.
+            let height = if m.points.len() == 2 { snap.point.z - (start.z + end.z) * 0.5 } else { 1. };
+            if let Err(message) = benchup_core::ConstructionGuide::chain_between(start, end, height, self.chain_settings) {
+                self.say(ctx, message);
+                return;
+            }
+        }
         m.points.push(snap.point);
         if self.tool == Tool::Protractor && m.points.len() == 2 {
             let baseline = (m.points[1] - m.points[0]).normalize();
@@ -424,7 +508,7 @@ impl BenchUpApp {
             }
         }
         m.complete = (self.tool == Tool::TapeMeasure && m.points.len() == 2)
-            || (self.tool == Tool::Protractor && m.points.len() == 3);
+            || (matches!(self.tool, Tool::Protractor | Tool::Chain) && m.points.len() == 3);
         if m.complete {
             self.finish_measurement(ctx);
             self.reset_axis_locks_after_action();
@@ -437,7 +521,7 @@ impl BenchUpApp {
             return vec![];
         };
         let mut points = m.points.clone();
-        if !m.complete && points.len() < if self.tool == Tool::Protractor { 3 } else { 2 } {
+        if !m.complete && points.len() < self.measurement_clicks() {
             if let Some(snap) = self.snap {
                 points.push(snap.point);
             }
@@ -446,7 +530,7 @@ impl BenchUpApp {
             && !self.length_input.trim().is_empty()
             && let Ok(endpoint) = self.precise_measurement_endpoint()
         {
-            let count = if self.tool == Tool::Protractor { 3 } else { 2 };
+            let count = self.measurement_clicks();
             points.truncate(count - 1);
             points.push(endpoint);
         }
@@ -488,6 +572,8 @@ impl BenchUpApp {
                 .then(|| angle_degrees(points[0], points[1], points[2]))
                 .flatten()
                 .map(|angle| self.doc.display.units.format_angle(angle))
+        } else if let (Tool::Chain, [start, end, top]) = (self.tool, points.as_slice()) {
+            Some(self.doc.display.units.format_length(top.z - (start.z + end.z) * 0.5))
         } else {
             (points.len() >= 2).then(|| {
                 self.doc
@@ -528,6 +614,9 @@ impl BenchUpApp {
         let Some(m) = &self.measurement else {
             return self.tool.instructions();
         };
+        if m.complete && self.tool == Tool::Chain {
+            return tr!("chain.added_type_a_height_to_adjust");
+        }
         if m.complete {
             return tr!("measurement_tools.measurement_complete_click_to_start_another_esc_to");
         }
@@ -542,6 +631,8 @@ impl BenchUpApp {
                 tr!("measurement_tools.click_a_baseline_point_arrow_keys_lock_axes")
             }
             (Tool::Protractor, 2) => tr!("measurement_tools.click_the_angle_point_arrow_keys_lock_axes"),
+            (Tool::Chain, 1) => tr!("chain.click_the_other_foot"),
+            (Tool::Chain, 2) => tr!("chain.click_the_crown_or_type_the_height"),
             (Tool::Dimensions, 1) => {
                 tr!("measurement_tools.click_the_second_endpoint_arrow_keys_align_x")
             }
@@ -737,7 +828,11 @@ impl BenchUpApp {
                     }
                 }
             }
-        } else if self.doc.display.dimensions && self.tool == Tool::TapeMeasure && points.len() == 2 {
+        } else if let (Tool::Chain, [_, _, top]) = (self.tool, points.as_slice()) {
+            if let Some((at, height)) = screen(*top).zip(self.measurement_value()) {
+                measurement_label(p, at + egui::vec2(0., -14.), height, colors.green);
+            }
+        } else if self.doc.display.dimensions && matches!(self.tool, Tool::TapeMeasure | Tool::Chain) && points.len() == 2 {
             segment(points[0], points[1]);
             if let Some(mid) = screen((points[0] + points[1]) * 0.5) {
                 measurement_label(

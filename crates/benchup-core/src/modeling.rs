@@ -63,7 +63,7 @@ impl Model {
                 entities
                     .iter()
                     .filter_map(|id| self.guides.get(id))
-                    .map(|g| g.origin),
+                    .flat_map(|g| g.extent()),
             )
             .map(transform);
         let first = points.next()?;
@@ -128,18 +128,9 @@ impl Model {
             return Err(tr!("core.modeling.unlock_the_connected_geometry_before_editing_it"));
         }
         for id in guides {
-            let source = &self.guides[&id];
-            let origin = f(source.origin);
-            let direction = source
-                .direction
-                .map(|d| {
-                    (f(source.origin + d) - origin)
-                        .try_normalize()
-                        .ok_or(tr!("core.modeling.this_change_would_collapse_a_guide"))
-                })
-                .transpose()?;
-            self.guides
-                .insert(id, crate::ConstructionGuide { origin, direction });
+            let guide = self.guides[&id].map(&f)
+                .ok_or(tr!("core.modeling.this_change_would_collapse_a_guide"))?;
+            self.guides.insert(id, guide);
         }
         for id in dimensions {
             let d = &self.dimensions[&id];
@@ -1495,12 +1486,7 @@ impl MovePreview {
             }
         }
         for (id, source) in &self.guides {
-            let mut guide = source.clone();
-            guide.origin += delta;
-            if !guide.valid() {
-                return Err(invalid);
-            }
-            preview.guides.insert(*id, guide);
+            preview.guides.insert(*id, source.map(|p| p + delta).ok_or(invalid)?);
         }
         for &(id, frame) in &self.objects {
             preview.objects.get_mut(&id).unwrap().transform = Some(frame.translated(delta));
@@ -1726,20 +1712,7 @@ impl ScalePreview {
             text.offset = scale(points[1]) - text.anchor.point;
         }
         for (id, source) in &self.affected.guides {
-            let mut guide = source.clone();
-            guide.origin = scale(source.origin);
-            guide.direction = source
-                .direction
-                .map(|direction| {
-                    (scale(source.origin + direction) - guide.origin)
-                        .try_normalize()
-                        .ok_or(invalid)
-                })
-                .transpose()?;
-            if !guide.valid() {
-                return Err(invalid);
-            }
-            preview.guides.insert(*id, guide);
+            preview.guides.insert(*id, source.map(&scale).ok_or(invalid)?);
         }
         for &(id, frame) in &self.affected.objects {
             let scaled = if constraint.is_none() {

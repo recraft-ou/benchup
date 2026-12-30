@@ -36,7 +36,7 @@ pub(super) struct HiddenArgs {
 }
 
 /// Ids of existing objects; unlike `objects`, hidden ones and any level are fine.
-fn any_objects(model: &Model, ids: &[u64]) -> Result<BTreeSet<u64>, Fail> {
+pub(super) fn any_objects(model: &Model, ids: &[u64]) -> Result<BTreeSet<u64>, Fail> {
     if ids.is_empty() || ids.len() > MAX_IDS {
         return Err(fail(format!("give 1 to {MAX_IDS} ids"), "A group stands for every part inside it."));
     }

@@ -19,6 +19,7 @@ pub mod edit_context;
 pub mod faces;
 mod history;
 mod import_geometry;
+pub mod chain;
 pub mod guides;
 pub mod inference;
 pub mod measurements;
@@ -39,6 +40,7 @@ pub mod units;
 
 pub use annotations::TextAnnotation;
 pub use weld::Welded;
+pub use chain::{Chain, ChainFit, ChainSettings};
 pub use guides::ConstructionGuide;
 pub use camera::{Camera, CameraView, Projection, Ray, StandardView};
 pub use display::{DisplaySettings, FaceStyle};
@@ -115,6 +117,7 @@ pub enum Tool {
     WoodGlue,
     Router,
     Clean,
+    Chain,
 }
 
 impl Tool {
@@ -130,10 +133,11 @@ impl Tool {
         Self::SOLID.contains(&self)
     }
 
-    pub const MEASURING: [Self; 4] = [
+    pub const MEASURING: [Self; 5] = [
         Self::Dimensions,
         Self::TapeMeasure,
         Self::Protractor,
+        Self::Chain,
         Self::Text,
     ];
     pub fn is_measuring(self) -> bool {
@@ -141,9 +145,10 @@ impl Tool {
     }
     // Menu placement is separate from interaction: Image uses rectangle
     // inference, while appearing with Text and the measurement tools.
-    pub const MEASUREMENT_MENU: [Self; 4] = [
+    pub const MEASUREMENT_MENU: [Self; 5] = [
         Self::Dimensions,
         Self::Protractor,
+        Self::Chain,
         Self::Text,
         Self::Image,
     ];
@@ -174,7 +179,7 @@ impl Tool {
     pub fn is_advanced(self) -> bool {
         Self::ADVANCED_GROUPS.iter().any(|group| group.contains(&self))
     }
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::Select,
         Self::Line,
         Self::Rectangle,
@@ -196,6 +201,7 @@ impl Tool {
         Self::Paint,
         Self::TapeMeasure,
         Self::Protractor,
+        Self::Chain,
         Self::Text,
         Self::Image,
         Self::Dimensions,
@@ -243,6 +249,7 @@ impl Tool {
             Self::Paint => tr!("tools.paint"),
             Self::TapeMeasure => tr!("tools.tape_measure"),
             Self::Protractor => tr!("tools.protractor"),
+            Self::Chain => tr!("tools.chain"),
             Self::Dimensions => tr!("tools.dimensions"),
             Self::Text => tr!("tools.text"),
             Self::Erase => tr!("tools.erase"),
@@ -279,7 +286,7 @@ impl Tool {
             Self::TapeMeasure => "T",
             Self::Protractor => "A",
             Self::Dimensions => "I",
-            Self::Arc | Self::Text | Self::GrainDirection | Self::Walk | Self::WoodGlue | Self::Router | Self::Clean => "",
+            Self::Arc | Self::Text | Self::GrainDirection | Self::Walk | Self::WoodGlue | Self::Router | Self::Clean | Self::Chain => "",
             Self::Erase => "E",
             Self::Orbit => "O",
         }
@@ -334,6 +341,7 @@ impl Tool {
             Self::Protractor => {
                 tr!("tools.click_a_center_a_baseline_then_an_angle")
             }
+            Self::Chain => tr!("tools.click_two_feet_then_the_crown"),
             Self::Dimensions => {
                 tr!("tools.click_two_endpoints_then_click_to_place_the")
             }

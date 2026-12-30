@@ -122,6 +122,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("check_parts", false),
     ("get_cut_list", false),
     ("get_guide", false),
+    ("measure_chain", false),
     ("get_estimate", false),
     ("get_cutting_plan", false),
     ("set_cutting_options", false),
@@ -189,6 +190,8 @@ const TOOLS: &[(&str, bool)] = &[
     ("remove_glue", true),
     ("add_dimension", true),
     ("add_text", true),
+    ("add_chain", true),
+    ("set_chain", true),
     ("select", false),
     ("enter_object", false),
     ("exit_to_root", false),
@@ -408,7 +411,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     let mut list = vec![
         def(
             "get_scene",
-            "Return the scene summary (objects, selection, stock, joints, dimensions, texts). Lengths are in mm. Filters keep it small on big projects: ids lists only those objects and what is inside them; depth limits nesting (0 = top level only, or only the given ids); fields picks object fields (id is always included); sections picks the parts of the summary.",
+            "Return the scene summary (objects, selection, stock, joints, dimensions, texts, guides). Lengths are in mm. Filters keep it small on big projects: ids lists only those objects and what is inside them; depth limits nesting (0 = top level only, or only the given ids); fields picks object fields (id is always included); sections picks the parts of the summary.",
             json!({"ids": ids(), "depth": {"type": "integer", "minimum": 0, "maximum": 64},
                 "fields": {"type": "array", "items": {"type": "string", "enum": scene::OBJECT_FIELDS}},
                 "sections": {"type": "array", "items": {"type": "string", "enum": scene::SECTIONS}}}),
@@ -687,6 +690,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     list.extend(imports::definitions());
     list.extend(images::definitions());
     list.extend(parts::definitions());
+    list.extend(chains::definitions());
     list
 }
 
@@ -2375,6 +2379,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
             }
             read(crate::review::check(model))
         }
+        "measure_chain" => chains::measure_chain(model, parse(arguments)?),
         "check_parts" => parts::check_parts(model, &parse(arguments)?),
         "get_cut_list" => {
             parse::<Empty>(arguments)?;
@@ -2410,6 +2415,8 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "flip_joint" => flip_joint(model, env, parse(arguments)?),
         "add_dimension" => add_dimension(model, parse(arguments)?),
         "add_text" => add_text(model, parse(arguments)?),
+        "add_chain" => chains::add_chain(model, parse(arguments)?),
+        "set_chain" => chains::set_chain(model, parse(arguments)?),
         "get_estimate" => more::get_estimate(model, parse(arguments)?),
         "measure_space" => more::measure_space(model, parse(arguments)?),
         "find_surfaces" => more::find_surfaces(model, parse(arguments)?),
@@ -2503,6 +2510,7 @@ const CREATING: &[&str] = &[
     "draw_polyline",
     "add_dimension",
     "add_text",
+    "add_chain",
 ];
 /// Editing tools that open the group around their targets by themselves.
 const AUTO_SCOPE: &[&str] = &[
@@ -2542,6 +2550,7 @@ const AUTO_SCOPE: &[&str] = &[
     "split",
     "mirror",
     "split_by_plane",
+    "set_chain",
 ];
 
 /// The group to open so that all `ids` are editable, if they share one that is
@@ -2920,6 +2929,8 @@ mod imports;
 mod images;
 #[path = "ops_parts.rs"]
 mod parts;
+#[path = "ops_chain.rs"]
+mod chains;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]
@@ -2944,3 +2955,7 @@ mod images_tests;
 #[cfg(test)]
 #[path = "ops_parts_tests.rs"]
 mod parts_tests;
+
+#[cfg(test)]
+#[path = "ops_chain_tests.rs"]
+mod chain_tests;

@@ -48,11 +48,12 @@ pub fn pick_guide(
         .filter(|(id, _)| !model.is_hidden(**id))
         .filter_map(|(id, guide)| {
             let context = model.entity_in_context(*id)?;
-            let distance = if guide.direction.is_some() {
-                let (a, b) = guide.screen_segment(camera, size)?;
-                distance_to_segment(point, a, b)
-            } else {
+            let distance = if guide.is_point() {
                 camera.project(guide.origin, size)?.distance(point)
+            } else {
+                guide.screen_lines(camera, size).into_iter()
+                    .map(|(a, b)| distance_to_segment(point, a, b))
+                    .min_by(f64::total_cmp)?
             };
             (distance <= radius).then_some((context, distance))
         })
@@ -388,12 +389,11 @@ pub fn box_select_with_state(
     for (&id, guide) in &model.guides {
         record(id, state(id), &mut groups, &mut selected, || {
             include_guides
-                && if guide.direction.is_some() {
-                    guide
-                        .screen_segment(camera, size)
-                        .is_some_and(|(a, b)| intersects_rect(a, b, lo, hi))
-                } else {
+                && if guide.is_point() {
                     view.project(guide.origin).is_some_and(inside)
+                } else {
+                    guide.screen_lines(camera, size).into_iter()
+                        .any(|(a, b)| intersects_rect(a, b, lo, hi))
                 }
         });
     }

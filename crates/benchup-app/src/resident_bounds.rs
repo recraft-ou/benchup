@@ -57,7 +57,7 @@ pub(super) struct Index {
     parents: HashMap<u64, Option<u64>>,
     objects: HashMap<u64, Aabb>,
     items: HashMap<u64, (Option<u64>, Aabb)>,
-    guides: HashMap<u64, DVec3>,
+    guides: HashMap<u64, Aabb>,
     guide_bounds: Node,
 }
 impl Index {
@@ -180,16 +180,16 @@ impl Index {
                 .guides
                 .get(&id)
                 .filter(|_| entities.get(id).displayed(display))
-                .map(|guide| guide.origin);
+                .map(|guide| guide.extent().into_iter().fold((guide.origin, guide.origin), |(lo, hi), p| (lo.min(p), hi.max(p))));
             if self.guides.get(&id).copied() == next {
                 continue;
             }
-            if let Some(point) = self.guides.remove(&id) {
-                self.guide_bounds.change((point, point), false);
+            if let Some(bounds) = self.guides.remove(&id) {
+                self.guide_bounds.change(bounds, false);
             }
-            if let Some(point) = next {
-                self.guides.insert(id, point);
-                self.guide_bounds.change((point, point), true);
+            if let Some(bounds) = next {
+                self.guides.insert(id, bounds);
+                self.guide_bounds.change(bounds, true);
             }
         }
         let removed: Vec<_> = self
