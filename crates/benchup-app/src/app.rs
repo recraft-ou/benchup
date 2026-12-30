@@ -698,6 +698,7 @@ pub struct BenchUpApp {
     cnc_sidebar: sidebar::SidebarLayout<cnc_stage::Section>,
     cnc_angles: Option<[f64; 2]>,
     cnc_selection: bool,
+    cnc_options: cnc_stage::Preferences,
     cnc_cache: Option<cnc_stage::Cache>,
     cut_list_sidebar: sidebar::SidebarLayout<cut_list_stage::CutListSection>,
     estimate_sidebar: sidebar::SidebarLayout<estimate_stage::Section>,
@@ -963,6 +964,7 @@ impl BenchUpApp {
             cnc_sidebar: Default::default(),
             cnc_angles: None,
             cnc_selection: false,
+            cnc_options: Default::default(),
             cnc_cache: None,
             cut_list_sidebar: Default::default(),
             estimate_sidebar: Default::default(),
@@ -1287,6 +1289,9 @@ impl BenchUpApp {
         self.persist_edit();
     }
     fn history_action_label(&self, redo: bool) -> Option<String> {
+        if self.main_section == MainSection::Cnc {
+            return self.cnc_history_label(redo);
+        }
         if self.main_section == MainSection::Drawings {
             return self.drawing_history_label(redo);
         }
@@ -1297,6 +1302,10 @@ impl BenchUpApp {
         }
     }
     fn undo(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.main_section == MainSection::Cnc {
+            self.cnc_undo(ctx, redo);
+            return;
+        }
         if self.main_section == MainSection::Drawings {
             self.undo_drawing(ctx, redo);
             return;
@@ -3262,7 +3271,7 @@ impl BenchUpApp {
             }
         }
         if !self.project.start_open
-            && matches!(self.main_section, MainSection::Plan | MainSection::Drawings)
+            && matches!(self.main_section, MainSection::Plan | MainSection::Drawings | MainSection::Cnc)
             && !ctx.egui_wants_keyboard_input()
         {
             for (modifiers, key, redo) in [

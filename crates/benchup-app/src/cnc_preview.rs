@@ -4,13 +4,13 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Drawing {
     id: String,
-    triangles: Vec<Vec<u32>>,
+    pub(super) triangles: Vec<Vec<u32>>,
 }
 
 impl Drawing {
     // Triangulate concave boundaries only when switching parts. A failed fill
     // leaves the exact outline visible. The report draws a single body.
-    fn prepare(&mut self, part: &Part) {
+    pub(super) fn prepare(&mut self, part: &Part) {
         if self.id == part.id {
             return;
         }

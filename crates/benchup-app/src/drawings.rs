@@ -153,6 +153,24 @@ impl Preferences {
         }
     }
 
+    fn viewport(&self) -> PaperView {
+        PaperView {zoom: self.zoom, pan: self.pan}
+    }
+
+    fn remember_view(&mut self, view: PaperView) {
+        self.zoom = view.zoom;
+        self.pan = view.pan;
+    }
+}
+
+/// Shared framing for CNC layouts and drawing pages. Pan is a fraction
+/// of the zoomed paper, so resizing a sidebar keeps the same focus.
+#[derive(Clone, Copy)]
+pub(super) struct PaperView {
+    pub zoom: f32,
+    pub pan: Vec2,
+}
+impl PaperView {
     fn zoom_at(&mut self, anchor: Vec2, fit: Vec2, scroll: f32) {
         let old = self.zoom;
         self.zoom = (old * (scroll * 0.003).exp()).clamp(MIN_PREVIEW_ZOOM, MAX_PREVIEW_ZOOM);
@@ -162,7 +180,7 @@ impl Preferences {
         }
     }
 
-    fn scroll_paper(&mut self, ui: &egui::Ui, canvas: Rect, fit: Vec2, cursor: Pos2, speed: f32) {
+    pub(super) fn scroll_paper(&mut self, ui: &egui::Ui, canvas: Rect, fit: Vec2, cursor: Pos2, speed: f32) {
         let line = ui.ctx().options(|options| options.input_options.line_scroll_speed);
         let anchor = cursor - canvas.center();
         // Use each event's modifiers. Smoothed deltas can outlive a key
@@ -199,7 +217,7 @@ impl Preferences {
         });
     }
 
-    fn paper_rect(&mut self, canvas: Rect, fit: Vec2, drag: Vec2) -> Rect {
+    pub(super) fn paper_rect(&mut self, canvas: Rect, fit: Vec2, drag: Vec2) -> Rect {
         let size = fit * (self.zoom / 100.);
         if size.min_elem() > 0. {
             // Keep at least a small strip of the sheet within reach on both axes.
@@ -977,9 +995,7 @@ impl SectionContents<Section> for Sections<'_> {
                 }
             }
             Section::Set => {
-                ui.control_checkbox(&mut self.prefs.grid_snap,tr!("settings.snap_to_grid"));
-                ui.control_slider(egui::Slider::new(&mut self.prefs.grid_mm,1.0..=50.0).step_by(1.)
-                    .suffix(" mm").text(tr!("drawings.grid_spacing")));
+                grid_settings(ui, &mut self.prefs.grid_snap, &mut self.prefs.grid_mm);
                 ui.separator();
                 ui.label(
                     RichText::new(tr!("screenshot_dialog.paper_size"))
@@ -2019,57 +2035,67 @@ pub(super) fn paint_extents(
     labels
 }
 
+pub(super) fn grid_settings(ui: &mut egui::Ui, snap: &mut bool, mm: &mut f32) {
+    ui.control_checkbox(snap, tr!("settings.snap_to_grid"));
+    ui.control_slider(egui::Slider::new(mm, 1.0..=50.0).step_by(1.)
+        .suffix(" mm").text(tr!("drawings.grid_spacing")));
+}
+
 fn preview_controls(ui: &mut egui::Ui, doc: &Document, prefs: &mut Preferences) {
-    let stacked = ui.available_width() < 450.;
-    egui::Panel::top("drawings_preview_controls")
+    let mut view = prefs.viewport();
+    let sheets = &doc.drawings.sheets;
+    let index = prefs.current;
+    let current_title = title(&sheets[index], &doc.model);
+    let label = tr!("drawings.sheet_position", current = index + 1, total = sheets.len(), title = current_title);
+    sheet_controls(ui, "drawings_preview_controls", &mut view, 0., |ui| {
+        sheet_navigation(ui, &mut prefs.current, sheets.len(), label, current_title.to_owned(),
+            |i| format!("{} · {}", i+1, title(&sheets[i], &doc.model)));
+    });
+    prefs.remember_view(view);
+}
+
+pub(super) fn sheet_controls(
+    ui: &mut egui::Ui, id: &'static str, view: &mut PaperView, extra: f32,
+    navigation: impl FnOnce(&mut egui::Ui),
+) {
+    let stacked = ui.available_width() < 450. + extra;
+    egui::Panel::top(id)
         .exact_size(if stacked { 84. } else { 47. })
         .show_separator_line(true)
-        .frame(
-            egui::Frame::new()
-                .fill(Palette::sidebar_fill(ui))
-                .inner_margin(egui::Margin::symmetric(12, 7)),
-        )
+        .frame(egui::Frame::new().fill(Palette::sidebar_fill(ui))
+            .inner_margin(egui::Margin::symmetric(12, 7)))
         .show(ui, |ui| {
             workshop_controls::controls(ui);
             ui.spacing_mut().interact_size.y = 32.;
             let width = ui.available_width();
-            let navigation_width = (if stacked { width } else { width - 254. }).min(270.);
-            let navigation = |ui: &mut egui::Ui, prefs: &mut Preferences| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(navigation_width, 32.),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| sheet_navigation(ui, doc, &mut prefs.current),
-                );
+            let navigation_width = (if stacked { width } else { width - 254. }).min(270. + extra);
+            let navigation = |ui: &mut egui::Ui| {
+                ui.allocate_ui_with_layout(egui::vec2(navigation_width, 32.),
+                    egui::Layout::left_to_right(egui::Align::Center), navigation);
             };
-            let zoom = |ui: &mut egui::Ui, prefs: &mut Preferences| {
+            let mut zoom = |ui: &mut egui::Ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    preview_zoom_controls(ui, prefs);
+                    preview_zoom_controls(ui, view);
                 });
             };
             if stacked {
-                navigation(ui, prefs);
+                navigation(ui);
                 ui.add_space(4.);
-                ui.horizontal(|ui| zoom(ui, prefs));
+                ui.horizontal(zoom);
             } else {
                 ui.horizontal(|ui| {
-                    navigation(ui, prefs);
-                    zoom(ui, prefs);
+                    navigation(ui);
+                    zoom(ui);
                 });
             }
         });
 }
 
-fn sheet_navigation(ui: &mut egui::Ui, doc: &Document, current: &mut usize) {
-    let sheets = &doc.drawings.sheets;
+pub(super) fn sheet_navigation(
+    ui: &mut egui::Ui, current: &mut usize, count: usize,
+    label: String, current_title: String, item: impl Fn(usize) -> String,
+) {
     let index = *current;
-    let count = sheets.len();
-    let current_title = title(&sheets[index], &doc.model);
-    let label = tr!(
-        "drawings.sheet_position",
-        current = index + 1,
-        total = count,
-        title = current_title
-    );
     let selector_width = (ui.available_width() - 74.).max(40.);
     crate::theme::segment_group(ui, |ui| {
         if ui
@@ -2092,12 +2118,8 @@ fn sheet_navigation(ui: &mut egui::Ui, doc: &Document, current: &mut usize) {
                     .truncate()
                     .selected_text(label)
                     .show_ui(ui, |ui| {
-                        for (i, sheet) in sheets.iter().enumerate() {
-                            ui.selectable_value(
-                                current,
-                                i,
-                                format!("{} · {}", i + 1, title(sheet, &doc.model)),
-                            );
+                        for i in 0..count {
+                            ui.selectable_value(current, i, item(i));
                         }
                     })
                     .response
@@ -2119,7 +2141,7 @@ fn sheet_navigation(ui: &mut egui::Ui, doc: &Document, current: &mut usize) {
     });
 }
 
-fn preview_zoom_controls(ui: &mut egui::Ui, prefs: &mut Preferences) {
+fn preview_zoom_controls(ui: &mut egui::Ui, prefs: &mut PaperView) {
     let color = Palette::for_ui(ui).ink;
     if ui
         .add(
@@ -2369,18 +2391,19 @@ impl BenchUpApp {
                 canvas.max.y -= rail_height.min(viewport.height() * 0.45);
                 let fit = screenshot_dialog::preview_paper_rect(canvas, &settings);
                 let prefs = &mut self.drawings.preferences;
+                let mut view = prefs.viewport();
                 if response.hovered() && let Some(cursor) = response.hover_pos() {
-                    prefs.scroll_paper(ui, canvas, fit.size(), cursor,
+                    view.scroll_paper(ui, canvas, fit.size(), cursor,
                         self.general_settings.mouse_zoom_speed() as f32);
                 }
-                let mut paper = prefs.paper_rect(canvas, fit.size(), Vec2::ZERO);
+                let mut paper = view.paper_rect(canvas, fit.size(), Vec2::ZERO);
                 if let Some(point) = self.drawings.canvas.reveal.take()
                     && let Some(page) = &self.drawings.preview
                 {
                     let body = screenshot_dialog::drawing_body_rect(paper, &settings, &page.header_title, page.size);
                     let screen = body.min + point.to_vec2() * (body.width() / page.size.x);
                     if !canvas.shrink(24.).contains(screen) {
-                        paper = prefs.paper_rect(canvas, fit.size(), canvas.center() - screen);
+                        paper = view.paper_rect(canvas, fit.size(), canvas.center() - screen);
                     }
                 }
                 let heading = self.drawings.preview.as_ref()
@@ -2403,10 +2426,11 @@ impl BenchUpApp {
                         }
                     }
                     if delta != Vec2::ZERO {
-                        prefs.paper_rect(canvas, fit.size(), delta);
+                        view.paper_rect(canvas, fit.size(), delta);
                         ctx.request_repaint();
                     }
                 }
+                prefs.remember_view(view);
                 self.drawings.annotation_options(ui, viewport,
                     &mut self.doc.drawings.sheets[index], self.doc.display.tool_tooltips);
             });
@@ -3087,20 +3111,22 @@ mod tests {
         let canvas = Rect::from_min_size(Pos2::ZERO, egui::vec2(640., 480.));
         let fit = egui::vec2(608., 430.);
         let cursor = egui::pos2(470., 200.);
-        let initial = prefs.paper_rect(canvas, fit, egui::vec2(15., -30.));
+        let mut view = prefs.viewport();
+        let initial = view.paper_rect(canvas, fit, egui::vec2(15., -30.));
         let point = (cursor - initial.min) / initial.size();
-        prefs.zoom_at(cursor - canvas.center(), fit, 80.);
-        let zoomed = prefs.paper_rect(canvas, fit, Vec2::ZERO);
+        view.zoom_at(cursor - canvas.center(), fit, 80.);
+        let zoomed = view.paper_rect(canvas, fit, Vec2::ZERO);
         assert!(zoomed.width() > initial.width());
         assert!((zoomed.min + point * zoomed.size()).distance(cursor) < 0.001);
-        prefs.zoom_at(cursor - canvas.center(), fit, -80.);
-        let restored = prefs.paper_rect(canvas, fit, Vec2::ZERO);
+        view.zoom_at(cursor - canvas.center(), fit, -80.);
+        let restored = view.paper_rect(canvas, fit, Vec2::ZERO);
         assert!(initial.min.distance(restored.min) < 0.001);
         let delta = egui::vec2(40., -25.);
-        let dragged = prefs.paper_rect(canvas, fit, delta);
+        let dragged = view.paper_rect(canvas, fit, delta);
         assert!(dragged.min.distance(restored.min + delta) < 0.001);
+        prefs.remember_view(view);
         assert_eq!(prefs, serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap());
-        let extreme = prefs.paper_rect(canvas, fit, Vec2::splat(10000.));
+        let extreme = view.paper_rect(canvas, fit, Vec2::splat(10000.));
         assert!(extreme.intersect(canvas).size().min_elem() >= 31.99);
     }
 
