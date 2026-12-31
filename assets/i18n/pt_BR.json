@@ -2511,7 +2511,30 @@
   "stock_settings.hard_maple": "Bordo duro",
   "stock_settings.black_walnut": "Nogueira-preta",
   "stock_settings.western_red_cedar": "Cedro-vermelho-ocidental",
-  "stock_settings.add_wood_stock": "+ Adicionar matéria-prima de madeira",
+  "stock_settings.add_wood_stock": "+ Adicionar madeira",
+  "stock_settings.default_wood": "Madeiras padrão",
+  "stock_settings.missing_count": "{count} para adicionar",
+  "stock_settings.default_wood_title": {
+    "one": "Adicionar {count} madeira ao catálogo?",
+    "other": "Adicionar {count} madeiras ao catálogo?"
+  },
+  "stock_settings.default_wood_confirmation": "As madeiras existentes e suas configurações permanecerão inalteradas.",
+  "stock_settings.default_wood_complete": "Todas as madeiras padrão já estão no catálogo.",
+  "stock_settings.confirm_add": {
+    "one": "Adicionar {count} madeira",
+    "other": "Adicionar {count} madeiras"
+  },
+  "stock_settings.added_to_catalog": {
+    "one": "{count} madeira adicionada ao catálogo",
+    "other": "{count} madeiras adicionadas ao catálogo"
+  },
+  "stock_settings.to_add": "Madeiras a adicionar",
+  "stock_settings.dimensions": "Dimensões ({unit})",
+  "stock_settings.search_wood": "Pesquisar madeira",
+  "stock_settings.active_project": "Projeto ativo",
+  "stock_settings.add_to_project": "Adicionar ao projeto",
+  "stock_settings.in_project": "No projeto",
+  "stock_settings.add_default_wood_stock": "Adicionar madeiras padrão",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} objeto atribuído",
     "other": "{project}{current} · {count} objetos atribuídos"

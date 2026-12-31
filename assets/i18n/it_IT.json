@@ -2516,6 +2516,29 @@
   "stock_settings.black_walnut": "Noce nero",
   "stock_settings.western_red_cedar": "Cedro rosso occidentale",
   "stock_settings.add_wood_stock": "+ Aggiungi legname grezzo",
+  "stock_settings.default_wood": "Legni predefiniti",
+  "stock_settings.missing_count": "{count} da aggiungere",
+  "stock_settings.default_wood_title": {
+    "one": "Aggiungere {count} legno al catalogo?",
+    "other": "Aggiungere {count} legni al catalogo?"
+  },
+  "stock_settings.default_wood_confirmation": "I legni esistenti e le loro impostazioni rimarranno invariati.",
+  "stock_settings.default_wood_complete": "Tutti i legni predefiniti sono già presenti.",
+  "stock_settings.confirm_add": {
+    "one": "Aggiungi {count} legno",
+    "other": "Aggiungi {count} legni"
+  },
+  "stock_settings.added_to_catalog": {
+    "one": "{count} legno aggiunto al catalogo",
+    "other": "{count} legni aggiunti al catalogo"
+  },
+  "stock_settings.to_add": "Legni da aggiungere",
+  "stock_settings.dimensions": "Dimensioni ({unit})",
+  "stock_settings.search_wood": "Cerca legno",
+  "stock_settings.active_project": "Progetto attivo",
+  "stock_settings.add_to_project": "Aggiungi al progetto",
+  "stock_settings.in_project": "Nel progetto",
+  "stock_settings.add_default_wood_stock": "Aggiungi legni predefiniti",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} oggetto assegnato",
     "other": "{project}{current} · {count} oggetti assegnati"

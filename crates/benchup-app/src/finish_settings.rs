@@ -99,8 +99,16 @@ impl FinishType {
 
 fn reset_appearance(ui: &mut egui::Ui) -> egui::Response {
     let size = ui.spacing().interact_size.y;
-    ui.add_sized([size, size], egui::Button::new("↶").frame(false))
-        .on_hover_text(tr!("finish_settings.reset_appearance_value"))
+    let response = ui.add_sized([size, size], egui::Button::new("").frame(false));
+    let label = tr!("finish_settings.reset_appearance_value");
+    icons::line_icon(
+        ui.painter(),
+        response.rect.center(),
+        "undo",
+        Palette::for_ui(ui).muted,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    response.on_hover_text(label)
 }
 
 pub(super) fn tint_input(

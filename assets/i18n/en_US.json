@@ -2516,6 +2516,29 @@
   "stock_settings.black_walnut": "Black walnut",
   "stock_settings.western_red_cedar": "Western red cedar",
   "stock_settings.add_wood_stock": "+ Add wood stock",
+  "stock_settings.default_wood": "Default wood stock",
+  "stock_settings.missing_count": "{count} to add",
+  "stock_settings.default_wood_title": {
+    "one": "Add {count} item to the catalog?",
+    "other": "Add {count} items to the catalog?"
+  },
+  "stock_settings.default_wood_confirmation": "Your existing stock and settings will stay unchanged.",
+  "stock_settings.default_wood_complete": "All default wood stock is in your catalog.",
+  "stock_settings.confirm_add": {
+    "one": "Add {count} item",
+    "other": "Add {count} items"
+  },
+  "stock_settings.added_to_catalog": {
+    "one": "{count} item added to the catalog",
+    "other": "{count} items added to the catalog"
+  },
+  "stock_settings.to_add": "Stock to add",
+  "stock_settings.dimensions": "Dimensions ({unit})",
+  "stock_settings.search_wood": "Search wood stock",
+  "stock_settings.active_project": "Active project",
+  "stock_settings.add_to_project": "Add to project",
+  "stock_settings.in_project": "In project",
+  "stock_settings.add_default_wood_stock": "Add default wood stock",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} assigned object",
     "other": "{project}{current} · {count} assigned objects"

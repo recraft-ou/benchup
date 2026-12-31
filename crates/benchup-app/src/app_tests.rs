@@ -10838,17 +10838,19 @@ fn project_materials_add_opens_settings_and_catalog_stock_can_be_used_as_a_brush
 
     let output = h.frame(vec![], egui::Modifiers::NONE);
     text_position(&output, tr!("stock_settings.add_wood_stock"));
-    h.click(text_position(&output, tr!("design.add_material_to_project")));
-    h.frame(vec![], egui::Modifiers::NONE);
+    h.click(text_position(&output, tr!("stock_settings.search_wood")));
     h.frame(
         vec![egui::Event::Text("TeSt oak".into())],
         egui::Modifiers::NONE,
     );
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    text_position(&output, "Test oak (0.019 × 0.089 × 2.440 m)");
+    text_position(&output, "Test oak");
     assert_eq!(h.app.doc.model, before);
-    assert_eq!(h.app.stock_material_filter, "TeSt oak");
-    h.key(Key::Enter);
+    assert_eq!(h.app.general_settings.catalog.search[0], "TeSt oak");
+    h.click(text_position(&output, tr!("stock_settings.add_to_project")));
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&output, tr!("stock_settings.in_project"));
+    assert!(find_text_position(&output, tr!("stock_settings.add_to_project")).is_none());
     assert_eq!(h.app.doc.model.stock_materials[&material_id], definition);
     assert_eq!(h.app.doc.model.objects[&object].stock_material_id, None);
 
@@ -10946,6 +10948,101 @@ fn settings_finishing_editor_selects_products_for_defaults() {
 }
 
 #[test]
+fn default_wood_stock_requires_confirmation_and_reports_a_complete_catalog() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1400., 1000.);
+    h.app.settings_open = true;
+    h.app.general_settings.section = settings::Section::StockPricing;
+    h.app.general_settings.stock.initialize_wood_stock();
+    let stock = &mut h.app.general_settings.stock;
+    stock.wood.remove(1);
+    stock.wood.pop();
+    stock.wood[0].price = 12.5;
+    let before = stock.clone();
+    h.app.general_settings.catalog.search[0] = "Pine".into();
+    let open = |h: &mut Harness| {
+        h.frame(vec![], egui::Modifiers::NONE);
+        let output = h.frame(vec![], egui::Modifiers::NONE);
+        let single = text_position(&output, tr!("stock_settings.add_wood_stock"));
+        let defaults = text_position(&output, tr!("stock_settings.default_wood"));
+        assert!(
+            single.x < defaults.x && single.y > defaults.y,
+            "{single:?} {defaults:?}"
+        );
+        h.click(defaults);
+        h.frame(vec![], egui::Modifiers::NONE)
+    };
+
+    let output = open(&mut h);
+    text_position(&output, tr!("stock_settings.default_wood_confirmation"));
+    text_position(&output, "2×4");
+    text_position(&output, "Western red cedar");
+    text_position(&output, "38.1 × 88.9 × 2438.4");
+    text_position(&output, "Add 2 items to the catalog?");
+    assert_eq!(h.app.general_settings.stock, before);
+    let cancel = text_position(&output, tr!("common.cancel"));
+    assert!(text_position(&output, "Add 2 items").x < cancel.x);
+    h.click(cancel);
+    assert!(h.app.material_confirmation.is_none());
+    assert_eq!(h.app.general_settings.stock, before);
+
+    open(&mut h);
+    h.key(Key::Escape);
+    assert!(h.app.material_confirmation.is_none());
+    assert!(h.app.settings_open);
+    assert_eq!(h.app.general_settings.stock, before);
+
+    let output = open(&mut h);
+    h.click(text_position(&output, "Add 2 items"));
+    assert!(h.app.material_confirmation.is_none());
+    let complete = h.app.general_settings.stock.clone();
+    assert_eq!(&complete.wood[..8], before.wood.as_slice());
+    assert_eq!(complete.wood.len(), 10);
+    assert_eq!(complete.wood[8].name, "2×4");
+    assert_eq!(complete.wood[9].name, "Western red cedar");
+
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&output, "2 items added to the catalog");
+    assert_eq!(h.app.general_settings.catalog.search[0], "Pine");
+    assert_eq!(
+        h.app.general_settings.catalog.selected[0],
+        Some(before.wood[4].id)
+    );
+    h.time += 4.;
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&output, tr!("stock_settings.default_wood_complete"));
+    assert!(find_text_position(&output, tr!("stock_settings.default_wood")).is_none());
+    assert!(h.app.material_confirmation.is_none());
+    assert!(h.app.settings_open);
+    assert_eq!(h.app.general_settings.stock, complete);
+    assert!(!h.app.project.modified);
+}
+
+#[test]
+fn empty_wood_catalog_previews_all_defaults_in_catalog_units() {
+    let mut h = Harness::new();
+    h.app.open_material_settings(&h.ctx);
+    let stock = &mut h.app.general_settings.stock;
+    stock.wood.clear();
+    stock.wood_defaults_initialized = true;
+    stock.units = benchup_core::LengthUnit::Inches;
+    h.frame(vec![], egui::Modifiers::NONE);
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(text_position(
+        &output,
+        tr!("stock_settings.add_default_wood_stock"),
+    ));
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&output, "Dimensions (in)");
+    text_position(&output, "3.5 × 3.5 × 96");
+    assert!(h.app.general_settings.stock.wood.is_empty());
+    h.click(text_position(&output, "Add 10 items"));
+    assert_eq!(h.app.general_settings.stock.wood_definitions().len(), 10);
+    assert!(h.app.doc.model.stock_materials.is_empty());
+    assert!(!h.app.project.modified);
+}
+
+#[test]
 fn material_removal_warns_about_other_projects_and_requires_confirmation() {
     let mut h = Harness::new();
     let stock = stock_settings::Stock::default();
@@ -10971,17 +11068,17 @@ fn material_removal_warns_about_other_projects_and_requires_confirmation() {
     h.app.replace_project(Document::default(), None, &h.ctx);
     h.app.settings_open = true;
     h.app.general_settings.section = settings::Section::StockPricing;
-    h.app.material_removal = Some(id);
+    h.app.material_confirmation = Some(stock_settings::MaterialConfirmation::Remove(id));
     let output = h.frame(vec![], egui::Modifiers::NONE);
     text_position(&output, "Cabinet · 1 assigned object");
     h.click(text_position(&output, "Cancel"));
-    assert!(h.app.material_removal.is_none());
+    assert!(h.app.material_confirmation.is_none());
     assert!(h.app.settings_open);
     assert_eq!(h.app.general_settings.stock.wood.len(), 1);
-    h.app.material_removal = Some(id);
+    h.app.material_confirmation = Some(stock_settings::MaterialConfirmation::Remove(id));
     let output = h.frame(vec![], egui::Modifiers::NONE);
     h.click(text_position(&output, "Remove material"));
-    assert!(h.app.material_removal.is_none());
+    assert!(h.app.material_confirmation.is_none());
     assert!(h.app.general_settings.stock.wood.is_empty());
     h.app.replace_project(cabinet, None, &h.ctx);
     assert_eq!(h.app.doc.model.objects[&object].stock_material_id, Some(id));
@@ -10990,10 +11087,10 @@ fn material_removal_warns_about_other_projects_and_requires_confirmation() {
     // Settings can be opened from every section, so the confirmation must too.
     h.app.general_settings.stock.wood.push(stock);
     h.app.main_section = MainSection::CutList;
-    h.app.material_removal = Some(id);
+    h.app.material_confirmation = Some(stock_settings::MaterialConfirmation::Remove(id));
     let output = h.frame(vec![], egui::Modifiers::NONE);
     h.click(text_position(&output, "Cancel"));
-    assert!(h.app.material_removal.is_none());
+    assert!(h.app.material_confirmation.is_none());
     assert_eq!(h.app.general_settings.stock.wood.len(), 1);
 }
 
