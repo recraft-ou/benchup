@@ -1269,7 +1269,8 @@ fn drawings_preview_bar_navigates_and_zooms_without_editing_sheets() {
     let next = accessible_control_position(&mut h, tr!("drawings.next"));
     h.click(next);
     let frame = h.frame(vec![], egui::Modifiers::NONE);
-    assert!(find_text_position(&frame, "Side panels · Desk").is_some());
+    assert!(text_position(&frame, "Desk").y < APP_BAR_HEIGHT);
+    assert!(text_position(&frame, "Side panels · Desk").y > APP_BAR_HEIGHT);
     let current_sheet = tr!(
         "drawings.sheet_position",
         current = 2,
@@ -1280,7 +1281,8 @@ fn drawings_preview_bar_navigates_and_zooms_without_editing_sheets() {
     let menu = h.frame(vec![], egui::Modifiers::NONE);
     h.click(menu_text_position(&menu, "3 · Rack rails"));
     let frame = h.frame(vec![], egui::Modifiers::NONE);
-    assert!(find_text_position(&frame, "Rack rails · Desk").is_some());
+    assert!(text_position(&frame, "Desk").y < APP_BAR_HEIGHT);
+    assert!(text_position(&frame, "Rack rails · Desk").y > APP_BAR_HEIGHT);
     assert_eq!(h.app.doc.name, "Desk");
     let last_sheet = tr!(
         "drawings.sheet_position",
