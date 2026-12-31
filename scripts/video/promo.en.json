@@ -1,0 +1,63 @@
+{
+  "title": "BenchUp | What will you build next?",
+  "language": "en-US",
+  "scenes": [
+    {
+      "at": 0,
+      "id": "hook",
+      "text": "What will you build next?",
+      "visual": "The boards slide together to form an armchair as the camera turns.",
+      "section": "The hook",
+      "still": 1.0
+    },
+    {
+      "at": 2.7,
+      "id": "design",
+      "text": "With BenchUp, design custom furniture in 3D, down to the millimeter.",
+      "visual": "Zoom in on a selected board. A tabletop grows from 500 to 750 mm.",
+      "section": "3D design",
+      "still": 3.6
+    },
+    {
+      "at": 7,
+      "id": "detail",
+      "text": "Try different woods. Shape the edges. See how every joint fits.",
+      "visual": "Switch species, trace a chamfer, then reveal the joint in exploded view.",
+      "section": "Materials and joinery",
+      "still": 10.5
+    },
+    {
+      "at": 11.4,
+      "id": "checks",
+      "text": "Catch mistakes before you make a single cut.",
+      "visual": "Two tenons overlap by 8 mm. A cutaway shows how a miter solves it.",
+      "section": "Fit checks",
+      "still": 12.8
+    },
+    {
+      "at": 15.2,
+      "id": "shop",
+      "text": "Get cut lists, cost estimates, and detailed plans, right from your model.",
+      "visual": "Cut from the stock layout to a cost breakdown and dimensioned drawings.",
+      "section": "Shop planning",
+      "still": 19.9
+    },
+    {
+      "at": 21,
+      "id": "cnc",
+      "text": "Even export parts for CNC.",
+      "visual": "A lid swings open. The box panels appear on three sheets for DXF or SVG export.",
+      "section": "CNC export",
+      "still": 23.4
+    },
+    {
+      "at": 24,
+      "id": "cta",
+      "text": "Try BenchUp in your browser, or download it free today.",
+      "visual": "Flash through four designs. Hold the logo, website and QR code for four seconds.",
+      "section": "Call to action",
+      "still": 28.0
+    }
+  ],
+  "duration": 30
+}

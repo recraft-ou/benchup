@@ -1,6 +1,23 @@
 # BenchUp en vidéo
 
-Ce prototype pour Linux rejoue une démonstration en français sur une version web **déjà compilée** de BenchUp. Le navigateur Chromium fonctionne sans fenêtre. Le film montre comment ouvrir la table d’appoint, sélectionner sa tablette et la retrouver dans la liste de débit.
+## Spot promotionnel anglais de 30 secondes
+
+[What will you build next?](promo.en.json) décrit sept séquences. Chaque séquence indique son début en secondes (`at`), la réplique en anglais (`text`), la mise en scène (`visual`) et le moment à illustrer dans le PDF (`still`). La voix et la musique originales ont été générées avec Sound. Modifier le texte demande de réenregistrer la voix et de vérifier les raccords.
+
+Le montage anime les pièces rectangulaires des modèles `.bup` de BenchUp en 3D. Le script compile temporairement `wood.cpp` avec `g++` pour dessiner les planches et le fil du bois. Les plans de l’interface proviennent de captures réelles avec des mouvements de caméra et de pointeur ajoutés au montage.
+
+Le rendu sous Linux demande `g++` compatible C++17, les dépendances installées par `scripts/video/setup.sh` et les sources locales suivantes, conservées hors Git.
+
+- `scripts/video/output/references/` contient les captures `bench.png`, `miter.png` et `sheets.png` du kit de référence.
+- `scripts/video/output/promo/audio/` contient les pistes de 30 secondes `advoice.wav` et `music.wav`. Conserver une copie de ces sources avant de nettoyer le dossier de sortie.
+
+Depuis la racine, lancer le rendu avec la commande suivante.
+
+```sh
+scripts/video/.venv/bin/python -B scripts/video/promo.py
+```
+
+Le script produit `BenchUp-Promo-EN.mp4` (H.264/AAC, 1280 × 720, 30 images par seconde) et `BenchUp-Promo-EN.pdf` (storyboard illustré d’une page) dans `scripts/video/output/promo/`. Il remplace les fichiers précédents à la fin du rendu.
 
 ## Storyboard anglais de 58 secondes
 
@@ -18,6 +35,8 @@ Les trois fichiers dans `scripts/video/output/overview/` sont remplacés après 
 Cette prévisualisation utilise les images du projet sans lancer BenchUp. Pour retrouver les cinq vues complémentaires du montage de référence, copier le dossier `references/` du kit dans `scripts/video/output/` avant de lancer le script. Sans ces vues, les plans de contraintes, de vérification, de charnières et de CNC utilisent des illustrations de substitution du projet.
 
 ## Démonstration interactive en français
+
+Ce prototype rejoue une démonstration en français sur une version web **déjà compilée** de BenchUp. Le navigateur Chromium fonctionne sans fenêtre. Le film montre comment ouvrir la table d’appoint, sélectionner sa tablette et la retrouver dans la liste de débit.
 
 Depuis la racine de BenchUp, installer les dépendances une fois sous Linux. Prévoir Python 3.13 avec venv, les bibliothèques système de Chromium, une connexion Internet pour l’installation et environ 1,5 Go disponibles.
 

@@ -1,7 +1,6 @@
 """Produce an illustrated English storyboard and a timed, narrated animatic."""
 from html import escape
 import json
-import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -9,10 +8,10 @@ import wave
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from piper_tts import PiperVoice, SynthesisConfig
-from playwright.sync_api import sync_playwright
 
 from render import FFMPEG, FPS, mix
-from video_paths import DIST, ENV, OUTPUT, ROOT, destination
+from storyboard_pdf import print_board
+from video_paths import DIST, OUTPUT, ROOT, destination
 
 ASSETS = ROOT.parents[1] / "assets"
 REFS = OUTPUT / "references"
@@ -208,20 +207,7 @@ def storyboard(board, tmp, seconds):
     html = tmp / "board.html"
     html.write_text(f'<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>BenchUp storyboard</title>'
                     f'<style>{style}</style>{"".join(sections)}</html>', encoding="utf-8")
-    if (ENV / "browsers").is_dir():
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(ENV / "browsers")
-    env = dict(os.environ)
-    if (ENV / "libs").is_dir():
-        env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (str(ENV / "libs"), env.get("LD_LIBRARY_PATH"))))
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True, env=env)
-        page = browser.new_page(viewport={"width": 840, "height": 1120})
-        page.goto(html.as_uri())
-        page.evaluate("document.fonts.ready")
-        if not page.evaluate("Array.from(document.images).every(im => im.naturalWidth > 0)"):
-            raise ValueError("Missing storyboard image")
-        page.pdf(path=tmp / "storyboard.pdf", prefer_css_page_size=True, print_background=True)
-        browser.close()
+    print_board(html, tmp / "storyboard.pdf", 840, 1120)
 
 
 def timing(board):
