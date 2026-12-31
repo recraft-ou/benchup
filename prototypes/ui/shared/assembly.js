@@ -16,22 +16,41 @@
     hinge:{count:2,top:95,bottom:95,variant:0,limit:110,drill:true},
     slides:Array.from({length:3},()=>({variant:0,limit:350,drill:true,offset:35})),
     pulls:Object.fromEntries(['door','d0','d1','d2'].map(k=>[k,{variant:0,finish:0,reach:32,span:128,drill:true}])),
-    shelf:{height:432,variant:0,drill:true},fold:{}
+    shelf:{height:432,variant:0,drill:true},fold:{assemblies:true,hardware:true}
   });
-  const undo=[],redo=[];
+  // Restore only the known model fields and typed values used in the diagrams.
+  function restore(target,saved){
+    if(!saved||typeof saved!=='object')return;
+    for(const [name,fallback] of Object.entries(target)){
+      const value=saved[name];
+      if(typeof fallback==='object')restore(fallback,value);
+      else if(typeof fallback==='number'&&Number.isFinite(value)){
+        if(name==='variant'&&value!==0&&value!==1)continue;
+        if(name==='count'&&![2,3,4].includes(value))continue;
+        target[name]=Number(value);
+      }else if(typeof fallback==='boolean'&&typeof value==='boolean')target[name]=value;
+    }
+  }
+  const undo=[],redo=[],search=$('search');
   let s=defaults(),frame,toastTimer;
-  try { s=JSON.parse(localStorage.getItem(key))||s; } catch {}
+  try {
+    const saved=JSON.parse(localStorage.getItem(key));
+    if(saved){
+      restore(s,saved);
+      s.part=Object.keys(names).find(id=>id===saved.part)||'door';
+      const kinds=s.part==='shelf'?['pin']:[s.part==='door'?'hinge':'slide','pull'];
+      s.kind=kinds.find(id=>id===saved.kind)||kinds[0];
+      s.mode=['hardware','drilling','motion'].find(id=>id===saved.mode)||'hardware';
+      search.value=localStorage.getItem(key+'-search')??saved.filter??'';
+    }
+  } catch {}
   const link=['hardware','drilling','motion','drawer'].find(id=>location.hash==='#'+id);
   if(link&&performance.getEntriesByType('navigation')[0]?.type!=='reload'){
-    s=defaults();
+    s=defaults();search.value='';
     if(link==='drawer')Object.assign(s,{kind:'slide',part:'d0',mode:'motion',angle:0,travel:298});
     else s.mode=link;
     if(link==='motion')s.angle=110;
   }
-  // Search is a view preference. Keep free text out of the model and undo history.
-  const search=$('search');
-  search.value=s.filter||'';
-  delete s.filter;
   const view=cabinetView($('scene'));
   const money=n=>'$'+n.toFixed(2);
   const isDoor=()=>s.part==='door',isShelf=()=>s.part==='shelf';
@@ -59,7 +78,10 @@
   const clash=()=>s.hinge.limit>contact();
   const maxTravel=()=>isDoor()?Math.min(contact(),stop()):stop();
   function save(){
-    try{localStorage.setItem(key,JSON.stringify({...s,filter:search.value}));}catch{}
+    try{
+      localStorage.setItem(key,JSON.stringify(s));
+      localStorage.setItem(key+'-search',search.value);
+    }catch{}
   }
   function checkpoint(){
     undo.push(structuredClone(s));if(undo.length>40)undo.shift();redo.length=0;
@@ -457,7 +479,7 @@
     const el=e.target,k=el.dataset.prop;
     if(!k)return;
     let value;
-    if(k==='path'||k==='drill')value=el.checked;
+    if(k==='path'||k==='drill')value=el.checked===true;
     else if(k==='top'||k==='bottom'){
       if(!Number.isFinite(el.valueAsNumber))return render();
       value=Math.round(Math.min(maxInset,Math.max(minInset,el.valueAsNumber)));
@@ -470,13 +492,13 @@
     else if(k==='path')s.path=value;
     else{
       checkpoint();
-      item()[k]=value;
+      item()[k]=k==='drill'?value:Number(value);
       if(k==='limit')move(stop());
     }
     render();
   });
   $('right').addEventListener('input',e=>{
-    if(e.target.id==='position'){pause();move(e.target.valueAsNumber);draw();save();}
+    if(e.target.id==='position'){pause();move(Number(e.target.valueAsNumber));draw();save();}
   });
   search.oninput=()=>{list();save();};
   for(const d of document.querySelectorAll('details')){
