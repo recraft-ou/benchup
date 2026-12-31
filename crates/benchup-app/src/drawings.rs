@@ -331,10 +331,6 @@ pub(super) struct State {
     history: canvas::History,
 }
 impl State {
-    pub(super) fn header_title(&self) -> Option<&str> {
-        self.preview.as_ref().map(|page| page.header_title.as_str())
-    }
-
     pub(super) fn export_progress(&self) -> Option<(usize, usize)> {
         self.export.as_ref().map(|job| (job.sheet_index + 1, job.set.sheets.len()))
     }

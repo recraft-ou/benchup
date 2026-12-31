@@ -4363,11 +4363,11 @@ impl BenchUpApp {
     }
 
     fn project_heading(&mut self, ui: &mut egui::Ui, colors: Palette, foreground: Color32) {
-        let max_width = if self.main_section == MainSection::Drawings { 240. } else { 174. };
+        const MAX_WIDTH: f32 = 174.;
         const MENU_BUTTON_SIZE: Vec2 = egui::vec2(56., 38.);
         const LINE_SPACING: f32 = 1.;
 
-        let text_width = ((ui.available_width() * 0.225).min(max_width)
+        let text_width = ((ui.available_width() * 0.225).min(MAX_WIDTH)
             - MENU_BUTTON_SIZE.x
             - ui.spacing().item_spacing.x)
             .max(0.)
@@ -4419,11 +4419,6 @@ impl BenchUpApp {
                 }
             })
         };
-        let heading = if self.main_section == MainSection::Drawings {
-            self.drawings.header_title().unwrap_or(&self.doc.name)
-        } else {
-            &self.doc.name
-        };
         let title_font = semibold(text_size::SUBTITLE);
         let status_font = FontId::proportional(text_size::SECONDARY);
         let text_height = ui.fonts_mut(|fonts| {
@@ -4437,7 +4432,7 @@ impl BenchUpApp {
                 ui.spacing_mut().item_spacing.y = LINE_SPACING;
                 ui.add(
                     crate::natural_text::Label::new(
-                        RichText::new(heading)
+                        RichText::new(&self.doc.name)
                             .font(title_font)
                             .color(foreground),
                     )
