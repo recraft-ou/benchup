@@ -1070,6 +1070,11 @@ mod guide_preference_tests {
         let old: InspectorPreferences =
             serde_json::from_str(r#"{"general":{"middle_mouse_pan":true}}"#).unwrap();
         assert_eq!(old.general.color_themes(), ColorThemes::both(DEFAULT_THEME));
+        let legacy: InspectorPreferences = serde_json::from_str(
+            r#"{"general":{"light_theme":"benchup","dark_theme":"benchup"}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.general.color_themes(), ColorThemes::both(ColorTheme::Original));
         // A theme from a newer version must not discard the other preferences.
         let unknown: InspectorPreferences = serde_json::from_str(
             r#"{"general":{"middle_mouse_pan":true,"light_theme":"midnight","dark_theme":"workshop"}}"#,
@@ -1086,6 +1091,8 @@ mod guide_preference_tests {
         for (light, dark) in [
             (ColorTheme::Workshop, ColorTheme::BenchUp),
             (ColorTheme::BenchUp, ColorTheme::Workshop),
+            (ColorTheme::Original, ColorTheme::BenchUp),
+            (ColorTheme::BenchUp, ColorTheme::Original),
             (ColorTheme::Blueprint, ColorTheme::Plum),
             (ColorTheme::Forest, ColorTheme::Blueprint),
             (ColorTheme::Plum, ColorTheme::Forest),

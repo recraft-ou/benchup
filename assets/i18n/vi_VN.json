@@ -2099,6 +2099,7 @@
   "settings.click_a_shortcut_then_press_a_letter_or": "Nhấp vào phím tắt rồi nhấn một chữ cái hoặc phím cách. Nhấn Esc để hủy. Gán lại phím sẽ hoán đổi các lệnh. Lệnh dự án và thao tác điều hướng giữ nguyên phím tắt tiêu chuẩn.",
   "settings.light_theme": "Giao diện sáng",
   "settings.dark_theme": "Giao diện tối",
+  "settings.theme_default": "Mặc định",
   "settings.theme_workshop": "Xưởng mộc",
   "settings.theme_blueprint": "Bản vẽ xanh",
   "settings.theme_forest": "Rừng xanh",

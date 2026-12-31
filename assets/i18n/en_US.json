@@ -2104,6 +2104,7 @@
   "settings.click_a_shortcut_then_press_a_letter_or": "Click a shortcut, then press a letter or Space. Escape cancels. Reusing a key swaps the assignments. Project commands and navigation gestures keep their standard shortcuts.",
   "settings.light_theme": "Light theme",
   "settings.dark_theme": "Dark theme",
+  "settings.theme_default": "Default",
   "settings.theme_workshop": "Workshop",
   "settings.theme_blueprint": "Blueprint",
   "settings.theme_forest": "Forest",

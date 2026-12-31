@@ -2100,6 +2100,7 @@
   "settings.click_a_shortcut_then_press_a_letter_or": "Clique em um atalho e pressione uma letra ou Espaço. Esc cancela. Reutilizar uma tecla troca as atribuições. Os comandos de projeto e os gestos de navegação mantêm seus atalhos padrão.",
   "settings.light_theme": "Tema claro",
   "settings.dark_theme": "Tema escuro",
+  "settings.theme_default": "Padrão",
   "settings.theme_workshop": "Oficina",
   "settings.theme_blueprint": "Planta azul",
   "settings.theme_forest": "Floresta",

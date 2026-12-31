@@ -2099,6 +2099,7 @@
   "settings.click_a_shortcut_then_press_a_letter_or": "Haz clic en un atajo y luego pulsa una letra o la barra espaciadora. Escape cancela. Reutilizar una tecla intercambia las asignaciones. Los comandos del proyecto y los gestos de navegación conservan sus atajos estándar.",
   "settings.light_theme": "Tema claro",
   "settings.dark_theme": "Tema oscuro",
+  "settings.theme_default": "Predeterminado",
   "settings.theme_workshop": "Taller",
   "settings.theme_blueprint": "Plano azul",
   "settings.theme_forest": "Bosque",

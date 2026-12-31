@@ -2104,6 +2104,7 @@
   "settings.click_a_shortcut_then_press_a_letter_or": "单击一个快捷键，然后按字母或空格键。按 Escape 取消。重复使用同一个键会交换两者的分配。项目命令和导航手势保留其标准快捷键。",
   "settings.light_theme": "浅色主题",
   "settings.dark_theme": "深色主题",
+  "settings.theme_default": "默认",
   "settings.theme_workshop": "工坊",
   "settings.theme_blueprint": "蓝图",
   "settings.theme_forest": "森林",
