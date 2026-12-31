@@ -11,7 +11,7 @@ Open **Assembly** with **4**. In an empty project, choose **Insert sample cabine
 - Choose **Edit** on a saved row to open **Placement** with its current settings. Click **Model** or **Parts** to change the product or boards. Choose **Apply** to update that assembly and its linked holes, or **Cancel** to leave the project unchanged.
 - Choose **Remove** on a saved row. Review the hardware, linked holes and motion that will be removed. Choose **Remove from project** to confirm. The wood and other assemblies stay in place. Use **Undo** to restore the assembly.
 
-Use **Hardware** and **Drilling** above the viewport to switch between the model and the drill template. The camera views, **Interact**, **Position** and **Orbit** appear only in the model. When a template covers multiple mounting faces, choose a face in the inspector. Switching views preserves the active edit.
+Use **Hardware** and **Drilling** above the viewport to switch between the model and the drill template. The camera views, **Interact**, **Orbit** and **Position** appear only in the model. When a template covers multiple mounting faces, choose a face in the inspector. Switching views preserves the active edit.
 
 ## Open a lid vertically
 
@@ -42,7 +42,7 @@ With **Create linked holes in Shaping** enabled, the fitting creates regular Dri
 
 ### Position hardware in the viewport
 
-Choose **Position** between **Interact** and **Orbit**. Drag a visible fitting directly on the model. Orbit or open the moving part first if the hardware is hidden. Drag a handle or knob across its mounting face, an end hinge along the hinge edge, a slide up or down, or a shelf pin along the depth of the shelf. Lid hinges and shelf pins keep matching offsets at both ends.
+Choose **Position** after **Orbit**. Use the magnet menu in the top bar to choose snap targets. The same settings apply in Design and Assembly. Drag a visible fitting directly on the model. Orbit or open the moving part first if the hardware is hidden. Drag a handle or knob across its mounting face, an end hinge along the hinge edge, a slide up or down, or a shelf pin along the depth of the shelf. Lid hinges and shelf pins keep matching offsets at both ends.
 
 The diagram and fields in the sidebar follow the drag. Choose **Apply** to save the placement and update linked holes, or **Cancel** to restore the previous placement. To change the unit price, choose **Edit → Placement** on the fitting’s row.
 

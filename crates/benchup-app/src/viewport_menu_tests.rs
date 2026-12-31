@@ -643,7 +643,7 @@ fn assembly_stage_toggle_precedes_the_camera_and_preserves_the_selected_handle()
     assert_eq!(rail.center(), joinery.center());
     assert!(rail.width() > joinery.width());
     h.app.main_section = MainSection::Assembly;
-    h.click(rail.right_center() - egui::vec2(32.,0.));
+    h.click(rail.center());
     assert_eq!(h.app.assembly.navigation(),Some(Tool::Orbit));
     h.click(drilling);
     assert!(h.app.assembly.show_pattern());
@@ -656,6 +656,35 @@ fn assembly_stage_toggle_precedes_the_camera_and_preserves_the_selected_handle()
     assert!(!h.app.assembly.show_pattern());
     assert_eq!(h.app.assembly.navigation(),Some(Tool::Orbit));
     assert_eq!(applied, h.app.doc.model.fittings[&id]);
+}
+
+#[test]
+fn assembly_stage_snapping_menu_is_shared_and_available_only_while_positioning() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let output = h.frame(vec![], Modifiers::NONE);
+    let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    let position = text_position_in(&output, tr!("assembly.position"), rail);
+    assert!(position.x > text_position_in(&output, tr!("tools.orbit"), rail).x);
+    h.click(position);
+    let button = accessible_control_position(&mut h, tr!("app.snapping"));
+    h.click(button);
+    let output = h.frame(vec![], Modifiers::NONE);
+    let edge = tr!("app.snap_to_edge");
+    menu_text_position(&output, edge);
+    let center = menu_text_position(&output, tr!("app.snap_to_face_center"));
+    let before = h.app.snap_to_face_center;
+    h.click(center);
+    assert_ne!(h.app.snap_to_face_center, before);
+    h.app.assembly_navigation(Tool::Orbit);
+    let output = h.frame(vec![Event::PointerGone], Modifiers::NONE);
+    assert!(find_text_position(&output, edge).is_none());
+    assert!(!h.app.viewport_menu_open(&h.ctx));
+    h.app.switch_main_section(MainSection::Design, &h.ctx);
+    assert_ne!(h.app.snap_to_face_center, before);
 }
 
 #[test]
@@ -906,7 +935,7 @@ fn assembly_stage_lid_select_moves_the_lid_without_orbiting() {
     assert!(!h.app.assembly.at_endpoint(false));
     assert_eq!(h.app.doc.camera, camera);
 
-    h.click(rail.right_center() - egui::vec2(32., 0.));
+    h.click(rail.center());
     assert_eq!(h.app.assembly.navigation(), Some(Tool::Orbit));
     assert_eq!(hover(&mut h, background).platform_output.cursor_icon, egui::CursorIcon::None);
     drag(&mut h, background, sideways);

@@ -188,6 +188,73 @@ impl Layout {
     }
 }
 
+impl crate::inference::MoveSnapCache {
+    /// Build once per gesture. The moving boards are targets in their displayed
+    /// pose. Only the fitting being positioned is absent from the snap scene.
+    pub fn for_assembly(model: &Model, active: u64, part: u64, pose: DMat4) -> Self {
+        let mut geometry = Self::visible_geometry(model, &BTreeSet::new());
+        geometry.edit_context = None;
+        let moving = model.expand_entities(&BTreeSet::from([part]));
+        if pose != DMat4::IDENTITY {
+            for id in model.selection_vertices(&BTreeSet::from([part])) {
+                if let Some(v) = geometry.vertices.get_mut(&id) {
+                    v.position = pose.transform_point3(v.position);
+                }
+            }
+        }
+        for (&id, fitting) in &model.fittings {
+            if id == active {
+                continue;
+            }
+            let Ok(layout) = fitting.layout(model) else {
+                continue;
+            };
+            let frame = fitting.frame();
+            for (owner, bounds) in layout.metal {
+                if model.is_hidden(owner) {
+                    continue;
+                }
+                let transform = if moving.contains(&owner) {
+                    pose
+                } else {
+                    DMat4::IDENTITY
+                };
+                let vertices = bounds
+                    .corners()
+                    .map(|p| geometry.raw_vertex(transform.transform_point3(frame * p)));
+                // Each corner index uses one bit per axis. Insert each edge
+                // once, without scanning the board geometry for duplicates.
+                for i in 0..8 {
+                    for bit in [1, 2, 4] {
+                        if i & bit == 0 {
+                            let id = geometry.id();
+                            geometry.edges.insert(
+                                id,
+                                crate::Edge {
+                                    id,
+                                    a: vertices[i],
+                                    b: vertices[i | bit],
+                                },
+                            );
+                        }
+                    }
+                }
+                for face in [
+                    [0, 2, 3, 1],
+                    [4, 5, 7, 6],
+                    [0, 1, 5, 4],
+                    [2, 6, 7, 3],
+                    [0, 4, 6, 2],
+                    [1, 3, 7, 5],
+                ] {
+                    geometry.insert_new_face(face.map(|i| vertices[i]).to_vec(), vec![], None);
+                }
+            }
+        }
+        Self::from_geometry(geometry)
+    }
+}
+
 impl Fitting {
     pub const TOP: u8 = 4;
     pub const BOTTOM: u8 = 5;

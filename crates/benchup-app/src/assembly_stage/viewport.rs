@@ -187,11 +187,40 @@ pub(super) struct PlacementDrag {
     anchor: DVec3,
     normal: DVec3,
     axes: DMat3,
-    scale: Vec2,
+    // Query the actual mounting point, even when the user grabs a projecting
+    // handle by one end. The ray still tracks that original grip.
+    origin: DVec3,
+    cache: Box<benchup_core::inference::MoveSnapCache>,
+    target: Option<Snap>,
+    guides: Vec<AxisGuide>,
 }
 
 impl PlacementDrag {
-    fn update(&self, ray: benchup_core::Ray) -> Option<Fitting> {
+    fn constrained(&self, world: DVec3) -> DVec3 {
+        let delta = self.axes.transpose() * (world - self.origin);
+        if self.original.kind == Kind::Pull {
+            DVec3::new(delta.x, 0., delta.z)
+        } else if self.original.lid {
+            DVec3::X * delta.x
+        } else if self.original.kind == Kind::Pins {
+            DVec3::Y * delta.y
+        } else {
+            DVec3::Z * delta.z
+        }
+    }
+
+    fn update(
+        &mut self,
+        doc: &Document,
+        size: DVec2,
+        cursor: DVec2,
+        targets: benchup_core::inference::SnapTargets,
+        grid_enabled: bool,
+    ) -> Option<Fitting> {
+        self.target = None;
+        self.guides.clear();
+        let camera = &doc.camera;
+        let ray = camera.ray(cursor, size);
         let denom = ray.direction.dot(self.normal);
         if denom.abs() < 1e-6 {
             return None;
@@ -200,14 +229,90 @@ impl PlacementDrag {
         if t < 0. || !t.is_finite() {
             return None;
         }
-        let delta = self.axes.transpose() * (ray.origin + ray.direction * t - self.anchor);
+        let free = self.origin
+            + self.axes
+                * self.constrained(self.origin + ray.origin + ray.direction * t - self.anchor);
+        let pixel = camera.project(free, size)?;
+        let mut snap = Snap {
+            point: free,
+            kind: Inference::Plane,
+        };
+        if let Some(inferred) = self.cache.infer_with_targets(
+            camera,
+            size,
+            pixel,
+            self.origin,
+            None,
+            doc.snap_to_geometry,
+            doc.snap_to_axes,
+            targets,
+        ) {
+            // The Move tool's free plane can differ from the mounting face.
+            // Only transfer inferred references, never that fallback plane.
+            let candidate = inferred.snap;
+            let projected = self.origin + self.axes * self.constrained(candidate.point);
+            let close = camera
+                .project(projected, size)
+                .is_some_and(|q| q.distance(pixel) <= 11.);
+            let usable = match candidate.kind {
+                Inference::Plane => false,
+                Inference::Axis(_)
+                | Inference::OnAxis(_)
+                | Inference::Aligned
+                | Inference::OnFace => close,
+                _ => true,
+            };
+            if usable {
+                snap = candidate;
+                // Bores can shift the area centroid slightly. When acquiring
+                // the mounting face's center, align with the same board datum
+                // as the sidebar's Center on face action.
+                if snap.kind == Inference::FaceCenter && self.original.kind == Kind::Pull {
+                    let [x, y] = self.original.handle_displacement(self.bounds);
+                    let up = if self.original.front == Fitting::BOTTOM {
+                        -y
+                    } else {
+                        y
+                    };
+                    let middle = self.origin - self.axes * DVec3::new(x, 0., up) * 0.001;
+                    if (snap.point - middle).dot(self.axes.y_axis).abs() < 1e-6
+                        && camera
+                            .project(middle, size)
+                            .is_some_and(|p| p.distance(pixel) < 11.)
+                    {
+                        snap.point = middle;
+                    }
+                }
+                self.guides = inferred.guides;
+            }
+        }
+        if grid_enabled {
+            let plane = (self.original.kind == Kind::Pull).then_some(self.axes.y_axis);
+            let axis = [Axis::X, Axis::Y, Axis::Z].into_iter().find(|axis| {
+                plane.is_none()
+                    && self.constrained(self.origin + axis.vector()).length() > 1. - 1e-7
+            });
+            snap = grid::snap_with_geometry(
+                snap,
+                grid::configured_spacing(camera, &doc.display),
+                plane,
+                axis.or_else(|| {
+                    grid::movement_axis(snap.point, Some(self.origin), None, doc.snap_to_axes)
+                }),
+                self.cache.geometry(),
+                None,
+            );
+        }
+        if snap.kind != Inference::Plane || grid_enabled {
+            self.target = Some(snap);
+        }
         let mut f = self.original.clone();
         controls::placement::move_hardware(
             &mut f,
             self.bounds,
             self.center,
-            delta * 1000.,
-            self.scale,
+            self.constrained(snap.point) * 1000.,
+            grid_enabled || !matches!(snap.kind, Inference::Plane | Inference::OnFace),
         );
         Some(f)
     }
@@ -251,7 +356,7 @@ impl BenchUpApp {
         self.assembly.hardware_hit(&self.doc.model, ray).is_some()
     }
 
-    fn start_placement(&mut self, ray: benchup_core::Ray, size: DVec2, drag: bool) {
+    fn start_placement(&mut self, ray: benchup_core::Ray, drag: bool) {
         let Some((key, center, anchor, pose)) = self.assembly.hardware_hit(&self.doc.model, ray)
         else {
             return;
@@ -299,12 +404,29 @@ impl BenchUpApp {
             };
             (ray.direction - axis * axis.dot(ray.direction)).normalize_or_zero()
         };
-        let scale = |axis: DVec3| {
-            let project = |p| self.doc.camera.project(p, size);
-            project(anchor)
-                .zip(project(anchor + axis * 0.001))
-                .map_or(1., |(a, b)| a.distance(b).max(0.2) as f32)
+        let mount = if f.kind == Kind::Pull {
+            let [x, y] = f.handle_displacement(bounds);
+            let up = if f.front == Fitting::BOTTOM { -y } else { y };
+            DVec3::new(
+                bounds.center().x + x * 0.001,
+                bounds.lo.y,
+                bounds.center().z + up * 0.001,
+            )
+        } else {
+            center
         };
+        let part_pose = a.pose();
+        let boards = State::finished_boards(
+            &self.doc.model,
+            &mut self.joinery_geometry,
+            &mut a.clean,
+            a.active,
+            true,
+        );
+        let cache =
+            benchup_core::inference::MoveSnapCache::for_assembly(boards, key, f.part, part_pose)
+                .with_measurement_visibility(self.doc.display.dimensions)
+                .with_x_ray(self.doc.display.x_ray);
         a.placement_drag = Some(PlacementDrag {
             original: f.clone(),
             bounds,
@@ -312,7 +434,10 @@ impl BenchUpApp {
             anchor,
             normal,
             axes,
-            scale: vec2(scale(axes.x_axis), scale(axes.z_axis)),
+            origin: pose.transform_point3(f.frame() * mount),
+            cache: Box::new(cache),
+            target: None,
+            guides: Vec::new(),
         });
     }
 }
@@ -525,6 +650,22 @@ impl BenchUpApp {
         if self.general_settings.volume.visible {
             self.general_settings.volume.paint(&mut references);
         }
+        if display.guides
+            && let Some(drag) = &a.placement_drag
+        {
+            for guide in &drag.guides {
+                let extent = guide.axis.vector() * camera.distance * 5.;
+                let [r, g, b] = display.axis_colors[guide.axis as usize];
+                let color = Color32::from_rgb(r, g, b);
+                references.overlay_line(
+                    guide.origin - extent,
+                    guide.origin + extent,
+                    1.,
+                    color,
+                    true,
+                );
+            }
+        }
         let view = references.camera_view().clone();
         references.paint_cached(&painter, r, &mut a.references);
         let conflict = a
@@ -592,6 +733,27 @@ impl BenchUpApp {
                 {
                     a.start_pick(&self.doc.model);
                 }
+            }
+        }
+        if self.assembly.positioning() {
+            self.paint_construction_guides(&painter, r);
+            if let Some(drag) = &self.assembly.placement_drag
+                && let Some(snap) = drag.target
+                && let Some(pixel) = view.project(snap.point)
+            {
+                let paper = Palette::for_ui(ui).paper;
+                let point = r.min + pv(pixel);
+                let color = self.snap_marker(&painter, point, paper, snap, None);
+                let at = point
+                    + vec2(
+                        if point.x + 155. > r.right() {
+                            -144.
+                        } else {
+                            20.
+                        },
+                        -30.,
+                    );
+                Self::snap_badge(&painter, at, paper, color, snap.kind.label());
             }
         }
         // Paint after the retained scene so the grid cannot cover the action.
@@ -702,7 +864,7 @@ impl BenchUpApp {
             let a = &self.assembly;
             if a.options.positioning && a.picker.is_none() && !self.setting_orbit_focus {
                 if !shift && !pan && !orbit {
-                    self.start_placement(ray, dv(rect.size()), res.drag_started());
+                    self.start_placement(ray, res.drag_started());
                     ctx.request_repaint();
                 }
             } else {
@@ -752,15 +914,21 @@ impl BenchUpApp {
             }
         }
         if res.dragged() {
+            let targets = self.snap_targets();
             self.interrupt_view_transition(ctx);
             let d = dv(res.drag_delta());
             if !typing && pan {
                 self.pan_viewport(d);
                 self.camera_changed(ctx);
-            } else if let Some(drag) = &self.assembly.placement_drag {
+            } else if let Some(drag) = &mut self.assembly.placement_drag {
                 if let Some(pos) = res.interact_pointer_pos()
-                    && let Some(candidate) =
-                        drag.update(self.doc.camera.ray(dv(pos - rect.min), dv(rect.size())))
+                    && let Some(candidate) = drag.update(
+                        &self.doc,
+                        dv(rect.size()),
+                        dv(pos - rect.min),
+                        targets,
+                        self.snap_to_grid,
+                    )
                     && candidate != self.assembly.draft
                     && candidate.layout(&self.doc.model).is_ok()
                 {
@@ -1333,6 +1501,122 @@ fn panel_targets(
 mod tests {
     use super::*;
     use benchup_core::Ray;
+
+    #[test]
+    fn position_snap_uses_the_mounting_center_edges_other_hardware_and_menu_preferences() {
+        use benchup_core::inference::{MoveSnapCache, SnapTargets};
+        let mut doc =
+            crate::project_files::decode(include_bytes!("../../../../assets/start/box.bup"))
+                .unwrap();
+        doc.camera
+            .set_standard_view(benchup_core::StandardView::Top);
+        doc.camera.projection = benchup_core::Projection::Parallel;
+        doc.camera.distance = 0.4;
+        doc.snap_to_axes = false;
+        doc.snap_to_geometry = true;
+        let mut f = Fitting {
+            part: 346,
+            ..Default::default()
+        };
+        f.set_product(Kind::Pull, false);
+        f.front = Fitting::TOP;
+        let b = f.bounds(&doc.model, f.part).unwrap();
+        let origin = f.frame() * DVec3::new(b.center().x, b.lo.y, b.center().z);
+        doc.camera.target = origin;
+        let active = doc.model.set_fitting(None, Some(f.clone())).unwrap();
+        let mut other = f.clone();
+        other.handle_position = Some([HandleAxis::Center(42.), HandleAxis::Center(44.)]);
+        doc.model.set_fitting(None, Some(other)).unwrap();
+        let guide = origin + DVec3::new(-0.047, -0.033, 0.);
+        doc.model.add_guide(guide, None).unwrap();
+        let start = origin + DVec3::new(0.035, -0.045, 0.);
+        doc.model
+            .add_dimension(start, start + DVec3::X * 0.025, DVec3::Y * 0.02)
+            .unwrap();
+        let boards = boards_without_fitting(&doc.model, Some(active)).unwrap();
+        let mut drag = PlacementDrag {
+            origin,
+            anchor: origin + DVec3::new(0.02, 0., 0.032),
+            normal: DVec3::Z,
+            axes: f.frame(),
+            bounds: b,
+            center: b.center(),
+            cache: Box::new(MoveSnapCache::for_assembly(
+                &boards,
+                active,
+                f.part,
+                DMat4::IDENTITY,
+            )),
+            target: None,
+            guides: vec![],
+            original: f,
+        };
+        let size = DVec2::splat(900.);
+        doc.display.grid_auto_size = false;
+        doc.display.grid_spacing = 0.01;
+        let mut at = |dx: f64, dy: f64, targets, grid| {
+            let cursor = doc
+                .camera
+                .project(drag.anchor + DVec3::new(dx, dy, 0.) * 0.001, size)
+                .unwrap();
+            let candidate = drag.update(&doc, size, cursor, targets, grid).unwrap();
+            let displacement = candidate.handle_displacement(b);
+            (
+                drag.target.map(|s| s.kind),
+                displacement.map(|v| (v * 100.).round() / 100.),
+            )
+        };
+        let targets = SnapTargets::default();
+        assert_eq!(
+            at(2., 1., targets, false),
+            (Some(Inference::FaceCenter), [0., 0.])
+        );
+        let off = SnapTargets {
+            edges: false,
+            face_centers: false,
+            faces: false,
+            ..targets
+        };
+        assert_eq!(at(1., 1., off, false), (None, [1., 1.]));
+        assert_eq!(
+            at(41., 43., targets, false),
+            (Some(Inference::FaceCenter), [42., 44.])
+        );
+        assert_eq!(
+            at(
+                -46.,
+                -32.,
+                SnapTargets {
+                    guides: true,
+                    ..off
+                },
+                false
+            ),
+            (Some(Inference::GuidePoint), [-47., -33.])
+        );
+        assert_eq!(
+            at(
+                36.,
+                -44.,
+                SnapTargets {
+                    measurements: true,
+                    ..off
+                },
+                false
+            ),
+            (Some(Inference::GuidePoint), [35., -45.])
+        );
+        let edge = (b.hi.z - b.center().z) * 1000.;
+        assert_eq!(
+            at(1., edge - 1., targets, false),
+            (Some(Inference::Midpoint), [0., (edge - 6.).round()])
+        );
+        assert_eq!(
+            at(30., edge - 1., targets, false).0,
+            Some(Inference::OnEdge)
+        );
+        assert_eq!(at(24., 17., off, true).1, [20., 20.]);
+    }
 
     #[test]
     fn position_picks_the_exposed_handle_on_an_open_lid_and_respects_pending_edits() {

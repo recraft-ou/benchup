@@ -211,16 +211,27 @@ pub(super) fn controls(ui: &mut egui::Ui, m: &Model, f: &mut Fitting) {
     }
 }
 
-pub(super) fn dragged_axes(free: [f64; 2], offset: Vec2, scale: Vec2) -> [HandleAxis; 2] {
-    std::array::from_fn(|i| {
+fn dragged_axes(free: [f64; 2], offset: Vec2, scale: Vec2) -> [HandleAxis; 2] {
+    let offsets = std::array::from_fn(|i| {
         let px = offset[i];
-        let mm = if px.abs() <= 4. {
+        if px.abs() <= 4. {
             0.
         } else {
             (px / scale[i]) as f64
-        };
+        }
+    });
+    clamped_axes(free, offsets, false)
+}
+
+pub(super) fn clamped_axes(free: [f64; 2], offsets: [f64; 2], exact: bool) -> [HandleAxis; 2] {
+    std::array::from_fn(|i| {
         let travel = (free[i] - 6.).max(0.);
-        Center(((mm * 2.).round() * 0.5).clamp(-travel, travel))
+        let mm = if exact {
+            offsets[i]
+        } else {
+            (offsets[i] * 2.).round() * 0.5
+        };
+        Center(mm.clamp(-travel, travel))
     })
 }
 

@@ -237,6 +237,9 @@ pub(super) fn guide(ui: &mut egui::Ui, a: &mut State) {
 pub(super) fn heading_row(ui: &mut egui::Ui, name: &str) {
     ui.add_space(5.);
     ui.separator();
+    plain_heading(ui, name);
+}
+fn plain_heading(ui: &mut egui::Ui, name: &str) {
     ui.add_space(5.);
     ui.label(
         RichText::new(name.to_uppercase())
@@ -284,7 +287,7 @@ fn placement(ui: &mut egui::Ui, m: &Model, a: &mut State) {
     ) {
         a.dialog = Some(Dialog::Edit(wizard::Wizard::new(m, f.clone(), a.active)));
     }
-    heading_row(ui, tr!("assembly.placement"));
+    plain_heading(ui, tr!("assembly.placement"));
     placement::inspector(ui, m, a);
 }
 fn drilling(ui: &mut egui::Ui, m: &Model, a: &mut State) {
@@ -309,7 +312,7 @@ fn drilling(ui: &mut egui::Ui, m: &Model, a: &mut State) {
         tr!("assembly.lid_top")
     };
     ui.text_weak(format!("{face} · {}", tr!("assembly.holes", 2 * f.count)));
-    heading_row(ui, tr!("assembly.ops"));
+    plain_heading(ui, tr!("assembly.ops"));
     stat(ui, tr!("joinery.diameter"), "2 mm");
     stat(ui, tr!("router.depth"), "8 mm");
     stat(ui, tr!("assembly.lid_from"), "6 mm");

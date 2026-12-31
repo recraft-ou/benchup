@@ -58,7 +58,8 @@ impl ViewportMenu {
     fn available(self, app: &BenchUpApp) -> bool {
         match self {
             Self::Variables | Self::Tags | Self::Paint => app.main_section == MainSection::Design,
-            Self::Snap => app.main_section == MainSection::Design || app.drilling(),
+            Self::Snap => app.main_section == MainSection::Design || app.drilling()
+                || (app.main_section == MainSection::Assembly && app.assembly.positioning()),
             Self::Fit | Self::Grid | Self::Units | Self::Display => true,
         }
     }

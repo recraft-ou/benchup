@@ -352,8 +352,9 @@ pub(in crate::app::assembly_stage) fn move_hardware(
     b: Bounds,
     center: DVec3,
     delta: DVec3,
-    scale: Vec2,
+    exact: bool,
 ) {
+    let mm = |v: f64| if exact { v } else { v.round() };
     let span = (b.hi - b.lo) * 1000.;
     match f.kind {
         Pull => {
@@ -363,11 +364,10 @@ pub(in crate::app::assembly_stage) fn move_hardware(
             } else {
                 delta.z
             };
-            let offset = vec2((x + delta.x) as f32, (y + up) as f32);
-            f.handle_position = Some(handle::dragged_axes(
+            f.handle_position = Some(handle::clamped_axes(
                 f.handle_half_free(b),
-                offset * scale,
-                scale,
+                [x + delta.x, y + up],
+                exact,
             ));
         }
         Hinge if f.lid => {
@@ -379,20 +379,17 @@ pub(in crate::app::assembly_stage) fn move_hardware(
                 .map_or(0, |(i, _)| i);
             let ratio = 1. - 2. * index as f64 / f64::from(f.count - 1);
             if ratio.abs() > 1e-6 {
-                set_end(f, b, span.x, 0, (f.offset + delta.x / ratio).round());
+                set_end(f, b, span.x, 0, mm(f.offset + delta.x / ratio));
             }
         }
         Hinge => {
             let bottom = (center.z - b.lo.z) * 1000.;
             if (bottom - f.bottom).abs() < 0.01 {
-                set_end(f, b, span.z, 1, (f.bottom + delta.z).round());
+                set_end(f, b, span.z, 1, mm(f.bottom + delta.z));
             } else if (span.z - bottom - f.top).abs() < 0.01 {
-                set_end(f, b, span.z, 0, (f.top - delta.z).round());
+                set_end(f, b, span.z, 0, mm(f.top - delta.z));
             } else {
-                let shift = delta
-                    .z
-                    .round()
-                    .clamp((28. - f.bottom).min(0.), (f.top - 28.).max(0.));
+                let shift = mm(delta.z).clamp((28. - f.bottom).min(0.), (f.top - 28.).max(0.));
                 f.top -= shift;
                 f.bottom += shift;
             }
@@ -403,9 +400,9 @@ pub(in crate::app::assembly_stage) fn move_hardware(
             } else {
                 -delta.y
             };
-            set_end(f, b, span.y, 0, (f.offset + dy).round());
+            set_end(f, b, span.y, 0, mm(f.offset + dy));
         }
-        Slide => f.rise = (f.rise + delta.z).round().clamp(-3000., 3000.),
+        Slide => f.rise = mm(f.rise + delta.z).clamp(-3000., 3000.),
     }
 }
 
@@ -420,7 +417,7 @@ mod tests {
             hi: DVec3::splat(0.3),
         };
         let drag = |f: &mut Fitting, center| {
-            move_hardware(f, b, center, DVec3::new(12., 18., 24.), Vec2::splat(1.));
+            move_hardware(f, b, center, DVec3::new(12., 18., 24.), false);
         };
         let mut f = Fitting {
             kind: Hinge,

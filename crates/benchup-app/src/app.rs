@@ -5101,6 +5101,63 @@ impl BenchUpApp {
                 .color(colors.muted),
         );
     }
+    fn snap_marker(&self, p: &egui::Painter, point: Pos2, paper: Color32, snap: Snap, lock: Option<Axis>) -> Color32 {
+        let color = match snap.kind {
+            Inference::Axis(a) | Inference::OnAxis(a) => self.axis_color(a),
+            Inference::Midpoint => Color32::from_rgb(
+                self.doc.display.midpoint_color[0],
+                self.doc.display.midpoint_color[1],
+                self.doc.display.midpoint_color[2],
+            ),
+            _ => self.inference_color(),
+        };
+        let color = lock.map(|axis| self.axis_color(axis)).unwrap_or(color);
+        match snap.kind {
+            Inference::Midpoint => {
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        point + egui::vec2(0., -5.),
+                        point + egui::vec2(-5., 4.),
+                        point + egui::vec2(5., 4.),
+                    ],
+                    paper,
+                    Stroke::new(1.5, color),
+                ));
+            }
+            Inference::Endpoint | Inference::Origin => {
+                p.rect_filled(
+                    Rect::from_center_size(point, egui::vec2(7., 7.)),
+                    1,
+                    paper,
+                );
+                p.rect_stroke(
+                    Rect::from_center_size(point, egui::vec2(7., 7.)),
+                    1,
+                    Stroke::new(1.5, color),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            _ => {
+                p.circle_stroke(point, 4., Stroke::new(1.5, color));
+            }
+        }
+        color
+    }
+
+    fn snap_badge(p: &egui::Painter, at: Pos2, paper: Color32, color: Color32, label: &str) {
+        let galley =
+            p.layout_no_wrap(label.into(), FontId::proportional(text_size::SMALL), color);
+        p.rect_filled(
+            Rect::from_min_size(
+                at - egui::vec2(6., 4.),
+                galley.size() + egui::vec2(12., 8.),
+            ),
+            4,
+            paper.gamma_multiply(0.95),
+        );
+        p.galley(at, galley, color);
+    }
+
     fn viewport_tool_label(&self, tool: Tool) -> &'static str {
         if self.main_section == MainSection::Assembly && tool == Tool::Select {
             tr!("assembly.interact")
@@ -9043,50 +9100,9 @@ impl BenchUpApp {
             };
             if let Some(snap) = live_snap {
                 if let Some(point) = screen(snap.point) {
-                    let color = match snap.kind {
-                        Inference::Axis(a) | Inference::OnAxis(a) => self.axis_color(a),
-                        Inference::Midpoint => Color32::from_rgb(
-                            self.doc.display.midpoint_color[0],
-                            self.doc.display.midpoint_color[1],
-                            self.doc.display.midpoint_color[2],
-                        ),
-                        _ => self.inference_color(),
-                    };
-                    let color = self
-                        .lock
-                        .filter(|_| self.tool != Tool::Line && !modeling_anchor)
-                        .map(|axis| self.axis_color(axis))
-                        .unwrap_or(color);
-                    match snap.kind {
-                        Inference::Midpoint => {
-                            p.add(egui::Shape::convex_polygon(
-                                vec![
-                                    point + egui::vec2(0., -5.),
-                                    point + egui::vec2(-5., 4.),
-                                    point + egui::vec2(5., 4.),
-                                ],
-                                colors.paper,
-                                Stroke::new(1.5, color),
-                            ));
-                        }
-                        Inference::Endpoint | Inference::Origin => {
-                            p.rect_filled(
-                                Rect::from_center_size(point, egui::vec2(7., 7.)),
-                                1,
-                                colors.paper,
-                            );
-                            p.rect_stroke(
-                                Rect::from_center_size(point, egui::vec2(7., 7.)),
-                                1,
-                                Stroke::new(1.5, color),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                        _ => {
-                            p.circle_stroke(point, 4., Stroke::new(1.5, color));
-                        }
-                    }
-                    let label = if modeling_anchor
+                    let color = self.snap_marker(&p, point, colors.paper, snap,
+                        self.lock.filter(|_| self.tool != Tool::Line && !modeling_anchor));
+                    let label: String = if modeling_anchor
                         || move_axis_guide.is_some()
                         || (self.tool == Tool::GrainDirection && self.grain_anchor.is_none())
                     {
@@ -9121,17 +9137,7 @@ impl BenchUpApp {
                             Inference::Plane | Inference::Axis(_) | Inference::OnAxis(_)
                         )
                     {
-                        let galley =
-                            p.layout_no_wrap(label, FontId::proportional(text_size::SMALL), color);
-                        p.rect_filled(
-                            Rect::from_min_size(
-                                at - egui::vec2(6., 4.),
-                                galley.size() + egui::vec2(12., 8.),
-                            ),
-                            4,
-                            colors.paper.gamma_multiply(0.95),
-                        );
-                        p.galley(at, galley, color);
+                        Self::snap_badge(&p, at, colors.paper, color, &label);
                     }
                     // The floating dimension box replaces this inline length.
                     if let Some(start) =

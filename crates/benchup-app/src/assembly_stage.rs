@@ -12,7 +12,7 @@ mod controls;
 mod viewport;
 use controls::{Dialog, Symbol, symbol};
 
-pub(super) const NAVIGATION_TOOLS: [Tool; 3] = [Tool::Select, Tool::Move, Tool::Orbit];
+pub(super) const NAVIGATION_TOOLS: [Tool; 3] = [Tool::Select, Tool::Orbit, Tool::Move];
 
 pub(super) fn path_icon(color: Color32) -> egui::Atom<'static> {
     egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
@@ -77,7 +77,14 @@ impl DockSection for Section {
     fn header_divider(self, _: Option<usize>) -> bool {
         !matches!(
             self,
-            Self::Editor | Self::Parts | Self::Guide | Self::List | Self::LidSetup
+            Self::Editor
+                | Self::Parts
+                | Self::Guide
+                | Self::List
+                | Self::LidSetup
+                | Self::Placement
+                | Self::Check
+                | Self::Mounting
         )
     }
     fn header_action(self) -> sidebar::InspectorHeaderAction {
@@ -719,6 +726,9 @@ impl State {
     pub(super) fn dialog_open(&self) -> bool {
         self.dialog.is_some()
     }
+    pub(super) fn positioning(&self) -> bool {
+        self.options.positioning && !self.show_pattern() && self.picker.is_none()
+    }
     pub(super) fn navigation(&self) -> Option<Tool> {
         Some(if self.options.positioning {
             Tool::Move
@@ -729,7 +739,7 @@ impl State {
         })
     }
     pub(super) fn hint(&self, model: &Model) -> std::borrow::Cow<'static, str> {
-        if self.options.positioning && self.picker.is_none() && !self.show_pattern() {
+        if self.positioning() {
             return tr!("assembly.position_hint").into();
         }
         if self.draft.part == 0 {
@@ -1169,6 +1179,28 @@ impl BenchUpApp {
     }
 }
 impl State {
+    // Inference and rendering must use the same machined faces, with the
+    // fitting's previous mounting holes removed during a placement edit.
+    fn finished_boards<'a>(
+        model: &'a Model,
+        geometry: &'a mut joinery::GeometryCache,
+        clean_cache: &'a mut Option<Box<Model>>,
+        active: Option<u64>,
+        preview: bool,
+    ) -> &'a Model {
+        if preview && clean_cache.is_none() && active.is_some() {
+            *clean_cache = boards_without_fitting(model, active).map(Box::new);
+        }
+        if preview && let Some(clean) = clean_cache.as_deref() {
+            clean
+        } else if model.has_machining() {
+            geometry.update_in_scope(model, MainSection::Assembly.joinery_scope(model));
+            &geometry.result.as_ref().unwrap().model
+        } else {
+            model
+        }
+    }
+
     fn refresh(&mut self, model: &Model, geometry: &mut joinery::GeometryCache) {
         let preview = self.pending(model);
         let shown = &self.draft;
@@ -1178,17 +1210,8 @@ impl State {
             .is_none_or(|sc| !sc.matches(shown, preview))
         {
             let shown = shown.clone();
-            if preview && self.clean.is_none() && self.active.is_some() {
-                self.clean = boards_without_fitting(model, self.active).map(Box::new);
-            }
-            let finished = if preview && let Some(clean) = &self.clean {
-                clean.as_ref()
-            } else if model.has_machining() {
-                geometry.update_in_scope(model, MainSection::Assembly.joinery_scope(model));
-                &geometry.result.as_ref().unwrap().model
-            } else {
-                model
-            };
+            let finished =
+                Self::finished_boards(model, geometry, &mut self.clean, self.active, preview);
             self.scene = Some(Scene::new(
                 model,
                 finished,
