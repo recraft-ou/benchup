@@ -211,7 +211,7 @@ pub(super) fn controls(ui: &mut egui::Ui, m: &Model, f: &mut Fitting) {
     }
 }
 
-fn dragged_axes(free: [f64; 2], offset: Vec2, scale: Vec2) -> [HandleAxis; 2] {
+pub(super) fn dragged_axes(free: [f64; 2], offset: Vec2, scale: Vec2) -> [HandleAxis; 2] {
     std::array::from_fn(|i| {
         let px = offset[i];
         let mm = if px.abs() <= 4. {

@@ -1,6 +1,8 @@
 {
   "assembly.adjust_placement": "Adjust placement",
   "assembly.interact": "Interact",
+  "assembly.position": "Position",
+  "assembly.position_hint": "Drag visible hardware to reposition it. Apply or cancel in the sidebar.",
   "assembly.interact_hint": "Click a part to select it. Drag a moving part to test its motion.",
   "assembly.add_assembly": "Add assembly",
   "assembly.in_project": "In project",

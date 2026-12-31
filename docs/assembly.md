@@ -11,7 +11,7 @@ Open **Assembly** with **4**. In an empty project, choose **Insert sample cabine
 - Choose **Edit** on a saved row to open **Placement** with its current settings. Click **Model** or **Parts** to change the product or boards. Choose **Apply** to update that assembly and its linked holes, or **Cancel** to leave the project unchanged.
 - Choose **Remove** on a saved row. Review the hardware, linked holes and motion that will be removed. Choose **Remove from project** to confirm. The wood and other assemblies stay in place. Use **Undo** to restore the assembly.
 
-Use **Hardware** and **Drilling** above the viewport to switch between the model and the drill template. The camera views, **Interact** and **Orbit** appear only in the model. When a template covers multiple mounting faces, choose a face in the inspector. Switching views preserves the active edit.
+Use **Hardware** and **Drilling** above the viewport to switch between the model and the drill template. The camera views, **Interact**, **Position** and **Orbit** appear only in the model. When a template covers multiple mounting faces, choose a face in the inspector. Switching views preserves the active edit.
 
 ## Open a lid vertically
 
@@ -40,6 +40,12 @@ The **Model** step shows the selected hardware on its own. Choose **Manage hardw
 
 With **Create linked holes in Shaping** enabled, the fitting creates regular Drill operations. Choose **Inspect in Shaping** to find them. From a linked hole, choose **Edit fitting** to return to its owner. Applying new offsets moves the hole pattern. Clearing the checkbox and applying removes the holes while keeping the fitting. Independent Drill operations remain individually editable.
 
+### Position hardware in the viewport
+
+Choose **Position** between **Interact** and **Orbit**. Drag a visible fitting directly on the model. Orbit or open the moving part first if the hardware is hidden. Drag a handle or knob across its mounting face, an end hinge along the hinge edge, a slide up or down, or a shelf pin along the depth of the shelf. Lid hinges and shelf pins keep matching offsets at both ends.
+
+The diagram and fields in the sidebar follow the drag. Choose **Apply** to save the placement and update linked holes, or **Cancel** to restore the previous placement. To change the unit price, choose **Edit → Placement** on the fitting’s row.
+
 ### Position a handle
 
 1. For a lid, choose **Top** for the upper surface or **Bottom** for the underside. Select **Horizontal** for left to right or **Vertical** for front to back.
@@ -47,7 +53,7 @@ With **Create linked holes in Shaping** enabled, the fitting creates regular Dri
 3. For each axis, choose an edge and enter the distance to the nearest mounting hole in millimetres. For example, choose the left edge and enter **35 mm**, then click the middle button on the depth row to center the handle from front to back.
 4. With the center as reference, positive offsets move the handle right and up (toward the back on a lid). Click the middle button again to reset that axis to zero.
 
-After adding a handle or knob, select it under **In project**. In the right sidebar, **Placement** offers the same controls and draggable diagram as **Edit → Placement**. Choose the mounting face and alignment, enter the offsets or drag the handle. The main viewport previews the change. On a hinged lid, use **Closed** and **Open** to check both positions. Choose **Apply** to move the hardware and its linked holes together, or **Cancel** to restore the saved placement.
+After adding a handle or knob, select it under **In project**. In the right sidebar, **Placement** offers the same positioning controls and draggable diagram as **Edit → Placement**. Choose the mounting face and alignment, enter the offsets or drag the handle. The main viewport previews the change. On a hinged lid, use **Closed** and **Open** to check both positions. Choose **Apply** to move the hardware and its linked holes together, or **Cancel** to restore the saved placement.
 
 For lid hinges, choose **Configuration → Hinges** to reach **Placement**. Drag either end marker to change the inset on both sides. Drawer slides and shelf pins also use symmetric end offsets. Door hinges have separate top and bottom offsets.
 

@@ -2,10 +2,10 @@
 //! Only the dialog needs its own 3D viewport.
 use super::*;
 
-pub(super) fn inspector(ui: &mut egui::Ui, m: &Model, a: &mut State, curr: &str) {
+pub(super) fn inspector(ui: &mut egui::Ui, m: &Model, a: &mut State) {
     let before = a.draft.clone();
     diagram(ui, m, &mut a.draft);
-    fields(ui, m, &mut a.draft, curr);
+    fields(ui, m, &mut a.draft);
     if before != a.draft {
         a.error = None;
         a.playing = false;
@@ -92,7 +92,7 @@ fn handle_faces(ui: &mut egui::Ui, face: &mut u8) {
     }
 }
 
-pub(super) fn fields(ui: &mut egui::Ui, m: &Model, f: &mut Fitting, curr: &str) {
+pub(super) fn fields(ui: &mut egui::Ui, m: &Model, f: &mut Fitting) {
     ui.spacing_mut().item_spacing.x = 6.;
     if f.lid {
         panels::angles(ui, &mut f.limit);
@@ -152,7 +152,6 @@ pub(super) fn fields(ui: &mut egui::Ui, m: &Model, f: &mut Fitting, curr: &str) 
         }
     }
     ui.checkbox(&mut f.drill, tr!("assembly.drill"));
-    ui.separator();
     if f.lid {
         ui.text_weak(format!(
             "{} · {}",
@@ -160,6 +159,10 @@ pub(super) fn fields(ui: &mut egui::Ui, m: &Model, f: &mut Fitting, curr: &str) 
             panels::panel_name(f.front)
         ));
     }
+}
+
+pub(super) fn pricing(ui: &mut egui::Ui, f: &mut Fitting, curr: &str) {
+    ui.separator();
     number(
         ui,
         &tr!("estimate_pdf.unit_price", currency::code(curr)),
@@ -323,24 +326,131 @@ fn move_ends(ui: &mut egui::Ui, f: &mut Fitting, b: Bounds, board: Rect, span: f
             .on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
         if response.dragged() {
             let distance = inset + sign * span * f64::from(response.drag_delta().x / board.width());
-            if door {
-                // Leave room for the 55 mm pitch of each door hinge.
-                let pitch = 55. * f64::from(f.count.saturating_sub(1));
-                let max = (span - offsets[1 - i] - pitch).clamp(28., 3000.);
-                let value = if i == 0 { &mut f.top } else { &mut f.bottom };
-                *value = distance.clamp(28., max);
-            } else if f.lid {
-                f.offset = distance.clamp(f.min_lid_offset(), f.max_lid_offset(b));
+            set_end(f, b, span, i, distance);
+        }
+    }
+}
+
+fn set_end(f: &mut Fitting, b: Bounds, span: f64, i: usize, distance: f64) {
+    if f.kind == Hinge && !f.lid {
+        // Leave room for the 55 mm pitch of each door hinge.
+        let pitch = 55. * f64::from(f.count.saturating_sub(1));
+        let max = (span - [f.bottom, f.top][i] - pitch).clamp(28., 3000.);
+        let value = if i == 0 { &mut f.top } else { &mut f.bottom };
+        *value = distance.clamp(28., max);
+    } else if f.lid {
+        f.offset = distance.clamp(f.min_lid_offset(), f.max_lid_offset(b));
+    } else {
+        f.offset = distance.clamp(4., (span * 0.5 - 1.).clamp(4., 2000.));
+    }
+}
+
+// Both the face map and the viewport use the same offsets and limits.
+// Delta is in millimetres in the fitting's own frame.
+pub(in crate::app::assembly_stage) fn move_hardware(
+    f: &mut Fitting,
+    b: Bounds,
+    center: DVec3,
+    delta: DVec3,
+    scale: Vec2,
+) {
+    let span = (b.hi - b.lo) * 1000.;
+    match f.kind {
+        Pull => {
+            let [x, y] = f.handle_displacement(b);
+            let up = if f.front == Fitting::BOTTOM {
+                -delta.z
             } else {
-                f.offset = distance.clamp(4., (span * 0.5 - 1.).clamp(4., 2000.));
+                delta.z
+            };
+            let offset = vec2((x + delta.x) as f32, (y + up) as f32);
+            f.handle_position = Some(handle::dragged_axes(
+                f.handle_half_free(b),
+                offset * scale,
+                scale,
+            ));
+        }
+        Hinge if f.lid => {
+            // For an evenly spaced pattern an inner hinge travels less than an end hinge.
+            let index = f
+                .lid_centers(b)
+                .enumerate()
+                .min_by(|(_, x), (_, y)| (x - center.x).abs().total_cmp(&(y - center.x).abs()))
+                .map_or(0, |(i, _)| i);
+            let ratio = 1. - 2. * index as f64 / f64::from(f.count - 1);
+            if ratio.abs() > 1e-6 {
+                set_end(f, b, span.x, 0, (f.offset + delta.x / ratio).round());
             }
         }
+        Hinge => {
+            let bottom = (center.z - b.lo.z) * 1000.;
+            if (bottom - f.bottom).abs() < 0.01 {
+                set_end(f, b, span.z, 1, (f.bottom + delta.z).round());
+            } else if (span.z - bottom - f.top).abs() < 0.01 {
+                set_end(f, b, span.z, 0, (f.top - delta.z).round());
+            } else {
+                let shift = delta
+                    .z
+                    .round()
+                    .clamp((28. - f.bottom).min(0.), (f.top - 28.).max(0.));
+                f.top -= shift;
+                f.bottom += shift;
+            }
+        }
+        Pins => {
+            let dy = if center.y < b.center().y {
+                delta.y
+            } else {
+                -delta.y
+            };
+            set_end(f, b, span.y, 0, (f.offset + dy).round());
+        }
+        Slide => f.rise = (f.rise + delta.z).round().clamp(-3000., 3000.),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_position_respects_mount_axes_and_matching_insets() {
+        let b = Bounds {
+            lo: DVec3::ZERO,
+            hi: DVec3::splat(0.3),
+        };
+        let drag = |f: &mut Fitting, center| {
+            move_hardware(f, b, center, DVec3::new(12., 18., 24.), Vec2::splat(1.));
+        };
+        let mut f = Fitting {
+            kind: Hinge,
+            top: 55.,
+            bottom: 45.,
+            count: 2,
+            offset: 45.,
+            ..Default::default()
+        };
+        drag(&mut f, DVec3::Z * 0.045);
+        assert_eq!((f.top, f.bottom), (55., 69.));
+        f.lid = true;
+        drag(&mut f, DVec3::X * 0.045);
+        assert_eq!(f.offset, 57.);
+        drag(&mut f, DVec3::X * 0.243);
+        assert_eq!(f.offset, 45.);
+        f.lid = false;
+        f.kind = Pins;
+        drag(&mut f, DVec3::Y * 0.255);
+        assert_eq!(f.offset, 27.);
+        f.kind = Slide;
+        f.rise = 10.;
+        drag(&mut f, b.center());
+        assert_eq!((f.rise, f.offset), (34., 27.));
+        f.kind = Pull;
+        f.front = Fitting::BOTTOM;
+        f.handle_position = Some([HandleAxis::Center(0.); 2]);
+        drag(&mut f, b.center());
+        assert_eq!(f.handle_displacement(b), [12., -24.]);
+    }
 
     #[test]
     fn placement_end_drag_keeps_door_offsets_independent_and_lid_hinges_symmetric() {

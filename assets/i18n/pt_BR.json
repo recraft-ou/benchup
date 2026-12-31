@@ -1,6 +1,8 @@
 {
   "assembly.adjust_placement": "Ajustar posição",
   "assembly.interact": "Interagir",
+  "assembly.position": "Posicionar",
+  "assembly.position_hint": "Arraste as ferragens visíveis e aplique ou cancele as alterações na barra lateral.",
   "assembly.interact_hint": "Clique em uma peça para selecioná-la. Arraste uma peça móvel para testar o movimento.",
   "assembly.add_assembly": "Adicionar montagem",
   "assembly.in_project": "No projeto",

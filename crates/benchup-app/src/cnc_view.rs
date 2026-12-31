@@ -32,7 +32,17 @@ pub(crate) struct Geometry {
     pub hardware: Vec<([DVec3; 8], Finish)>,
     pub moving: bool,
 }
+// Each hardware block contributes two triangles on each of six faces.
+const BLOCK_VERTICES: usize = 6 * 2 * 3;
+
+pub(crate) struct SurfaceHit {
+    pub body: usize,
+    pub point: DVec3,
+    pub hardware: Option<usize>,
+}
+
 struct Body {
+    hardware_start: usize,
     moving: bool,
     range: std::ops::Range<usize>,
     lo: DVec3,
@@ -118,6 +128,7 @@ impl Assembly {
             }
             bodies.push(Body {
                 moving: part.moving,
+                hardware_start: 0,
                 range: 0..0,
                 lo: DVec3::splat(f64::INFINITY),
                 hi: DVec3::splat(f64::NEG_INFINITY),
@@ -192,6 +203,7 @@ impl Assembly {
                     }
                 }
             }
+            body.hardware_start = points.len();
             for (corners, finish) in &part.hardware {
                 for [a, b, c, d] in [
                     [0, 1, 3, 2],
@@ -318,6 +330,15 @@ impl Assembly {
         pose: glam::DMat4,
         hide_moving: bool,
     ) -> Option<(usize, DVec3)> {
+        self.hit_surface(ray, pose, hide_moving)
+            .map(|hit| (hit.body, hit.point))
+    }
+    pub(crate) fn hit_surface(
+        &self,
+        ray: Ray,
+        pose: glam::DMat4,
+        hide_moving: bool,
+    ) -> Option<SurfaceHit> {
         let inv = pose.inverse();
         let local = Ray {
             origin: inv.transform_point3(ray.origin),
@@ -348,7 +369,7 @@ impl Assembly {
             if near > far {
                 continue;
             }
-            for t in self.points[body.range.clone()].chunks_exact(3) {
+            for (triangle, t) in self.points[body.range.clone()].chunks_exact(3).enumerate() {
                 let p = |j: usize| DVec3::from_array(t[j].xyz.map(f64::from));
                 let a = p(0);
                 let ab = p(1) - a;
@@ -371,15 +392,18 @@ impl Assembly {
                 let distance = ac.dot(q) / det;
                 if distance >= 0. && distance < best {
                     best = distance;
-                    hit = Some(i);
+                    let vertex = body.range.start + triangle * 3;
+                    let hardware = vertex
+                        .checked_sub(body.hardware_start)
+                        .map(|v| v / BLOCK_VERTICES);
+                    hit = Some((i, hardware));
                 }
             }
         }
-        hit.map(|index| {
-            (
-                index,
-                self.center + self.radius * (ray.origin + ray.direction * best),
-            )
+        hit.map(|(body, hardware)| SurfaceHit {
+            body,
+            hardware,
+            point: self.center + self.radius * (ray.origin + ray.direction * best),
         })
     }
 

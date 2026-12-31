@@ -178,6 +178,145 @@ fn annotations(ui: &egui::Ui, rect: Rect, a: &State, view: &benchup_core::Camera
     }
 }
 
+// Keep the original grab point and the board's pose for the entire gesture.
+// This also preserves the grip when grabbing one end of an off-center pull.
+pub(super) struct PlacementDrag {
+    original: Fitting,
+    bounds: Bounds,
+    center: DVec3,
+    anchor: DVec3,
+    normal: DVec3,
+    axes: DMat3,
+    scale: Vec2,
+}
+
+impl PlacementDrag {
+    fn update(&self, ray: benchup_core::Ray) -> Option<Fitting> {
+        let denom = ray.direction.dot(self.normal);
+        if denom.abs() < 1e-6 {
+            return None;
+        }
+        let t = (self.anchor - ray.origin).dot(self.normal) / denom;
+        if t < 0. || !t.is_finite() {
+            return None;
+        }
+        let delta = self.axes.transpose() * (ray.origin + ray.direction * t - self.anchor);
+        let mut f = self.original.clone();
+        controls::placement::move_hardware(
+            &mut f,
+            self.bounds,
+            self.center,
+            delta * 1000.,
+            self.scale,
+        );
+        Some(f)
+    }
+}
+
+impl State {
+    fn hardware_hit(
+        &self,
+        model: &Model,
+        mut ray: benchup_core::Ray,
+    ) -> Option<(u64, DVec3, DVec3, DMat4)> {
+        let sc = self.scene.as_ref()?;
+        if sc.hardware.is_empty() {
+            return None;
+        }
+        let pose = self.pose();
+        ray.origin = sc.gpu.point(ray.origin);
+        let hit = sc.gpu.hit_surface(ray, sc.gpu.normalized(pose), false)?;
+        let &(key, center) = sc.hardware.get(&(hit.body, hit.hardware?))?;
+        if self.active != Some(key) && self.pending(model) {
+            return None;
+        }
+        let transform = if sc.gpu.moving(hit.body) {
+            pose
+        } else {
+            DMat4::IDENTITY
+        };
+        Some((key, center, hit.point, transform))
+    }
+}
+
+impl BenchUpApp {
+    pub(in crate::app) fn assembly_positionable(&self, res: &egui::Response, pos: Pos2) -> bool {
+        if res.dragged() {
+            return self.assembly.placement_drag.is_some();
+        }
+        let ray = self
+            .doc
+            .camera
+            .ray(dv(pos - res.rect.min), dv(res.rect.size()));
+        self.assembly.hardware_hit(&self.doc.model, ray).is_some()
+    }
+
+    fn start_placement(&mut self, ray: benchup_core::Ray, size: DVec2, drag: bool) {
+        let Some((key, center, anchor, pose)) = self.assembly.hardware_hit(&self.doc.model, ray)
+        else {
+            return;
+        };
+        if self.assembly.active != Some(key) {
+            let part = self.assembly.draft.part;
+            let position = self.assembly.position;
+            self.select_fitting(key);
+            self.assembly.position = if self.assembly.draft.part == part {
+                position
+            } else {
+                0.
+            };
+            self.assembly
+                .refresh(&self.doc.model, &mut self.joinery_geometry);
+        }
+        let a = &mut self.assembly;
+        a.playing = false;
+        if !a.draft.lid {
+            a.options.mode = Mode::Hardware;
+        }
+        if !drag {
+            return;
+        }
+        let f = &a.draft;
+        let Some(bounds) = f.bounds(&self.doc.model, f.part) else {
+            return;
+        };
+        let axes = DMat3::from_mat4(pose) * f.frame();
+        // A pull follows its mounting plane. For single-axis fittings, choose
+        // the plane containing the travel axis most nearly facing the viewer.
+        let normal = if f.kind == Kind::Pull {
+            if ray.direction.dot(axes.y_axis).abs() < 0.04 {
+                ray.direction
+            } else {
+                axes.y_axis
+            }
+        } else {
+            let axis = if f.lid {
+                axes.x_axis
+            } else if f.kind == Kind::Pins {
+                axes.y_axis
+            } else {
+                axes.z_axis
+            };
+            (ray.direction - axis * axis.dot(ray.direction)).normalize_or_zero()
+        };
+        let scale = |axis: DVec3| {
+            let project = |p| self.doc.camera.project(p, size);
+            project(anchor)
+                .zip(project(anchor + axis * 0.001))
+                .map_or(1., |(a, b)| a.distance(b).max(0.2) as f32)
+        };
+        a.placement_drag = Some(PlacementDrag {
+            original: f.clone(),
+            bounds,
+            center,
+            anchor,
+            normal,
+            axes,
+            scale: vec2(scale(axes.x_axis), scale(axes.z_axis)),
+        });
+    }
+}
+
 impl State {
     fn pose(&self) -> DMat4 {
         self.scene
@@ -202,6 +341,7 @@ impl State {
     }
     fn can_drag_part(&self, index: usize) -> bool {
         !self.options.orbit
+            && !self.options.positioning
             && self.motion().max_travel() > 0.
             && self.end() > 0.
             && self.scene.as_ref().is_some_and(|sc| sc.gpu.moving(index))
@@ -418,7 +558,7 @@ impl BenchUpApp {
                 if choosing { tint } else { conflict.or(tint) },
                 sc.gpu.normalized(pose),
                 Some((
-                    a.options.path && !choosing && sc.lid_motion.is_none(),
+                    a.options.path && !choosing && sc.parent_motion.is_none(),
                     &display,
                     choosing,
                     camera,
@@ -538,6 +678,9 @@ impl BenchUpApp {
         if res.secondary_clicked() {
             self.setting_orbit_focus = false;
         }
+        if !res.dragged_by(egui::PointerButton::Primary) {
+            self.assembly.placement_drag = None;
+        }
         if res.drag_started() {
             self.assembly.dragging = false;
             self.assembly.pivot = None;
@@ -555,50 +698,57 @@ impl BenchUpApp {
             && !self.compass_contains(pos)
         {
             self.interrupt_view_transition(ctx);
-            let a = &self.assembly;
-            let sc = a.scene.as_ref().unwrap();
             let ray = self.doc.camera.ray(dv(pos - rect.min), dv(rect.size()));
-            let hit = a.hit(ray);
-            if res.clicked() && a.picker.is_some() {
-                let id = hit.map(|(i, _)| sc.ids[i]);
-                if let Some(id) = id
-                    && let Some(p) = &mut self.assembly.picker
-                {
-                    p.select(id);
-                }
-                return;
-            }
-            if res.clicked() && self.setting_orbit_focus {
-                if let Some((_, point)) = hit {
-                    self.doc.orbit_focus = Some(point);
-                    self.orbit_origin = sidebar::OrbitOrigin::Focused;
-                    self.setting_orbit_focus = false;
-                    self.camera_changed(ctx);
-                }
-            } else if res.clicked()
-                && !a.options.orbit
-                && let Some((i, _)) = hit
-            {
-                if a.can_move_lid() && sc.ids[i] == a.draft.part {
-                    let a = &mut self.assembly;
-                    a.closing = a.position >= a.end();
-                    a.playing = !a.playing;
+            let a = &self.assembly;
+            if a.options.positioning && a.picker.is_none() && !self.setting_orbit_focus {
+                if !shift && !pan && !orbit {
+                    self.start_placement(ray, dv(rect.size()), res.drag_started());
                     ctx.request_repaint();
+                }
+            } else {
+                let sc = a.scene.as_ref().unwrap();
+                let hit = a.hit(ray);
+                if res.clicked() && a.picker.is_some() {
+                    let id = hit.map(|(i, _)| sc.ids[i]);
+                    if let Some(id) = id
+                        && let Some(p) = &mut self.assembly.picker
+                    {
+                        p.select(id);
+                    }
                     return;
                 }
-                if a.pending(&self.doc.model) {
-                    return;
+                if res.clicked() && self.setting_orbit_focus {
+                    if let Some((_, point)) = hit {
+                        self.doc.orbit_focus = Some(point);
+                        self.orbit_origin = sidebar::OrbitOrigin::Focused;
+                        self.setting_orbit_focus = false;
+                        self.camera_changed(ctx);
+                    }
+                } else if res.clicked()
+                    && !a.options.orbit
+                    && let Some((i, _)) = hit
+                {
+                    if a.can_move_lid() && sc.ids[i] == a.draft.part {
+                        let a = &mut self.assembly;
+                        a.closing = a.position >= a.end();
+                        a.playing = !a.playing;
+                        ctx.request_repaint();
+                        return;
+                    }
+                    if a.pending(&self.doc.model) {
+                        return;
+                    }
+                    let mode = a.options.mode;
+                    self.pick_assembly(sc.ids[i]);
+                    if !self.assembly.draft.lid && self.assembly.draft.max_travel() > 0. {
+                        self.assembly.options.mode = mode;
+                    }
+                    self.assembly
+                        .refresh(&self.doc.model, &mut self.joinery_geometry);
+                    ctx.request_repaint();
+                } else if res.drag_started() {
+                    self.assembly.dragging = !shift && hit.is_some_and(|(i, _)| a.can_drag_part(i));
                 }
-                let mode = a.options.mode;
-                self.pick_assembly(sc.ids[i]);
-                if !self.assembly.draft.lid && self.assembly.draft.max_travel() > 0. {
-                    self.assembly.options.mode = mode;
-                }
-                self.assembly
-                    .refresh(&self.doc.model, &mut self.joinery_geometry);
-                ctx.request_repaint();
-            } else if res.drag_started() {
-                self.assembly.dragging = !shift && hit.is_some_and(|(i, _)| a.can_drag_part(i));
             }
         }
         if res.dragged() {
@@ -607,6 +757,23 @@ impl BenchUpApp {
             if !typing && pan {
                 self.pan_viewport(d);
                 self.camera_changed(ctx);
+            } else if let Some(drag) = &self.assembly.placement_drag {
+                if let Some(pos) = res.interact_pointer_pos()
+                    && let Some(candidate) =
+                        drag.update(self.doc.camera.ray(dv(pos - rect.min), dv(rect.size())))
+                    && candidate != self.assembly.draft
+                    && candidate.layout(&self.doc.model).is_ok()
+                {
+                    let a = &mut self.assembly;
+                    if a.draft.lid && (a.lid_saved || a.options.lid_step != 1) {
+                        let position = a.position;
+                        a.go_lid(1);
+                        a.position = position;
+                    }
+                    a.draft = candidate;
+                    a.error = None;
+                    a.refresh(&self.doc.model, &mut self.joinery_geometry);
+                }
             } else if self.assembly.dragging && !shift && !orbit {
                 let a = &mut self.assembly;
                 a.playing = false;
@@ -621,7 +788,7 @@ impl BenchUpApp {
                     egui::PointerButton::Primary
                 };
                 // A missed grab in Interact must never rotate the model.
-                if self.assembly.navigation() != Some(Tool::Select)
+                if self.assembly.options.orbit
                     || orbit
                     || self.general_settings.navigation_pans(Some(button), shift)
                 {
@@ -1159,5 +1326,47 @@ fn panel_targets(
     }
     if let Some(id) = selected {
         p.select(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benchup_core::Ray;
+
+    #[test]
+    fn position_picks_the_exposed_handle_on_an_open_lid_and_respects_pending_edits() {
+        let mut m =
+            crate::project_files::decode(include_bytes!("../../../../assets/start/box.bup"))
+                .unwrap()
+                .model;
+        let mut a = State::default();
+        assert!(a.begin_lid(&m, 346, false));
+        let hinge = m.set_fitting(None, Some(a.draft.clone())).unwrap();
+        let mut pull = Fitting {
+            part: 346,
+            ..Default::default()
+        };
+        pull.set_product(Kind::Pull, false);
+        pull.front = Fitting::TOP;
+        let center = pull.frame() * pull.layout(&m).unwrap().metal.last().unwrap().1.center();
+        let handle = m.set_fitting(None, Some(pull)).unwrap();
+        a.active = Some(hinge);
+        a.draft = m.fittings[&hinge].clone();
+        a.reset();
+        a.refresh(&m, &mut joinery::GeometryCache::default());
+        for angle in [0., 60.] {
+            a.position = angle;
+            let pose = a.pose();
+            let ray = |dir: DVec3| Ray {
+                origin: pose.transform_point3(center - dir * 0.1),
+                direction: pose.transform_vector3(dir),
+            };
+            assert_eq!(a.hardware_hit(&m, ray(-DVec3::Z)).unwrap().0, handle);
+            assert!(a.hardware_hit(&m, ray(DVec3::Z)).is_none());
+            a.editing = true;
+            assert!(a.hardware_hit(&m, ray(-DVec3::Z)).is_none());
+            a.editing = false;
+        }
     }
 }

@@ -505,6 +505,8 @@ mod guide_preference_tests {
         let mut app = BenchUpApp::with_document(Document::default(), None, true);
         let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(old.assembly_options, assembly_stage::Options::default());
+        assert_eq!(app.assembly.navigation(), Some(Tool::Select));
+        app.assembly_navigation(Tool::Move);
         app.assembly.options.angles = Some([0.75, 0.4]);
         app.assembly.options.mode = assembly_stage::Mode::Motion;
         let mut options = serde_json::to_value(&app.assembly.options).unwrap();
@@ -537,6 +539,7 @@ mod guide_preference_tests {
         let mut reopened = BenchUpApp::with_document(Document::default(), None, true);
         reopened.restore_inspector_preferences(&ctx, Some(&storage));
         assert_eq!(reopened.assembly.options, app.assembly.options);
+        assert_eq!(reopened.assembly.navigation(), Some(Tool::Move));
         assert_eq!(
             reopened.assembly_sidebar.saved(),
             app.assembly_sidebar.saved()

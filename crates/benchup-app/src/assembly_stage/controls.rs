@@ -11,7 +11,7 @@ mod list;
 #[path = "panels.rs"]
 pub(super) mod panels;
 #[path = "placement.rs"]
-mod placement;
+pub(super) mod placement;
 #[path = "preview.rs"]
 pub(super) mod preview;
 #[path = "wizard.rs"]
@@ -649,10 +649,6 @@ impl SectionContents<Section> for BenchUpApp {
                 .ok()
                 .map(|l| tr!("assembly.holes", l.bores.len())),
             Section::Operations => Some("mm".into()),
-            Section::Total => Some(cost(
-                &self.general_settings.stock.currency,
-                self.doc.model.hardware_cost(&BTreeSet::new()),
-            )),
             _ => None,
         }
     }
@@ -711,7 +707,7 @@ impl SectionContents<Section> for BenchUpApp {
                 return;
             }
             Section::Placement => {
-                placement::inspector(ui, m, a, curr);
+                placement::inspector(ui, m, a);
                 // Keep the map stationary as the first edit reveals the actions.
                 self.configuration_actions(ui);
             }
@@ -802,12 +798,7 @@ impl SectionContents<Section> for BenchUpApp {
                     notice(ui, true, e);
                 }
             }
-            Section::Total => {
-                if action(ui, tr!("assembly.manage"), true) {
-                    self.general_settings.section = settings::Section::Hardware;
-                    self.settings_open = true;
-                }
-            }
+            Section::Total => {} // Retired, kept for saved dock layouts.
         }
         if let Some(id) = inspect {
             self.switch_main_section(MainSection::Shaping, ui.ctx());

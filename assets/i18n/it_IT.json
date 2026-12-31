@@ -1,6 +1,8 @@
 {
   "assembly.adjust_placement": "Regola posizione",
   "assembly.interact": "Interagisci",
+  "assembly.position": "Posiziona",
+  "assembly.position_hint": "Trascina la ferramenta visibile, poi applica o annulla le modifiche nella barra laterale.",
   "assembly.interact_hint": "Fai clic su un pezzo per selezionarlo. Trascina un pezzo mobile per provarne il movimento.",
   "assembly.add_assembly": "Aggiungi assemblaggio",
   "assembly.in_project": "Nel progetto",

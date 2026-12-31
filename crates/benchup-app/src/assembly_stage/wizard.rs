@@ -812,7 +812,8 @@ impl BenchUpApp {
                         ui.text_strong(title);
                         ui.text_weak(sub);
                         ui.separator();
-                        placement::fields(ui, m, &mut w.f, curr);
+                        placement::fields(ui, m, &mut w.f);
+                        placement::pricing(ui, &mut w.f, curr);
                     }
                 };
                 ui.spacing_mut().item_spacing.x = 20.;

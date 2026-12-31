@@ -269,7 +269,7 @@ fn opening(ui: &mut egui::Ui, m: &Model, a: &mut State) {
     }
     playback(ui, a);
 }
-fn placement(ui: &mut egui::Ui, m: &Model, a: &mut State, curr: &str) {
+fn placement(ui: &mut egui::Ui, m: &Model, a: &mut State) {
     let f = &mut a.draft;
     heading_row(ui, tr!("app.model"));
     let (t, spec) = product(f);
@@ -279,13 +279,13 @@ fn placement(ui: &mut egui::Ui, m: &Model, a: &mut State, curr: &str) {
         f.alternate,
         t,
         &spec,
-        &cost(curr, f.unit_price),
+        "",
         false,
     ) {
         a.dialog = Some(Dialog::Edit(wizard::Wizard::new(m, f.clone(), a.active)));
     }
     heading_row(ui, tr!("assembly.placement"));
-    placement::inspector(ui, m, a, curr);
+    placement::inspector(ui, m, a);
 }
 fn drilling(ui: &mut egui::Ui, m: &Model, a: &mut State) {
     let f = &mut a.draft;
@@ -367,7 +367,6 @@ fn review(ui: &mut egui::Ui, m: &Model, a: &mut State) {
 impl BenchUpApp {
     pub(super) fn lid_setup(&mut self, ui: &mut egui::Ui) {
         let m = &self.doc.model;
-        let curr = &self.general_settings.stock.currency;
         let a = &mut self.assembly;
         if !a.draft.lid {
             return;
@@ -409,11 +408,10 @@ impl BenchUpApp {
                 tr!("assembly.mount"),
                 if f.drill { f.count * 4 } else { 0 },
             );
-            stat(ui, tr!("assembly.cost"), cost(curr, f.cost()));
         } else {
             match step {
                 0 => opening(ui, m, a),
-                1 => placement(ui, m, a, curr),
+                1 => placement(ui, m, a),
                 _ => drilling(ui, m, a),
             }
         }

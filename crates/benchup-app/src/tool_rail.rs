@@ -96,7 +96,8 @@ impl BenchUpApp {
     fn tool_rail_width(&self) -> f32 {
         match self.main_section {
             MainSection::Shaping => Self::rail_width(NAVIGATION_TOOLS.len() + 3, 1),
-            MainSection::Joinery | MainSection::Assembly => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
+            MainSection::Joinery => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
+            MainSection::Assembly => Self::rail_width(assembly_stage::NAVIGATION_TOOLS.len(), 0),
             _ => Self::rail_width(self.tool_rail_order.len(), self.tool_rail_separators.len()),
         }
     }
@@ -607,7 +608,8 @@ impl BenchUpApp {
                 }
             }
         };
-        for tool in NAVIGATION_TOOLS {
+        let tools: &[Tool] = if assembly { &assembly_stage::NAVIGATION_TOOLS } else { &NAVIGATION_TOOLS };
+        for &tool in tools {
             button(ui, RailItem::Tool(tool));
         }
         if shaping {

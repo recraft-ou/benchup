@@ -1,6 +1,8 @@
 {
   "assembly.adjust_placement": "Ajuster la position",
   "assembly.interact": "Interagir",
+  "assembly.position": "Positionner",
+  "assembly.position_hint": "Faites glisser la quincaillerie visible, puis appliquez ou annulez dans la barre latérale.",
   "assembly.interact_hint": "Cliquez sur une pièce pour la sélectionner. Faites glisser une pièce mobile pour tester son mouvement.",
   "assembly.add_assembly": "Ajouter un assemblage",
   "assembly.in_project": "Dans le projet",

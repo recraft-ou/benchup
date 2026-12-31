@@ -1,6 +1,8 @@
 {
   "assembly.adjust_placement": "Điều chỉnh vị trí",
   "assembly.interact": "Tương tác",
+  "assembly.position": "Định vị",
+  "assembly.position_hint": "Kéo phụ kiện đang hiển thị, sau đó áp dụng hoặc hủy thay đổi ở thanh bên.",
   "assembly.interact_hint": "Nhấp vào chi tiết để chọn. Kéo chi tiết chuyển động để thử chuyển động của nó.",
   "assembly.add_assembly": "Thêm cụm lắp ráp",
   "assembly.in_project": "Trong dự án",

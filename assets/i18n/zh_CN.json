@@ -1,6 +1,8 @@
 {
   "assembly.adjust_placement": "调整位置",
   "assembly.interact": "交互",
+  "assembly.position": "定位",
+  "assembly.position_hint": "拖动可见的五金件来调整位置，在侧栏中应用或取消。",
   "assembly.interact_hint": "单击选择零件。拖动可移动的零件以测试其运动。",
   "assembly.add_assembly": "添加装配",
   "assembly.in_project": "项目中",

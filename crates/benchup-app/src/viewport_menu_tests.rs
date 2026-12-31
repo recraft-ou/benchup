@@ -639,7 +639,9 @@ fn assembly_stage_toggle_precedes_the_camera_and_preserves_the_selected_handle()
     assert!(find_text_position(&output, tr!("assembly.select_or_add")).is_none());
     let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
     h.app.main_section = MainSection::Joinery;
-    assert_eq!(Some(rail), h.app.tool_rail_rect(h.app.viewport));
+    let joinery = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    assert_eq!(rail.center(), joinery.center());
+    assert!(rail.width() > joinery.width());
     h.app.main_section = MainSection::Assembly;
     h.click(rail.right_center() - egui::vec2(32.,0.));
     assert_eq!(h.app.assembly.navigation(),Some(Tool::Orbit));
@@ -654,6 +656,57 @@ fn assembly_stage_toggle_precedes_the_camera_and_preserves_the_selected_handle()
     assert!(!h.app.assembly.show_pattern());
     assert_eq!(h.app.assembly.navigation(),Some(Tool::Orbit));
     assert_eq!(applied, h.app.doc.model.fittings[&id]);
+}
+
+#[test]
+fn assembly_stage_position_drags_the_visible_handle_and_leaves_wood_and_camera_alone() {
+    use benchup_core::assembly::{Fitting, Kind};
+    let mut h = Harness::new();
+    h.size = egui::vec2(1440., 1050.);
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    let mut pull = Fitting { part: 346, ..Default::default() };
+    pull.set_product(Kind::Pull, false);
+    pull.front = Fitting::TOP;
+    let id = h.app.doc.model.set_fitting(None, Some(pull)).unwrap();
+    let original = h.app.doc.model.fittings[&id].clone();
+    let bar = original.layout(&h.app.doc.model).unwrap().metal.last().unwrap().1;
+    let grip = original.frame() * bar.center() + DVec3::new(0.025, 0., 0.005);
+    let b = original.bounds(&h.app.doc.model, original.part).unwrap();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let output = h.frame(vec![], Modifiers::NONE);
+    h.click(text_position(&output, tr!("assembly.position")));
+    assert_eq!(h.app.assembly.navigation(), Some(Tool::Move));
+    let camera = h.app.doc.camera.clone();
+    let drag = |h: &mut Harness, from: Pos2, to: Pos2| {
+        h.pointer(from, PointerButton::Primary, true, false);
+        h.frame(vec![Event::PointerMoved(from.lerp(to, 0.5))], Modifiers::NONE);
+        h.frame(vec![Event::PointerMoved(to)], Modifiers::NONE);
+        h.pointer(to, PointerButton::Primary, false, false);
+        h.frame(vec![], Modifiers::NONE)
+    };
+    let wood = h.at(DVec3::new(0.15, 0.04, 0.14));
+    assert_eq!(hover(&mut h, wood).platform_output.cursor_icon, egui::CursorIcon::Default);
+    let out = drag(&mut h, wood, wood + egui::vec2(60., 0.));
+    assert!(find_text_position(&out, tr!("common.apply")).is_none());
+    let from = h.at(grip);
+    let to = h.at(grip + DVec3::new(0.03, 0.025, 0.));
+    for apply in [false, true] {
+        assert_eq!(hover(&mut h, from).platform_output.cursor_icon, egui::CursorIcon::None);
+        let output = drag(&mut h, from, to);
+        assert_eq!(h.app.doc.camera, camera);
+        assert_eq!(h.app.doc.model.fittings[&id], original);
+        let action = if apply { tr!("common.apply") } else { tr!("common.cancel") };
+        h.click(text_position(&output, action));
+    }
+    let saved = &h.app.doc.model.fittings[&id];
+    let [x, y] = saved.handle_displacement(b);
+    assert!((x - 30.).abs() < 1. && (y - 25.).abs() < 1., "{x}, {y}");
+    assert_eq!(saved.unit_price, original.unit_price);
+    assert_eq!(h.app.doc.model.drills().len(), 2);
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model.fittings[&id], original);
 }
 
 #[test]
@@ -675,10 +728,11 @@ fn assembly_stage_sidebar_drag_previews_then_updates_the_saved_handle_and_drills
         let frame = h.frame(vec![], Modifiers::NONE);
         assert!(!h.app.assembly.dialog_open());
         for label in [tr!("assembly.mount_face"), tr!("drawings.vertical"), tr!("grid_menu.spacing"),
-                      tr!("assembly.drill"), tr!("assembly.lid_estimate")] {
+                      tr!("assembly.drill")] {
             assert!(text_position(&frame, label).x > h.app.viewport.right(), "{label}");
         }
         assert!(find_text_position(&frame, tr!("common.apply")).is_none());
+        assert!(find_text_position(&frame, tr!("assembly.lid_estimate")).is_none());
         let hint = text_position(&frame, tr!("assembly.handle_drag"));
         let center = egui::pos2((h.app.viewport.right() + h.size.x) * 0.5, hint.y + 75.);
         let destination = center + egui::vec2(12., 18.);
@@ -734,6 +788,8 @@ fn assembly_stage_list_keeps_saved_handle_separate_and_removes_only_its_own_dril
         h.click(position);
     };
     tap(&mut h,tr!("router.edit"));
+    let modal = h.frame(vec![], Modifiers::NONE);
+    assert!(find_text_position(&modal, tr!("assembly.lid_estimate")).is_some());
     tap(&mut h,tr!("drawings.vertical"));
     assert!(h.app.assembly.can_move_lid());
     h.app.assembly.set_endpoint(true);
@@ -816,7 +872,9 @@ fn assembly_stage_lid_select_moves_the_lid_without_orbiting() {
     assert_eq!(h.app.assembly.navigation(), Some(Tool::Select));
     let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
     h.app.main_section = MainSection::Joinery;
-    assert_eq!(Some(rail), h.app.tool_rail_rect(h.app.viewport));
+    let joinery = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    assert_eq!(rail.center(), joinery.center());
+    assert!(rail.width() > joinery.width());
     h.app.main_section = MainSection::Assembly;
 
     let drag = |h: &mut Harness, start: Pos2, delta: Vec2| {

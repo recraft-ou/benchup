@@ -5104,6 +5104,8 @@ impl BenchUpApp {
     fn viewport_tool_label(&self, tool: Tool) -> &'static str {
         if self.main_section == MainSection::Assembly && tool == Tool::Select {
             tr!("assembly.interact")
+        } else if self.main_section == MainSection::Assembly && tool == Tool::Move {
+            tr!("assembly.position")
         } else {
             tool.label()
         }
@@ -5126,6 +5128,8 @@ impl BenchUpApp {
             ui.text_strong(title);
             let instructions = if self.main_section == MainSection::Assembly && tool == Tool::Select {
                 tr!("assembly.interact_hint")
+            } else if self.main_section == MainSection::Assembly && tool == Tool::Move {
+                tr!("assembly.position_hint")
             } else {
                 tool.instructions()
             };
@@ -7530,6 +7534,12 @@ impl BenchUpApp {
                 tool => tool,
             }
         };
+        if tool == Tool::Move && self.main_section == MainSection::Assembly
+            && !self.assembly_positionable(response, pos)
+        {
+            ctx.set_cursor_icon(egui::CursorIcon::Default);
+            return;
+        }
         if tool == Tool::Select {
             if self.main_section == MainSection::Assembly && self.assembly_interactable(response, pos) {
                 // Place the hit point at the fingertip (9.5, 4.5 on the 24-unit icon).

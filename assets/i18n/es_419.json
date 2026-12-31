@@ -1,6 +1,8 @@
 {
   "assembly.adjust_placement": "Ajustar posición",
   "assembly.interact": "Interactuar",
+  "assembly.position": "Posicionar",
+  "assembly.position_hint": "Arrastra los herrajes visibles y aplica o cancela los cambios en la barra lateral.",
   "assembly.interact_hint": "Haz clic en una pieza para seleccionarla. Arrastra una pieza móvil para probar su movimiento.",
   "assembly.add_assembly": "Añadir ensamble",
   "assembly.in_project": "En el proyecto",

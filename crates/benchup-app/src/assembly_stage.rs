@@ -12,6 +12,8 @@ mod controls;
 mod viewport;
 use controls::{Dialog, Symbol, symbol};
 
+pub(super) const NAVIGATION_TOOLS: [Tool; 3] = [Tool::Select, Tool::Move, Tool::Orbit];
+
 pub(super) fn path_icon(color: Color32) -> egui::Atom<'static> {
     egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
         symbol(ui.painter(), args.rect.center(), 16., Symbol::Motion, color)
@@ -55,7 +57,8 @@ impl DockSection for Section {
             Self::Parts | Self::List | Self::Editor => true,
             Self::Placement | Self::Check => mode == Mode::Hardware,
             Self::Mounting | Self::Operations | Self::Next => mode == Mode::Mounting,
-            Self::Motion | Self::Clearance | Self::Total => mode == Mode::Motion,
+            Self::Motion | Self::Clearance => mode == Mode::Motion,
+            Self::Total => false,
         }
     }
     fn heading_size(self) -> Option<f32> {
@@ -180,6 +183,7 @@ pub(super) struct Options {
     alternate: [bool; 4],
     pub(super) path: bool,
     orbit: bool,
+    positioning: bool,
     face: usize,
     lid_step: u8,
     lid_edge: u8,
@@ -258,6 +262,7 @@ impl Default for Options {
             alternate: [false; 4],
             path: true,
             orbit: false,
+            positioning: false,
             face: 0,
             lid_step: 0,
             lid_edge: 0,
@@ -296,6 +301,7 @@ pub(super) struct State {
     lid_saved: bool,
     closing: bool,
     dragging: bool,
+    placement_drag: Option<viewport::PlacementDrag>,
     pivot: Option<DVec3>,
     pub(super) frame_model: bool,
     contacts: BTreeSet<u64>,
@@ -307,11 +313,13 @@ pub(super) struct State {
 }
 struct Scene {
     source: Fitting,
-    lid_motion: Option<Fitting>,
+    parent_motion: Option<Fitting>,
     preview: bool,
     gpu: Arc<cnc_view::Assembly>,
     travel_bounds: Option<(DVec3, DVec3)>,
     ids: Vec<u64>,
+    // Map the retained mesh's (body, block) back to a fitting and mounting center.
+    hardware: std::collections::BTreeMap<(usize, usize), (u64, DVec3)>,
     body: Option<Bounds>,
     stop: Option<(f64, u64)>,
     obstacle: Option<Bounds>,
@@ -473,12 +481,13 @@ impl Scene {
         let moving = stock.expand_entities(&BTreeSet::from([draft.part]));
         let (mut ids, mut parts, mut boxes) = Self::boards(model, &moving);
         let mut pull = None;
-        for f in stock
+        let mut hardware = std::collections::BTreeMap::new();
+        for (key, f) in stock
             .fittings
             .iter()
             .filter(|(id, _)| Some(**id) != active)
-            .map(|(_, f)| f)
-            .chain([draft])
+            .map(|(&id, f)| (Some(id), f))
+            .chain([(active, draft)])
         {
             let Ok(layout) = f.layout(stock) else {
                 continue;
@@ -491,34 +500,42 @@ impl Scene {
                 } else {
                     Self::finish(f)
                 };
-                if let Some(i) = ids.iter().position(|&id| id == owner) {
-                    parts[i].hardware.push((points, finish));
-                    if !f.lid && f.kind == Kind::Hinge && owner == f.part {
-                        let sign = if f.right { -1. } else { 1. };
-                        for (offset, half) in [
-                            (DVec3::new(0., 0.004, 0.), DVec3::new(0.015, 0.003, 0.013)),
-                            (
-                                DVec3::new(-sign * 0.017, 0.009, 0.),
-                                DVec3::new(0.026, 0.004, 0.007),
-                            ),
-                        ] {
-                            let center = b.center() + offset;
-                            let block = Bounds {
-                                lo: center - half,
-                                hi: center + half,
-                            };
-                            parts[i]
-                                .hardware
-                                .push((block.corners().map(|v| frame * v), finish));
-                        }
-                    }
+                let i = if let Some(i) = ids.iter().position(|&id| id == owner) {
+                    i
                 } else if model.objects.contains_key(&owner) && !model.is_hidden(owner) {
                     parts.push(Geometry {
-                        hardware: vec![(points, finish)],
                         moving: moving.contains(&owner),
                         ..Default::default()
                     });
                     ids.push(owner);
+                    parts.len() - 1
+                } else {
+                    continue;
+                };
+                let blocks = &mut parts[i].hardware;
+                let start = blocks.len();
+                blocks.push((points, finish));
+                if !f.lid && f.kind == Kind::Hinge && owner == f.part {
+                    let sign = if f.right { -1. } else { 1. };
+                    for (offset, half) in [
+                        (DVec3::new(0., 0.004, 0.), DVec3::new(0.015, 0.003, 0.013)),
+                        (
+                            DVec3::new(-sign * 0.017, 0.009, 0.),
+                            DVec3::new(0.026, 0.004, 0.007),
+                        ),
+                    ] {
+                        let center = b.center() + offset;
+                        let block = Bounds {
+                            lo: center - half,
+                            hi: center + half,
+                        };
+                        blocks.push((block.corners().map(|v| frame * v), finish));
+                    }
+                }
+                if let Some(key) = key {
+                    for j in start..blocks.len() {
+                        hardware.insert((i, j), (key, b.center()));
+                    }
                 }
                 if f.kind == Kind::Pull
                     && !model.is_hidden(owner)
@@ -531,18 +548,18 @@ impl Scene {
                 }
             }
         }
-        // A pull on an articulated lid follows the saved hinge, even while
+        // A pull on a moving board follows its saved motion, even while
         // its mounting face, spacing or position is being previewed.
-        let lid_motion = if draft.kind == Kind::Pull {
+        let parent_motion = if draft.kind == Kind::Pull {
             stock
                 .fittings
                 .values()
-                .find(|f| f.lid && f.part == draft.part)
+                .find(|f| f.max_travel() > 0. && f.part == draft.part)
                 .cloned()
         } else {
             None
         };
-        let motion = lid_motion.as_ref().unwrap_or(draft);
+        let motion = parent_motion.as_ref().unwrap_or(draft);
         let body = motion.bounds(stock, motion.part);
         let stop = body.and_then(|b| first_contact(motion, b, &boxes));
         let obstacle = stop.and_then(|(_, id)| boxes.iter().find(|v| v.0 == id).map(|v| v.2));
@@ -574,11 +591,12 @@ impl Scene {
             }
         }
         Self {
-            lid_motion,
+            parent_motion,
             source: draft.clone(),
             preview,
             gpu,
             travel_bounds,
+            hardware,
             ids,
             body,
             stop,
@@ -682,7 +700,7 @@ impl State {
     }
     fn motion(&self) -> &Fitting {
         self.scene.as_ref().map_or(&self.draft, |sc| {
-            sc.lid_motion.as_ref().unwrap_or(&sc.source)
+            sc.parent_motion.as_ref().unwrap_or(&sc.source)
         })
     }
     pub(super) fn can_move_lid(&self) -> bool {
@@ -702,13 +720,18 @@ impl State {
         self.dialog.is_some()
     }
     pub(super) fn navigation(&self) -> Option<Tool> {
-        Some(if self.options.orbit {
+        Some(if self.options.positioning {
+            Tool::Move
+        } else if self.options.orbit {
             Tool::Orbit
         } else {
             Tool::Select
         })
     }
     pub(super) fn hint(&self, model: &Model) -> std::borrow::Cow<'static, str> {
+        if self.options.positioning && self.picker.is_none() && !self.show_pattern() {
+            return tr!("assembly.position_hint").into();
+        }
         if self.draft.part == 0 {
             return if self.options.orbit {
                 tr!("tools.orbit")
@@ -775,6 +798,7 @@ impl State {
     }
     fn reset(&mut self) {
         self.editing = false;
+        self.placement_drag = None;
         self.clean = None;
         self.picker = None;
         self.lid_saved = false;
@@ -830,7 +854,7 @@ impl BenchUpApp {
         if self.assembly.show_pattern() {
             return;
         }
-        for tool in [Tool::Select, Tool::Orbit] {
+        for tool in NAVIGATION_TOOLS {
             if let Some(key) = Key::from_name(self.general_settings.tool_shortcut(tool))
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
             {
@@ -851,6 +875,12 @@ impl BenchUpApp {
             self.assembly_drilling(false);
         }
         self.assembly.options.orbit = tool == Tool::Orbit;
+        self.assembly.options.positioning = tool == Tool::Move;
+        self.assembly.placement_drag = None;
+        self.assembly.dragging = false;
+        if tool == Tool::Move {
+            self.assembly.playing = false;
+        }
         self.setting_orbit_focus = false;
     }
 
@@ -868,6 +898,7 @@ impl BenchUpApp {
         self.setting_orbit_focus = false;
         a.playing = false;
         a.dragging = false;
+        a.placement_drag = None;
         if a.draft.lid {
             a.options.lid_model = !drilling;
         }
