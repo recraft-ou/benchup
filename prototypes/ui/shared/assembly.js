@@ -16,7 +16,7 @@
     hinge:{count:2,top:95,bottom:95,variant:0,limit:110,drill:true},
     slides:Array.from({length:3},()=>({variant:0,limit:350,drill:true,offset:35})),
     pulls:Object.fromEntries(['door','d0','d1','d2'].map(k=>[k,{variant:0,finish:0,reach:32,span:128,drill:true}])),
-    shelf:{height:432,variant:0,drill:true},fold:{},filter:''
+    shelf:{height:432,variant:0,drill:true},fold:{}
   });
   const undo=[],redo=[];
   let s=defaults(),frame,toastTimer;
@@ -28,6 +28,10 @@
     else s.mode=link;
     if(link==='motion')s.angle=110;
   }
+  // Search is a view preference. Keep free text out of the model and undo history.
+  const search=$('search');
+  search.value=s.filter||'';
+  delete s.filter;
   const view=cabinetView($('scene'));
   const money=n=>'$'+n.toFixed(2);
   const isDoor=()=>s.part==='door',isShelf=()=>s.part==='shelf';
@@ -55,7 +59,7 @@
   const clash=()=>s.hinge.limit>contact();
   const maxTravel=()=>isDoor()?Math.min(contact(),stop()):stop();
   function save(){
-    try{localStorage.setItem(key,JSON.stringify(s));}catch{}
+    try{localStorage.setItem(key,JSON.stringify({...s,filter:search.value}));}catch{}
   }
   function checkpoint(){
     undo.push(structuredClone(s));if(undo.length>40)undo.shift();redo.length=0;
@@ -147,7 +151,7 @@
   }
   const total=rows=>money(rows.reduce((sum,r)=>sum+r.qty*r.cost,0));
   function list(){
-    const query=s.filter.toLowerCase().trim();
+    const query=search.value.toLowerCase().trim();
     const group=(title,rows)=>rows?`<div class="group-h">${title}</div>${rows}`:'';
     const row=(act,ic,name,sub,end,sel)=>button(act,glyph(ic,21)+`<span class="nm">${name}<small>${sub}</small></span>`+end,'row'+(sel?' sel':''));
     let html='';
@@ -415,7 +419,7 @@
       case 'search':$('assemblies').open=true;document.querySelector('.left').classList.add('show');$('search').focus();$('search').select();return;
       case 'undo':if(undo.length){redo.push(s);s=undo.pop();}break;
       case 'redo':if(redo.length){undo.push(s);s=redo.pop();}break;
-      case 'reset':checkpoint();s=defaults();for(const d of document.querySelectorAll('details'))d.open=true;notice('Sample restored');break;
+      case 'reset':checkpoint();s=defaults();search.value='';for(const d of document.querySelectorAll('details'))d.open=true;notice('Sample restored');break;
       case 'path':s.path=!s.path;break;
       case 'orbit':s.orbit=!s.orbit;break;
       case 'view':s.cam={yaw:+v,pitch:+k,zoom:1};break;
@@ -439,7 +443,7 @@
         a.download='Oak-sideboard-hardware.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);return;
       }
     }
-    $('search').value=s.filter;render();
+    render();
   });
   $('right').addEventListener('change',e=>{
     const el=e.target,k=el.dataset.prop;
@@ -466,8 +470,7 @@
   $('right').addEventListener('input',e=>{
     if(e.target.id==='position'){pause();move(e.target.valueAsNumber);draw();save();}
   });
-  $('search').value=s.filter;
-  $('search').oninput=e=>{s.filter=e.target.value;list();save();};
+  search.oninput=()=>{list();save();};
   for(const d of document.querySelectorAll('details')){
     d.open=s.fold[d.id]!==false;
     d.ontoggle=()=>{s.fold[d.id]=d.open;save();};
