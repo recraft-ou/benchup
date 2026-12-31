@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BenchUp prototype A · Check project</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="shared/theme.js"></script>
+<link rel="stylesheet" href="shared/workshop.css">
+<style>
+@font-face {font-family:Inter;src:url("../../assets/fonts/Inter-UI.ttf")}
+a {color:inherit;text-decoration:none}
+.body {grid-template-columns:clamp(258px,20.5vw,340px) minmax(0,1fr) clamp(326px,24.5vw,410px)}
+header {z-index:4;white-space:nowrap}
+.mark,.btn,.iconbtn {flex:none}
+.brand {gap:8px}.project {margin:0 6px 0 2px}
+button:disabled {opacity:.38;cursor:default}
+button:focus-visible,input:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+.btn {justify-content:center;white-space:nowrap;font-weight:500}
+.full {width:100%}
+.left, .right {overflow:auto;scrollbar-width:thin}
+#switch {margin:15px 14px 10px;gap:2px}
+#switch button,.segs button {display:flex;align-items:center;justify-content:center;gap:6px}
+#switch button {height:30px;font-size:13px}
+#switch button.on {font-weight:600}
+#switch .tag {font-size:11px;padding:2px 6px;background:var(--panel)}
+#switch .tag.bad,.bad {color:var(--accent);background:var(--accent-soft)}
+#switch .tag.caution,.caution {color:var(--warn-ink);background:var(--warn-bg)}
+#switch .tag.good,.good {color:var(--ok-ink);background:var(--ok-bg)}
+.info {color:var(--info-ink);background:var(--info-bg)}
+.search {margin:0 14px 7px;height:33px;flex:none}
+.list {padding:0 8px 10px}
+.list button.row {width:100%;text-align:left;gap:9px;grid-template-columns:22px minmax(0,1fr) auto;padding:9px 8px}
+.row .nm {display:block;font-weight:500}
+.row .ic {color:var(--faint)}
+.row.sel .ic {color:var(--accent)}
+small {color:var(--muted);font-size:11.5px;line-height:1.45;display:block;margin-top:2px}
+.row .nm small {overflow:hidden;text-overflow:ellipsis}
+.row .circle {width:20px;height:20px}
+.row.sel .circle {box-shadow:0 0 0 2px var(--panel)}
+.circle {border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-weight:600;font-size:11px;flex:none}
+.circle.bad {color:var(--on-accent);background:var(--accent)}
+.group-h {color:var(--muted);margin-top:4px}
+details>summary {cursor:pointer;list-style:none}
+summary::-webkit-details-marker {display:none}
+details:not([open]) summary .ic:first-child {transform:rotate(-90deg)}
+summary .count {letter-spacing:0;margin:0}
+.review {border-top:1px solid var(--line);padding:4px 8px 10px}
+.review .row>.ic {color:var(--muted)}
+.checkbar {border-top:1px solid var(--line);padding:14px}
+.checkbar .btn {margin-top:10px}
+#report .group-h {padding-left:0}
+#report .scope-row {font-size:12px;line-height:1.45;padding:6px 0}
+#report .scope-row span {flex:none}
+.flex,.spread {display:flex;align-items:center;gap:8px}
+.spread {justify-content:space-between}
+#rail {background:var(--bg);height:5px;border-radius:4px;overflow:hidden;display:flex;margin:10px 0 7px}
+#rail i {background:var(--ok-ink)}
+.checkbar .spread {font-size:12px}
+.checkbar small {line-height:1.6}
+.checkbar .link {width:100%;justify-content:center;padding:10px 0 0}
+.left .iconbtn {height:27px;width:27px}
+h2 {font-size:17px;font-weight:600;margin:0;line-height:1.3;letter-spacing:-.2px}
+h4 {font-size:13px;margin:0;font-weight:600}
+b,strong {font-weight:600}
+p {font-size:12.5px;line-height:1.53;margin:8px 0 0;color:var(--muted)}
+.card h3 {color:var(--muted);font-size:11px;font-weight:500;margin-bottom:10px;align-items:center}
+.card:last-child {border:0}
+.card h3 span {font-size:11px;text-transform:none;letter-spacing:0;color:var(--muted)}
+.card .tag {white-space:nowrap;font-weight:500}
+.issue-head .spread {margin-bottom:8px}
+.issue-head .spread .btn {width:26px;height:25px;padding:0}
+.issue-head .flex {gap:5px;color:var(--muted);font-size:11.5px}
+.issue-head .flex span {margin-right:4px}
+.issue-head h2 {font-size:18px}
+.card .sub {margin-top:6px;font-size:12px}
+.figure {border-radius:9px;background:var(--bg);border:1px solid var(--line);display:block;width:100%;height:auto;max-height:218px}
+.readings th,.readings td {padding:8px 7px;font-size:12px}
+.readings th {font-size:10px}
+.readings td:last-child {color:var(--ok-ink);font-weight:500}
+.readings tr {cursor:default}
+.figure text {font-family:Inter,system-ui,sans-serif}
+.figure path, .figure line {stroke-linejoin:round}
+.legend {display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px}
+.legend div,.partline {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11.5px}
+.swatch {display:inline-block;width:11px;height:11px;border-radius:3px;border:1px solid var(--swatch-edge);flex:none}
+.choice {border:1px solid var(--line-strong);display:flex;align-items:center;gap:10px;text-align:left;border-radius:9px;padding:9px 10px;width:100%;margin-top:7px}
+.choice:hover {background:var(--hover)}
+.choice.on {border-color:var(--ink)}
+.choice .radio {width:14px;height:14px;border-radius:50%;border:1.4px solid var(--line-strong);display:grid;place-items:center;flex:none}
+.choice.on .radio {border-color:var(--ink)}
+.choice.on .radio:before {content:'';width:7px;height:7px;border-radius:50%;background:var(--ink)}
+.choice b {font-size:12.5px}
+.choice small {margin:1px 0 0}
+.cmd {display:flex;gap:7px;margin-top:12px}
+.cmd .btn {flex:1}
+.link {font-size:12px;display:inline-flex;gap:6px;align-items:center;color:var(--muted);padding:6px 0}
+.link:hover {color:var(--ink);text-decoration:underline}
+.notice {padding:10px 11px;border-radius:9px;font-size:12px;display:flex;align-items:flex-start;gap:7px;line-height:1.5;margin-top:10px}
+.notice b {display:block}
+.partline {padding:6px 0;font-size:12.5px;color:var(--ink)}
+.partline small {margin:0 0 0 auto}
+main {overflow:hidden;isolation:isolate}
+#vp {height:calc(100% - 90px);top:32px}
+#vp [data-part] polygon {vector-effect:non-scaling-stroke}
+#labels {position:absolute;inset:0;pointer-events:none}
+.pin {position:absolute;border-radius:50%;width:26px;height:26px;border:2px solid var(--panel);font-weight:600;font-size:12px;box-shadow:0 1px 5px #29190145;pointer-events:auto;display:grid;place-items:center;transform:translate(-50%,-50%);z-index:1}
+.pin:hover {border-color:var(--ink)}
+.pin.bad {background:var(--accent);color:var(--on-accent)}
+.pin.caution {background:#e7a136;color:#402704}
+.pin.info {background:#5178a6;color:white}
+.pin.chosen {box-shadow:0 0 0 5px color-mix(in srgb,var(--pin) 25%,transparent),0 2px 8px #29190130;z-index:2}
+.pintext {position:absolute;display:flex;gap:5px;align-items:center;transform:translate(-50%,-50%);font-size:12px;font-weight:500;white-space:nowrap;background:var(--glass-strong);border:1px solid var(--line-strong);border-radius:7px;box-shadow:var(--card-shadow);padding:6px 10px}
+#look {left:14px;right:14px;top:14px;justify-content:space-between}
+#banner {position:absolute;top:63px;left:50%;transform:translateX(-50%);display:flex;gap:8px;align-items:center;padding:6px 10px;background:var(--glass-strong);box-shadow:var(--card-shadow);border:1px solid var(--line);border-radius:10px;font-size:12px;white-space:nowrap;z-index:1}
+#banner .segs {border:none;background:var(--bg)}
+#banner .segs button {padding:0 10px}
+#banner .on {background:var(--panel)}
+#section {position:absolute;inset:0;display:grid;place-items:center;padding:110px 5% 130px}
+#section .figure {max-height:100%;border:0;background:none;width:100%;max-width:790px}
+.toolstrip {bottom:15px}
+.tool {min-width:58px}
+.hint {font-size:11.5px;white-space:nowrap}
+#snack {position:absolute;top:66px;left:50%;transform:translateX(-50%);text-align:center;background:var(--primary);color:var(--primary-ink);border-radius:10px;padding:9px 15px;box-shadow:var(--strip-shadow);z-index:2;font-size:12px;white-space:nowrap}
+#snack button {text-decoration:underline;font-weight:600}
+[hidden],#menu {display:none!important}
+#report {background:var(--panel);border:1px solid var(--line);border-radius:14px;color:var(--ink);width:min(500px,94vw);padding:0;box-shadow:var(--pop-shadow)}
+#report::backdrop {background:#19181255}
+#report .card {padding:20px}
+#report .cmd {justify-content:flex-end;margin:14px 20px}
+#report .btn {flex:0 0 auto}
+#report table {margin-top:14px}
+#report td,#report th {font-size:12px}
+#report th {font-size:10.5px}
+@media(max-width:1320px){
+ header {display:flex;justify-content:space-between;padding:0 10px}
+ .brand {gap:4px}.stage {gap:5px;padding:0 9px 0 6px}
+ .outputs .stage,.outputs .stagex {padding:0 7px}
+ .project span {font-size:10.5px}
+ .tool {width:59px}
+}
+@media(max-width:1160px){
+ .body {grid-template-columns:235px minmax(0,1fr) 302px}
+ .outputs svg,.hdr-actions .reset span {display:none}
+ .hdr-actions .reset {padding:0 7px}
+ .project span {display:none}
+ .card {padding:13px}
+ .brand .iconbtn {width:26px}
+ .seg button {padding:0 7px}
+ .tool {min-width:50px;width:50px;font-size:10px}
+ .hint {font-size:11px}
+}
+@media(max-width:1000px){
+ .navwrap .outputs {display:none}
+ .body {grid-template-columns:210px minmax(0,1fr) 277px}
+ .seg button {padding:0 5px;font-size:11px}
+ #look {flex-wrap:wrap;gap:3px;left:6px;right:6px}
+ .toolstrip {transform:translateX(-50%) scale(.88);transform-origin:bottom}
+ .list button.row {padding:7px 4px;gap:6px}
+ .btn {padding:0 9px}
+}
+@media(max-width:880px){
+ #menu {display:grid!important}.brand .mark {display:none}
+ .body {position:relative;grid-template-columns:minmax(0,1fr) 288px}
+ .left {position:absolute;inset:0 auto 0 0;width:250px;z-index:3;box-shadow:var(--pop-shadow);display:none}
+ .left.open {display:flex}
+}
+@media(max-width:720px){
+ .stage:not(.active),.stage-menu,.project {display:none}
+ .body {display:flex;flex-direction:column}
+ main {height:48%;flex:none}.right {flex:auto}
+ .hint {display:none}
+ .toolstrip {bottom:5px}
+ .tool {height:43px;width:50px}
+ #vp {top:32px;height:calc(100% - 75px)}
+ #section {padding:85px 6px 62px}
+ #look {top:6px}
+ #banner,#snack {top:47px}
+ .pin {width:22px;height:22px;font-size:11px}
+ .pintext {font-size:10.5px;padding:4px 6px}
+}
+@media(max-height:800px){
+ .card {padding-top:11px;padding-bottom:11px}
+ .card h3 {margin-bottom:8px}
+ .list button.row {padding-top:6px;padding-bottom:6px}
+ .figure {max-height:165px}
+ .group-h {padding-top:6px}
+ .toolstrip {bottom:9px}
+ .review {padding-bottom:6px}
+ .choice {padding:7px 9px}
+ .list button.row {padding-top:5px;padding-bottom:5px}
+ .review .row small {display:none}
+ .checkbar {padding:12px 14px}
+ .checkbar .link {padding-top:7px}
+ .checkbar .btn {margin-top:6px}
+ #report td {padding:6px 10px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <button class="iconbtn" id="menu" data-do="menu" title="Parts and checks"><i data-icon="list"></i></button>
+      <a class="mark" href="a-start.html" title="All projects">B</a>
+      <div class="project"><b>Hall bench</b><span>Saved locally · 12 parts</span></div>
+      <button class="iconbtn" data-do="undo" title="Undo"><i data-icon="undo"></i></button>
+      <button class="iconbtn" data-do="redo" title="Redo"><i data-icon="redo"></i></button>
+    </div>
+    <nav class="stages">
+      <button class="stage active" data-do="parts"><span class="n">1</span>Design</button>
+      <a class="stage" href="a-joinery.html"><span class="n">2</span>Joinery</a>
+      <a class="stage" href="a-shaping.html"><span class="n">3</span>Shaping</a>
+      <a class="stage" href="a-workshop-flow.html#cutlist">Cut list</a>
+      <a class="stage" href="a-estimate.html">Estimate</a>
+      <a class="stage" href="a-planning.html">Planning</a>
+    </nav>
+    <script src="shared/stages.js"></script>
+    <div class="hdr-actions">
+      <button class="iconbtn" data-do="search" title="Search"><i data-icon="search"></i></button>
+      <button class="iconbtn" data-theme-toggle></button>
+      <button class="btn reset" data-do="reset" title="Reset sample project"><i data-icon="rotate" data-size="15"></i><span>Reset demo</span></button>
+    </div>
+  </header>
+  <div class="body">
+    <aside class="left">
+      <div class="segs" id="switch"></div>
+      <div class="search"><i data-icon="search" data-size="16"></i><input type="search" id="query" aria-label="Search" placeholder="Find an issue or part"></div>
+      <div id="results"></div>
+    </aside>
+    <main>
+      <svg class="vp" id="vp" aria-label="Hall bench model"></svg>
+      <div id="labels"></div>
+      <div id="section" hidden></div>
+      <div id="look" class="overlay"></div>
+      <div id="banner" hidden></div>
+      <div class="toolstrip">
+        <div class="hint" id="hint"></div>
+        <div class="tools" id="tools"></div>
+      </div>
+      <div id="snack" role="status" hidden></div>
+    </main>
+    <aside class="right" id="inspector"></aside>
+  </div>
+</div>
+<dialog id="report" aria-label="Check results"></dialog>
+<script src="shared/icons.js"></script>
+<script src="shared/model.js"></script>
+<script src="shared/design-validation.js"></script>
+</body>
+</html>

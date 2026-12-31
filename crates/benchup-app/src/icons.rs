@@ -746,15 +746,19 @@ pub(super) fn section_icon(id: &str) -> &str {
     }
 }
 
+pub(crate) fn button_icon(icon: &'static str, color: Color32) -> egui::Atom<'static> {
+    egui::Atom::paint(egui::Vec2::splat(16.), move |ui, args| {
+        sized_line_icon(ui.painter(), args.rect.center(), icon, color, 18.);
+    })
+}
+
 /// Text and a compact line icon, with the same spacing as sidebar action buttons.
 pub(crate) fn labeled_button(
     icon: &'static str,
     label: impl Into<egui::WidgetText>,
     color: Color32,
 ) -> egui::Button<'static> {
-    let icon = egui::Atom::paint(egui::Vec2::splat(16.), move |ui, args| {
-        sized_line_icon(ui.painter(), args.rect.center(), icon, color, 18.);
-    });
+    let icon = button_icon(icon, color);
     egui::Button::new((icon, label.into())).gap(6.)
 }
 
@@ -884,6 +888,12 @@ fn paint_line_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Color32) {
                 p.rect_filled(Rect::from_min_max(at(3., -6.), at(8., 6.)), 0, color);
             }
         }
+        "error" => {
+            p.circle_filled(c, 8., color);
+            let cross = Stroke::new(1.8, Color32::WHITE);
+            p.line_segment([at(-3., -3.), at(3., 3.)], cross);
+            p.line_segment([at(-3., 3.), at(3., -3.)], cross);
+        }
         "warning" => {
             p.add(egui::Shape::convex_polygon(
                 vec![at(0., -9.), at(9., 7.), at(-9., 7.)],
@@ -935,7 +945,7 @@ pub(crate) const ALL_TOOLS: [Tool; 32] = [
     Tool::Clean,
 ];
 #[cfg(test)]
-pub(crate) const LINE_ICONS: [&str; 100] = [
+pub(crate) const LINE_ICONS: [&str; 101] = [
     "cut_list",
     "receipt",
     "plan_list",
@@ -1034,6 +1044,7 @@ pub(crate) const LINE_ICONS: [&str; 100] = [
     "sidebar_open",
     "sidebar_closed",
     "home",
+    "error",
     "warning",
     "reference_volume",
 ];

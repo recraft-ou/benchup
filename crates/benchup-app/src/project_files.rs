@@ -826,7 +826,7 @@ pub fn extract_preview(path: &std::path::Path, output: &std::path::Path) -> Resu
 
 
 pub(crate) fn export_cnc(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
-    export_vectors(ctx, name, bytes, tr!("cnc.export"), true)
+    export_attachment(ctx, name, bytes, "zip", "application/zip", tr!("cnc.export"))
 }
 
 pub(crate) fn export_vectors(
@@ -836,27 +836,33 @@ pub(crate) fn export_vectors(
     title: &'static str,
     zip: bool,
 ) -> Pending {
-    let extension = if zip { "zip" } else { "svg" };
-    let file = exchange_name(name, extension);
+    let (ext, mime) = if zip { ("zip", "application/zip") } else { ("svg", "image/svg+xml") };
+    export_attachment(ctx, name, bytes, ext, mime, title)
+}
+
+pub(crate) fn export_report(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
+    export_attachment(ctx, name, bytes, "txt", "text/plain;charset=utf-8", tr!("checks.save"))
+}
+
+fn export_attachment(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>, ext: &'static str, _mime: &str, _title: &'static str) -> Pending {
+    let file = exchange_name(name, ext);
     #[cfg(not(target_arch = "wasm32"))]
     return run(ctx, move || {
         let Some(path) = rfd::FileDialog::new()
-            .set_title(title)
-            .add_filter(extension.to_ascii_uppercase(), &[extension])
+            .set_title(_title)
+            .add_filter(ext.to_uppercase(), &[ext])
             .set_file_name(file)
             .save_file()
         else {
             return Ok(Outcome::Cancelled);
         };
-        write(&extension_path(path, extension)?, &bytes)?;
+        write(&extension_path(path, ext)?, &bytes)?;
         Ok(Outcome::Exported)
     });
     #[cfg(target_arch = "wasm32")]
     {
         let (tx, rx) = mpsc::channel();
-        let _ = title;
-        let mime = if zip { "application/zip" } else { "image/svg+xml" };
-        let result = download_bytes(&file, &bytes, mime)
+        let result = download_bytes(&file, &bytes, _mime)
             .map(|_| Outcome::Exported)
             .map_err(browser_save_error);
         let _ = tx.send(result);

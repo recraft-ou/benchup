@@ -188,7 +188,7 @@ fn geometry_key(key: &SceneKey) -> SceneKey {
         pixels_per_point: 1., display: key.display.clone(), surface_catalog: key.surface_catalog.clone(), appearance: key.appearance.for_model(),
         tool: benchup_core::Tool::Orbit, selected: Default::default(), hover: None,
         hidden_wireframes: Default::default(),
-        outliner_hover: Default::default(), solid_sidebar_hover: false, erasing: Default::default(), reference_bounds: None,
+        outliner_hover: Default::default(), solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
     };
     key.display.group_emphasis = false;
     // Reference overlays are submitted separately from the retained geometry.
@@ -766,13 +766,16 @@ impl SceneCache {
                     u32::from(key.display.edges),
                     u32::from(key.tool == benchup_core::Tool::Erase)
                         | (u32::from(!self.resident.removed.is_empty()) << 1)
-                        | (u32::from(key.solid_sidebar_hover) << 3),
+                        | (u32::from(key.solid_sidebar_hover) << 3)
+                        | (u32::from(key.design_checks) << 4),
                 ],
-                face_selected: rgba(face_palette.selected),
+                face_selected: rgba(if key.design_checks { crate::theme::CHECK_TINT } else { face_palette.selected }),
                 face_hovered: rgba(face_palette.hovered),
                 face_inactive: rgba(face_palette.inactive),
-                edge_selected: rgba(crate::theme::ACCENT),
-                edge_hovered: rgba(if matches!(key.tool, benchup_core::Tool::Router | benchup_core::Tool::Clean) && !key.solid_sidebar_hover {
+                edge_selected: rgba(if key.design_checks { crate::theme::CHECK_FOCUS } else { crate::theme::ACCENT }),
+                edge_hovered: rgba(if key.design_checks {
+                    crate::theme::ACCENT
+                } else if matches!(key.tool, benchup_core::Tool::Router | benchup_core::Tool::Clean) && !key.solid_sidebar_hover {
                     palette.accent
                 } else {
                     palette.green
@@ -1754,7 +1757,7 @@ mod tests {
             hidden_wireframes: Default::default(),
             hover: None,
             outliner_hover: Default::default(),
-            solid_sidebar_hover: false,
+            solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(),
             erasing: Default::default(),
             reference_bounds: None,
         }
@@ -2318,6 +2321,19 @@ mod tests {
         let values = hierarchy.update(&mut cache, &key, &Default::default());
         assert_eq!(flags(&values, face) & (SELECTED | HOVERED | OUTLINER), 0);
         assert_ne!(flags(&values, loose) & ACTIVE, 0);
+        // Checks targets a nested part without entering its parent's edit scope.
+        key.review_hover.insert(child);
+        key.outliner_hover.insert(child);
+        key.design_checks = true;
+        let values = hierarchy.update(&mut cache, &key, &Default::default());
+        assert_eq!(flags(&values, face) & (SELECTED | HOVERED | OUTLINER), HOVERED | OUTLINER);
+        assert_eq!(flags(&values, loose) & HOVERED, 0);
+        key.design_checks = false;
+        key.review_hover.clear();
+        let values = hierarchy.update(&mut cache, &key, &Default::default());
+        assert_eq!(flags(&values, face) & HOVERED, 0);
+        key.hover = None;
+        key.outliner_hover.clear();
         key.erasing.insert(root);
         let values = hierarchy.update(&mut cache, &key, &Default::default());
         assert_ne!(flags(&values, face) & ERASING, 0);

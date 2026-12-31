@@ -67,7 +67,7 @@ impl BenchUpApp {
         })
     }
 
-    pub(super) fn trackpad_viewport_navigation(
+    pub(in crate::app) fn trackpad_viewport_navigation(
         &mut self,
         ctx: &egui::Context,
         response: &egui::Response,

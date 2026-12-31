@@ -4325,6 +4325,188 @@ fn orbit_tool_shift_drag_only_translates_camera() {
 }
 
 #[test]
+fn design_checks_hover_distinguishes_pointer_from_selection() {
+    let mut h = Harness::new();
+    h.app.open_template(Document {
+        model: benchup_core::design_checks::hall_bench().unwrap(),
+        ..Default::default()
+    }, "Bench", &h.ctx);
+    h.app.open_design_checks();
+    h.app.doc.camera.pitch = 0.39;
+    h.app.doc.camera.yaw = -1.04;
+    for _ in 0..3 { h.frame_events(vec![]); }
+    let top = h.at(DVec3::new(0.45, 0.175, 0.45));
+    let frame = h.frame_events(vec![egui::Event::PointerMoved(top)]);
+    assert_eq!(frame.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    h.frame_events(vec![]);
+    let id = h.app.checks.hovered_part.expect("hover the bench top");
+    assert_eq!(h.app.doc.model.objects[&id].name, tr!("checks.top"));
+    assert!(h.app.checks.orbit_selection().is_none());
+    assert_eq!(h.app.scene_cache.key.as_ref().unwrap().review_hover, BTreeSet::from([id]));
+    h.click(top);
+    h.frame_events(vec![egui::Event::PointerGone]);
+    assert_eq!(h.app.checks.hovered_part, None);
+    assert_eq!(h.app.checks.orbit_selection(), Some(&BTreeSet::from([id])));
+    h.app.checks.options.orbit = true;
+    h.frame_events(vec![egui::Event::PointerMoved(top)]);
+    assert_eq!(h.app.checks.hovered_part, None);
+    assert!(h.app.selected.is_empty());
+}
+
+#[test]
+fn design_checks_hover_links_all_related_rows_and_all_joint_members() {
+    let mut h = Harness::new();
+    h.app.open_template(Document {
+        model: benchup_core::design_checks::hall_bench().unwrap(),
+        ..Default::default()
+    }, "Bench", &h.ctx);
+    h.app.open_design_checks();
+    h.app.doc.camera.pitch = 0.39;
+    h.app.doc.camera.yaw = -1.04;
+    for _ in 0..3 { h.frame_events(vec![]); }
+    let top = h.at(DVec3::new(0.45, 0.175, 0.45));
+    h.frame_events(vec![egui::Event::PointerMoved(top)]);
+    let output = h.frame_events(vec![]);
+    let mut sidebar = h.app.viewport;
+    sidebar.max.x = sidebar.min.x;
+    sidebar.min.x = 0.;
+    let linked = |output: &egui::FullOutput, title| {
+        let point = text_position_in(output, title, sidebar);
+        output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(r) if r.rect.contains(point) && r.rect.height() == 46. && r.stroke.width > 0.))
+    };
+    assert!(linked(&output, tr!("checks.thin")));
+    assert!(linked(&output, tr!("checks.grain")));
+    assert!(!linked(&output, tr!("checks.round")));
+    let joint = text_position_in(&output, tr!("joinery.collision"), sidebar);
+    h.frame_events(vec![egui::Event::PointerMoved(joint)]);
+    let output = h.frame_events(vec![]);
+    assert!(linked(&output, tr!("joinery.collision")));
+    assert!(!linked(&output, tr!("checks.thin")));
+    let members = &h.app.scene_cache.key.as_ref().unwrap().review_hover;
+    assert_eq!(members.len(), 3);
+    for id in members {
+        let name = h.app.doc.model.objects[id].name.as_str();
+        assert!([tr!("checks.fr"), tr!("checks.front"), tr!("checks.right")].contains(&name));
+    }
+    assert!(h.app.checks.orbit_selection().is_none());
+    h.frame_events(vec![egui::Event::PointerGone]);
+    assert!(h.app.scene_cache.key.as_ref().unwrap().review_hover.is_empty());
+}
+
+#[test]
+fn design_checks_tab_shows_one_icon_per_open_severity_in_both_views() {
+    use benchup_core::design_checks::{hall_bench, scan};
+    let bench = hall_bench().unwrap();
+    let report = scan(&bench, &bench.stock_materials);
+    for (errors, warnings) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut model = bench.clone();
+        for finding in &report.findings {
+            match finding.kind.severity() {
+                0 if !errors => model = finding.preview(&model, 0, &model.stock_materials).unwrap(),
+                1 if !warnings => finding.record(&mut model, false),
+                _ => {}
+            }
+        }
+        let mut h = Harness::new();
+        h.app.open_template(Document { model, ..Default::default() }, "Bench", &h.ctx);
+        for checks in [false, true] {
+            if checks { h.app.open_design_checks(); }
+            for _ in 0..3 { h.frame_events(vec![]); }
+            let output = h.frame_events(vec![]);
+            let tabs = h.ctx.memory(|m| m.area_rect(egui::Id::unique("design/viewport-tabs"))).unwrap();
+            let label = text_position_in(&output, tr!("joinery.checks"), tabs);
+            let after_label = |p: Pos2| p.x > label.x && tabs.contains(p);
+            let accent = Palette::new(Appearance::of(&h.ctx)).accent;
+            let mut indicators = Vec::new();
+            for shape in &output.shapes {
+                match &shape.shape {
+                    egui::Shape::Mesh(m) if after_label(m.calc_bounds().center()) => {
+                        let error = m.vertices.iter().any(|v| v.color == accent);
+                        indicators.push(if error { "error" } else { "warning" });
+                    }
+                    egui::Shape::Text(t) if after_label(t.pos + t.galley.rect.center().to_vec2()) => {
+                        assert!(t.galley.job.text.parse::<usize>().is_err(), "unexpected count on Checks");
+                    }
+                    _ => {}
+                }
+            }
+            let expected: Vec<_> = [errors.then_some("error"), warnings.then_some("warning")]
+                .into_iter().flatten().collect();
+            assert_eq!(indicators, expected, "Checks active={checks}, errors={errors}, warnings={warnings}");
+        }
+    }
+}
+
+#[test]
+fn design_checks_aligns_lists_and_reassembles_without_wrapping_the_button() {
+    let mut h = Harness::new();
+    h.ctx.set_theme(egui::Theme::Light); // Nested headers have a visible background in light mode.
+    h.size = egui::vec2(1120., 820.);
+    h.app.open_template(Document {
+        model: benchup_core::design_checks::hall_bench().unwrap(),
+        ..Default::default()
+    }, "Bench", &h.ctx);
+    h.app.open_design_checks();
+    let settled = |h: &mut Harness| {
+        h.frame_events(vec![]);
+        h.frame_events(vec![]);
+        h.frame_events(vec![])
+    };
+    let output = settled(&mut h);
+    let left = |label: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(t) if t.galley.job.text == label && t.pos.x < h.app.viewport.left() => Some(t.pos.x),
+        _ => None,
+    }).unwrap_or_else(|| panic!("missing row {label}"));
+    assert!((left(tr!("checks.round")) - left(tr!("checks.grain"))).abs() < 1.);
+    let search = h.ctx.read_response(egui::Id::unique("checks/search")).unwrap().rect;
+    let group_top = output.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Rect(r) if r.rect.top() >= search.bottom()
+            && r.rect.x_range().contains(search.center().x)
+            && (r.rect.right() - search.right()).abs() < 1. => Some(r.rect.top()),
+        _ => None,
+    }).min_by(f32::total_cmp).expect("first findings group");
+    assert_eq!(group_top - search.bottom(), 8., "gap below the Checks search field");
+    assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(t) if t.pos.x > h.app.viewport.right()
+            && matches!(t.galley.job.text.as_str(), "‹" | "›"))));
+    h.click(text_position(&output, tr!("checks.isolate")));
+    let isolated = settled(&mut h);
+    assert!(h.app.checks.inspection_model().is_some());
+    h.click(text_position(&isolated, tr!("design.exploded_view")));
+    let output = settled(&mut h);
+    assert!(h.app.checks.exploded_model().is_none());
+    assert_eq!(h.app.checks.separation, 0.);
+    h.click(text_position_in(&output, tr!("app.model"), h.app.viewport));
+    let output = settled(&mut h);
+    let original = h.app.doc.camera.clone();
+    let button = text_position(&output, tr!("design.exploded_view"));
+    let isolate = text_position(&output, tr!("checks.isolate"));
+    assert!(button.x > isolate.x && (button.y - isolate.y).abs() < 1.);
+    h.click(button);
+    for _ in 0..9 { h.frame_events(vec![]); }
+    let output = settled(&mut h);
+    let halfway = h.app.checks.separation;
+    assert!((0.1..0.9).contains(&halfway));
+    assert_eq!(h.app.doc.camera, original);
+    assert!(h.app.checks.exploded_model().is_some());
+    let reassemble = text_position(&output, tr!("design.reassemble"));
+    assert!(reassemble.x > isolate.x);
+    assert_eq!(text_position(&output, tr!("checks.isolate")), isolate);
+    h.click(reassemble);
+    for _ in 0..6 { h.frame_events(vec![]); }
+    assert!(h.app.checks.separation > 0. && h.app.checks.separation < halfway);
+    assert!(h.app.checks.exploded_model().is_some());
+    for _ in 0..18 { h.frame_events(vec![]); }
+    let output = settled(&mut h);
+    assert_eq!(h.app.checks.separation, 0.);
+    assert!(h.app.checks.exploded_model().is_none());
+    assert_eq!(h.app.doc.camera, original);
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(t) if t.galley.job.text == tr!("design.exploded_view") && t.galley.rows.len() == 1)));
+}
+
+#[test]
 fn orbit_uses_visible_objects_center_after_pan_and_zoom() {
     for button in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
         for hidden in [false, true] {

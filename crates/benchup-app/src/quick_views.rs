@@ -26,7 +26,7 @@ impl ViewTransition {
         Some(Self::interpolate(&self.from, &self.to, t))
     }
 
-    pub(super) fn interpolate(from: &Camera, to: &Camera, t: f64) -> Camera {
+    pub(in crate::app) fn interpolate(from: &Camera, to: &Camera, t: f64) -> Camera {
         let lerp = |from, to| from + (to - from) * t;
         let yaw_delta = to.yaw - from.yaw;
         let weight = |camera: &Camera| {
@@ -191,17 +191,23 @@ impl BenchUpApp {
         ];
         let gap = 6.;
         let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let tabs = (self.main_section == MainSection::Design && !self.design_exploded())
+            .then(|| self.design_tabs(ui, inset));
+        let start = tabs.map_or(inset.min, |tabs| {
+            let width = view_strip_width(ui, views.map(|(_, label)| label)) + 18.;
+            after_strip(inset, tabs, width)
+        });
         let mut requested_view = None;
         let bar = egui::Area::new(egui::Id::unique("viewport-quick-views"))
             .order(egui::Order::Foreground)
-            .fixed_pos(inset.min)
-            .default_width(inset.width())
+            .fixed_pos(start)
+            .default_width(inset.right() - start.x)
             .movable(false)
             .constrain(false)
             .enabled(ui.is_enabled())
             .show(ctx, |ui| {
                 ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-                ui.set_max_width(inset.width());
+                ui.set_max_width(inset.right() - start.x);
                 ui.with_layout(layout, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(gap);
                     view_strip(ui, |ui| {
@@ -228,7 +234,7 @@ impl BenchUpApp {
             }
             self.transition_to_view(camera, ctx);
         }
-        bar.response.rect
+        tabs.map_or(bar.response.rect, |tabs| tabs.union(bar.response.rect))
     }
 
     pub(in crate::app) fn viewport_options_bar(
@@ -356,6 +362,15 @@ impl BenchUpApp {
     }
 }
 
+/// Keep each control group together when a narrow viewport needs a second row.
+pub(in crate::app) fn after_strip(inset: Rect, previous: Rect, width: f32) -> Pos2 {
+    if previous.right() + 6. + width <= inset.right() {
+        previous.right_top() + egui::vec2(6., 0.)
+    } else {
+        egui::pos2(inset.left(), previous.bottom() + 6.)
+    }
+}
+
 pub(in crate::app) fn view_strip_width<const N: usize>(ui: &egui::Ui, labels: [&str; N]) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let label_width = labels
@@ -391,6 +406,16 @@ pub(in crate::app) fn view_button(
     selected: bool,
     icon: Option<fn(Color32) -> egui::Atom<'static>>,
 ) -> egui::Response {
+    view_button_sized(ui, label, selected, icon, 0.)
+}
+
+pub(in crate::app) fn view_button_sized(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    icon: Option<fn(Color32) -> egui::Atom<'static>>,
+    strip_width: f32,
+) -> egui::Response {
     let colors = crate::theme::ControlPalette::for_ui(ui);
     // The active view is a solid fill, legible over any model behind the strip.
     let ink = if selected { colors.surface } else { colors.muted };
@@ -405,6 +430,9 @@ pub(in crate::app) fn view_button(
     };
     if selected {
         button = button.fill(colors.ink);
+    }
+    if strip_width > VIEW_STRIP_PADDING {
+        button = button.min_size(egui::vec2(strip_width - VIEW_STRIP_PADDING, 0.));
     }
     ui.add(button.selected(selected))
 }
