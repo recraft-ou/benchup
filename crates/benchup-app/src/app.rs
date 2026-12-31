@@ -7861,10 +7861,7 @@ impl BenchUpApp {
         };
 
         let emphasize_group = joinery_parts.is_some()
-            || (self.doc.display.group_emphasis
-                && model
-                    .edit_context
-                    .is_some_and(|id| model.contains_entity(&id)));
+            || display_scene::emphasized_group(&self.doc.display, model).is_some();
         let size = dv(rect.size());
         let camera = &self.doc.camera;
         let view = camera.view(size);
@@ -7979,6 +7976,7 @@ impl BenchUpApp {
                     entities,
                     model_revision,
                     scale_preview,
+                    self.scene_cache.explosion.as_ref(),
                     display,
                     ui.visuals().dark_mode,
                 );
