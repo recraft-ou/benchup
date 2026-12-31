@@ -826,37 +826,53 @@ pub fn extract_preview(path: &std::path::Path, output: &std::path::Path) -> Resu
 
 
 pub(crate) fn export_cnc(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
-    export_exchange(ctx, name, bytes, false)
+    export_vectors(ctx, name, bytes, tr!("cnc.export"), true)
 }
 
 pub(crate) fn export_hardware(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
-    export_exchange(ctx, name, bytes, true)
+    export_exchange(ctx, name, bytes, tr!("assembly.csv"), "csv", "text/csv")
 }
 
-fn export_exchange(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>, csv: bool) -> Pending {
-    let ext = if csv { "csv" } else { "zip" };
-    let file = exchange_name(name, ext);
+pub(crate) fn export_vectors(
+    ctx: &eframe::egui::Context,
+    name: &str,
+    bytes: Vec<u8>,
+    title: &'static str,
+    zip: bool,
+) -> Pending {
+    let (extension, mime) = if zip { ("zip", "application/zip") } else { ("svg", "image/svg+xml") };
+    export_exchange(ctx, name, bytes, title, extension, mime)
+}
+
+fn export_exchange(
+    ctx: &eframe::egui::Context,
+    name: &str,
+    bytes: Vec<u8>,
+    title: &'static str,
+    extension: &'static str,
+    mime: &'static str,
+) -> Pending {
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = mime;
+    let file = exchange_name(name, extension);
     #[cfg(not(target_arch = "wasm32"))]
     return run(ctx, move || {
         let Some(path) = rfd::FileDialog::new()
-            .set_title(if csv {
-                tr!("assembly.csv")
-            } else {
-                tr!("cnc.export")
-            })
-            .add_filter(ext.to_uppercase(), &[ext])
+            .set_title(title)
+            .add_filter(extension.to_ascii_uppercase(), &[extension])
             .set_file_name(file)
             .save_file()
         else {
             return Ok(Outcome::Cancelled);
         };
-        write(&extension_path(path, ext)?, &bytes)?;
+        write(&extension_path(path, extension)?, &bytes)?;
         Ok(Outcome::Exported)
     });
     #[cfg(target_arch = "wasm32")]
     {
         let (tx, rx) = mpsc::channel();
-        let result = download_bytes(&file, &bytes, if csv {"text/csv"}else{"application/zip"})
+        let _ = title;
+        let result = download_bytes(&file, &bytes, mime)
             .map(|_| Outcome::Exported)
             .map_err(browser_save_error);
         let _ = tx.send(result);

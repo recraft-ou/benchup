@@ -243,6 +243,7 @@ impl BenchUpApp {
     }
     pub(super) fn context_menu(&mut self, response: &egui::Response) {
         self.context_menu_with(response, |app, ui| {
+            app.face_svg_menu(ui);
             app.relation_context_menu(ui);
             if app.main_section == MainSection::Design
                 && !app.selected.is_empty()

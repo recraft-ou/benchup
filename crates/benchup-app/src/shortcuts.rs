@@ -99,6 +99,7 @@ impl BenchUpApp {
             || (self.account.sharing_available() && (self.account.open || self.sharing.preferences.open))
             || self.agent_link.asking
             || self.project.export_scale_open
+            || self.project.face_svg_dialog.is_some()
             || self.material_confirmation.is_some()
             || (self.main_section.has_modeling_tools()
                 && (self.precision_available()
