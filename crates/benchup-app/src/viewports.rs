@@ -275,6 +275,10 @@ impl BenchUpApp {
         if rect.width() <= 1. || rect.height() <= 1. {
             return;
         }
+        if self.main_section == MainSection::Assembly {
+            self.assembly_body(ui, &response);
+            return;
+        }
         if self.design_exploded() {
             self.inspection_viewport(ui, &response);
             return;

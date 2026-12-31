@@ -280,7 +280,9 @@ struct StockLine {
 
 impl StockLine {
     fn detail(&self, units: benchup_core::UnitSettings) -> String {
-        if self.excluded > 0 {
+        if self.dimensions == [0; 3] {
+            tr!("assembly.hardware").into()
+        } else if self.excluded > 0 {
             tr!("time_estimates.cuts_excluded_label", count = self.excluded)
         } else {
             cutting_view::dimensions(self.dimensions, units)
@@ -535,6 +537,17 @@ impl Data {
                 partial = true;
                 issue = Some(message.clone());
             }
+        }
+        for (name, count, price) in super::assembly_stage::lines(model, selected) {
+            materials += count as f64 * price;
+            stocks.push(StockLine {
+                name,
+                dimensions: [0; 3],
+                count,
+                price: Some(price),
+                index: None,
+                excluded: 0,
+            });
         }
         let cutting: Vec<_> = cut_parts
             .into_iter()
@@ -945,6 +958,8 @@ fn material_table(
             2 => {
                 if let Some(stock) = r.index.and_then(|idx| catalog.wood.get_mut(idx)) {
                     p.field(ui, currency::price_input(&curr, &mut stock.price));
+                } else if let Some(value) = r.price {
+                    ui.text_label(money(&curr, Some(value)));
                 } else {
                     ui.text_label(tr!("time_estimates.price_unavailable"));
                 }

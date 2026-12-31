@@ -74,6 +74,10 @@ pub(in super::super) trait DockSection:
     fn compact(self) -> bool {
         false
     }
+    /// Optional sentence-case heading for a list or the current entity.
+    fn heading_size(self) -> Option<f32> {
+        None
+    }
     fn header_divider(self, count: Option<usize>) -> bool {
         self.compact() && count.is_some()
     }
@@ -93,6 +97,12 @@ pub(in super::super) trait SectionContents<S: DockSection> {
 
     fn stage_sidebars_open(&self) -> bool {
         true
+    }
+
+    /// When a contextual section is alone, let its empty state occupy the
+    /// pane without changing the saved disclosure or the dock layout.
+    fn pane_placeholder(&self, _section: S) -> Option<crate::empty_state::EmptyState<'static>> {
+        None
     }
 
     /// A section with fixed controls can own the scroll area when it has a
@@ -836,6 +846,13 @@ impl<S: DockSection> SidebarLayout<S> {
             pane_ui.set_clip_rect(pane.rect.intersect(ui.clip_rect()));
             if let [section] = pane.sections.as_slice()
                 && dragging.is_none()
+                && let Some(placeholder) = host.pane_placeholder(*section)
+            {
+                placeholder.show(&mut pane_ui);
+                continue;
+            }
+            if let [section] = pane.sections.as_slice()
+                && dragging.is_none()
                 && section.fills_pane()
                 && host.scrolls_own_body(*section, pane.rect.size())
             {
@@ -1266,6 +1283,7 @@ fn section_panel<S: DockSection, H: SectionContents<S> + ?Sized>(
         count,
         note: note.as_deref(),
         compact: section.compact(),
+        heading_size: section.heading_size(),
         divider: section.header_divider(count),
         flush: list.is_some() || section.flush_body(),
     };

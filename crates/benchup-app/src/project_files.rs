@@ -840,6 +840,10 @@ pub(crate) fn export_vectors(
     export_attachment(ctx, name, bytes, ext, mime, title)
 }
 
+pub(crate) fn export_hardware(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
+    export_attachment(ctx, name, bytes, "csv", "text/csv", tr!("assembly.csv"))
+}
+
 pub(crate) fn export_report(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
     export_attachment(ctx, name, bytes, "txt", "text/plain;charset=utf-8", tr!("checks.save"))
 }

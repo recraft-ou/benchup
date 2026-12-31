@@ -82,6 +82,16 @@ impl Model {
         self.drill_transaction(face, |m| m.bore(face, centers, diameter, depth).map(|_| ()))
     }
 
+    pub(crate) fn mount_bores(
+        &mut self,
+        face: u64,
+        centers: &[DVec3],
+        diameter: f64,
+        depth: Option<f64>,
+    ) -> Result<Vec<u64>, &'static str> {
+        self.drill_transaction(face, |m| m.bore(face, centers, diameter, depth))
+    }
+
     pub fn drill_grid(
         &mut self,
         face: u64,
@@ -511,8 +521,16 @@ impl Model {
     }
 
     pub fn edit_drill(&mut self, id: u64, edit: DrillEdit) -> Result<Option<u64>, &'static str> {
+        if self.fitting_owner(id).is_some() {
+            return Err(tr!("assembly.owned"));
+        }
         let leader = self.drill_leader(id);
         let pattern = self.drill_patterns.get(&leader).cloned();
+        let owned: HashSet<_> = self
+            .fittings
+            .values()
+            .flat_map(|f| f.holes.iter().copied())
+            .collect();
         self.drill_transaction(leader, |m| {
             let invalid = tr!("drill.grid_invalid");
             let holes = m.drills();
@@ -553,6 +571,7 @@ impl Model {
                 for center in layout.centers() {
                     let mut matches = holes.iter().filter(|(key, h)| {
                         h.center.distance(center) < TOL
+                            && !owned.contains(*key)
                             && compatible(**key, h)
                             && !m.drill_patterns.contains_key(&m.drill_leader(**key))
                     });

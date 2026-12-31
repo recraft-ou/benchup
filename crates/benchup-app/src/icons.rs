@@ -161,6 +161,16 @@ struct IconMeshKey {
 }
 
 // Browser cursor export needs vector shapes, independent of the UI mesh cache.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CursorGlyph {
+    Tool(Tool),
+    Interact,
+}
+
+pub(crate) fn interact_cursor(p: &egui::Painter, rect: Rect) {
+    crate::stroke_icons::paint(p, rect, crate::stroke_icons::INTERACT, ToolPalette::for_painter(p).red);
+}
+
 pub(crate) fn tool_vectors(p: &egui::Painter, rect: Rect, tool: Tool) {
     paint_tool(p, rect, tool, ToolPalette::for_painter(p));
 }
@@ -945,7 +955,7 @@ pub(crate) const ALL_TOOLS: [Tool; 32] = [
     Tool::Clean,
 ];
 #[cfg(test)]
-pub(crate) const LINE_ICONS: [&str; 101] = [
+pub(crate) const LINE_ICONS: [&str; 102] = [
     "cut_list",
     "receipt",
     "plan_list",
@@ -985,6 +995,7 @@ pub(crate) const LINE_ICONS: [&str; 101] = [
     "settings_palette",
     "settings_language",
     "settings_saved",
+    "settings_hardware",
     "settings_stock",
     "settings/stock/wood",
     "materials",

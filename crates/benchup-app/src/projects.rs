@@ -258,6 +258,7 @@ impl BenchUpApp {
         self.project.start_open = false;
         self.cnc_cache = None;
         self.reset_image_project();
+        self.assembly.reset_project();
         self.router_editor = Default::default();
         self.fasteners.open=false;
         self.fastener_dialog=Default::default();

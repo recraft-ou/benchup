@@ -29,6 +29,7 @@ mod reparent;
 pub mod selection;
 pub mod solids;
 pub mod drill;
+pub mod assembly;
 pub mod drill_grid;
 pub mod surface_treatment;
 pub mod tags;

@@ -8,6 +8,8 @@ use kurbo::{BezPath, PathEl};
 
 const GRID: f32 = 24.;
 const STROKE: f32 = 1.6;
+/// A fingertip touching a moving part. Shared by the Assembly rail and cursor.
+pub(crate) const INTERACT: &str = "M8 14V6a1.5 1.5 0 0 1 3 0v5-1a1.5 1.5 0 0 1 3 0v2-1a1.5 1.5 0 0 1 3 0v2-1a1.5 1.5 0 0 1 3 0v3c0 4-2 7-6 7h-1c-2 0-3.5-.6-5-2.5L3.7 14a1.6 1.6 0 0 1 2.4-2.1L8 14zM5 7a4.6 4.6 0 1 1 9-1";
 /// The Advanced group of the toolbar.
 pub(crate) const LAYERS: &str = "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5";
 
@@ -153,6 +155,9 @@ pub(crate) fn line(kind: &str) -> Option<&'static str> {
         }
         "settings_language" => "M2 6h13M8 3v3M5 9l7 8M12 6c0 4-5 10-9 12M12 21l5-12 5 12M14 17h6",
         "settings_saved" => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8 12l3 3 5-6",
+        "settings_hardware" => {
+            "M10 4L3 3v18l7-1M14 4l7-1v18l-7-1M10 2h4v20h-4zM10 9h4M10 15h4M6.5 8v.5M6.5 15.5v.5M17.5 8v.5M17.5 15.5v.5"
+        }
         "settings_stock" | "settings/stock/wood" | "materials" => {
             "M4 5h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM4 10h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM4 15h10a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-10a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z"
         }
@@ -296,7 +301,7 @@ mod tests {
         let lines = crate::icons::LINE_ICONS.into_iter().filter_map(line);
         let bounds = Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(GRID)).shrink(0.5);
         let mut count = 0;
-        for path in tools.chain(lines).chain([LAYERS]) {
+        for path in tools.chain(lines).chain([LAYERS, INTERACT]) {
             let outlines = outlines(path);
             assert!(!outlines.is_empty(), "{path}");
             for (points, _) in outlines {

@@ -8,7 +8,7 @@ fn segment_width(ui: &egui::Ui, count: usize) -> f32 {
     (ui.available_width() - ui.spacing().item_spacing.x * (count - 1) as f32) / count as f32
 }
 
-fn alignment_icon(ui: &egui::Ui, rect: Rect, align: Align, vertical: bool, ink: Color32) {
+pub(super) fn alignment_icon(ui: &egui::Ui, rect: Rect, align: Align, vertical: bool, ink: Color32) {
     let center = rect.center();
     let offset = match align {
         Align::Start => -1.,

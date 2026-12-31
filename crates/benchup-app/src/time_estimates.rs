@@ -422,11 +422,13 @@ pub(super) fn agent_costs(
                 "amount": cost.amount.map(money), "issue": cost.issue,
             })
         }).collect();
-    let subtotal = wood_subtotal + finishing_subtotal;
+    let hardware_subtotal = model.hardware_cost(selected);
+    let subtotal = wood_subtotal + finishing_subtotal + hardware_subtotal;
     partial |= !subtotal.is_finite();
     json!({
         "available": true, "currency": code, "partial": partial,
         "wood_subtotal": money(wood_subtotal),
+        "hardware_subtotal": money(hardware_subtotal),
         "finishing_subtotal": money(finishing_subtotal),
         "subtotal": money(subtotal),
         "wood": wood, "finishing": finishing,
@@ -1423,6 +1425,21 @@ impl BenchUpApp {
                 report.costs.push(group);
             }
         }
+        let mut hardware = Group {
+            title: tr!("assembly.hardware").into(),
+            rows: Vec::new(),
+        };
+        for (name, n, price) in assembly_stage::lines(&self.doc.model, &self.selected) {
+            let amount = n as f64 * price;
+            total += amount;
+            hardware.rows.push([
+                name,
+                n.to_string(),
+                currency::format_value(&catalog.currency, price),
+                currency::format_value(&catalog.currency, amount),
+            ]);
+        }
+        if !hardware.rows.is_empty(){report.costs.push(hardware);}
         report.notes.push(tr!("wood_glue.estimate_note", area = glue_area_value(
             self.estimate_cache.glue_area(&self.doc.model, &self.selected), self.doc.display.units
         )));
@@ -1536,6 +1553,21 @@ impl BenchUpApp {
                 .fill(fills.header)
                 .corner_radius(4)
                 .show(ui, |ui| table.header(ui, headers.each_ref().map(String::as_str)));
+            let hardware = assembly_stage::lines(&self.doc.model, &self.selected);
+            if !hardware.is_empty() {
+                cost_group(ui, tr!("assembly.hardware"));
+            }
+            for (i, (name, n, price)) in hardware.into_iter().enumerate() {
+                let row = [
+                    name,
+                    n.to_string(),
+                    currency::format_value(currency, price),
+                    currency::format_value(currency, price * n as f64),
+                ];
+                table.row_filled(ui, ("hardware", i), Some(fills.row), |col, ui| {
+                    ui.text_label(&row[col]);
+                });
+            }
             if !requirements.is_empty() { cost_group(ui, tr!("time_estimates.wood_stock")); }
             for (required, price) in &requirements {
                 let values = [
@@ -1653,7 +1685,11 @@ impl BenchUpApp {
             &self.time_estimates,
             &self.general_settings.stock.finishes,
         );
-        let finish_total: f64 = finish_costs.iter().filter_map(|cost| cost.amount).sum();
+        let finish_total = finish_costs
+            .iter()
+            .filter_map(|cost| cost.amount)
+            .sum::<f64>()
+            + self.doc.model.hardware_cost(&self.selected);
         let finish_partial = finish_costs.iter().any(|cost| cost.amount.is_none());
         let duration = &time.duration;
         let catalog = &self.general_settings.stock;

@@ -17,6 +17,7 @@ pub(super) enum Section {
     #[serde(alias = "Grid")]
     Units,
     StockPricing,
+    Hardware,
     SurfaceTreatment,
     // Older preferences opened this page under its former Diagnostics name.
     #[serde(alias = "Diagnostics")]
@@ -42,7 +43,7 @@ impl Section {
             ),
             (
                 tr!("settings.materials_estimates"),
-                &[Self::StockPricing, Self::SurfaceTreatment],
+                &[Self::StockPricing, Self::Hardware, Self::SurfaceTreatment],
             ),
             (
                 tr!("settings.system"),
@@ -51,13 +52,14 @@ impl Section {
         ]
     }
     #[cfg(test)]
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::General,
         Self::Units,
         Self::Navigation,
         Self::Shortcuts,
         Self::Colors,
         Self::StockPricing,
+        Self::Hardware,
         Self::SurfaceTreatment,
         Self::Rendering,
         Self::Tools,
@@ -70,6 +72,7 @@ impl Section {
             Self::Navigation => tr!("settings.navigation"),
             Self::Shortcuts => tr!("settings.shortcuts"),
             Self::Units => tr!("settings.default_units"),
+            Self::Hardware => tr!("assembly.hardware"),
             Self::StockPricing => tr!("sidebar.materials"),
             Self::SurfaceTreatment => tr!("settings.sanding_finishing"),
             Self::Rendering => tr!("settings.rendering"),
@@ -86,6 +89,7 @@ impl Section {
             Self::Navigation => "settings_mouse",
             Self::Shortcuts => "settings_shortcuts",
             Self::Units => "units",
+            Self::Hardware => "settings_hardware",
             Self::StockPricing => "settings_stock",
             Self::SurfaceTreatment => "settings_brush",
             Self::Rendering => "settings_monitor",
@@ -744,7 +748,8 @@ impl BenchUpApp {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         benchup_core::i18n::set_language(&self.general_settings.language);
         let response = Modal::settings()
-            .dismissible(self.material_confirmation.is_none())
+            .nested(self.main_section == MainSection::Assembly && self.assembly.dialog_open())
+            .dismissible(self.material_confirmation.is_none() && !self.assembly.catalog_editing())
             .show(ctx, |modal| {
                 modal.header(|ui| {
                     ui.spacing_mut().interact_size.y = 34.;
@@ -859,6 +864,7 @@ impl BenchUpApp {
                                     Section::Navigation => "settings/navigation",
                                     Section::Shortcuts => "settings/shortcuts",
                                     Section::Units => "settings/units",
+                                    Section::Hardware => "settings/hardware",
                                     Section::StockPricing => "settings/stock",
                                     Section::SurfaceTreatment => "settings/treatment",
                                     Section::Rendering => "settings/rendering",
@@ -934,6 +940,12 @@ impl BenchUpApp {
                     if ui.add(close).clicked() {
                         ui.close();
                     }
+                    if self.general_settings.section == Section::Hardware {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            self.hardware_restore_button(ui)
+                        });
+                        return;
+                    }
                     let width = ui.available_size_before_wrap().x;
                     if width < 390. {
                         return;
@@ -950,7 +962,8 @@ impl BenchUpApp {
                     );
                 });
             });
-        if response.should_close() {
+        self.hardware_settings_dialog(ctx);
+        if response.should_close() && !self.assembly.catalog_editing() {
             self.settings_open = false;
         }
     }
@@ -1090,6 +1103,7 @@ impl BenchUpApp {
                     &mut self.general_settings.finishing_tab,
                 );
             }
+            Section::Hardware => self.hardware_settings(ui),
             Section::StockPricing => self.material_settings(ui),
             Section::Colors => {
                 let d = &mut self.doc.display;

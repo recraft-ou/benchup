@@ -154,10 +154,9 @@ fn surface_vertex(position: vec3<f32>, normal: vec3<f32>, anchor: vec3<f32>, col
         material=mix(color, camera.face_hovered, tint);
     }
     if surface.w > 0.0 {
-        let half_dir = normalize(normalize(toward_eye) + camera.light.xyz);
-        surface.w *= 0.65 * pow(max(0.0, dot(n, half_dir)), 5.0 + 31.0 * surface.w);
+        surface.w = finish_highlight(surface.w, n, toward_eye, camera.light.xyz);
     }
-    let brightness = select(0.62 + 0.38 * max(dot(n, camera.light.xyz), 0.0), 1.0, camera.flags.z != 0.0);
+    let brightness = select(surface_brightness(n, camera.light.xyz), 1.0, camera.flags.z != 0.0);
     let shaded = vec4<f32>(floor(material.rgb * brightness * 255.0 + vec3<f32>(0.5)) / 255.0, material.a);
     var output: FaceOutput;
     output.position = camera.matrix * vec4<f32>(preview_point(position,state,interaction.x),1.0);
@@ -250,16 +249,7 @@ fn material_color(input: FaceOutput) -> @location(0) vec4<f32> {
     let rgb = mix(input.color.rgb,dark,amount);
     let finish = vec4<f32>(input.finish.xyz, input.finish.w * (1.0 - amount * camera.shadow_params.x));
     var surface = finish_color(rgb, input.color.a, input.grain, finish);
-    // Match the precision renderer's perspective-correct dash coordinates.
-    let packed = vec4<f32>(input.direction, 1.0) * input.position.w;
-    let dx = dpdx(packed);
-    let dy = dpdy(packed);
-    if abs(input.direction.z) > 0.5 {
-        let coverage = grain_direction_coverage(packed, dx, dy, 0.85 * camera.viewport.z);
-        let light = dot(input.color.rgb, vec3<f32>(0.3, 0.59, 0.11)) > 0.52;
-        let ink = select(vec3<f32>(231.0,197.0,255.0), vec3<f32>(67.0,27.0,143.0), light) / 255.0;
-        surface = mix(surface, ink, coverage);
-    }
+    surface = surface_grain_overlay(surface, input.color.rgb, input.direction, input.position.w, camera.viewport.z);
     let color = agent_color(vec4<f32>(surface, input.color.a), input.stamp, input.clip);
     return reference_overflow_tint(target_color(color), input.world, camera.volume_low, camera.volume_high, camera.flags.x != 0.0);
 }

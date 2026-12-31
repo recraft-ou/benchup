@@ -386,7 +386,8 @@ impl BenchUpApp {
         let updating = self.updates.open;
         #[cfg(target_arch = "wasm32")]
         let updating = false;
-        let blocked = !self.main_section.has_modeling_tools()
+        let blocked = !self.main_section.has_viewport()
+            || self.assembly.dialog_open()
             || updating
             || self.project.blocked()
             || self.screenshot.open

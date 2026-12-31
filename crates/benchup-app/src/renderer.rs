@@ -694,6 +694,9 @@ impl Mesh {
             self.view = camera.view_with_clip_planes(self.size, near, far);
         }
     }
+    pub(crate) fn camera_view(&self) -> &CameraView {
+        &self.view
+    }
     pub(crate) fn reference_image_depth_bounds(&mut self, model: &Model) {
         if !self.parallel { return; }
         // The legacy orthographic mesh path normalizes quantized CPU depths.

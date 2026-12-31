@@ -88,7 +88,7 @@ pub(super) enum RailDrop {
 
 impl MainSection {
     pub(super) fn has_navigation_rail(self) -> bool {
-        matches!(self, Self::Joinery | Self::Shaping)
+        matches!(self, Self::Joinery | Self::Shaping | Self::Assembly)
     }
 }
 
@@ -96,8 +96,9 @@ impl BenchUpApp {
     fn tool_rail_width(&self) -> f32 {
         match self.main_section {
             MainSection::Design if self.checking_design() => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
-            MainSection::Joinery => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
             MainSection::Shaping => Self::rail_width(NAVIGATION_TOOLS.len() + 3, 1),
+            MainSection::Joinery => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
+            MainSection::Assembly => Self::rail_width(assembly_stage::NAVIGATION_TOOLS.len(), 0),
             _ => Self::rail_width(self.tool_rail_order.len(), self.tool_rail_separators.len()),
         }
     }
@@ -110,6 +111,9 @@ impl BenchUpApp {
     }
 
     pub(super) fn tool_rail_rect(&self, viewport: Rect) -> Option<Rect> {
+        if self.main_section == MainSection::Assembly && self.assembly.show_pattern() {
+            return None;
+        }
         Self::rail_rect(viewport, self.tool_rail_width())
     }
 
@@ -161,9 +165,10 @@ impl BenchUpApp {
                             MainSection::Design if self.checking_design() => "checks/rail",
                             MainSection::Joinery => "joinery_stage/rail",
                             MainSection::Shaping => "shaping/rail",
+                            MainSection::Assembly => "assembly/rail",
                             _ => "sidebar_left",
                         };
-                        let scroll_id = if self.main_section == MainSection::Shaping {
+                        let scroll_id = if matches!(self.main_section, MainSection::Shaping | MainSection::Assembly) {
                             scroll_key
                         } else {
                             "tool_scroll"
@@ -539,7 +544,10 @@ impl BenchUpApp {
         let selection = ui.painter().add(egui::Shape::Noop);
         let shaping = self.main_section == MainSection::Shaping;
         let checks = self.checking_design();
-        let current = if checks {
+        let assembly = self.main_section == MainSection::Assembly;
+        let current = if assembly {
+            RailItem::Tool(self.assembly.navigation().unwrap_or(Tool::Select))
+        } else if checks {
             RailItem::Tool(if self.checks.options.orbit { Tool::Orbit } else { Tool::Select })
         } else if self.drilling() {
             RailItem::Drill
@@ -619,7 +627,10 @@ impl BenchUpApp {
                 }
                 RailItem::Tool(tool) => {
                     if self.tool_tooltip(response, tool).clicked() {
-                        if checks {
+                        if assembly {
+                            self.assembly_navigation(tool);
+                            ui.ctx().request_repaint();
+                        } else if checks {
                             self.checks.options.orbit = tool == Tool::Orbit;
                         } else {
                             self.set_tool(tool);
@@ -628,7 +639,8 @@ impl BenchUpApp {
                 }
             }
         };
-        for tool in NAVIGATION_TOOLS {
+        let tools: &[Tool] = if assembly { &assembly_stage::NAVIGATION_TOOLS } else { &NAVIGATION_TOOLS };
+        for &tool in tools {
             button(ui, RailItem::Tool(tool));
         }
         if shaping {
@@ -659,7 +671,7 @@ impl BenchUpApp {
             (RailItem::Profile(_), _) => tr!("sidebar.profiles"),
             (RailItem::Tool(_), Some(GroupKind::Drawing)) => tr!("sketch.tool"),
             (RailItem::Tool(_), Some(GroupKind::Advanced)) => tr!("tools.advanced"),
-            (RailItem::Tool(tool), _) => tool.label(),
+            (RailItem::Tool(tool), _) => self.viewport_tool_label(tool),
         };
         response.widget_info(|| {
             egui::WidgetInfo::selected(
@@ -700,6 +712,9 @@ impl BenchUpApp {
                 // The group shows its open tool once that tool is in use.
                 RailItem::Tool(_) if group == Some(GroupKind::Advanced) && !active => {
                     crate::stroke_icons::paint(painter, icon, crate::stroke_icons::LAYERS, color);
+                }
+                RailItem::Tool(Tool::Select) if self.main_section == MainSection::Assembly => {
+                    crate::stroke_icons::paint(painter, icon, crate::stroke_icons::INTERACT, color);
                 }
                 RailItem::Tool(tool) => icons::rail_tool(painter, icon, tool, color),
             },

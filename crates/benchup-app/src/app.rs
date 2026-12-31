@@ -88,6 +88,8 @@ mod context_menu;
 mod currency;
 #[path = "cnc_stage.rs"]
 mod cnc_stage;
+#[path = "assembly_stage.rs"]
+mod assembly_stage;
 #[path = "cut_list_stage.rs"]
 mod cut_list_stage;
 #[path = "cutting_view.rs"]
@@ -246,6 +248,7 @@ enum MainSection {
     Design,
     Joinery,
     Shaping,
+    Assembly,
     CutList,
     Cnc,
     Estimate,
@@ -261,7 +264,7 @@ pub(crate) enum JoineryScope {
 }
 
 impl MainSection {
-    const NUMBERED: [Self; 3] = [Self::Design, Self::Joinery, Self::Shaping];
+    const NUMBERED: [Self; 4] = [Self::Design, Self::Joinery, Self::Shaping, Self::Assembly];
     const PLANNING: [Self; 4] = [Self::CutList, Self::Estimate, Self::Drawings, Self::Cnc];
     const BADGE_SIZE: f32 = 20.;
 
@@ -270,6 +273,7 @@ impl MainSection {
             Self::Design => tr!("app.main_section.design"),
             Self::Joinery => tr!("app.main_section.joinery"),
             Self::Shaping => tr!("app.main_section.shaping"),
+            Self::Assembly => tr!("drawings.assembly"),
             Self::CutList => tr!("app.main_section.cut_list"),
             Self::Cnc => tr!("cnc.title"),
             Self::Estimate => tr!("time_estimates.estimate"),
@@ -283,6 +287,7 @@ impl MainSection {
             Self::Design => "design",
             Self::Joinery => "joinery",
             Self::Shaping => "shaping",
+            Self::Assembly => "assembly",
             Self::CutList => "cut_list",
             Self::Cnc => "cnc",
             Self::Estimate => "estimate",
@@ -291,13 +296,17 @@ impl MainSection {
         }
     }
 
+    fn has_viewport(self) -> bool {
+        self.has_modeling_tools() || self == Self::Assembly
+    }
+
     fn has_modeling_tools(self) -> bool {
         matches!(self, Self::Design | Self::Joinery | Self::Shaping)
     }
 
     fn joinery_scope(self, model: &Model) -> JoineryScope {
-        // Shaping works on the joined parts, including inside an open board.
-        if self == Self::Shaping && model.edit_context.is_some() {
+        // Both stages show the finished parts even while a board is open for editing.
+        if matches!(self, Self::Shaping | Self::Assembly) && model.edit_context.is_some() {
             JoineryScope::Assembly
         } else {
             JoineryScope::EditContext
@@ -700,6 +709,8 @@ pub struct BenchUpApp {
     /// The Cut list stage's sidebars, docked like Design's but laid out separately.
     plan_sidebar: sidebar::SidebarLayout<plan_stage::Section>,
     plan_options: plan_stage::Preferences,
+    assembly: assembly_stage::State,
+    assembly_sidebar: sidebar::SidebarLayout<assembly_stage::Section>,
     cnc_sidebar: sidebar::SidebarLayout<cnc_stage::Section>,
     cnc_angles: Option<[f64; 2]>,
     cnc_selection: bool,
@@ -970,6 +981,8 @@ impl BenchUpApp {
             drawings_sidebar: Default::default(),
             plan_sidebar: Default::default(),
             plan_options: Default::default(),
+            assembly: Default::default(),
+            assembly_sidebar: Default::default(),
             cnc_sidebar: Default::default(),
             cnc_angles: None,
             cnc_selection: false,
@@ -1573,12 +1586,23 @@ impl BenchUpApp {
             bottom_inset,
         );
     }
+    fn viewport_model_bounds(&self) -> Option<(DVec3, DVec3)> {
+        if self.main_section == MainSection::Assembly {
+            return self.assembly.posed_bounds(false);
+        }
+        self.doc.model.bounds()
+    }
     fn fit(&mut self, ctx: &egui::Context) {
-        self.fit_viewport_bounds(self.doc.model.bounds());
+        self.fit_viewport_bounds(self.viewport_model_bounds());
         self.camera_changed(ctx);
     }
     fn fit_selection(&mut self, ctx: &egui::Context) -> bool {
-        let Some(bounds) = self.doc.model.selection_bounds(&self.selected) else {
+        let bounds = if self.main_section == MainSection::Assembly {
+            self.assembly.posed_bounds(true)
+        } else {
+            self.doc.model.selection_bounds(&self.selected)
+        };
+        let Some(bounds) = bounds else {
             return false;
         };
         self.fit_viewport_bounds(Some(bounds));
@@ -3222,7 +3246,7 @@ impl BenchUpApp {
         if self.project.blocked() || self.screenshot.open || self.profile_dialog.is_some() {
             return;
         }
-        if self.main_section.has_modeling_tools() && self.section_drag.is_some() {
+        if self.main_section.has_viewport() && self.section_drag.is_some() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.cancel_section_drag(ctx);
             }
@@ -3287,9 +3311,10 @@ impl BenchUpApp {
             }
         }
         if !self.project.start_open
-            && (matches!(self.main_section, MainSection::Plan | MainSection::Drawings | MainSection::Cnc)
+            && (matches!(self.main_section, MainSection::Plan | MainSection::Drawings | MainSection::Cnc | MainSection::Assembly)
                 || self.checking_design())
             && !ctx.egui_wants_keyboard_input()
+            && !self.assembly.dialog_open()
         {
             for (modifiers, key, redo) in [
                 (
@@ -3312,6 +3337,23 @@ impl BenchUpApp {
         {
             self.switch_main_section(section, ctx);
             return;
+        }
+        // A viewport can own navigation and docked inspectors even when
+        // it does not expose Design's geometry editing tools.
+        if self.main_section.has_viewport()
+            && !self.project.start_open
+            && !ctx.egui_wants_keyboard_input()
+            && !ctx.memory(|memory| memory.top_modal_layer().is_some())
+            && !egui::Popup::is_any_open(ctx)
+            && self.object_creation.is_none()
+            && self.object_rename.is_none()
+            && self.text_editor.is_none()
+            && !self.assembly.dialog_open()
+        {
+            self.sidebar_shortcut(ctx);
+            if self.main_section == MainSection::Assembly {
+                self.assembly_shortcuts(ctx);
+            }
         }
         if self.project.start_open || !self.main_section.has_modeling_tools() {
             if ctx.input(|input| input.key_pressed(Key::F1)) {
@@ -3478,7 +3520,6 @@ impl BenchUpApp {
             self.toggle_joinery_explosion();
             return;
         }
-        self.sidebar_shortcut(ctx);
         let events = ctx.input(|i| i.events.clone());
         let copy_event = events.iter().any(|e| matches!(e, egui::Event::Copy));
         let cut_event = events.iter().any(|e| matches!(e, egui::Event::Cut));
@@ -4100,6 +4141,9 @@ impl BenchUpApp {
                                 ui.close();
                             }
                         }
+                        if self.main_section == MainSection::Assembly {
+                            self.hardware_export_menu_item(ui);
+                        }
                     });
                 }
                 ui.separator();
@@ -4483,9 +4527,27 @@ impl BenchUpApp {
 
         let group_gap = if groups[1].is_empty() { 0. } else { GROUP_GAP };
         let symbol_sizes = [MainSection::BADGE_SIZE, 14.];
-        let labeled_width = |group: usize, text: f32| {
-            LEADING_PADDING[group] + symbol_sizes[group] + LABEL_GAP + text + TRAILING_PADDING
+        // Whole-point widths keep the animated indicator aligned when it
+        // returns to a tab after a change of direction.
+        let ideal = |group: usize, text: f32| {
+            LEADING_PADDING[group] + symbol_sizes[group] + LABEL_GAP + text.ceil() + TRAILING_PADDING
         };
+        let group_width = |index: usize| {
+            let entries = &groups[index];
+            if entries.is_empty() {
+                return 0.;
+            }
+            2. * GROUP_PADDING + gaps(entries.len())
+                + entries.iter().map(|(_, label)| ideal(index, label.size().x)).sum::<f32>()
+        };
+        // Reduce padding before switching the report group to icons.
+        let full = [group_width(0), group_width(1)];
+        let count = groups.iter().map(Vec::len).sum::<usize>() as f32;
+        let excess = ((full[0] + full[1] + group_gap - gap.width()) / count).ceil();
+        let trim = if (1.0..=12.0).contains(&excess) { excess } else { 0. };
+        let leading = LEADING_PADDING.map(|padding| padding - (trim / 3.).floor());
+        let label_gap = LABEL_GAP - (trim / 6.).floor();
+        let labeled_width = |group: usize, text: f32| ideal(group, text) - trim;
         let mut widths = groups.each_ref().map(|entries| {
             if entries.is_empty() {
                 0.
@@ -4496,12 +4558,7 @@ impl BenchUpApp {
         let mut show_labels = [false; 2];
         // Spend the available width on workspace names first, then report names.
         for (index, entries) in groups.iter().enumerate() {
-            let full_width = 2. * GROUP_PADDING
-                + gaps(entries.len())
-                + entries
-                    .iter()
-                    .map(|(_, label)| labeled_width(index, label.size().x))
-                    .sum::<f32>();
+            let full_width = full[index] - trim * entries.len() as f32;
             if !entries.is_empty() && full_width + group_gap + widths[1 - index] <= gap.width() {
                 widths[index] = full_width;
                 show_labels[index] = true;
@@ -4632,7 +4689,7 @@ impl BenchUpApp {
             controls.paint_focus(ui, &response, 8);
             let center = if show_label {
                 egui::pos2(
-                    rect.left() + LEADING_PADDING[group] + symbol / 2.,
+                    rect.left() + leading[group] + symbol / 2.,
                     rect.center().y,
                 )
             } else {
@@ -4653,7 +4710,7 @@ impl BenchUpApp {
             }
             if show_label {
                 let pos = egui::pos2(
-                    center.x + symbol / 2. + LABEL_GAP,
+                    center.x + symbol / 2. + label_gap,
                     center.y - label.size().y / 2.,
                 );
                 painter.galley(pos, label, foreground);
@@ -4892,6 +4949,9 @@ impl BenchUpApp {
             });
     }
     fn tool_hint(&self, ctx: &egui::Context) -> std::borrow::Cow<'static, str> {
+        if self.main_section == MainSection::Assembly {
+            return self.assembly.hint(&self.doc.model);
+        }
         let modifiers = ctx.input(|i| i.modifiers);
         let orbit_key = self.orbit_key_down && !self.drawing_orbit_modifier(modifiers);
         let drawing_orbit = self.drawing_orbit_modifier(modifiers);
@@ -5083,6 +5143,72 @@ impl BenchUpApp {
                 .color(colors.muted),
         );
     }
+    fn snap_marker(&self, p: &egui::Painter, point: Pos2, paper: Color32, snap: Snap, lock: Option<Axis>) -> Color32 {
+        let color = match snap.kind {
+            Inference::Axis(a) | Inference::OnAxis(a) => self.axis_color(a),
+            Inference::Midpoint => Color32::from_rgb(
+                self.doc.display.midpoint_color[0],
+                self.doc.display.midpoint_color[1],
+                self.doc.display.midpoint_color[2],
+            ),
+            _ => self.inference_color(),
+        };
+        let color = lock.map(|axis| self.axis_color(axis)).unwrap_or(color);
+        match snap.kind {
+            Inference::Midpoint => {
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        point + egui::vec2(0., -5.),
+                        point + egui::vec2(-5., 4.),
+                        point + egui::vec2(5., 4.),
+                    ],
+                    paper,
+                    Stroke::new(1.5, color),
+                ));
+            }
+            Inference::Endpoint | Inference::Origin => {
+                p.rect_filled(
+                    Rect::from_center_size(point, egui::vec2(7., 7.)),
+                    1,
+                    paper,
+                );
+                p.rect_stroke(
+                    Rect::from_center_size(point, egui::vec2(7., 7.)),
+                    1,
+                    Stroke::new(1.5, color),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            _ => {
+                p.circle_stroke(point, 4., Stroke::new(1.5, color));
+            }
+        }
+        color
+    }
+
+    fn snap_badge(p: &egui::Painter, at: Pos2, paper: Color32, color: Color32, label: &str) {
+        let galley =
+            p.layout_no_wrap(label.into(), FontId::proportional(text_size::SMALL), color);
+        p.rect_filled(
+            Rect::from_min_size(
+                at - egui::vec2(6., 4.),
+                galley.size() + egui::vec2(12., 8.),
+            ),
+            4,
+            paper.gamma_multiply(0.95),
+        );
+        p.galley(at, galley, color);
+    }
+
+    fn viewport_tool_label(&self, tool: Tool) -> &'static str {
+        if self.main_section == MainSection::Assembly && tool == Tool::Select {
+            tr!("assembly.interact")
+        } else if self.main_section == MainSection::Assembly && tool == Tool::Move {
+            tr!("assembly.position")
+        } else {
+            tool.label()
+        }
+    }
     fn tool_tooltip(&self, response: egui::Response, tool: Tool) -> egui::Response {
         if !self.doc.display.tool_tooltips {
             return response;
@@ -5090,16 +5216,23 @@ impl BenchUpApp {
         response.on_hover_ui(|ui| {
             let shortcut = shortcut_input::key_label(self.general_settings.tool_shortcut(tool));
             let title = if shortcut.is_empty() {
-                tool.label().to_owned()
+                self.viewport_tool_label(tool).to_owned()
             } else {
                 tr!(
                     "app.tool_with_shortcut",
-                    tool = tool.label(),
+                    tool = self.viewport_tool_label(tool),
                     shortcut = shortcut
                 )
             };
             ui.text_strong(title);
-            ui.text_label(crate::key_hint::plain(ui.ctx(), tool.instructions()));
+            let instructions = if self.main_section == MainSection::Assembly && tool == Tool::Select {
+                tr!("assembly.interact_hint")
+            } else if self.main_section == MainSection::Assembly && tool == Tool::Move {
+                tr!("assembly.position_hint")
+            } else {
+                tool.instructions()
+            };
+            ui.text_label(crate::key_hint::plain(ui.ctx(), instructions));
             if self.main_section == MainSection::Shaping
                 && matches!(
                     tool,
@@ -6748,9 +6881,21 @@ impl BenchUpApp {
         let point = dv(pos - self.viewport.min);
         let size = dv(self.viewport.size());
         let ray = self.doc.camera.ray(point, size);
+        let surface = self.zoom_surface(ray);
+        self.doc.camera.zoom_to_surface(
+            scroll * self.general_settings.mouse_zoom_speed(),
+            point,
+            size,
+            surface,
+        );
+    }
+
+    fn zoom_surface(&mut self, ray: benchup_core::Ray) -> Option<DVec3> {
+        if self.main_section == MainSection::Assembly {
+            return self.assembly.hit(ray).map(|(_, point)| point);
+        }
         if let Some(pose) = self.rendered_joint_pose() {
-            let surface = self
-                .render_picking_cache
+            return self.render_picking_cache
                 .joint_hit(
                     &self.render_face_cache,
                     &self.render_entity_cache,
@@ -6758,13 +6903,6 @@ impl BenchUpApp {
                     pose,
                 )
                 .map(|(_, point)| point);
-            self.doc.camera.zoom_to_surface(
-                scroll * self.general_settings.mouse_zoom_speed(),
-                point,
-                size,
-                surface,
-            );
-            return;
         }
         let (faces, entities, picking) = if self.checking_design()
             && self.checks.inspection_model().is_some()
@@ -6793,15 +6931,7 @@ impl BenchUpApp {
         // Context geometry is faded/hidden while editing another group. It
         // must not slow zooming toward the active geometry behind it. The scoped
         // query also excludes inherited object, geometry and tag visibility.
-        let surface = picking
-            .nearest(faces, entities, ray, false)
-            .map(|(_, _, hit)| hit);
-        self.doc.camera.zoom_to_surface(
-            scroll * self.general_settings.mouse_zoom_speed(),
-            point,
-            size,
-            surface,
-        );
+        picking.nearest(faces, entities, ray, false).map(|(_, _, hit)| hit)
     }
 
     fn zoom_viewport(&mut self, ctx: &egui::Context) -> Option<Pos2> {
@@ -7519,7 +7649,22 @@ impl BenchUpApp {
                 tool => tool,
             }
         };
+        if tool == Tool::Move && self.main_section == MainSection::Assembly {
+            // Position replaces the system pointer directly over the hardware.
+            if self.assembly.position_target.is_some() {
+                Self::paint_cursor_icon(ctx, icons::CursorGlyph::Tool(tool), pos, Vec2::ZERO, Vec2::ZERO);
+            } else {
+                ctx.set_cursor_icon(egui::CursorIcon::Default);
+            }
+            return;
+        }
         if tool == Tool::Select {
+            if self.main_section == MainSection::Assembly && self.assembly.interact_cursor(response) {
+                // Place the hit point at the fingertip (9.5, 4.5 on the 24-unit icon).
+                let hotspot = egui::vec2(-2.5, -7.5) * (28. / 24.);
+                Self::paint_cursor_icon(ctx, icons::CursorGlyph::Interact, pos, hotspot, Vec2::ZERO);
+                return;
+            }
             ctx.set_cursor_icon(egui::CursorIcon::Default);
             return;
         }
@@ -7563,12 +7708,12 @@ impl BenchUpApp {
                 painter.circle_stroke(pos, 4., Stroke::new(1.5, color));
             }
         }
-        Self::paint_cursor_icon(ctx, tool, pos, hotspot, offset);
+        Self::paint_cursor_icon(ctx, icons::CursorGlyph::Tool(tool), pos, hotspot, offset);
     }
 
-    fn paint_cursor_icon(ctx: &egui::Context, tool: Tool, pos: Pos2, hotspot: Vec2, offset: Vec2) {
+    fn paint_cursor_icon(ctx: &egui::Context, glyph: icons::CursorGlyph, pos: Pos2, hotspot: Vec2, offset: Vec2) {
         #[cfg(target_arch = "wasm32")]
-        if crate::tool_cursor::show(ctx, tool, hotspot, offset) {
+        if crate::tool_cursor::show(ctx, glyph, hotspot, offset) {
             ctx.set_cursor_icon(egui::CursorIcon::None);
             return;
         }
@@ -7578,11 +7723,11 @@ impl BenchUpApp {
             egui::Id::unique("viewport_tool_cursor"),
         ));
         ctx.set_cursor_icon(egui::CursorIcon::None);
-        icons::tool(
-            &painter,
-            Rect::from_center_size(pos - hotspot + offset, Vec2::splat(28.)),
-            tool,
-        );
+        let rect = Rect::from_center_size(pos - hotspot + offset, Vec2::splat(28.));
+        match glyph {
+            icons::CursorGlyph::Tool(tool) => icons::tool(&painter, rect, tool),
+            icons::CursorGlyph::Interact => icons::interact_cursor(&painter, rect),
+        }
     }
 
     #[cfg(test)]
@@ -8148,22 +8293,7 @@ impl BenchUpApp {
             self.scene_cache
                 .prepare_resident(key, model, &self.face_cache, entities, ui);
             let mut references = self.scene_cache.resident_reference_mesh(key, model);
-            if display.grid {
-                let colors = GridPalette::for_ui(ui);
-                for line in grid::visible_lines(camera, display, size, grid_bounds) {
-                    references.background_grid_line(
-                        line.points,
-                        line.opacity,
-                        line.major,
-                        if line.major {
-                            colors.major
-                        } else {
-                            colors.minor
-                        },
-                    );
-                }
-            }
-            references.world_axes(camera, display);
+            grid::paint_references(&mut references, ui, camera, display, size, grid_bounds);
             if self.general_settings.volume.visible {
                 self.general_settings.volume.paint(&mut references);
             }
@@ -8245,18 +8375,7 @@ impl BenchUpApp {
             );
             #[cfg(not(target_arch = "wasm32"))]
             let grid_profile = viewport_benchmark::scope("grid");
-            if display.grid {
-                let colors = GridPalette::for_ui(ui);
-                for line in grid::visible_lines(camera, display, size, grid_bounds) {
-                    let color = if line.major {
-                        colors.major
-                    } else {
-                        colors.minor
-                    };
-                    mesh.background_grid_line(line.points, line.opacity, line.major, color);
-                }
-            }
-            mesh.world_axes(camera, display);
+            grid::paint_references(&mut mesh, ui, camera, display, size, grid_bounds);
             #[cfg(not(target_arch = "wasm32"))]
             drop(grid_profile);
             #[cfg(not(target_arch = "wasm32"))]
@@ -9085,50 +9204,9 @@ impl BenchUpApp {
             };
             if let Some(snap) = live_snap {
                 if let Some(point) = screen(snap.point) {
-                    let color = match snap.kind {
-                        Inference::Axis(a) | Inference::OnAxis(a) => self.axis_color(a),
-                        Inference::Midpoint => Color32::from_rgb(
-                            self.doc.display.midpoint_color[0],
-                            self.doc.display.midpoint_color[1],
-                            self.doc.display.midpoint_color[2],
-                        ),
-                        _ => self.inference_color(),
-                    };
-                    let color = self
-                        .lock
-                        .filter(|_| self.tool != Tool::Line && !modeling_anchor)
-                        .map(|axis| self.axis_color(axis))
-                        .unwrap_or(color);
-                    match snap.kind {
-                        Inference::Midpoint => {
-                            p.add(egui::Shape::convex_polygon(
-                                vec![
-                                    point + egui::vec2(0., -5.),
-                                    point + egui::vec2(-5., 4.),
-                                    point + egui::vec2(5., 4.),
-                                ],
-                                colors.paper,
-                                Stroke::new(1.5, color),
-                            ));
-                        }
-                        Inference::Endpoint | Inference::Origin => {
-                            p.rect_filled(
-                                Rect::from_center_size(point, egui::vec2(7., 7.)),
-                                1,
-                                colors.paper,
-                            );
-                            p.rect_stroke(
-                                Rect::from_center_size(point, egui::vec2(7., 7.)),
-                                1,
-                                Stroke::new(1.5, color),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                        _ => {
-                            p.circle_stroke(point, 4., Stroke::new(1.5, color));
-                        }
-                    }
-                    let label = if modeling_anchor
+                    let color = self.snap_marker(&p, point, colors.paper, snap,
+                        self.lock.filter(|_| self.tool != Tool::Line && !modeling_anchor));
+                    let label: String = if modeling_anchor
                         || move_axis_guide.is_some()
                         || (self.tool == Tool::GrainDirection && self.grain_anchor.is_none())
                     {
@@ -9163,17 +9241,7 @@ impl BenchUpApp {
                             Inference::Plane | Inference::Axis(_) | Inference::OnAxis(_)
                         )
                     {
-                        let galley =
-                            p.layout_no_wrap(label, FontId::proportional(text_size::SMALL), color);
-                        p.rect_filled(
-                            Rect::from_min_size(
-                                at - egui::vec2(6., 4.),
-                                galley.size() + egui::vec2(12., 8.),
-                            ),
-                            4,
-                            colors.paper.gamma_multiply(0.95),
-                        );
-                        p.galley(at, galley, color);
+                        Self::snap_badge(&p, at, colors.paper, color, &label);
                     }
                     // The floating dimension box replaces this inline length.
                     if let Some(start) =
@@ -9631,14 +9699,19 @@ impl BenchUpApp {
                                     }
                                     ui.separator();
                                     self.viewport_menus(ui);
-                                    self.toolbar_precision(ui);
-                                    ui.allocate_ui_with_layout(
-                                        ui.available_size(),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            self.edit_context_bar(ui);
-                                        },
-                                    );
+                                    if self.main_section != MainSection::Assembly {
+                                        self.toolbar_precision(ui);
+                                    }
+                                    // Do not draw a breadcrumb over the first menu in a narrow viewport.
+                                    if ui.available_width() >= 64. {
+                                        ui.allocate_ui_with_layout(
+                                            ui.available_size(),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                self.edit_context_bar(ui);
+                                            },
+                                        );
+                                    }
                                 },
                             );
                         });
@@ -9695,7 +9768,9 @@ impl BenchUpApp {
     fn section_available(&self, section: MainSection) -> bool {
         // Parts counts every object in the project, independent of the current
         // outliner filters, visibility and edit context. Loose geometry isn't a part.
-        section.has_modeling_tools() || !self.doc.model.objects.is_empty()
+        section.has_modeling_tools()
+            || section == MainSection::Assembly
+            || !self.doc.model.objects.is_empty()
     }
 
     fn ensure_section_available(&mut self, ctx: &egui::Context) {
@@ -9787,10 +9862,11 @@ impl BenchUpApp {
         self.setting_orbit_focus = false;
         self.gesture = None;
         self.document_model_frame = None;
-        // Opening Cut List from Design for the first time scopes the report to its parts.
-        let initial_cut_scope = source == MainSection::Design && section == MainSection::CutList;
+        // On first entry, start with the parts selected in Design.
+        let initial_part_scope = source == MainSection::Design
+            && matches!(section, MainSection::CutList | MainSection::Assembly);
         if carry_selection || !self.restore_section_selection() {
-            if carry_selection || initial_cut_scope {
+            if carry_selection || initial_part_scope {
                 // The inspector's hidden selection belongs to the source section.
                 let saved = &self.doc.section_selections[source.selection_key()];
                 self.selected
@@ -9838,7 +9914,7 @@ impl BenchUpApp {
     fn sync_section_view(&mut self) -> bool {
         if self.project.start_open
             || self.storage_recovery
-            || !self.main_section.has_modeling_tools()
+            || !self.main_section.has_viewport()
         {
             return false;
         }
@@ -9861,8 +9937,11 @@ impl BenchUpApp {
     }
 
     fn restore_section_view(&mut self) {
-        if !self.main_section.has_modeling_tools() {
+        if !self.main_section.has_viewport() {
             return;
+        }
+        if self.main_section == MainSection::Assembly {
+            self.assembly.frame_model = self.saved_section_view(MainSection::Assembly).is_none();
         }
         // A project can open directly in Joinery. Keep its original framing
         // as the starting point for unvisited stages before focusing a joint.
@@ -10086,7 +10165,7 @@ impl eframe::App for BenchUpApp {
             ctx.set_theme(theme);
         }
         crate::theme::set_color_themes(ctx, self.general_settings.color_themes());
-        if self.main_section.has_modeling_tools() {
+        if self.main_section.has_viewport() {
             self.space_mouse.filter_input(raw_input);
         }
         // On macOS Ctrl is distinct from Command. Keep drill wheel events out
@@ -10203,6 +10282,7 @@ impl eframe::App for BenchUpApp {
             }
             MainSection::CutList => self.cut_list_stage(ui),
             MainSection::Cnc => self.cnc_stage(ui),
+            MainSection::Assembly => self.assembly_stage(ui),
             MainSection::Drawings => self.drawings_stage(ui),
             MainSection::Plan => self.plan_stage(ui),
             MainSection::Estimate => self.estimate_stage(ui),
@@ -10289,7 +10369,7 @@ impl eframe::App for BenchUpApp {
             && let Some(pos) = ctx.input(|input| input.pointer.hover_pos())
             && self.viewport.contains(pos)
         {
-            Self::paint_cursor_icon(&ctx, Tool::Orbit, pos, Vec2::ZERO, Vec2::ZERO);
+            Self::paint_cursor_icon(&ctx, icons::CursorGlyph::Tool(Tool::Orbit), pos, Vec2::ZERO, Vec2::ZERO);
         }
         self.ui_frame = None;
     }

@@ -58,7 +58,8 @@ impl ViewportMenu {
     fn available(self, app: &BenchUpApp) -> bool {
         match self {
             Self::Variables | Self::Tags | Self::Paint => app.main_section == MainSection::Design,
-            Self::Snap => app.main_section == MainSection::Design || app.drilling(),
+            Self::Snap => app.main_section == MainSection::Design || app.drilling()
+                || (app.main_section == MainSection::Assembly && app.assembly.positioning()),
             Self::Fit | Self::Grid | Self::Units | Self::Display => true,
         }
     }
@@ -581,7 +582,7 @@ impl BenchUpApp {
                 )
                 .clicked()
             {
-                self.fit_viewport_bounds(self.doc.model.bounds());
+                self.fit_viewport_bounds(self.viewport_model_bounds());
             }
             ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
                 if ui
@@ -600,7 +601,7 @@ impl BenchUpApp {
             .clicked()
         {
             self.doc.camera = Camera::default();
-            self.fit_viewport_bounds(self.doc.model.bounds());
+            self.fit_viewport_bounds(self.viewport_model_bounds());
         }
         if before != self.doc.camera {
             self.camera_changed(ui.ctx());

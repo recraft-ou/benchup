@@ -51,7 +51,7 @@ impl Detail {
             .as_ref()
             .unwrap()
             .2
-            .paint(ui, viewport, &view, Vec::new(), 0., Some(usize::from(cope(s))));
+            .paint_profile(ui, viewport, &view, u32::from(cope(s)));
         ui.painter().text(
             rect.center_bottom() - egui::vec2(0., 18.),
             Align2::CENTER_CENTER,

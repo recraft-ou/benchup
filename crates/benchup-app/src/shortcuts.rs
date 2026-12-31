@@ -1,7 +1,8 @@
 use super::*;
 use benchup_core::tr;
 
-const SECTION_KEYS: [Key; MainSection::NUMBERED.len()] = [Key::Num1, Key::Num2, Key::Num3];
+const SECTION_KEYS: [Key; MainSection::NUMBERED.len()] =
+    [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
 
 struct Section<'a> {
     id: &'static str,
