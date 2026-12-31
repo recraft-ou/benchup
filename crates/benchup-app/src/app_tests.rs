@@ -1138,7 +1138,7 @@ fn app_bar_separates_numbered_workspaces_from_report_buttons() {
                 _ => None,
             })
             .collect();
-        assert_eq!(numbers, [1, 2, 3], "width {width}");
+        assert_eq!(numbers, [1, 2, 3, 4], "width {width}");
         let mut nodes = std::collections::BTreeMap::new();
         for frame in [first, output] {
             if let Some(update) = frame.platform_output.accesskit_update {
@@ -1150,7 +1150,7 @@ fn app_bar_separates_numbered_workspaces_from_report_buttons() {
                 && node.bounds().is_some_and(|bounds| bounds.y1 <= 64.)
         }), "Plan should be hidden at width {width}");
         let mut previous_right = 0.;
-        for label in ["Design", "Joinery", "Shaping", "Cut list", "Estimate", "Drawings"] {
+        for label in ["Design", "Joinery", "Shaping", "Assembly", "Cut list", "Estimate", "Drawings"] {
             let (node, bounds) = nodes
                 .values()
                 .find_map(|node| {
@@ -1167,6 +1167,15 @@ fn app_bar_separates_numbered_workspaces_from_report_buttons() {
                 );
             }
             previous_right = bounds.x1;
+            // Compact tabs expand the active label. Check spacing on the
+            // initial layout above, then click each tab at its current position.
+            let frame = h.frame(vec![], egui::Modifiers::NONE);
+            let bounds = frame.platform_output.accesskit_update.unwrap().nodes.into_iter()
+                .find_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    (bounds.y1 <= 64. && node.label() == Some(label)).then_some(bounds)
+                })
+                .unwrap_or_else(|| panic!("Missing section {label} at width {width}"));
             let center = egui::pos2(
                 ((bounds.x0 + bounds.x1) / 2.) as f32,
                 ((bounds.y0 + bounds.y1) / 2.) as f32,
@@ -1191,6 +1200,11 @@ fn app_bar_separates_numbered_workspaces_from_report_buttons() {
                 assert!(h.app.viewport.is_positive());
                 let content = h.frame(vec![], egui::Modifiers::NONE);
                 text_position(&content, tr!("shaping.no_routes"));
+                continue;
+            }
+            if label == "Assembly" {
+                assert_eq!(h.app.main_section, MainSection::Assembly);
+                assert!(h.app.viewport.is_positive());
                 continue;
             }
             if label == "Joinery" {
@@ -2678,7 +2692,7 @@ fn app_bar_tabs_and_buttons_share_their_heights() {
             .map(|bounds| (bounds.width().round(), bounds.height().round()))
             .unwrap_or_else(|| panic!("Missing {label}"))
     };
-    for label in ["Design", "Joinery", "Shaping", "Cut list", "Estimate", "Drawings"] {
+    for label in ["Design", "Joinery", "Shaping", "Assembly", "Cut list", "Estimate", "Drawings"] {
         assert_eq!(size(label).1, 32., "{label}");
     }
     let theme = if h.ctx.global_style().visuals.dark_mode {
