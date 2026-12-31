@@ -6299,45 +6299,6 @@ impl BenchUpApp {
         (!self.protected_machining_hit(hit)).then_some(hit.target)
     }
 
-    // The context menu can explicitly address geometry under a right-click.
-    // A normal selection uses the owner's ID, even near an edge or corner.
-    fn remember_context_primitive(&mut self, pos: Pos2, hit: Option<crate::picking::PickHit>) {
-        self.picked_part_primitive = None;
-        let Some(hit) = hit.filter(|h| self.main_section == MainSection::Design
-            && self.doc.model.objects.contains_key(&h.target)) else {
-            return;
-        };
-        // Joinery can replace an edge with several generated edges whose
-        // provenance is just the board. Only link persistent stock geometry
-        // on the board that won the normal viewport hit test.
-        let edge = if self.doc.model.has_machining() {
-            self.prepare_picking();
-            self.picking_cache
-                .visible_edges_near(
-                    &self.doc.model,
-                    &self.face_cache,
-                    &self.entity_cache,
-                    &self.doc.camera,
-                    dv(self.viewport.size()),
-                    dv(pos - self.viewport.min),
-                    8.,
-                    true,
-                )
-                .find_map(|(id, _)| {
-                    (self.entity_cache.get(id).context == Some(hit.target)
-                        && !self.doc.model.routes.contains_key(&id)
-                        && !self.shaping_lists.owns_drill_geometry(id))
-                        .then_some(id)
-                })
-        } else {
-            self.doc.model.edges.contains_key(&hit.primitive).then_some(hit.primitive)
-        };
-        let face = self.doc.model.faces.contains_key(&hit.primitive)
-            && self.entity_cache.get(hit.primitive).context == Some(hit.target);
-        self.picked_part_primitive = edge.or_else(|| face.then_some(hit.primitive))
-            .map(|id| (hit.target, id));
-    }
-
     fn protected_machining_hit(&self, hit: crate::picking::PickHit) -> bool {
         self.main_section == MainSection::Design
             && (hit.profile || self.design_machining_geometry(hit.primitive))
@@ -7186,7 +7147,7 @@ impl BenchUpApp {
                             true,
                         ).filter(|&hit| !self.protected_machining_hit(hit));
                         self.context_face = hit.and_then(|hit| self.svg_context_face(pos, hit));
-                        self.remember_context_primitive(pos, hit);
+                        self.picked_part_primitive = None;
                         self.constraint_point = None;
                         let hit = hit.map(|h| h.target);
                         if self.main_section != MainSection::Joinery
@@ -8129,6 +8090,7 @@ impl BenchUpApp {
             .unwrap_or(model_revision);
         self.entity_cache.update_for_revision(model, cache_revision);
         let entities = &self.entity_cache;
+        let constraint_tints = colors.constraint_tints();
         let constraint_focus = focus.map(|view| view.highlighted_parts(model, entities));
         let hidden_wireframes: BTreeSet<_> = if background && !self.doc.display.hidden_objects {
             source_selection
@@ -8581,7 +8543,7 @@ impl BenchUpApp {
                         let owner = entities.parent(face.id)?;
                         parts.iter().position(|id| *id == owner)
                     }) {
-                        let (color, tint) = CONSTRAINT_PART_TINTS[index];
+                        let (color, tint) = constraint_tints[index];
                         material.lerp_to_gamma(color, tint)
                     } else {
                         material
@@ -9929,6 +9891,9 @@ impl BenchUpApp {
             self.finish_inspection(ctx);
         }
         let source = self.main_section;
+        if source == MainSection::Design {
+            self.close_constraint_sheet();
+        }
         self.sync_section_state();
         if !self
             .doc

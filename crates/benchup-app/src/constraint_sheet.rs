@@ -41,20 +41,17 @@ fn sheet_button(
     button: Button<'_>,
     fill: Color32,
     border: Color32,
-    accent: Color32,
+    hover: Color32,
 ) -> Response {
     ui.scope(|ui| {
+        let controls = ControlPalette::for_ui(ui);
         let widgets = &mut ui.visuals_mut().widgets;
-        for (state, amount, edge) in [
-            (&mut widgets.inactive, 0., border),
-            (
-                &mut widgets.hovered,
-                0.13,
-                border.lerp_to_gamma(accent, 0.65),
-            ),
-            (&mut widgets.active, 0.22, accent),
+        for (state, background, edge) in [
+            (&mut widgets.inactive, fill, border),
+            (&mut widgets.hovered, hover, controls.hover_border),
+            (&mut widgets.active, hover, controls.focus),
         ] {
-            state.weak_bg_fill = fill.lerp_to_gamma(accent, amount);
+            state.weak_bg_fill = background;
             state.bg_stroke = Stroke::new(1., edge);
         }
         match size {
@@ -149,12 +146,15 @@ fn scope_controls(
                     if sheet_button(
                         ui,
                         Some(egui::vec2(width, 31.)),
-                        Button::new((icons::origin_atom(c.blue), strong(label, 12.).color(c.blue)))
-                            .corner_radius(7)
-                            .truncate(),
-                        c.tint(),
+                        Button::new((
+                            icons::origin_atom(c.accent),
+                            strong(label, 12.).color(c.accent),
+                        ))
+                        .corner_radius(7)
+                        .truncate(),
+                        c.controls.selected,
                         c.outline().color,
-                        c.blue,
+                        c.controls.hover,
                     )
                     .accessible_name(format!("{label} · {name}"))
                     .on_hover_text(tr!("sheet.scope_hint"))
@@ -180,11 +180,8 @@ fn effect(k: RelationKind) -> &'static str {
 }
 
 impl Card {
-    fn tint(self) -> Color32 {
-        self.paper.lerp_to_gamma(self.blue, 0.10)
-    }
     fn outline(self) -> Stroke {
-        Stroke::new(1., self.paper.lerp_to_gamma(self.blue, 0.4))
+        Stroke::new(1., self.controls.border.lerp_to_gamma(self.accent, 0.48))
     }
     fn tabs<T: Copy + PartialEq>(
         self,
@@ -201,18 +198,22 @@ impl Card {
                     ui,
                     Some(egui::vec2(w, 32.)),
                     Button::new(strong(label, 13.).color(if selected {
-                        self.blue
+                        self.accent
                     } else {
-                        self.secondary
+                        self.controls.muted
                     }))
                     .corner_radius(7),
-                    if selected { self.tint() } else { self.row },
+                    if selected {
+                        self.controls.selected
+                    } else {
+                        self.controls.surface
+                    },
                     if selected {
                         self.outline().color
                     } else {
-                        self.rule
+                        self.controls.border
                     },
-                    self.blue,
+                    self.controls.hover,
                 )
                 .accessible_name(label)
                 .clicked()
@@ -246,7 +247,7 @@ impl Card {
         primary.or(detail)
     }
     fn wide(self, ui: &mut Ui, text: &str, icon: &'static str) -> bool {
-        let col = self.blue;
+        let col = self.accent;
         let atom = egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
             let p = ui.painter();
             let center = args.rect.center();
@@ -263,10 +264,10 @@ impl Card {
         sheet_button(
             ui,
             Some(egui::vec2(ui.available_width(), 37.)),
-            Button::new((atom, strong(text, 13.).color(self.blue))).corner_radius(8),
-            self.tint(),
+            Button::new((atom, strong(text, 13.).color(self.accent))).corner_radius(8),
+            self.controls.selected,
             self.outline().color,
-            self.blue,
+            self.controls.hover,
         )
         .accessible_name(text)
         .clicked()
@@ -308,7 +309,7 @@ impl Card {
         .clicked()
     }
     fn link(self, ui: &mut Ui, text: &str) -> bool {
-        ui.add(Button::new(strong(text, 12.).color(self.blue)).frame_when_inactive(false))
+        ui.add(Button::new(strong(text, 12.).color(self.accent)).frame_when_inactive(false))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .accessible_name(text)
             .clicked()
@@ -316,7 +317,11 @@ impl Card {
     fn visibility(self, ui: &mut Ui, shown: bool) -> bool {
         let atom = egui::Atom::paint(Vec2::splat(15.), move |ui, args| {
             let center = args.rect.center();
-            let ink = args.fallback_text_color;
+            let ink = if shown {
+                self.accent
+            } else {
+                self.controls.muted
+            };
             icons::sized_line_icon(ui.painter(), center, "eye", ink, 22.);
             if !shown {
                 let d = Vec2::splat(6.);
@@ -334,24 +339,32 @@ impl Card {
             None,
             Button::new((
                 atom,
-                strong(label, 12.).color(if shown { self.blue } else { self.secondary }),
+                strong(label, 12.).color(if shown {
+                    self.accent
+                } else {
+                    self.controls.muted
+                }),
             ))
             .gap(4.)
             .corner_radius(7),
-            if shown { self.tint() } else { self.paper },
+            if shown {
+                self.controls.selected
+            } else {
+                self.paper
+            },
             if shown {
                 self.outline().color
             } else {
-                self.rule
+                self.controls.border
             },
-            self.blue,
+            self.controls.hover,
         )
         .accessible_name(name)
         .on_hover_text(name)
         .clicked()
     }
     pub(super) fn mark(self, p: &egui::Painter, center: Pos2, b: bool) {
-        let color = if b { self.amber } else { self.blue };
+        let color = if b { self.reference } else { self.accent };
         p.circle(
             center,
             10.,
@@ -379,7 +392,7 @@ impl Card {
         let width = ui.available_width();
         let tail_g = ui
             .painter()
-            .layout_no_wrap(tail.into(), semibold(13.), self.blue);
+            .layout_no_wrap(tail.into(), semibold(13.), self.accent);
         let prefix = if matches!(mark, Mark::Kind(Type::Mate(_)) | Mark::Number(_)) {
             51.
         } else {
@@ -394,8 +407,8 @@ impl Card {
                 if wrap { space } else { f32::INFINITY },
             )
         };
-        let main = text(name, semibold(13.), self.ink);
-        let small = text(detail, FontId::proportional(12.), self.secondary);
+        let main = text(name, semibold(13.), self.controls.ink);
+        let small = text(detail, FontId::proportional(12.), self.controls.muted);
         let block = main.size().y
             + if detail.is_empty() {
                 0.
@@ -411,20 +424,20 @@ impl Card {
             bounds,
             9,
             if resp.is_pointer_button_down_on() {
-                self.paper.lerp_to_gamma(self.blue, 0.28)
+                self.controls.selected
             } else if hot {
-                self.paper.lerp_to_gamma(self.blue, 0.19)
+                self.controls.hover
             } else if selected {
-                self.tint()
+                self.controls.selected
             } else {
-                self.row
+                self.controls.surface
             },
             if hot {
-                Stroke::new(1., self.blue)
+                Stroke::new(1., self.accent)
             } else if selected {
                 self.outline()
             } else {
-                Stroke::new(1., self.rule)
+                Stroke::new(1., self.controls.border)
             },
             egui::StrokeKind::Inside,
         );
@@ -434,24 +447,30 @@ impl Card {
             Mark::Kind(Type::Local(k)) => k.icon(
                 ui,
                 Rect::from_center_size(center, Vec2::splat(20.)),
-                self.blue,
+                self.accent,
             ),
             Mark::Icon("link") => {
-                p.text(center, Align2::CENTER_CENTER, "↔", semibold(20.), self.blue);
+                p.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    "↔",
+                    semibold(20.),
+                    self.accent,
+                );
             }
-            Mark::Icon(icon) => icons::line_icon(p, center, icon, self.blue),
+            Mark::Icon(icon) => icons::line_icon(p, center, icon, self.accent),
             Mark::Variable => {
                 p.rect_filled(
                     Rect::from_center_size(center, Vec2::splat(28.)),
                     7,
-                    self.tint(),
+                    self.controls.selected,
                 );
                 p.text(
                     center,
                     Align2::CENTER_CENTER,
                     "ƒx",
                     semibold(14.),
-                    self.blue,
+                    self.accent,
                 );
             }
             Mark::Number(n) => Card {
@@ -469,15 +488,15 @@ impl Card {
         let pos = egui::pos2(x, center.y - block / 2.);
         let clipped = main.size().x > space + 0.5 || small.size().x > space + 0.5;
         let y = pos.y + main.size().y + 3.;
-        clip.galley(pos, main, self.ink);
+        clip.galley(pos, main, self.controls.ink);
         if !detail.is_empty() {
-            clip.galley(egui::pos2(x, y), small, self.secondary);
+            clip.galley(egui::pos2(x, y), small, self.controls.muted);
         }
         let right = bounds.right_center();
         p.galley(
             right - egui::vec2(tail_g.size().x + 30., tail_g.size().y / 2.),
             tail_g,
-            self.blue,
+            self.accent,
         );
         let arrow = right - egui::vec2(16., 0.);
         p.line(
@@ -486,7 +505,7 @@ impl Card {
                 arrow + egui::vec2(2., 0.),
                 arrow + egui::vec2(-2., 4.),
             ],
-            Stroke::new(1.3, self.secondary),
+            Stroke::new(1.3, self.controls.muted),
         );
         if clipped {
             resp.on_hover_text(format!("{name}\n{detail}"))
@@ -501,7 +520,7 @@ impl Card {
             ui.painter().rect(
                 icon,
                 10,
-                self.tint(),
+                self.controls.selected,
                 self.outline(),
                 egui::StrokeKind::Inside,
             );
@@ -511,10 +530,10 @@ impl Card {
                     Align2::CENTER_CENTER,
                     "ƒx",
                     semibold(17.),
-                    self.blue,
+                    self.accent,
                 );
             } else {
-                trial::cube(ui.painter(), icon.center(), self.blue);
+                trial::cube(ui.painter(), icon.center(), self.accent);
             }
             ui.add_space(5.);
             ui.allocate_ui_with_layout(
@@ -530,16 +549,18 @@ impl Card {
                     )
                     .on_hover_text(name);
                     ui.add(
-                        egui::Label::new(RichText::new(detail).size(12.).color(self.secondary))
-                            .selectable(false)
-                            .truncate(),
+                        egui::Label::new(
+                            RichText::new(detail).size(12.).color(self.controls.muted),
+                        )
+                        .selectable(false)
+                        .truncate(),
                     )
                     .on_hover_text(detail);
                 },
             );
             close = ui
                 .add(
-                    Button::new(RichText::new("×").size(19.).color(self.secondary))
+                    Button::new(RichText::new("×").size(19.).color(self.controls.muted))
                         .frame_when_inactive(false),
                 )
                 .accessible_name(tr!("common.close"))
@@ -565,7 +586,7 @@ impl Card {
         let width = ui.available_width();
         let measure = |label: &str| {
             ui.painter()
-                .layout_no_wrap(label.into(), semibold(13.), self.ink)
+                .layout_no_wrap(label.into(), semibold(13.), self.controls.ink)
                 .size()
                 .x
         };
@@ -605,7 +626,11 @@ impl Card {
             } else {
                 ui.allocate_space(egui::vec2(leading, 34.));
             }
-            let fill = if confirm { self.danger } else { self.blue };
+            let fill = if confirm {
+                self.danger
+            } else {
+                self.controls.ink
+            };
             let available = ui.available_width();
             let primary = primary.min((available - trailing - gap).max(48.));
             if ui
@@ -613,12 +638,16 @@ impl Card {
                     sheet_button(
                         ui,
                         Some(egui::vec2(primary, 34.)),
-                        Button::new(strong(apply, 13.).color(self.paper))
+                        Button::new(strong(apply, 13.).color(self.controls.surface))
                             .corner_radius(8)
                             .truncate(),
                         fill,
                         fill,
-                        self.ink,
+                        if confirm {
+                            self.danger.lerp_to_gamma(self.controls.ink, 0.2)
+                        } else {
+                            self.controls.primary_hover
+                        },
                     )
                 })
                 .inner
@@ -816,7 +845,7 @@ impl Relationships {
         ui.horizontal(|ui| {
             ui.label(strong(tr!("rel.relationships"), 14.));
             egui::Frame::new()
-                .fill(c.paper.lerp_to_gamma(c.ink, 0.09))
+                .fill(c.paper.lerp_to_gamma(c.controls.ink, 0.09))
                 .corner_radius(6)
                 .inner_margin(egui::Margin::symmetric(7, 2))
                 .show(ui, |ui| {
@@ -904,10 +933,10 @@ impl Relationships {
                     ui.painter().circle(
                         r.center(),
                         4.,
-                        if b { c.paper } else { c.blue },
-                        Stroke::new(1.5, if b { c.amber } else { c.blue }),
+                        if b { c.paper } else { c.accent },
+                        Stroke::new(1.5, if b { c.reference } else { c.accent }),
                     );
-                    ui.label(RichText::new(label).size(11.5).color(c.secondary));
+                    ui.label(RichText::new(label).size(11.5).color(c.controls.muted));
                 }
             });
         }
@@ -969,7 +998,7 @@ impl Relationships {
             }
         };
         ui.horizontal(|ui| {
-            let text = strong(format!("‹  {back}"), 13.).color(c.blue);
+            let text = strong(format!("‹  {back}"), 13.).color(c.accent);
             if ui
                 .add_sized(
                     [ui.available_width() - 36., 27.],
@@ -985,7 +1014,7 @@ impl Relationships {
             }
             if ui
                 .add(
-                    Button::new(RichText::new("×").size(19.).color(c.secondary))
+                    Button::new(RichText::new("×").size(19.).color(c.controls.muted))
                         .frame_when_inactive(false),
                 )
                 .accessible_name(tr!("common.close"))
@@ -1030,7 +1059,7 @@ impl Relationships {
                                 ui.horizontal(|ui| {
                                     let (r, _) =
                                         ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
-                                    trial::cube(ui.painter(), r.center(), c.secondary);
+                                    trial::cube(ui.painter(), r.center(), c.controls.muted);
                                     ui.add_sized(
                                         [ui.available_width() - 102., 24.],
                                         egui::Label::new(name).truncate(),
@@ -1410,11 +1439,11 @@ impl Relationships {
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 5.;
                         ui.horizontal(|ui| {
-                            ui.label(strong("✓", 14.).color(c.blue));
+                            ui.label(strong("✓", 14.).color(c.accent));
                             ui.add(egui::Label::new(strong(relation_hint(k), 12.5)).wrap());
                         });
                         ui.horizontal(|ui| {
-                            ui.label(strong("↔", 14.).color(c.blue));
+                            ui.label(strong("↔", 14.).color(c.accent));
                             sub(
                                 ui,
                                 if !draft.members.is_empty() {
@@ -1699,7 +1728,7 @@ impl BenchUpApp {
                 let c = Card::new(ui, width);
                 egui::Frame::popup(ui.style())
                     .fill(c.paper)
-                    .stroke(Stroke::new(1., c.border))
+                    .stroke(Stroke::new(1., c.controls.border))
                     .corner_radius(15)
                     .inner_margin(16)
                     .show(ui, |ui| {
@@ -1712,14 +1741,14 @@ impl BenchUpApp {
                             Rect::from_center_size(strip.center(), egui::vec2(32., 3.)),
                             2,
                             if dragging || handle.hovered() {
-                                c.secondary
+                                c.controls.muted
                             } else {
-                                c.border
+                                c.controls.border
                             },
                         );
                         ui.set_width(width - 34.);
                         controls::controls(ui);
-                        ui.visuals_mut().override_text_color = Some(c.ink);
+                        ui.visuals_mut().override_text_color = Some(c.controls.ink);
                         let height = (area.height() - 36.).max(48.);
                         ui.set_max_height(height);
                         ui.push_id(

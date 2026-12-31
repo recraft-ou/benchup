@@ -827,7 +827,7 @@ impl SceneCache {
                 volume_high: key.reference_bounds.map_or([0.; 4], |(_, high)|
                     (high - geometry.origin).extend(0.).as_vec4().to_array()),
                 joint_colors: if key.constraint_focus.is_some() {
-                    crate::theme::CONSTRAINT_PART_TINTS.map(|(color, tint)| {
+                    Palette::new(key.appearance).constraint_tints().map(|(color, tint)| {
                         let [r, g, b, _] = rgba(color);
                         [r, g, b, tint]
                     })

@@ -496,6 +496,7 @@ impl BenchUpApp {
         self.main_section == MainSection::Design && self.checks.options.active
     }
     pub(super) fn open_design_checks(&mut self) {
+        self.close_constraint_sheet();
         self.set_tool(Tool::Select);
         self.inspector = true;
         self.checks.orbit_pivot = None;

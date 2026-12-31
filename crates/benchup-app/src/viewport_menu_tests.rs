@@ -640,28 +640,18 @@ fn relational_pick_cycles_nearby_visible_edges_without_toggling_the_inspector() 
 }
 
 #[test]
-fn relational_pick_from_viewport_context_menu_uses_the_exact_edge() {
-    let (mut h, assembly, edges) = relation_rails(&[0., 3.]);
-    let a = h.at(DVec3::X * 2.);
-    let b = h.at(DVec3::X * 2. + DVec3::Y * 3.);
-    h.click(a);
-    let menu = open_context_menu(&mut h, b);
-    assert_eq!(h.app.picked_part_primitive, Some((assembly, edges[1])));
-    let submenu = drawing_submenu(&mut h, &menu, tr!("rel.title"));
-    h.click(menu_text_position(&submenu, tr!("rel.distance")));
-    h.frame(vec![Event::PointerGone], Modifiers::NONE);
-    let pick = h.app.pending_relation.unwrap();
-    assert_eq!(pick.source, Some(edges[1]));
-    assert_eq!(pick.kind, benchup_core::RelationKind::Distance);
-    let menu = open_context_menu(&mut h, a);
-    assert!(find_text_position(&menu, tr!("context_menu.rename")).is_none());
+fn constraint_context_menu_keeps_the_selected_group_without_link_commands() {
+    let (mut h, assembly, _) = relation_rails(&[0., 3.]);
+    let pos = h.at(DVec3::X * 2. + DVec3::Y * 3.);
+    let menu = open_context_menu(&mut h, pos);
+    assert!(find_text_position(&menu, tr!("context_menu.rename")).is_some());
+    assert!(find_text_position(&menu, tr!("sheet.relate")).is_none());
+    assert_eq!(h.app.constraint_target(), Some(assembly));
     assert!(h.app.pending_relation.is_none());
-    assert!(h.app.doc.model.relations.is_empty());
-    assert_eq!(h.app.picked_part_primitive, Some((assembly, edges[1])));
 }
 
 #[test]
-fn relational_pick_birdhouse_menu_keeps_stock_edge_on_machined_boards() {
+fn constraint_context_menu_keeps_the_whole_machined_board_selected() {
     let mut h = Harness::new();
     h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup")).unwrap();
     h.app.set_tool(Tool::Select);
@@ -676,8 +666,8 @@ fn relational_pick_birdhouse_menu_keeps_stock_edge_on_machined_boards() {
         let pos = h.at((a + b) * 0.5);
         let menu = open_context_menu(&mut h, pos);
         assert_eq!(h.app.selected, [owner].into());
-        assert_eq!(h.app.picked_part_primitive, Some((owner, id)));
-        assert!(find_text_position(&menu, tr!("rel.title")).is_some());
+        assert_eq!(h.app.constraint_target(), Some(owner));
+        assert!(find_text_position(&menu, tr!("sheet.relate")).is_none());
         h.key(Key::Escape);
         h.frame(vec![], Modifiers::NONE);
         h.click(pos);
@@ -749,6 +739,23 @@ fn side_table_badges() -> Harness {
     h.app.fit(&h.ctx);
     h.frame(vec![], Modifiers::NONE);
     h
+}
+
+#[test]
+fn constraint_links_do_not_leak_into_checks_or_assembly() {
+    for checks in [true, false] {
+        let (mut h, _, connector) = distance_relationship_workspace();
+        h.frame(vec![], Modifiers::NONE);
+        assert!(h.app.constraint_badge_at(connector));
+        if checks {
+            h.app.open_design_checks();
+        } else {
+            h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+        }
+        assert!(h.app.relationships.is_none());
+        assert!(!h.app.constraint_badge_at(connector));
+        assert!(h.app.constraint_badges.obstacles().is_empty());
+    }
 }
 
 #[test]

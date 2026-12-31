@@ -27,7 +27,7 @@ pub(super) fn cube(p: &egui::Painter, center: Pos2, color: Color32) {
 }
 
 pub(super) fn symbol(p: &egui::Painter, c: Pos2, k: RelationKind, card: Card) {
-    let [a, b] = [card.blue, card.amber];
+    let [a, b] = [card.accent, card.reference];
     let line = |x, y, u, v, col| {
         p.line_segment(
             [c + egui::vec2(x, y), c + egui::vec2(u, v)],
@@ -162,24 +162,24 @@ impl Trial {
                     for i in 0..4 {
                         p.add(egui::Shape::dashed_line(
                             &[points[i], points[(i + 1) % 4]],
-                            Stroke::new(1., colors.secondary.gamma_multiply(0.58)),
+                            Stroke::new(1., colors.controls.muted.gamma_multiply(0.58)),
                             5.,
                             5.,
                         ));
                     }
                     return;
                 }
-                let wood = Color32::from_rgb(218, 183, 135).lerp_to_gamma(col, 0.2);
+                let wood = colors.controls.surface.lerp_to_gamma(col, 0.18);
                 p.add(egui::Shape::convex_polygon(
                     points.to_vec(),
                     wood,
-                    Stroke::new(1., colors.border),
+                    Stroke::new(1., colors.controls.border),
                 ));
                 for i in 1..7 {
                     let t = i as f32 / 7.;
                     p.line_segment(
                         [points[0].lerp(points[3], t), points[1].lerp(points[2], t)],
-                        Stroke::new(1., Color32::from_black_alpha(12)),
+                        Stroke::new(1., col.gamma_multiply(0.12)),
                     );
                 }
                 p.line_segment([points[0], points[1]], Stroke::new(3.7, col));
@@ -189,14 +189,14 @@ impl Trial {
                 pose.angle,
                 if kind == Coincident { 275. } else { 227. },
                 -1.,
-                colors.amber,
+                colors.reference,
             );
             board(
                 pose.a,
                 pose.rotation,
                 if kind == Perpendicular { 140. } else { 158. },
                 1.,
-                colors.blue,
+                colors.accent,
             );
         };
         let time = (1. - (self.progress * std::f32::consts::PI).cos()) * 0.5;
@@ -211,7 +211,7 @@ impl Trial {
         let line = |points: &[Pos2]| {
             p.add(egui::Shape::dashed_line(
                 points,
-                Stroke::new(1.5, colors.secondary),
+                Stroke::new(1.5, colors.controls.muted),
                 5.,
                 5.,
             ));
@@ -234,7 +234,7 @@ impl Trial {
                 line(&[a, joint, b]);
                 p.line(
                     vec![joint + y * 15., joint + (x + y) * 15., joint + x * 15.],
-                    Stroke::new(2., colors.blue),
+                    Stroke::new(2., colors.accent),
                 );
             }
             Distance => {
@@ -243,12 +243,12 @@ impl Trial {
                     for s in [-1., 1.] {
                         p.line_segment(
                             [o + d * 7., o + d * 14. + x * s * 5.],
-                            Stroke::new(2., colors.blue),
+                            Stroke::new(2., colors.accent),
                         );
                     }
                 }
                 if let Some(text) = value {
-                    label(a.lerp(b, 0.5), text, colors.ink);
+                    label(a.lerp(b, 0.5), text, colors.controls.ink);
                 }
             }
             Rigid => {
@@ -262,7 +262,7 @@ impl Trial {
             Coincident => {
                 p.line_segment(
                     [b - x * 74. * scale - y * 2., b + x * 74. * scale - y * 2.],
-                    Stroke::new(3., colors.amber),
+                    Stroke::new(3., colors.reference),
                 );
             }
             Parallel => {}
@@ -271,9 +271,9 @@ impl Trial {
             b,
             if kind == Coincident { 9. } else { 6. },
             colors.paper,
-            Stroke::new(2., colors.amber),
+            Stroke::new(2., colors.reference),
         );
-        p.circle_filled(a, 5., colors.blue);
+        p.circle_filled(a, 5., colors.accent);
         label(
             a - Vec2::angled(pose.rotation).rot90()
                 * (if kind == Perpendicular {
@@ -282,25 +282,25 @@ impl Trial {
                     (65. * scale).max(40.)
                 }),
             &format!("A   {}", tr!("rel.constrained")),
-            colors.blue,
+            colors.accent,
         );
         label(
             b - y * (65. * scale).max(40.),
             &format!("B   {}", tr!("rel.anchor")),
-            colors.amber,
+            colors.reference,
         );
         label(
             egui::pos2(
                 rect.left()
                     + 13.
-                    + p.layout_no_wrap(tr!("sheet.isolated").into(), semibold(12.), colors.blue)
+                    + p.layout_no_wrap(tr!("sheet.isolated").into(), semibold(12.), colors.accent)
                         .size()
                         .x
                         / 2.,
                 rect.top() + 22.,
             ),
             tr!("sheet.isolated"),
-            colors.blue,
+            colors.accent,
         );
         let width = (side.width() - 8.).min(408.);
         let start = egui::pos2(center.x - width / 2., side.bottom() - 194.);
@@ -328,7 +328,7 @@ impl Trial {
                                             .layout_no_wrap(
                                                 s.to_string(),
                                                 FontId::proportional(12.),
-                                                colors.ink,
+                                                colors.controls.ink,
                                             )
                                             .size()
                                             .x

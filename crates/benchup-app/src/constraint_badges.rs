@@ -460,11 +460,7 @@ impl BenchUpApp {
         }
         let p = ui.painter().with_clip_rect(rect);
         let colors = Palette::for_ui(ui);
-        let accent = if ui.visuals().dark_mode {
-            Color32::from_rgb(135, 192, 255)
-        } else {
-            Color32::from_rgb(30, 92, 181)
-        };
+        let accent = colors.accent;
         let interactive = self.tool == Tool::Select && !moving && !self.navigating();
         let mut clicked = None;
         let mut hovered = None;
@@ -529,13 +525,13 @@ impl BenchUpApp {
             p.rect(
                 bounds,
                 7.,
-                if active { BLUE } else { colors.paper },
+                if active { accent } else { colors.paper },
                 Stroke::new(1., stroke),
                 egui::StrokeKind::Inside,
             );
             badge
                 .symbol
-                .paint(&p, center, if active { Color32::WHITE } else { accent });
+                .paint(&p, center, if active { colors.paper } else { accent });
         }
         if let Some(badge) = hovered {
             let ids = badge

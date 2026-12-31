@@ -1223,8 +1223,9 @@ impl Outliner<'_> {
                     .truncate()
                     .sense(sense);
                 if id.is_some_and(|id| self.constraints.as_deref().and_then(|v| v.variable_users()).is_some_and(|parts| parts.contains(&id))) {
-                    let blue = crate::theme::CONSTRAINT_PART_TINTS[0].0;
-                    button = button.fill(blue.gamma_multiply(0.13)).stroke(Stroke::new(1.,blue.gamma_multiply(0.42)));
+                    let accent = Palette::for_ui(ui).accent;
+                    button = button.fill(ControlPalette::for_ui(ui).selected)
+                        .stroke(Stroke::new(1., accent.gamma_multiply(0.42)));
                 } else if selected {
                     button = button.fill(crate::theme::ControlPalette::for_ui(ui).selected);
                 }

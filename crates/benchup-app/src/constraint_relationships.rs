@@ -526,22 +526,8 @@ mod sheet;
 mod trial;
 use flow::{Action, Page, VariableEdit};
 
-fn link_blue(ui: &egui::Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(136, 207, 255)
-    } else {
-        Color32::from_rgb(30, 92, 181)
-    }
-}
-
 pub(in crate::app) fn marker(p: &egui::Painter, pos: Pos2, reference: bool, colors: &Palette) {
-    let ink = if reference {
-        Color32::from_rgb(245, 194, 125)
-    } else if p.ctx().theme() == egui::Theme::Dark {
-        Color32::from_rgb(136, 207, 255)
-    } else {
-        BLUE
-    };
+    let ink = colors.constraint_roles()[usize::from(reference)];
     p.circle_filled(pos, 7., colors.paper);
     p.circle(
         pos,
@@ -579,49 +565,25 @@ fn part_name<'a>(m: &'a Model, entities: &renderer::EntityCache, id: u64) -> &'a
 struct Card {
     origin: Pos2,
     scale: f32,
-    ink: Color32,
-    secondary: Color32,
-    blue: Color32,
-    amber: Color32,
+    controls: ControlPalette,
+    accent: Color32,
+    reference: Color32,
     paper: Color32,
-    border: Color32,
-    row: Color32,
-    rule: Color32,
     danger: Color32,
 }
 
 impl Card {
     fn new(ui: &egui::Ui, width: f32) -> Self {
-        let p = Palette::for_ui(ui);
-        let dark = ui.visuals().dark_mode;
-        let workshop = dark && Appearance::for_ui(ui).theme == ColorTheme::Workshop;
-        let shade = |[r, g, b]: [u8; 3], fallback| {
-            if workshop {
-                Color32::from_rgb(r, g, b)
-            } else {
-                fallback
-            }
-        };
+        let colors = Palette::for_ui(ui);
+        let [accent, reference] = colors.constraint_roles();
         Self {
             origin: ui.next_widget_position(),
             scale: width / 414.,
-            ink: shade([246, 242, 233], p.ink),
-            secondary: shade([196, 192, 182], p.muted),
-            blue: link_blue(ui),
-            amber: if dark {
-                Color32::from_rgb(245, 194, 125)
-            } else {
-                Color32::from_rgb(164, 85, 8)
-            },
-            paper: shade([47, 46, 42], p.paper),
-            border: shade([98, 94, 85], ControlPalette::for_ui(ui).border),
-            row: shade([54, 53, 48], p.surface),
-            rule: shade([73, 71, 64], p.border),
-            danger: if dark {
-                Color32::from_rgb(240, 185, 165)
-            } else {
-                ui.visuals().error_fg_color
-            },
+            controls: ControlPalette::for_ui(ui),
+            accent,
+            reference,
+            paper: colors.paper,
+            danger: ui.visuals().error_fg_color,
         }
     }
     fn at(self, x: f32, y: f32) -> Pos2 {
@@ -632,7 +594,7 @@ impl Card {
     }
     fn number(self, p: &egui::Painter, x: f32, y: f32, index: usize, r: f32) {
         let center = self.at(x, y);
-        p.circle_filled(center, (r * self.scale).max(9.), self.blue);
+        p.circle_filled(center, (r * self.scale).max(9.), self.accent);
         p.text(
             center,
             Align2::CENTER_CENTER,
@@ -892,7 +854,7 @@ impl Relationships {
         badges: &Badges,
         entities: &renderer::EntityCache,
         active: Option<usize>,
-        dark: bool,
+        appearance: Appearance,
     ) {
         let row = active.and_then(|i| self.rows.get(i));
         let ids = row.map_or([Some(self.root), None], |r| [Some(r.a), r.b]);
@@ -904,11 +866,12 @@ impl Relationships {
         });
         let scale = p.ctx().pixels_per_point();
         let size = dv(rect.size());
-        let key = (camera.clone(), size, scale, segments);
+        let key = (camera.clone(), size, scale, segments, appearance);
         let overlay = &mut self.overlay;
         if overlay.key.as_ref() == Some(&key) && overlay.cache.repaint_overlay(p, rect, camera) {
             return;
         }
+        let colors = Palette::new(appearance);
         let mut mesh = renderer::Mesh::cached(camera, size, &mut overlay.cache);
         mesh.set_pixels_per_point(scale);
         if let Some(d) = &self.draft
@@ -918,44 +881,14 @@ impl Relationships {
                 if entities.get(edge).displayed(display)
                     && let Some((a, b)) = display.section_segment(a, b)
                 {
-                    mesh.overlay_line(
-                        a,
-                        b,
-                        1.6,
-                        if dark {
-                            Color32::WHITE
-                        } else {
-                            Color32::from_rgb(49, 72, 105)
-                        },
-                        true,
-                    );
+                    mesh.overlay_line(a, b, 1.6, colors.ink, true);
                 }
             }
         }
-        let ink = if dark {
-            [
-                Color32::from_rgb(136, 207, 255),
-                Color32::from_rgb(245, 194, 125),
-            ]
-        } else {
-            [
-                Color32::from_rgb(30, 92, 181),
-                Color32::from_rgb(164, 85, 8),
-            ]
-        };
+        let ink = colors.constraint_roles();
         for (segment, color) in segments.into_iter().zip(ink) {
             if let Some((a, b)) = segment {
-                mesh.overlay_line(
-                    a,
-                    b,
-                    6.,
-                    if dark {
-                        Color32::from_rgb(33, 33, 37)
-                    } else {
-                        Color32::WHITE
-                    },
-                    false,
-                );
+                mesh.overlay_line(a, b, 6., colors.paper, false);
                 mesh.overlay_line(a, b, 3.8, color, false);
             }
         }
@@ -998,8 +931,7 @@ impl BenchUpApp {
         let badges = &self.constraint_badges;
         let p = ui.painter().with_clip_rect(rect);
         let colors = Palette::for_ui(ui);
-        let dark = ui.visuals().dark_mode;
-        let blue = link_blue(ui);
+        let accent = colors.accent;
         let card = Card::new(ui, 414.);
         let Some(area) = badges.area() else {
             view.links.clear();
@@ -1034,7 +966,7 @@ impl BenchUpApp {
             badges,
             &self.entity_cache,
             active,
-            dark,
+            Appearance::for_ui(ui),
         );
         if let Some(d) = &view.draft
             && let Some(row) = view.rows.get(d.index)
@@ -1042,7 +974,7 @@ impl BenchUpApp {
             && self.doc.display.show_relationships
             && d.members.is_empty()
         {
-            for (id, role, color) in [(Some(row.a), "A", blue), (row.b, "B", card.amber)] {
+            for (id, role, color) in [(Some(row.a), "A", accent), (row.b, "B", card.reference)] {
                 if let Some(pos) = id.and_then(|id| badges.anchors.get(&id)) {
                     for offset in [-Vec2::Y, Vec2::Y, -Vec2::X, Vec2::X] {
                         let center = *pos + offset * 23.;
@@ -1089,7 +1021,7 @@ impl BenchUpApp {
                 .max_by(|a, b| a.y.total_cmp(&b.y))
         {
             let label = format!("ƒx  {}", self.doc.display.units.format_length(value));
-            let text = p.layout_no_wrap(label, semibold(12.), card.ink);
+            let text = p.layout_no_wrap(label, semibold(12.), card.controls.ink);
             let center = *anchor
                 + egui::vec2(
                     0.,
@@ -1101,45 +1033,22 @@ impl BenchUpApp {
                 );
             let bounds = Rect::from_center_size(center, text.size() + egui::vec2(18., 12.));
             if area.contains_rect(bounds) && !view.panel.intersects(bounds) {
-                p.line_segment([*anchor, center], Stroke::new(1.4, blue));
+                p.line_segment([*anchor, center], Stroke::new(1.4, accent));
                 p.rect(
                     bounds,
                     8,
                     card.paper,
-                    Stroke::new(1., blue),
+                    Stroke::new(1., accent),
                     egui::StrokeKind::Inside,
                 );
-                p.galley(center - text.size() * 0.5, text, card.ink);
+                p.galley(center - text.size() * 0.5, text, card.controls.ink);
             }
         }
         let mut click = None;
         for l in &view.links {
             let width = if active == Some(l.index) { 2. } else { 1.8 };
             for (end, center) in l.segments() {
-                p.line_segment(
-                    [end, center],
-                    Stroke::new(width + 1.7, colors.paper.gamma_multiply(0.85)),
-                );
-                if l.kind == Type::Mate(Distance) && center.distance(end) > 42. {
-                    let dir = (center - end).normalized();
-                    for k in [-1., 1.] {
-                        p.line_segment(
-                            [end + dir * 9., end + dir * 16. + dir.rot90() * k * 5.],
-                            Stroke::new(2., blue),
-                        );
-                    }
-                }
-                p.line_segment(
-                    [end, center],
-                    Stroke::new(
-                        width,
-                        if dark {
-                            Color32::from_rgb(148, 199, 236)
-                        } else {
-                            blue
-                        },
-                    ),
-                );
+                p.line_segment([end, center], Stroke::new(width, accent));
             }
         }
         // Paint shared endpoints last so one branch never hides another.
@@ -1157,7 +1066,7 @@ impl BenchUpApp {
                 .iter()
                 .any(|other| other.b.is_some_and(|b| b.distance(l.a) < 5.))
             {
-                p.circle_filled(l.a, 2.8, blue);
+                p.circle_filled(l.a, 2.8, accent);
             } else {
                 marker(&p, l.a, false, &colors);
             }
@@ -1170,23 +1079,15 @@ impl BenchUpApp {
                 10,
                 Color32::from_black_alpha(45),
             );
-            let fill = if dark {
-                if hot {
-                    Color32::from_rgb(35, 55, 69)
-                } else {
-                    Color32::from_rgb(41, 44, 45)
-                }
-            } else if hot {
-                colors.paper.lerp_to_gamma(blue, 0.10)
+            let fill = if hot {
+                card.controls.selected
             } else {
-                colors.paper
+                card.paper
             };
             let stroke = if hot {
-                blue
-            } else if dark {
-                Color32::from_rgb(121, 145, 158)
+                accent
             } else {
-                colors.border.lerp_to_gamma(blue, 0.6)
+                card.controls.hover_border
             };
             p.rect(
                 rect,
@@ -1201,13 +1102,13 @@ impl BenchUpApp {
                 ..card
             }
             .number(&p, 15., 0., l.index, 10.);
-            paint_symbol(&p, left + egui::vec2(37., 0.), l.kind.symbol(), blue);
+            paint_symbol(&p, left + egui::vec2(37., 0.), l.kind.symbol(), accent);
             p.text(
                 left + egui::vec2(52., 0.),
                 Align2::LEFT_CENTER,
                 &l.title,
                 medium(12.),
-                card.ink,
+                card.controls.ink,
             );
             if interactive && view.draft.is_none() {
                 let res = ui
@@ -1270,7 +1171,7 @@ impl BenchUpApp {
                     if after > before { "+" } else { "−" },
                     self.doc.display.units.format_length((after - before).abs())
                 );
-                let g = p.layout_no_wrap(text, medium(14.), blue);
+                let g = p.layout_no_wrap(text, medium(14.), accent);
                 let size = g.size() + egui::vec2(22., 14.);
                 let mid = start.lerp(end, 0.5);
                 for sign in [1., -1.] {
@@ -1287,21 +1188,13 @@ impl BenchUpApp {
                     }
                     let dir = (end - start).normalized();
                     let tip = end - dir * 4.;
-                    let stroke = Stroke::new(2., blue);
+                    let stroke = Stroke::new(2., accent);
                     p.line_segment([start, tip], stroke);
                     for s in [-1., 1.] {
                         p.line_segment([tip, tip - dir * 6. + dir.rot90() * s * 5.], stroke);
                     }
-                    p.rect_filled(
-                        label,
-                        7,
-                        if dark {
-                            Color32::from_rgb(33, 53, 66)
-                        } else {
-                            card.paper
-                        },
-                    );
-                    p.galley(label.center() - g.size() / 2., g, blue);
+                    p.rect_filled(label, 7, card.paper);
+                    p.galley(label.center() - g.size() / 2., g, accent);
                     break;
                 }
             }
@@ -1311,13 +1204,13 @@ impl BenchUpApp {
             && let (Some(&bounds), Some(anchor)) =
                 (badges.obstacles().first(), badges.active_anchor())
         {
-            p.line_segment([anchor, bounds.center()], Stroke::new(1.4, blue));
+            p.line_segment([anchor, bounds.center()], Stroke::new(1.4, accent));
             p.rect_filled(
                 bounds.translate(egui::vec2(0., 3.)),
                 9,
                 Color32::from_black_alpha(45),
             );
-            p.rect_filled(bounds, 9, blue);
+            p.rect_filled(bounds, 9, accent);
             p.text(
                 bounds.center(),
                 Align2::CENTER_CENTER,
@@ -1350,6 +1243,43 @@ impl BenchUpApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ui::ContextExt as _;
+
+    #[test]
+    fn constraint_sheet_follows_theme_changes_in_both_modes() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        for dark in [false, true] {
+            ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            for theme in ColorTheme::ALL {
+                crate::theme::set_color_themes(&ctx, ColorThemes::both(theme));
+                ctx.run_test_ui(egui::RawInput::default(), |ui| {
+                    let card = Card::new(ui, 414.);
+                    let appearance = Appearance { theme, dark };
+                    let palette = Palette::new(appearance);
+                    let controls = ControlPalette::new(appearance);
+                    assert_eq!(card.paper, palette.paper);
+                    assert_eq!(card.controls.surface, controls.surface);
+                    assert_eq!(card.controls.border, controls.border);
+                    assert_eq!(card.controls.selected, controls.selected);
+                    assert_eq!(card.controls.hover, controls.hover);
+                    assert_eq!(card.controls.ink, palette.ink);
+                    assert_eq!(card.controls.muted, palette.muted);
+                    assert_eq!(card.accent, palette.accent);
+                    assert_ne!(card.accent, card.reference);
+                    assert_eq!(
+                        [card.accent, card.reference],
+                        palette.constraint_tints().map(|t| t.0)
+                    );
+                    assert_eq!(card.danger, ui.visuals().error_fg_color);
+                });
+            }
+        }
+    }
 
     #[test]
     fn bent_leader_hits_both_segments_but_not_the_diagonal() {

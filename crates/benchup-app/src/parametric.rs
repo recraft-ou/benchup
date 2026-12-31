@@ -10,8 +10,6 @@ pub(super) use badges::Badges;
 mod relationships;
 pub(super) use relationships::{Relationships, marker as point_marker};
 
-const BLUE: Color32 = Color32::from_rgb(32, 115, 240);
-
 // Avoid displaying floating-point noise from projected lengths or unit
 // conversions. The draft is only applied on an explicit edit.
 fn length_text(value: f64) -> String {
@@ -164,8 +162,6 @@ impl BenchUpApp {
 
 use benchup_core::RelationKind::{self, *};
 
-const RELATIONS: [RelationKind; 5] = [Coincident, Parallel, Perpendicular, Distance, Rigid];
-
 pub(super) fn relation_label(kind: RelationKind) -> &'static str {
     match kind {
         Coincident => tr!("rel.coincident"),
@@ -258,7 +254,7 @@ type RelationSegments = [Option<(DVec3, DVec3)>; 2];
 #[derive(Default)]
 pub(super) struct RelationOverlay {
     pub cache: renderer::SceneCache,
-    key: Option<(Camera, DVec2, f32, RelationSegments)>,
+    key: Option<(Camera, DVec2, f32, RelationSegments, Appearance)>,
 }
 
 impl RelationOverlay {
@@ -274,7 +270,8 @@ impl RelationOverlay {
         }
         let scale = painter.ctx().pixels_per_point();
         let size = dv(rect.size());
-        let key = (camera.clone(), size, scale, segments);
+        let appearance = Appearance::of(painter.ctx());
+        let key = (camera.clone(), size, scale, segments, appearance);
         if self.key.as_ref() == Some(&key) && self.cache.repaint_overlay(painter, rect, camera) {
             return;
         }
@@ -282,7 +279,7 @@ impl RelationOverlay {
         mesh.set_pixels_per_point(scale);
         for (segment, color) in segments
             .into_iter()
-            .zip([BLUE, Color32::from_rgb(255, 157, 38)])
+            .zip(Palette::new(appearance).constraint_roles())
         {
             if let Some((a, b)) = segment {
                 mesh.overlay_line(a, b, 5., color, false);
@@ -522,36 +519,5 @@ impl BenchUpApp {
         };
         prompt.push_str(&format!("\n{keys}"));
         Some(prompt)
-    }
-
-    pub(super) fn relation_context_menu(&mut self, ui: &mut egui::Ui) {
-        if self.main_section != MainSection::Design || !self.shared_edit_allowed(ui.ctx()) {
-            return;
-        }
-        let Some(edge) = self
-            .constraint_target()
-            .filter(|&id| !self.doc.model.is_locked(id))
-        else {
-            return;
-        };
-        ui.separator();
-        Self::menu_submenu(ui, tr!("rel.title"), Some("fx"), |ui| {
-            ui.weak(edge_label(&self.doc.model, edge));
-            for kind in RELATIONS {
-                if !self.doc.model.supports_relation(edge, kind) {
-                    continue;
-                }
-                if ui
-                    .button(relation_label(kind))
-                    .on_hover_text(relation_hint(kind))
-                    .clicked()
-                {
-                    self.relationships = None;
-                    self.variables_menu_open = false;
-                    self.begin_relation(Some(edge), kind, ui.ctx());
-                    ui.close();
-                }
-            }
-        });
     }
 }

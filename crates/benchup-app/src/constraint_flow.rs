@@ -347,11 +347,11 @@ impl BenchUpApp {
 
     pub(in crate::app) fn toggle_constraints(&mut self, ctx: &egui::Context) {
         if self.variables_menu_open {
-            self.close_sheet();
+            self.close_constraint_sheet();
             return;
         }
         self.set_tool(Tool::Select);
-        // Badges and right-clicks have their own explicit reference. The
+        // A badge has an explicit reference to geometry inside its owner. The
         // toolbar always starts from the user's current selection instead.
         self.picked_part_primitive = None;
         self.open_sheet(0, true, ctx);
@@ -449,11 +449,11 @@ impl BenchUpApp {
             }
         }
         if !picking {
-            self.close_sheet();
+            self.close_constraint_sheet();
         }
     }
 
-    fn close_sheet(&mut self) {
+    pub(in crate::app) fn close_constraint_sheet(&mut self) {
         if self.pending_relation.is_some() {
             self.hover = None;
         }
@@ -500,7 +500,7 @@ impl BenchUpApp {
                 }
             }
         } else {
-            self.close_sheet();
+            self.close_constraint_sheet();
         }
         self.constraint_badges = Default::default();
         ctx.request_repaint();
@@ -515,7 +515,7 @@ impl BenchUpApp {
             || self.project.blocked()
         {
             if self.relationships.is_some() {
-                self.close_sheet();
+                self.close_constraint_sheet();
             }
             return;
         }
@@ -537,7 +537,7 @@ impl BenchUpApp {
                 && self.constraint_target() != Some(v.root)
                 && self.constraint_target() != Some(v.origin))
         {
-            self.close_sheet();
+            self.close_constraint_sheet();
         }
     }
 
@@ -623,7 +623,7 @@ impl BenchUpApp {
         let root = v.root;
         let project = v.project;
         match action {
-            Action::Close => self.close_sheet(),
+            Action::Close => self.close_constraint_sheet(),
             Action::Back => self.back_from_relationship(ctx),
             Action::Home => {
                 self.pending_relation = None;
@@ -947,7 +947,7 @@ mod tests {
         app.selected.insert(a);
         app.changed(&ctx);
         for id in [fa, point, a] {
-            // A retained hit from an earlier right-click must not override
+            // A retained target from an earlier badge must not override
             // the selected panel. Geometry can still be chosen explicitly.
             app.picked_part_primitive = Some((a, fa));
             app.toggle_constraints(&ctx);
@@ -980,7 +980,7 @@ mod tests {
             app.sync_relationships(&ctx);
             assert_eq!(app.constraint_target(), Some(id));
             assert_eq!(app.relationships.as_ref().unwrap().rows.len(), 1);
-            app.close_sheet();
+            app.close_constraint_sheet();
             app.undo(&ctx, false);
             app.selected = [a].into();
             assert!(app.doc.model.relations.is_empty());
