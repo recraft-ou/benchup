@@ -345,15 +345,31 @@ impl State {
 }
 
 impl BenchUpApp {
-    pub(in crate::app) fn assembly_positionable(&self, res: &egui::Response, pos: Pos2) -> bool {
-        if res.dragged() {
-            return self.assembly.placement_drag.is_some();
+    // The cursor and the GPU use the same nearest visible fitting, even
+    // when multiple assemblies are mounted on the same board.
+    fn position_target(&self, res: &egui::Response, camera: &Camera) -> Option<u64> {
+        let a = &self.assembly;
+        if !a.positioning()
+            || a.dialog_open()
+            || self.navigating()
+            || self.setting_orbit_focus
+            || res.ctx.memory(|m| m.top_modal_layer().is_some())
+        {
+            return None;
         }
-        let ray = self
-            .doc
-            .camera
-            .ray(dv(pos - res.rect.min), dv(res.rect.size()));
-        self.assembly.hardware_hit(&self.doc.model, ray).is_some()
+        if res.dragged() {
+            return a.placement_drag.as_ref().and(a.active);
+        }
+        let pos = res.ctx.pointer_hover_pos()?;
+        if !res.hovered()
+            || !res.contains_pointer()
+            || self.compass_contains(pos)
+            || self.section_handle_at(pos)
+        {
+            return None;
+        }
+        let ray = camera.ray(dv(pos - res.rect.min), dv(res.rect.size()));
+        a.hardware_hit(&self.doc.model, ray).map(|hit| hit.0)
     }
 
     fn start_placement(&mut self, ray: benchup_core::Ray, drag: bool) {
@@ -469,6 +485,11 @@ impl State {
         self.interact_hover.is_some()
             || (self.dragging && res.dragged_by(egui::PointerButton::Primary))
     }
+    pub(in crate::app) fn position_highlight(&self) -> Option<u64> {
+        self.position_target
+            .filter(|_| self.position_release.is_none())
+    }
+
     fn can_drag_part(&self, index: usize) -> bool {
         !self.options.orbit
             && !self.options.positioning
@@ -627,6 +648,12 @@ impl BenchUpApp {
             self.doc.display.shadows,
         );
         self.assembly.interact_hover = self.interactive_body(res, camera);
+        self.assembly.position_target = self.position_target(res, camera);
+        // A dropped fitting is usually still under the pointer. Wait for a
+        // fresh pointer movement before showing the hover feedback again.
+        if self.assembly.position_release != ctx.pointer_hover_pos() || res.dragged() {
+            self.assembly.position_release = None;
+        }
         let a = &mut self.assembly;
         let sc = a.scene.as_ref().unwrap();
         let pose = a.pose();
@@ -700,16 +727,13 @@ impl BenchUpApp {
             None
         };
         let tint = highlight.and_then(|id| sc.ids.iter().position(|i| *i == id));
+        let preview = sc.preview && !choosing && !a.positioning();
         if !sc.gpu.is_empty() {
             sc.gpu.paint_pose(
                 ui,
                 r,
                 &view,
-                if sc.preview && !choosing {
-                    selected
-                } else {
-                    usize::MAX
-                },
+                if preview { selected } else { usize::MAX },
                 if choosing { tint } else { conflict.or(tint) },
                 sc.gpu.normalized(pose),
                 Some(cnc_view::AssemblyView {
@@ -717,6 +741,11 @@ impl BenchUpApp {
                     display: &display,
                     hide_moving: choosing,
                     interact_hover: a.interact_hover,
+                    highlighted_fitting: if preview {
+                        a.active
+                    } else {
+                        a.position_highlight()
+                    },
                     camera,
                 }),
             );
@@ -855,8 +884,10 @@ impl BenchUpApp {
         if res.secondary_clicked() {
             self.setting_orbit_focus = false;
         }
-        if !res.dragged_by(egui::PointerButton::Primary) {
-            self.assembly.placement_drag = None;
+        if !res.dragged_by(egui::PointerButton::Primary)
+            && self.assembly.placement_drag.take().is_some()
+        {
+            self.assembly.position_release = ctx.pointer_hover_pos();
         }
         if res.drag_started() {
             self.assembly.dragging = false;

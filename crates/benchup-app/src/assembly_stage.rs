@@ -309,6 +309,8 @@ pub(super) struct State {
     closing: bool,
     dragging: bool,
     pub(super) interact_hover: Option<usize>,
+    pub(super) position_target: Option<u64>,
+    position_release: Option<Pos2>,
     placement_drag: Option<viewport::PlacementDrag>,
     pivot: Option<DVec3>,
     pub(super) frame_model: bool,
@@ -503,7 +505,7 @@ impl Scene {
             let frame = f.frame();
             for (owner, b) in layout.metal {
                 let points = b.corners().map(|p| frame * p);
-                let finish = if preview && std::ptr::eq(f, draft) {
+                let finish = if preview && key.is_none() {
                     cnc_view::Finish::Preview
                 } else {
                     Self::finish(f)
@@ -522,7 +524,7 @@ impl Scene {
                 };
                 let blocks = &mut parts[i].hardware;
                 let start = blocks.len();
-                blocks.push((points, finish));
+                blocks.push((points, finish, key));
                 if !f.lid && f.kind == Kind::Hinge && owner == f.part {
                     let sign = if f.right { -1. } else { 1. };
                     for (offset, half) in [
@@ -537,7 +539,7 @@ impl Scene {
                             lo: center - half,
                             hi: center + half,
                         };
-                        blocks.push((block.corners().map(|v| frame * v), finish));
+                        blocks.push((block.corners().map(|v| frame * v), finish, key));
                     }
                 }
                 if let Some(key) = key {
@@ -811,6 +813,8 @@ impl State {
         self.editing = false;
         self.placement_drag = None;
         self.interact_hover = None;
+        self.position_target = None;
+        self.position_release = None;
         self.clean = None;
         self.picker = None;
         self.lid_saved = false;
@@ -889,6 +893,8 @@ impl BenchUpApp {
         self.assembly.options.orbit = tool == Tool::Orbit;
         self.assembly.options.positioning = tool == Tool::Move;
         self.assembly.placement_drag = None;
+        self.assembly.position_target = None;
+        self.assembly.position_release = None;
         self.assembly.dragging = false;
         if tool == Tool::Move {
             self.assembly.playing = false;

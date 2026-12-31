@@ -36,7 +36,9 @@ struct Out {
     out.bary = vec3(0.);
     out.bary[index % 3u] = 1.;
     out.part = part;
-    out.edges = edges;
+    let fitting = view.style.x >> 9u;
+    let highlight = fitting != 0u && fitting == (edges >> 9u);
+    out.edges = select(edges, edges | 256u, highlight);
     let tagged = (view.style.x & 2u) != 0u;
     let paint = select(color, tag, tagged);
     out.color = select(view.front, paint, paint.a > 0.0);

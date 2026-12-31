@@ -96,7 +96,7 @@ impl Draft {
         for (_, b) in layout.metal {
             geometry
                 .hardware
-                .push((b.corners().map(|v| frame * v), Scene::finish(f)));
+                .push((b.corners().map(|v| frame * v), Scene::finish(f), None));
         }
         if f.drill {
             let owners: Vec<_> = f.parts().map(|id| (id, f.bounds(m, id))).collect();
@@ -474,8 +474,11 @@ fn product_mesh(m: &Model, f: &Fitting) -> Arc<cnc_view::Assembly> {
             lo: -half,
             hi: half,
         };
-        geo.hardware
-            .push((b.corners().map(|v| (center + rot * v) * 0.001), material));
+        geo.hardware.push((
+            b.corners().map(|v| (center + rot * v) * 0.001),
+            material,
+            None,
+        ));
     };
     let v = DVec3::new;
     let axis = DMat3::IDENTITY;

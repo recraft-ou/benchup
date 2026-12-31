@@ -29,7 +29,7 @@ pub(crate) enum Finish {
 #[derive(Default)]
 pub(crate) struct Geometry {
     pub faces: Vec<u64>,
-    pub hardware: Vec<([DVec3; 8], Finish)>,
+    pub hardware: Vec<([DVec3; 8], Finish, Option<u64>)>,
     pub moving: bool,
 }
 // Each hardware block contributes two triangles on each of six faces.
@@ -40,6 +40,7 @@ pub(crate) struct AssemblyView<'a> {
     pub display: &'a benchup_core::DisplaySettings,
     pub hide_moving: bool,
     pub interact_hover: Option<usize>,
+    pub highlighted_fitting: Option<u64>,
     pub camera: &'a Camera,
 }
 
@@ -81,6 +82,7 @@ pub(crate) struct Assembly {
     pub(crate) radius: f64,
     points: Vec<Point>,
     bodies: Vec<Body>,
+    fitting_bits: std::collections::BTreeMap<u64, u32>,
     buffer: OnceLock<wgpu::Buffer>,
     uniform: OnceLock<(wgpu::Buffer, wgpu::BindGroup)>,
 }
@@ -122,6 +124,7 @@ impl Assembly {
         let rgba = |rgb: Option<[u8; 3]>| rgb.map_or([0; 4], |[r, g, b]| [r, g, b, 255]);
         let mut points = Vec::new();
         let mut bodies = Vec::new();
+        let mut fitting_bits = std::collections::BTreeMap::new();
         let mut lo = DVec3::splat(f64::INFINITY);
         let mut hi = -lo;
         for part in parts {
@@ -145,7 +148,7 @@ impl Assembly {
         if !lo.is_finite() {
             for point in parts
                 .iter()
-                .flat_map(|p| p.hardware.iter().flat_map(|(corners, _)| corners))
+                .flat_map(|p| p.hardware.iter().flat_map(|(corners, ..)| corners))
             {
                 lo = lo.min(*point);
                 hi = hi.max(*point);
@@ -212,7 +215,13 @@ impl Assembly {
                 }
             }
             body.hardware_start = points.len();
-            for (corners, finish) in &part.hardware {
+            for (corners, finish, fitting) in &part.hardware {
+                // Bits 0..8 encode edges, motion and material. Use a compact
+                // scene-local ID above them so hovering only changes a uniform.
+                let bits = fitting.map_or(0, |id| {
+                    let next = (fitting_bits.len() as u32 + 1) << 9;
+                    *fitting_bits.entry(id).or_insert(next)
+                });
                 for [a, b, c, d] in [
                     [0, 1, 3, 2],
                     [4, 5, 7, 6],
@@ -229,7 +238,10 @@ impl Assembly {
                             points.push(Point {
                                 xyz: p.as_vec3().to_array(),
                                 part: i as u32,
-                                outline: 5 | *finish as u32 | if part.moving { 8 } else { 0 },
+                                outline: bits
+                                    | 5
+                                    | *finish as u32
+                                    | if part.moving { 8 } else { 0 },
                                 ..bytemuck::Zeroable::zeroed()
                             });
                         }
@@ -263,6 +275,7 @@ impl Assembly {
             radius,
             points,
             bodies,
+            fitting_bits,
             buffer: OnceLock::new(),
             uniform: OnceLock::new(),
         })
@@ -458,6 +471,7 @@ impl Assembly {
             display,
             hide_moving,
             interact_hover,
+            highlighted_fitting,
             camera,
             ..
         }) = assembly
@@ -494,8 +508,12 @@ impl Assembly {
                 1.
             };
             params.background = [r, g, b, width];
+            let fitting = highlighted_fitting
+                .and_then(|id| self.fitting_bits.get(&id))
+                .copied()
+                .unwrap_or(0);
             params.style = [
-                display.grain_direction as u32 | ((display.color_by_tag as u32) << 1),
+                fitting | display.grain_direction as u32 | ((display.color_by_tag as u32) << 1),
                 display.x_ray as u32,
                 match display.face_style {
                     FaceStyle::Materials => 0,

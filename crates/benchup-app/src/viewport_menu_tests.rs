@@ -688,6 +688,48 @@ fn assembly_stage_snapping_menu_is_shared_and_available_only_while_positioning()
 }
 
 #[test]
+fn assembly_stage_position_highlights_the_knob_before_drag_and_clears_on_drop() {
+    use benchup_core::assembly::{Fitting, Kind, Specification};
+    let mut h = Harness::new();
+    h.size = egui::vec2(1440., 1050.);
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    let mut knob = Fitting { part: 346, ..Default::default() };
+    knob.set_product(Kind::Pull, false);
+    knob.front = Fitting::TOP;
+    knob.knob = true;
+    knob.spacing = 0.;
+    knob.spec = Some(Specification { name: "Square knob".into(), finish: "Brass".into(), size: 26. });
+    let center = knob.frame() * knob.layout(&h.app.doc.model).unwrap().metal.last().unwrap().1.center();
+    let id = h.app.doc.model.set_fitting(None, Some(knob)).unwrap();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    h.app.assembly_navigation(Tool::Move);
+    h.frame(vec![], Modifiers::NONE);
+    let wood = h.at(DVec3::new(0.15, 0.04, 0.14));
+    let from = h.at(center);
+    let to = h.at(center + DVec3::new(0.03, 0.025, 0.));
+    hover(&mut h, wood);
+    assert_eq!(h.app.assembly.position_highlight(), None);
+    let first = h.frame(vec![Event::PointerMoved(from)], Modifiers::NONE);
+    assert_eq!(first.platform_output.cursor_icon, egui::CursorIcon::None);
+    assert_eq!(h.app.assembly.position_highlight(), Some(id));
+    h.pointer(from, PointerButton::Primary, true, false);
+    h.frame(vec![Event::PointerMoved(from.lerp(to, 0.5))], Modifiers::NONE);
+    h.frame(vec![Event::PointerMoved(to)], Modifiers::NONE);
+    assert_eq!(h.app.assembly.position_highlight(), Some(id));
+    h.pointer(to, PointerButton::Primary, false, false);
+    assert_eq!(h.app.assembly.position_highlight(), None);
+    let pending = h.frame(vec![], Modifiers::NONE);
+    assert!(find_text_position(&pending, tr!("common.apply")).is_some());
+    assert_eq!(h.app.assembly.position_target, Some(id));
+    assert_eq!(h.app.assembly.position_highlight(), None);
+    hover(&mut h, wood);
+    hover(&mut h, to);
+    assert_eq!(h.app.assembly.position_highlight(), Some(id));
+}
+
+#[test]
 fn assembly_stage_position_drags_the_visible_handle_and_leaves_wood_and_camera_alone() {
     use benchup_core::assembly::{Fitting, Kind};
     let mut h = Harness::new();
