@@ -518,3 +518,165 @@ fn birdhouse_diameter_edit_preserves_parametric_rim_references() {
     );
     assert!(m == &fixed);
 }
+
+#[test]
+fn cnc_plan_keeps_locks_and_checks_every_sheet_and_scope() {
+    let mut m = blank();
+    m.paste_entities(&blank(), DVec3::Z * 0.3);
+    group(&mut m);
+    let mut j = job(&m);
+    assert_eq!(j.parts.len(), 2);
+    let machine = [1300., 2500.];
+    let mut plan = layout::prepare(&j, None, machine);
+    let [first, second] = [j.parts[0].id.clone(), j.parts[1].id.clone()];
+    assert!(layout::inspect(&j, &plan, machine).is_empty());
+    plan.sheets[0].width = 240.;
+    plan.sheets[0].height = 340.;
+    layout::arrange(&j, &mut plan, machine, false, false, 0);
+    assert_eq!(
+        plan.placements
+            .values()
+            .filter(|a| a.sheet.is_none())
+            .count(),
+        1
+    );
+    layout::arrange(&j, &mut plan, machine, true, false, 0);
+    assert_eq!(plan.sheets.len(), 2);
+    assert!(layout::inspect(&j, &plan, machine).is_empty());
+    plan.placements.get_mut(&first).unwrap().locked = true;
+    let locked = plan.placements[&first];
+    let before = plan.clone();
+    assert!(!layout::transfer(
+        &mut plan,
+        &j,
+        &BTreeSet::from([second.clone()]),
+        locked.sheet
+    ));
+    assert_eq!(plan, before);
+    plan.placements.get_mut(&second).unwrap().sheet = locked.sheet;
+    assert_eq!(layout::inspect(&j, &plan, machine).len(), 2);
+    assert!(j.export(&plan, machine, Output::default()).is_err());
+    layout::arrange(&j, &mut plan, machine, true, false, 0);
+    assert_eq!(plan.placements[&first], locked);
+    assert!(layout::inspect(&j, &plan, machine).is_empty());
+    assert_eq!(layout::inspect(&j, &plan, [200., 400.]).len(), 2);
+    plan.excluded.insert(second.clone());
+    assert_eq!(layout::inspect(&j, &plan, [200., 400.]).len(), 1);
+    let bytes = j.export(&plan, machine, Output::default()).unwrap();
+    let zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert_eq!(
+        zip.file_names()
+            .map(Result::unwrap)
+            .filter(|f| f.ends_with(".dxf"))
+            .count(),
+        1
+    );
+    plan.excluded.clear();
+    j.parts[1].material = Some("Oak".into());
+    assert!(layout::inspect(&j, &plan, machine).contains_key(&second));
+    layout::remove_sheet(&mut plan, locked.sheet.unwrap());
+    assert_eq!(plan.placements[&first].sheet, None);
+    assert!(!plan.placements[&first].locked);
+    assert_eq!(plan.placements[&second].sheet, Some(0));
+    let doc = benchup_core::Document {
+        model: m,
+        cnc_plan: Some(plan),
+        ..Default::default()
+    };
+    let bytes = benchup_tools::files::encode_document(&doc).unwrap();
+    assert_eq!(
+        crate::project_files::decode(&bytes).unwrap().cnc_plan,
+        doc.cnc_plan
+    );
+}
+
+#[test]
+fn cnc_sheet_export_transforms_paths_and_circles_in_all_four_orientations() {
+    let mut m = blank();
+    bore(&mut m, 0.035, None);
+    group(&mut m);
+    let j = job(&m);
+    let p = &j.parts[0];
+    let machine = [1300., 2500.];
+    let mut plan = layout::prepare(&j, None, machine);
+    for (turns, (x, y)) in [(65, 90), (190, 85), (295, 210), (70, 315)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = plan.placements.get_mut(&p.id).unwrap();
+        at.x = 30.;
+        at.y = 50.;
+        at.turns = turns as u8;
+        at.grain = false;
+        let bytes = j.export(&plan, machine, Output::default()).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut read = |name: &str| {
+            let mut text = String::new();
+            zip.by_name(name)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            text
+        };
+        let svg = read("sheets/S01.svg");
+        assert!(svg.contains("1220mm") && svg.contains("2440mm"));
+        assert!(
+            svg.contains(&format!("cx=\"{x}\" cy=\"{}\"", 2440 - y)),
+            "{svg}"
+        );
+        assert!(svg.contains("Z\"/>"));
+        assert!(read("sheets/S01.dxf").contains(&format!("10\n{x}\n20\n{y}\n")));
+        assert!(read("operations.csv").contains(&format!(",{x},{y},5,")));
+        let manifest: serde_json::Value = serde_json::from_str(&read("job.json")).unwrap();
+        assert_eq!(manifest["parts"][0]["rotation_deg"], turns * 90);
+        assert_eq!(manifest["version"], 2);
+    }
+    let output = Output {
+        format: Format::Svg,
+        reports: false,
+        by_sheet: true,
+    };
+    let bytes = j.export(&plan, machine, output).unwrap();
+    let zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert_eq!(
+        zip.file_names().map(Result::unwrap).collect::<Vec<_>>(),
+        ["sheets/S01.svg"]
+    );
+}
+
+#[test]
+fn cnc_lidded_box_uses_actual_stock_and_removing_the_last_sheet_is_persistent() {
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    let j = job(&doc.model);
+    let machine = [1300., 2500.];
+    let mut plan = layout::prepare(&j, None, machine);
+    assert_eq!(j.parts.len(), 6);
+    assert_eq!(plan.sheets.len(), 3, "{plan:?}");
+    let mut formats = Vec::new();
+    for (index, f) in plan.sheets.iter().enumerate() {
+        let parts: Vec<_> = j.parts.iter().filter(|p| plan.placements[&p.id].sheet == Some(index)).collect();
+        assert!(parts.iter().all(|p| p.material_id == f.material_id && (p.size.z - f.thickness).abs() < EPS));
+        formats.push((f.width as u32, f.thickness.round() as u32, parts.len()));
+    }
+    formats.sort();
+    assert_eq!(formats, [(300, 12, 4), (300, 17, 1), (1220, 6, 1)], "{plan:?}");
+    let placements = plan.placements.clone();
+    for i in 0..plan.sheets.len() {
+        let size = layout::trimmed_size(&j, &plan, i).unwrap();
+        assert!(size.y < 2440.);
+        plan.sheets[i].width = size.x;
+        plan.sheets[i].height = size.y;
+        assert!(layout::trimmed_size(&j, &plan, i).is_none());
+    }
+    assert_eq!(plan.placements, placements);
+    assert!(layout::empty_sheets(&plan).is_empty());
+    plan.sheets.push(plan.sheets[0].clone());
+    assert_eq!(layout::empty_sheets(&plan), vec![3]);
+    while !plan.sheets.is_empty() { layout::remove_sheet(&mut plan, 0); }
+    let mut reopened = layout::prepare(&j, Some(&plan), machine);
+    assert!(reopened.sheets.is_empty());
+    assert!(reopened.placements.values().all(|at| at.sheet.is_none() && !at.locked));
+    layout::arrange(&j, &mut reopened, machine, true, true, 0);
+    assert_eq!(reopened.sheets.len(), 3);
+    assert!(reopened.placements.values().all(|at| at.sheet.is_some()));
+}

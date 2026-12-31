@@ -260,7 +260,7 @@ pub(crate) enum JoineryScope {
 
 impl MainSection {
     const NUMBERED: [Self; 3] = [Self::Design, Self::Joinery, Self::Shaping];
-    const PLANNING: [Self; 4] = [Self::CutList, Self::Cnc, Self::Estimate, Self::Drawings];
+    const PLANNING: [Self; 4] = [Self::CutList, Self::Estimate, Self::Drawings, Self::Cnc];
     const BADGE_SIZE: f32 = 20.;
 
     fn label(self) -> &'static str {
@@ -700,6 +700,7 @@ pub struct BenchUpApp {
     cnc_sidebar: sidebar::SidebarLayout<cnc_stage::Section>,
     cnc_angles: Option<[f64; 2]>,
     cnc_selection: bool,
+    cnc_options: cnc_stage::Preferences,
     cnc_cache: Option<cnc_stage::Cache>,
     cut_list_sidebar: sidebar::SidebarLayout<cut_list_stage::CutListSection>,
     estimate_sidebar: sidebar::SidebarLayout<estimate_stage::Section>,
@@ -710,7 +711,7 @@ pub struct BenchUpApp {
     tag_rename: Option<(u64, String)>,
     help: bool,
     settings_open: bool,
-    material_removal: Option<benchup_core::MaterialId>,
+    material_confirmation: Option<stock_settings::MaterialConfirmation>,
     general_settings: settings::GeneralSettings,
     about: bool,
     release_notes: crate::release_notes::ReleaseNotes,
@@ -966,6 +967,7 @@ impl BenchUpApp {
             cnc_sidebar: Default::default(),
             cnc_angles: None,
             cnc_selection: false,
+            cnc_options: Default::default(),
             cnc_cache: None,
             cut_list_sidebar: Default::default(),
             estimate_sidebar: Default::default(),
@@ -976,7 +978,7 @@ impl BenchUpApp {
             tag_rename: None,
             help: false,
             settings_open: false,
-            material_removal: None,
+            material_confirmation: None,
             general_settings: Default::default(),
             about: false,
             release_notes: crate::release_notes::ReleaseNotes::default(),
@@ -1291,6 +1293,9 @@ impl BenchUpApp {
         self.persist_edit();
     }
     fn history_action_label(&self, redo: bool) -> Option<String> {
+        if self.main_section == MainSection::Cnc {
+            return self.cnc_history_label(redo);
+        }
         if self.main_section == MainSection::Drawings {
             return self.drawing_history_label(redo);
         }
@@ -1301,6 +1306,10 @@ impl BenchUpApp {
         }
     }
     fn undo(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.main_section == MainSection::Cnc {
+            self.cnc_undo(ctx, redo);
+            return;
+        }
         if self.main_section == MainSection::Drawings {
             self.undo_drawing(ctx, redo);
             return;
@@ -3266,7 +3275,7 @@ impl BenchUpApp {
             }
         }
         if !self.project.start_open
-            && matches!(self.main_section, MainSection::Plan | MainSection::Drawings)
+            && matches!(self.main_section, MainSection::Plan | MainSection::Drawings | MainSection::Cnc)
             && !ctx.egui_wants_keyboard_input()
         {
             for (modifiers, key, redo) in [
@@ -7866,10 +7875,7 @@ impl BenchUpApp {
         };
 
         let emphasize_group = joinery_parts.is_some()
-            || (self.doc.display.group_emphasis
-                && model
-                    .edit_context
-                    .is_some_and(|id| model.contains_entity(&id)));
+            || display_scene::emphasized_group(&self.doc.display, model).is_some();
         let size = dv(rect.size());
         let camera = &self.doc.camera;
         let view = camera.view(size);
@@ -7984,6 +7990,7 @@ impl BenchUpApp {
                     entities,
                     model_revision,
                     scale_preview,
+                    self.scene_cache.explosion.as_ref(),
                     display,
                     ui.visuals().dark_mode,
                 );
@@ -10122,7 +10129,7 @@ impl eframe::App for BenchUpApp {
         self.agent_refresh_window(&ctx);
         // Opened from Settings in any section; show it after Settings so the
         // confirmation is the topmost modal and receives input.
-        self.material_removal_window(&ctx);
+        self.material_confirmation_window(&ctx);
         if self.about {
             self.about_window(&ctx);
         }

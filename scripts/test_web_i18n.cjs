@@ -83,11 +83,11 @@ test('browser titles include a nonstandard port once across startup and project 
 });
 
 test('the browser shell uses English catalog messages while loading', async () => {
-    const loading = {};
+    const loading = {}, quote = {};
     const attributes = {};
     const canvas = {setAttribute: (name, value) => { attributes[name] = value; }};
     const document = {
-        getElementById: id => ({'benchup-canvas': canvas, 'loading-label': loading})[id],
+        getElementById: id => ({'benchup-canvas': canvas, 'loading-label': loading, 'loading-quote': quote})[id],
     };
     await runStartup(document, async url => {
         assert.equal(url, 'assets/i18n/en_US.json');
@@ -95,7 +95,8 @@ test('the browser shell uses English catalog messages while loading', async () =
     });
     assert.equal(document.title, 'Untitled model - BenchUp');
     assert.equal(attributes['aria-label'], 'BenchUp modeling workspace');
-    assert.equal(loading.textContent, 'Making room for your next big idea…');
+    assert.equal(loading.textContent, catalog['web.downloading']);
+    assert.equal(quote.textContent, catalog['web.loading.01']);
 });
 
 test('a late catalog response leaves the open project title intact', async () => {
@@ -111,14 +112,17 @@ test('a late catalog response leaves the open project title intact', async () =>
 
 test('the loading screen respects the saved language before browser languages', async () => {
     const messages = require('../assets/i18n/it_IT.json');
-    const loading = {};
-    const document = {getElementById: id => id === 'loading-label' ? loading : {setAttribute() {}}};
+    const loading = {}, quote = {};
+    const document = {
+        getElementById: id => ({'loading-label': loading, 'loading-quote': quote})[id] ?? {setAttribute() {}},
+    };
     await runStartup(document, async url => {
         assert.equal(url, 'assets/i18n/it_IT.json');
         return {ok: true, json: async () => messages};
     }, {language: 'it_IT', languages: ['es-MX']});
     assert.equal(document.documentElement.lang, 'it-IT');
-    assert.equal(loading.textContent, messages['web.loading.01']);
+    assert.equal(loading.textContent, messages['web.downloading']);
+    assert.equal(quote.textContent, messages['web.loading.01']);
 });
 
 test('browser language detection works without storage and avoids Traditional Chinese', async () => {

@@ -462,39 +462,6 @@ impl BenchUpApp {
         ctx.request_repaint();
     }
 
-    pub(super) fn project_materials_add_button(&mut self, ui: &mut egui::Ui) {
-        use super::searchable_selector::{Choice, SearchableSelector};
-
-        let choices: Vec<_> = self
-            .general_settings
-            .stock
-            .wood
-            .iter()
-            .filter(|stock| !self.doc.model.stock_materials.contains_key(&stock.id))
-            .map(|stock| Choice::new(Some(stock.id), tr!("stock_settings.mm", stock.name, stock.dimensions(self.doc.display.units))))
-            .collect();
-        let editable = !choices.is_empty()
-            && self.shared_edit_allowed(ui.ctx())
-            && self.history_preview.is_none();
-        let mut material = None;
-        ui.add_enabled_ui(editable, |ui| {
-            SearchableSelector {
-                id_salt: egui::IdSalt::new("add_project_material"),
-                scroll_key: "materials/add_catalog",
-                selected: egui::Atoms::new(tr!("design.add_material_to_project")),
-                width: ui.available_width().min(231.),
-                popup_width: 300.,
-                hint: tr!("stock_settings.search_name_or_size"),
-                empty_text: tr!("stock_settings.no_stock_materials_match_your_search"),
-            }
-            .show(ui, &mut material, &mut self.stock_material_filter, choices);
-        });
-        if let Some(id) = material {
-            self.assign_design_material(&[], Some(id), ui.ctx());
-            sidebar::set_section_open(ui.ctx(), "materials", true);
-        }
-    }
-
     pub(super) fn open_material_settings(&mut self, ctx: &egui::Context) {
         self.general_settings.section = settings::Section::StockPricing;
         self.general_settings.catalog.products_tab = false;

@@ -256,6 +256,7 @@ impl BenchUpApp {
             self.main_section = MainSection::Design;
         }
         self.project.start_open = false;
+        self.cnc_cache = None;
         self.reset_image_project();
         self.router_editor = Default::default();
         self.fasteners.open=false;

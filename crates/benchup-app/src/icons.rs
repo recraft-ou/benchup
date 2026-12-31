@@ -25,7 +25,7 @@ impl ToolPalette {
         if dark {
             Self {
                 outline: match theme {
-                    ColorTheme::BenchUp => Color32::from_rgb(203, 214, 204),
+                    ColorTheme::Original => Color32::from_rgb(203, 214, 204),
                     _ => crate::theme::Palette::for_painter(p).ink,
                 },
                 red: Color32::from_rgb(246, 142, 125),

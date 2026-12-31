@@ -31,6 +31,11 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
                 "move_wireframe" => "move_wireframe",
                 "design_exploded" => "design_exploded",
                 "joinery_exploded" => "joinery_exploded",
+                "cnc_exploded" => "cnc_exploded",
+                "cnc_labels" => "cnc_labels",
+                "cnc_dimensions" => "cnc_dimensions",
+                "cnc_operations" => "cnc_operations",
+                "cnc_grain" => "cnc_grain",
                 "wood_joinery" => "wood_joinery",
                 "fasteners" => "fasteners",
                 "fastener_preview" => "fastener_preview",
@@ -132,6 +137,21 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
 
 pub(super) fn render_workspace(name: &str) -> BenchUpApp {
     let case = render_cases().into_iter().find(|c| c.name == name).unwrap();
+    if case.key.starts_with("cnc_") {
+        let mut doc = crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
+        // Give the bookshelf side enough stock for the margins and its four pockets.
+        let stock = doc.model.objects[&79].stock_material_id.unwrap();
+        doc.model.stock_materials.get_mut(&stock).unwrap().dimensions = [180, 12200, 24400];
+        doc.cnc_focus = Some("P79-1".into());
+        let mut display = serde_json::to_value(&doc.display).unwrap();
+        display[case.key] = case.value;
+        doc.display = serde_json::from_value(display).unwrap();
+        doc.model.validate().unwrap();
+        let mut app = BenchUpApp::with_document(doc, None, true);
+        app.main_section = MainSection::Cnc;
+        app.cnc_options.single = true;
+        return app;
+    }
     let mut app = BenchUpApp::with_document(Document::default(), None, true);
     app.inspector = false;
     let first = ui_solid_box(
@@ -404,7 +424,7 @@ macro_rules! option {
 option!(option_axes, "axes", "Axes");
 option!(option_guides, "guides", "Guides");
 option!(option_grid, "grid", "Grid");
-option!(option_dimensions, "dimensions", "Dimensions");
+option!(option_dimensions, "dimensions", "Show Placed Dimensions");
 option!(option_hidden_geometry, "hidden_geometry", "Hidden geometry");
 option!(option_hidden_objects, "hidden_objects", "Hidden objects");
 option!(option_x_ray, "x_ray", "X-Ray");
