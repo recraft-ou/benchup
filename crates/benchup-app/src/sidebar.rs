@@ -300,6 +300,27 @@ mod guide_preference_tests {
     }
 
     #[test]
+    fn turning_the_view_waits_for_the_next_regular_save() {
+        let ctx = egui::Context::default();
+        let mut storage = Storage::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        storage.flushed = false;
+        app.doc.camera.yaw += 0.3;
+        app.doc.camera.pitch += 0.1;
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(!storage.flushed, "an orbit must not rewrite the settings on every frame");
+        eframe::App::save(&mut app, &mut storage);
+        let mut restored = BenchUpApp::with_document(Document::default(), None, true);
+        restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+        assert_eq!(CameraPreferences::capture(&restored.doc.camera), CameraPreferences::capture(&app.doc.camera));
+        storage.flushed = false;
+        app.doc.camera.fov += 0.1;
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(storage.flushed, "a chosen field of view is still saved at once");
+    }
+
+    #[test]
     fn drawings_preferences_persist_without_model_edit() {
         let ctx = egui::Context::default();
         let mut storage = Storage::default();
@@ -2133,10 +2154,15 @@ impl BenchUpApp {
         order_changed: bool,
     ) {
         let preferences = self.current_inspector_preferences(ctx);
-        let changed = preferences != self.inspector_preferences;
         let resume_autosave =
             preferences.general.autosave && !self.inspector_preferences.general.autosave;
-        self.inspector_preferences = preferences;
+        let mut before = std::mem::replace(&mut self.inspector_preferences, preferences);
+        // Turning the view changes these every frame. They wait for the next
+        // regular save, so an orbit does not rewrite the whole settings file.
+        if let (Some(old), Some(new)) = (&mut before.camera, &self.inspector_preferences.camera) {
+            (old.yaw, old.pitch) = (new.yaw, new.pitch);
+        }
+        let changed = before != self.inspector_preferences;
         if (changed || order_changed)
             && let Some(storage) = storage
         {
