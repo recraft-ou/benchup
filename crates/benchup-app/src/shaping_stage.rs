@@ -414,7 +414,9 @@ impl BenchUpApp {
         for (&id, hole) in &self.shaping_lists.drills {
             if self.shaping_lists.drill_leader(id) != id { continue; }
             let diameter = self.doc.display.units.format_workshop_length(hole.settings.diameter);
-            let title = if let Some(p) = model.drill_patterns.get(&id) {
+            let title = if let Some(owner) = model.fitting_owner(id) {
+                format!("{} · Ø {diameter}", model.fittings[&owner].product())
+            } else if let Some(p) = model.drill_patterns.get(&id) {
                 format!("{} {} × {} · Ø {diameter}", tr!("drill.dynamic"), p.grid.columns.count, p.grid.rows.count)
             } else {
                 format!("{} · Ø {diameter}", tr!("drill.tool"))

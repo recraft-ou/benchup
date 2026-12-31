@@ -96,6 +96,12 @@ pub struct Model {
     pub routes: BTreeMap<u64, crate::router::Settings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
     pub drill_patterns: BTreeMap<u64, crate::drill::Pattern>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_map_or_empty_sequence"
+    )]
+    pub fittings: BTreeMap<u64, crate::assembly::Fitting>,
     #[serde(skip)]
     pub routing_appearance: crate::router::Appearance,
     #[serde(deserialize_with = "deserialize_map_or_empty_sequence")]
@@ -156,6 +162,7 @@ impl Model {
             && self.connections == other.connections
             && self.routes == other.routes
             && self.drill_patterns == other.drill_patterns
+            && self.fittings == other.fittings
             && self.routing_appearance == other.routing_appearance
             && self.vertices == other.vertices
             && self.edges == other.edges
@@ -366,6 +373,10 @@ impl Model {
         let connections: Vec<_> = self.connections.keys().copied().collect();
         let boards = self.connected_boards();
         self.erase_entities(ids);
+        self.fittings.retain(|_, f| {
+            f.parts().all(|p| self.objects.contains_key(&p))
+                && f.holes.iter().all(|h| self.faces.contains_key(h))
+        });
         self.drop_connections_of_removed_boards(&boards);
         // Component propagation can remove peer connections before the final
         // prune. Report every old id absent after the complete edit, including
@@ -568,6 +579,7 @@ impl Model {
         }
         self.validate_routes()?;
         self.validate_drill_patterns()?;
+        self.validate_fittings()?;
         let max_id = self
             .vertices
             .keys()

@@ -434,6 +434,15 @@ impl BenchUpApp {
     }
 
     pub(super) fn drill_inspector(&mut self, id: u64, ui: &mut egui::Ui) {
+        if let Some(owner) = self.doc.model.fitting_owner(id) {
+            ui.text_label(self.doc.model.fittings[&owner].product());
+            ui.text_weak(tr!("assembly.owned"));
+            if ui.button(tr!("assembly.edit")).clicked() {
+                self.switch_main_section(MainSection::Assembly, ui.ctx());
+                self.select_fitting(owner);
+            }
+            return;
+        }
         let original = self.shaping_lists.drills[&id].settings;
         let revision = self.document_model.revision();
         if self

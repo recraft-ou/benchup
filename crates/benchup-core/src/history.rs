@@ -122,6 +122,8 @@ pub(crate) struct ModelChange {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     drill_patterns: Changes<u64, crate::drill::Pattern>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    fittings: Changes<u64, crate::assembly::Fitting>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     vertices: Changes<u64, crate::Vertex>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     edges: Changes<u64, crate::Edge>,
@@ -168,6 +170,7 @@ impl ModelChange {
             connections: difference(&before.connections, &after.connections),
             routes: difference(&before.routes, &after.routes),
             drill_patterns: difference(&before.drill_patterns, &after.drill_patterns),
+            fittings: difference(&before.fittings, &after.fittings),
             vertices: difference(&before.vertices, &after.vertices),
             edges: difference(&before.edges, &after.edges),
             faces: difference(&before.faces, &after.faces),
@@ -197,6 +200,7 @@ impl ModelChange {
             && self.plan_progress.is_empty()
             && self.routes.is_empty()
             && self.drill_patterns.is_empty()
+            && self.fittings.is_empty()
             && self.vertices.is_empty()
             && self.edges.is_empty()
             && self.faces.is_empty()
@@ -267,6 +271,7 @@ impl ModelChange {
             && matches(&self.plan_progress, &model.plan_progress, forward)
             && matches(&self.routes, &model.routes, forward)
             && matches(&self.drill_patterns, &model.drill_patterns, forward)
+            && matches(&self.fittings, &model.fittings, forward)
             && matches(&self.vertices, &model.vertices, forward)
             && matches(&self.edges, &model.edges, forward)
             && matches(&self.faces, &model.faces, forward)
@@ -296,6 +301,7 @@ impl ModelChange {
         apply(&self.plan_progress, &mut model.plan_progress, forward);
         apply(&self.routes, &mut model.routes, forward);
         apply(&self.drill_patterns, &mut model.drill_patterns, forward);
+        apply(&self.fittings, &mut model.fittings, forward);
         apply(&self.vertices, &mut model.vertices, forward);
         apply(&self.edges, &mut model.edges, forward);
         apply(&self.faces, &mut model.faces, forward);

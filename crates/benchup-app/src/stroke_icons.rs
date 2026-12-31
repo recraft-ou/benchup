@@ -8,6 +8,8 @@ use kurbo::{BezPath, PathEl};
 
 const GRID: f32 = 24.;
 const STROKE: f32 = 1.6;
+/// A fingertip touching a moving part. Shared by the Assembly rail and cursor.
+pub(crate) const INTERACT: &str = "M8 14V6a1.5 1.5 0 0 1 3 0v5-1a1.5 1.5 0 0 1 3 0v2-1a1.5 1.5 0 0 1 3 0v2-1a1.5 1.5 0 0 1 3 0v3c0 4-2 7-6 7h-1c-2 0-3.5-.6-5-2.5L3.7 14a1.6 1.6 0 0 1 2.4-2.1L8 14zM5 7a4.6 4.6 0 1 1 9-1";
 /// The Advanced group of the toolbar.
 pub(crate) const LAYERS: &str = "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5";
 
@@ -287,7 +289,7 @@ mod tests {
         let lines = crate::icons::LINE_ICONS.into_iter().filter_map(line);
         let bounds = Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(GRID)).shrink(0.5);
         let mut count = 0;
-        for path in tools.chain(lines).chain([LAYERS]) {
+        for path in tools.chain(lines).chain([LAYERS, INTERACT]) {
             let outlines = outlines(path);
             assert!(!outlines.is_empty(), "{path}");
             for (points, _) in outlines {

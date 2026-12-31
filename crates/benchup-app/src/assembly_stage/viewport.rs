@@ -1,0 +1,1163 @@
+//! Assembly shares CNC's retained geometry. The view tools and the dimensioned
+//! drilling sheet stay anchored to the available space between the two docks.
+use super::*;
+use controls::{panel, txt};
+use egui::{pos2, vec2};
+
+fn tag(p: &egui::Painter, at: Pos2, text: &str, c: &Palette, alert: bool) {
+    let label = p.layout_no_wrap(
+        text.into(),
+        FontId::proportional(12.),
+        if alert { c.accent } else { c.ink },
+    );
+    let rect = Rect::from_center_size(at, label.size() + vec2(22., 10.));
+    panel(p, rect, c.surface, c.border, 6);
+    p.galley(at - label.size() * 0.5, label, c.ink);
+}
+fn dot(p: &egui::Painter, at: Pos2, c: &Palette) {
+    p.circle_filled(at, 11., c.accent.gamma_multiply(0.17));
+    p.circle(at, 5.4, c.accent, Stroke::new(1.5, Color32::WHITE));
+}
+fn annotations(ui: &egui::Ui, rect: Rect, a: &State, view: &benchup_core::CameraView, pose: DMat4) {
+    let c = Palette::for_ui(ui);
+    let sc = a.scene.as_ref().unwrap();
+    let Some(body) = sc.body else { return };
+    let f = &a.draft;
+    let project = |world: DVec3| {
+        view.project(world)
+            .map(|p| rect.min + vec2(p.x as f32, p.y as f32))
+    };
+    let local = |v: DVec3| project(pose.transform_point3(f.frame() * v));
+    let p = ui.painter_at(rect);
+    if f.lid {
+        let axis = f.lid_axis(body);
+        let fixed = |x| project(f.frame() * DVec3::new(x, axis.y, axis.z));
+        if !a.lid_saved && a.options.lid_step < 3 {
+            if let (Some(l), Some(r)) = (fixed(body.lo.x), fixed(body.hi.x)) {
+                p.line_segment([l, r], Stroke::new(2., c.accent));
+            }
+            if f.support.is_some() {
+                for (i, x) in f.lid_centers(body).enumerate() {
+                    if let Some(at) = fixed(x) {
+                        if a.options.lid_step == 1 && (i == 0 || i + 1 == f.count as usize) {
+                            let label = at - vec2(0., 35.);
+                            p.line_segment([at, label], Stroke::new(1., c.muted));
+                            tag(&p, label, &format!("{} mm", f.offset), &c, false);
+                        }
+                        dot(&p, at, &c);
+                    }
+                }
+            }
+        }
+        if a.options.lid_shelf && a.options.lid_step == 3 && !a.lid_saved {
+            let mut plane: Vec<_> = [
+                (body.lo.x, body.lo.y),
+                (body.hi.x, body.lo.y),
+                (body.hi.x, body.hi.y),
+                (body.lo.x, body.hi.y),
+            ]
+            .into_iter()
+            .filter_map(|(x, y)| project(f.frame() * DVec3::new(x, y, axis.z + 0.155)))
+            .collect();
+            if plane.len() == 4 {
+                let orange = Color32::from_rgb(209, 151, 60);
+                p.add(egui::Shape::convex_polygon(
+                    plane.clone(),
+                    orange.gamma_multiply(0.09),
+                    Stroke::NONE,
+                ));
+                plane.push(plane[0]);
+                p.extend(egui::Shape::dashed_line(
+                    &plane,
+                    Stroke::new(1., orange),
+                    6.,
+                    4.,
+                ));
+                tag(
+                    &p,
+                    plane[0] - vec2(0., 20.),
+                    tr!("assembly.shelf"),
+                    &c,
+                    false,
+                );
+            }
+        }
+    }
+    if !f.lid && f.kind == Kind::Hinge && a.options.mode == Mode::Hardware && a.position > 35. {
+        for (z, title) in [
+            (body.hi.z - f.top * 0.001, tr!("assembly.tophinge")),
+            (body.lo.z + f.bottom * 0.001, tr!("assembly.bottomhinge")),
+        ] {
+            let x = if f.right {
+                body.hi.x - 0.022
+            } else {
+                body.lo.x + 0.022
+            };
+            if let Some(pt) = local(DVec3::new(x, body.hi.y, z)) {
+                if z == body.hi.z - f.top * 0.001
+                    || ui.rect_contains_pointer(Rect::from_center_size(pt, Vec2::splat(28.)))
+                {
+                    let label = pt + vec2(if f.right { 65. } else { -65. }, -44.);
+                    p.line_segment([pt, label], Stroke::new(1., c.muted));
+                    tag(&p, label, title, &c, false);
+                }
+                dot(&p, pt, &c);
+            }
+        }
+    }
+    if a.options.path && f.max_travel() > 0. {
+        let point = f.travel_point(body);
+        if let Some(end) = local(point) {
+            dot(&p, end, &c);
+            let at = if !f.lid && f.kind == Kind::Hinge {
+                project(
+                    f.motion(body, a.position * 0.5)
+                        .transform_point3(f.frame() * point),
+                )
+                .unwrap_or(end)
+            } else {
+                end
+            };
+            let label = at
+                + if f.lid {
+                    vec2(36., -20.)
+                } else {
+                    vec2(0., 30.)
+                };
+            p.line_segment([at, label], Stroke::new(1., c.accent));
+            tag(
+                &p,
+                label,
+                &format!("{:.0}{}", a.position, unit(f)),
+                &c,
+                true,
+            );
+        }
+    }
+    if a.options.mode == Mode::Motion
+        && a.contact().is_some()
+        && a.position >= a.end() - 0.01
+        && let Some(b) = sc.obstacle
+        && sc.stop.is_some_and(|(_, id)| !sc.ids.contains(&id))
+    {
+        let x = b.hi.x;
+        let mut outline: Vec<_> = [
+            DVec3::new(x, b.lo.y, b.lo.z),
+            DVec3::new(x, b.hi.y, b.lo.z),
+            DVec3::new(x, b.hi.y, b.hi.z),
+            DVec3::new(x, b.lo.y, b.hi.z),
+        ]
+        .into_iter()
+        .filter_map(project)
+        .collect();
+        if outline.len() == 4 {
+            p.add(egui::Shape::convex_polygon(
+                outline.clone(),
+                c.accent.gamma_multiply(0.07),
+                Stroke::NONE,
+            ));
+            outline.push(outline[0]);
+            p.extend(egui::Shape::dashed_line(
+                &outline,
+                Stroke::new(1., c.accent),
+                5.,
+                4.,
+            ));
+        }
+        if let Some(pull) = sc.pull
+            && let Some(pt) = project(pose.transform_point3(pull.center()))
+        {
+            let center = pos2(
+                (pt.x - 10.).clamp(rect.left() + 65., rect.right() - 65.),
+                pt.y - 45.,
+            );
+            p.line_segment([pt, center], Stroke::new(1., c.accent));
+            dot(&p, pt, &c);
+            tag(&p, center, tr!("assembly.walllabel"), &c, true);
+        }
+    }
+}
+
+impl State {
+    fn pose(&self) -> DMat4 {
+        self.scene
+            .as_ref()
+            .and_then(|s| {
+                s.body.map(|b| {
+                    self.motion()
+                        .motion(b, self.position.min(self.motion().limit))
+                })
+            })
+            .unwrap_or(DMat4::IDENTITY)
+    }
+    pub(in crate::app) fn posed_bounds(&self, selected: bool) -> Option<(DVec3, DVec3)> {
+        let scene = self.scene.as_ref()?;
+        scene.gpu.posed_bounds(
+            self.pose(),
+            selected
+                .then(|| scene.ids.iter().position(|&id| id == self.draft.part))
+                .flatten(),
+            selected,
+        )
+    }
+    fn can_drag_part(&self, index: usize) -> bool {
+        !self.options.orbit
+            && self.motion().max_travel() > 0.
+            && self.end() > 0.
+            && self.scene.as_ref().is_some_and(|sc| sc.gpu.moving(index))
+    }
+
+    pub(in crate::app) fn hit(&self, mut ray: benchup_core::Ray) -> Option<(usize, DVec3)> {
+        let gpu = &self.scene.as_ref()?.gpu;
+        ray.origin = gpu.point(ray.origin);
+        gpu.hit_visible_pose(ray, gpu.normalized(self.pose()), self.picker.is_some())
+    }
+}
+
+impl BenchUpApp {
+    pub(in crate::app) fn assembly_interactable(&self, res: &egui::Response, pos: Pos2) -> bool {
+        let a = &self.assembly;
+        if a.options.orbit || a.picker.is_some() || a.show_pattern() {
+            return false;
+        }
+        if res.dragged() {
+            // Keep the hand on a grabbed part even when it moves away from the pointer.
+            return a.dragging && res.dragged_by(egui::PointerButton::Primary);
+        }
+        let can_switch = self.doc.model.fittings.len() > usize::from(a.active.is_some())
+            && !a.pending(&self.doc.model);
+        if !can_switch && a.motion().max_travel() <= 0. {
+            return false;
+        }
+        // Use the same nearest visible surface and current pose as click and drag.
+        let ray = self
+            .doc
+            .camera
+            .ray(dv(pos - res.rect.min), dv(res.rect.size()));
+        let Some((index, _)) = a.hit(ray) else {
+            return false;
+        };
+        if a.can_drag_part(index) {
+            return true;
+        }
+        can_switch
+            && a.scene.as_ref().is_some_and(|scene| {
+                self.fitting_for_part(scene.ids[index])
+                    .is_some_and(|id| Some(id) != a.active)
+            })
+    }
+
+    pub(super) fn assembly_view(&mut self, ui: &mut egui::Ui, res: &egui::Response) {
+        let r = res.rect;
+        if r.width() < 165. || r.height() < 120. {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        if std::mem::take(&mut self.assembly.frame_model) {
+            // Keep the projection, field of view and orientation restored by
+            // SectionView. Only fit the space needed for the first playback.
+            self.fit_viewport_bounds(self.assembly.scene.as_ref().and_then(|s| s.travel_bounds));
+            self.view_transition = None;
+        }
+        let views = self.quick_view_bar(ui, r);
+        if self.assembly.show_pattern() {
+            let a = &self.assembly;
+            let m = &self.doc.model;
+            let f = &a.draft;
+            if f.part != 0 && f.drill {
+                if f.lid {
+                    lid_pattern(ui, r, m, f, a.options.lid_face, views.bottom());
+                } else {
+                    pattern(ui, r, m, f, a.options.face, views.bottom());
+                }
+            } else {
+                txt(
+                    ui.painter(),
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    tr!("assembly.no_holes"),
+                    13.,
+                    Palette::for_ui(ui).muted,
+                );
+            }
+            return;
+        }
+        if self.assembly.picker.is_none()
+            && let Some(rail) = self.tool_rail(ui, r)
+            && self.doc.display.tool_tooltips
+        {
+            self.show_tool_hint(ui, r, rail);
+        }
+        if self.assembly.picker.is_none() {
+            self.viewport_options_bar(ui, r, views);
+        }
+        let a = &mut self.assembly;
+        if a.playing {
+            let end = a.end();
+            let delta = ui.input(|i| i.stable_dt as f64) * a.motion().max_travel() / 1.7;
+            if a.closing {
+                a.position = (a.position - delta).max(0.);
+                a.playing = a.position > 0.;
+            } else {
+                a.position = (a.position + delta).min(end);
+                a.playing = a.position < end;
+            }
+            ctx.request_repaint();
+        }
+        if self.assembly.picker.is_some()
+            && res.hovered()
+            && let Some(pos) = ctx.pointer_hover_pos()
+        {
+            let ray = self.doc.camera.ray(dv(pos - r.min), dv(r.size()));
+            let a = &mut self.assembly;
+            let hit = a.hit(ray).map(|(i, _)| a.scene.as_ref().unwrap().ids[i]);
+            if let Some(p) = &mut a.picker {
+                p.hover = hit.filter(|id| p.walls.iter().any(|w| w.id == *id));
+                if p.hover.is_some() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+        }
+        let touch = self.touch_viewport_zoom(&ctx, res);
+        if !touch && self.viewport_gestures_allowed(&ctx, res) && !self.assembly.dialog_open() {
+            self.trackpad_viewport_navigation(&ctx, res);
+            self.assembly_input(&ctx, res);
+        }
+        let motion = self
+            .view_transition
+            .as_ref()
+            .and_then(|t| t.sample(&self.doc.camera, ctx.input(|i| i.time)));
+        if motion.is_some() {
+            ctx.request_repaint();
+        } else {
+            self.view_transition = None;
+        }
+        let camera = motion.as_ref().unwrap_or(&self.doc.camera);
+        let size = dv(r.size());
+        let display = display_scene::effective_display(
+            &self.doc.display,
+            &self.doc.model,
+            Appearance::for_ui(ui),
+        );
+        let painter = ui.painter_at(r);
+        crate::environment::paint(
+            &painter,
+            r,
+            camera,
+            &display,
+            Appearance::for_ui(ui),
+            self.doc.display.shadows,
+        );
+        let a = &mut self.assembly;
+        let sc = a.scene.as_ref().unwrap();
+        let pose = a.pose();
+        if self.gpu_ready
+            && display.ground_shadow
+            && display.face_style != benchup_core::FaceStyle::Wireframe
+        {
+            let revision = a.revision.unwrap_or_default();
+            self.entity_cache
+                .update_for_revision(&self.doc.model, revision);
+            a.references.ground_shadow.paint(
+                &painter,
+                r,
+                camera,
+                &self.doc.model,
+                &self.entity_cache,
+                revision,
+                None,
+                &display,
+                ui.visuals().dark_mode,
+            );
+        }
+        let mut references = renderer::Mesh::cached(camera, size, &mut a.references);
+        references.set_scene_clip_planes(camera, sc.travel_bounds);
+        references.set_pixels_per_point(ctx.pixels_per_point());
+        references.set_display(&display);
+        grid::paint_references(
+            &mut references,
+            ui,
+            camera,
+            &display,
+            size,
+            sc.travel_bounds,
+        );
+        if self.general_settings.volume.visible {
+            self.general_settings.volume.paint(&mut references);
+        }
+        let view = references.camera_view().clone();
+        references.paint_cached(&painter, r, &mut a.references);
+        let conflict = a
+            .contact()
+            .filter(|(n, _)| a.position >= *n - 0.01)
+            .and_then(|(_, id)| sc.ids.iter().position(|i| *i == id));
+        let selected = sc
+            .ids
+            .iter()
+            .position(|i| *i == a.draft.part)
+            .unwrap_or(usize::MAX);
+        let choosing = a.picker.is_some();
+        let highlight = if let Some(p) = &a.picker {
+            p.hover.or(p.selected)
+        } else if !a.lid_saved && a.draft.lid && a.options.lid_step == 0 {
+            a.draft.support
+        } else {
+            None
+        };
+        let tint = highlight.and_then(|id| sc.ids.iter().position(|i| *i == id));
+        if !sc.gpu.is_empty() {
+            sc.gpu.paint_pose(
+                ui,
+                r,
+                &view,
+                if sc.preview && !choosing {
+                    selected
+                } else {
+                    usize::MAX
+                },
+                if choosing { tint } else { conflict.or(tint) },
+                sc.gpu.normalized(pose),
+                Some((
+                    a.options.path && !choosing && sc.lid_motion.is_none(),
+                    &display,
+                    choosing,
+                    camera,
+                )),
+            );
+        }
+        if let Some(p) = &mut a.picker {
+            panel_targets(ui, r, &view, p);
+        } else {
+            annotations(ui, r, a, &view, pose);
+            if a.draft.lid
+                && !a.lid_saved
+                && a.options.lid_step == 0
+                && a.draft.support.is_some()
+                && let Some(b) = sc.body
+                && let Some(pt) = view.project(a.draft.frame() * a.draft.lid_axis(b))
+            {
+                let pivot = r.min + vec2(pt.x as f32, pt.y as f32);
+                let side = if pivot.x < r.center().x { -1. } else { 1. };
+                let at = pivot + vec2(side * (r.width() * 0.28).min(212.), 35.);
+                if callout(
+                    ui,
+                    r,
+                    pivot,
+                    at,
+                    controls::panels::panel_name(a.draft.front),
+                    true,
+                    4,
+                )
+                .clicked()
+                {
+                    a.start_pick(&self.doc.model);
+                }
+            }
+        }
+        // Paint after the retained scene so the grid cannot cover the action.
+        if self.assembly.picker.is_some() {
+            let cancel = Rect::from_center_size(r.center_bottom() - vec2(0., 38.), vec2(132., 34.));
+            let c = Palette::for_ui(ui);
+            let response = ui
+                .interact(
+                    cancel,
+                    ui.make_persistent_id("cancel_panel_pick"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let painter = ui.painter_at(r);
+            panel(
+                &painter,
+                cancel,
+                if response.hovered() {
+                    c.hovered
+                } else {
+                    c.surface
+                },
+                c.border,
+                8,
+            );
+            txt(
+                &painter,
+                cancel.center(),
+                Align2::CENTER_CENTER,
+                format!("{}   {}", tr!("common.cancel"), tr!("shortcuts.escape")),
+                12.,
+                c.ink,
+            );
+            if response.clicked() {
+                self.assembly.picker = None;
+            }
+            if self.doc.display.tool_tooltips {
+                self.show_tool_hint(ui, r, cancel);
+            }
+        }
+        if !touch
+            && self.assembly.picker.is_none()
+            && !self.assembly.dialog_open()
+            && ctx.memory(|memory| memory.top_modal_layer().is_none())
+        {
+            self.paint_tool_cursor(&ctx, res);
+        }
+        self.paint_compass(ui, res);
+        if self.general_settings.show_fps {
+            crate::frame_rate::paint(ui, r);
+        }
+    }
+
+    fn assembly_input(&mut self, ctx: &egui::Context, res: &egui::Response) {
+        let rect = res.rect;
+        let (shift, pan, orbit) = ctx.input(|i| {
+            (
+                i.modifiers.shift,
+                self.general_settings.hold_space_to_pan && i.key_down(Key::Space),
+                self.general_settings.hold_v_to_orbit && i.key_down(Key::V),
+            )
+        });
+        let typing = ctx.egui_wants_keyboard_input();
+        if res.hovered() {
+            if self.viewport_wheel_scroll(ctx).abs() > 0.01 {
+                self.interrupt_view_transition(ctx);
+                self.zoom_viewport(ctx);
+            }
+            if !typing && !res.dragged() && (pan || orbit) {
+                let delta = ctx.input(|i| dv(i.pointer.delta()));
+                if delta != DVec2::ZERO {
+                    self.interrupt_view_transition(ctx);
+                    if pan {
+                        self.pan_viewport(delta);
+                        self.camera_changed(ctx);
+                    } else {
+                        let mut pivot = self.assembly.pivot.take();
+                        self.navigate(ctx, delta, &mut pivot, None);
+                        self.assembly.pivot = pivot;
+                    }
+                }
+            }
+        }
+        if res.secondary_clicked() {
+            self.setting_orbit_focus = false;
+        }
+        if res.drag_started() {
+            self.assembly.dragging = false;
+            self.assembly.pivot = None;
+        }
+        // The drag threshold can put the pointer beyond a thin lid or drawer.
+        // Pick the part under the initial press and keep it for the whole drag.
+        let pick_at = if res.drag_started_by(egui::PointerButton::Primary) {
+            ctx.input(|i| i.pointer.press_origin())
+        } else if res.clicked() {
+            res.interact_pointer_pos()
+        } else {
+            None
+        };
+        if let Some(pos) = pick_at
+            && !self.compass_contains(pos)
+        {
+            self.interrupt_view_transition(ctx);
+            let a = &self.assembly;
+            let sc = a.scene.as_ref().unwrap();
+            let ray = self.doc.camera.ray(dv(pos - rect.min), dv(rect.size()));
+            let hit = a.hit(ray);
+            if res.clicked() && a.picker.is_some() {
+                let id = hit.map(|(i, _)| sc.ids[i]);
+                if let Some(id) = id
+                    && let Some(p) = &mut self.assembly.picker
+                {
+                    p.select(id);
+                }
+                return;
+            }
+            if res.clicked() && self.setting_orbit_focus {
+                if let Some((_, point)) = hit {
+                    self.doc.orbit_focus = Some(point);
+                    self.orbit_origin = sidebar::OrbitOrigin::Focused;
+                    self.setting_orbit_focus = false;
+                    self.camera_changed(ctx);
+                }
+            } else if res.clicked()
+                && !a.options.orbit
+                && let Some((i, _)) = hit
+            {
+                if a.can_move_lid() && sc.ids[i] == a.draft.part {
+                    let a = &mut self.assembly;
+                    a.closing = a.position >= a.end();
+                    a.playing = !a.playing;
+                    ctx.request_repaint();
+                    return;
+                }
+                if a.pending(&self.doc.model) {
+                    return;
+                }
+                let mode = a.options.mode;
+                self.pick_assembly(sc.ids[i]);
+                if !self.assembly.draft.lid && self.assembly.draft.max_travel() > 0. {
+                    self.assembly.options.mode = mode;
+                }
+                self.assembly
+                    .refresh(&self.doc.model, &mut self.joinery_geometry);
+                ctx.request_repaint();
+            } else if res.drag_started() {
+                self.assembly.dragging = !shift && hit.is_some_and(|(i, _)| a.can_drag_part(i));
+            }
+        }
+        if res.dragged() {
+            self.interrupt_view_transition(ctx);
+            let d = dv(res.drag_delta());
+            if !typing && pan {
+                self.pan_viewport(d);
+                self.camera_changed(ctx);
+            } else if self.assembly.dragging && !shift && !orbit {
+                let a = &mut self.assembly;
+                a.playing = false;
+                a.position = (a.position
+                    + (if a.can_move_lid() { -d.y } else { d.y - d.x }) * a.motion().max_travel()
+                        / 230.)
+                    .clamp(0., a.end());
+            } else {
+                let button = if res.dragged_by(egui::PointerButton::Middle) {
+                    egui::PointerButton::Middle
+                } else {
+                    egui::PointerButton::Primary
+                };
+                // A missed grab in Interact must never rotate the model.
+                if self.assembly.navigation() != Some(Tool::Select)
+                    || orbit
+                    || self.general_settings.navigation_pans(Some(button), shift)
+                {
+                    let mut pivot = self.assembly.pivot.take();
+                    self.navigate(ctx, d, &mut pivot, Some(button));
+                    self.assembly.pivot = pivot;
+                }
+            }
+            ctx.request_repaint();
+        } else if !orbit {
+            self.assembly.pivot = None;
+        }
+    }
+}
+
+pub(super) fn pattern_faces(layout: &benchup_core::assembly::Layout) -> Vec<(u64, usize, f64)> {
+    let mut faces = vec![];
+    for b in &layout.bores {
+        let key = (b.part, b.axis, b.center[b.axis]);
+        if !faces.contains(&key) {
+            faces.push(key);
+        }
+    }
+    faces
+}
+fn pattern(ui: &egui::Ui, r: Rect, m: &Model, f: &Fitting, index: usize, top: f32) {
+    let p = ui.painter_at(r);
+    let c = Palette::for_ui(ui);
+    p.rect_filled(
+        r,
+        0,
+        if ui.visuals().dark_mode {
+            c.paper
+        } else {
+            Color32::from_rgb(251, 250, 249)
+        },
+    );
+    let Ok(layout) = f.layout(m) else {
+        txt(
+            &p,
+            r.center(),
+            Align2::CENTER_CENTER,
+            tr!("assembly.invalid"),
+            13.,
+            c.muted,
+        );
+        return;
+    };
+    let faces = pattern_faces(&layout);
+    if faces.is_empty() {
+        return;
+    }
+    let index = index.min(faces.len() - 1);
+    let names: Vec<_> = faces
+        .iter()
+        .map(|(id, _, _)| {
+            if *id == f.part && f.kind == Kind::Hinge {
+                tr!("assembly.inside")
+            } else {
+                m.objects[id].name.as_str()
+            }
+        })
+        .collect();
+    let (id, axis, value) = faces[index];
+    let Some(b) = f.bounds(m, id) else { return };
+    let u = if axis == 0 { 1 } else { 0 };
+    let (w, h) = (b.hi[u] - b.lo[u], b.hi.z - b.lo.z);
+    let space = Rect::from_min_max(pos2(r.left() + 84., top + 65.), r.max - vec2(84., 78.));
+    let scale = (space.width() / w as f32).min(space.height() / h as f32);
+    if !scale.is_finite() || scale <= 0. {
+        return;
+    }
+    let board = Rect::from_center_size(space.center(), vec2(w as f32, h as f32) * scale);
+    panel(
+        &p,
+        board,
+        Color32::from_rgb(235, 197, 146),
+        Color32::from_rgb(145, 110, 65),
+        1,
+    );
+    for i in 1..(board.width() / 10.) as i32 {
+        p.vline(
+            board.left() + i as f32 * 10.,
+            board.y_range(),
+            Stroke::new(1., Color32::from_black_alpha(9)),
+        );
+    }
+    let pen = Stroke::new(1., c.muted);
+    p.extend(egui::Shape::dashed_line(
+        &[board.center_top(), board.center_bottom()],
+        Stroke::new(1., Color32::from_black_alpha(92)),
+        4.,
+        4.,
+    ));
+    let mut centers = vec![];
+    for hole in layout
+        .bores
+        .iter()
+        .filter(|v| v.part == id && v.axis == axis && v.center[axis] == value)
+    {
+        let x = hole.center[u] - b.lo[u];
+        let z = if f.front == Fitting::BOTTOM && f.horizontal_mount() {
+            hole.center.z - b.lo.z
+        } else {
+            b.hi.z - hole.center.z
+        };
+        let pt = board.min + vec2(x as f32, z as f32) * scale;
+        let radius = (hole.diameter as f32 * scale * 0.0005).max(2.);
+        p.circle(
+            pt,
+            radius,
+            Color32::from_rgb(250, 249, 246),
+            Stroke::new(1.4, c.accent),
+        );
+        let cross = Stroke::new(1., Color32::from_black_alpha(131));
+        for dir in [Vec2::X, Vec2::Y] {
+            p.line_segment([pt - dir * (radius + 4.), pt + dir * (radius + 4.)], cross);
+        }
+        let detail = format!(
+            "Ø{} × {}",
+            hole.diameter,
+            hole.depth
+                .map_or_else(|| tr!("drill.through").into(), |v| v.to_string())
+        );
+        if ui.rect_contains_pointer(Rect::from_center_size(pt, Vec2::splat((radius + 4.) * 2.))) {
+            tag(
+                &p,
+                pt + vec2(30., radius + 23.),
+                &format!("{detail} · {:.1}, {:.1} mm", x * 1000., z * 1000.),
+                &c,
+                false,
+            );
+        }
+        centers.push((pt, radius, detail));
+    }
+    centers.sort_by(|(a, x, _), (b, y, _)| {
+        y.total_cmp(x)
+            .then(a.y.total_cmp(&b.y))
+            .then(a.x.total_cmp(&b.x))
+    });
+    let Some((pt, radius, detail)) = centers.first() else {
+        return;
+    };
+    if f.kind == Kind::Pull {
+        let x = pt.x;
+        let y = board.top() - 21.;
+        for (a, b) in [
+            (pos2(board.left(), board.top()), pos2(board.left(), y - 5.)),
+            (pos2(board.left(), y), pos2(x, y)),
+            (pos2(x, y - 5.), *pt),
+            (
+                pos2(board.left() - 25., board.top()),
+                pos2(board.left(), board.top()),
+            ),
+            (
+                pos2(board.left() - 20., board.top()),
+                pos2(board.left() - 20., pt.y),
+            ),
+            (pos2(board.left() - 25., pt.y), *pt),
+        ] {
+            p.line_segment([a, b], pen);
+        }
+        txt(
+            &p,
+            pos2((x + board.left()) * 0.5, y - 12.),
+            Align2::CENTER_CENTER,
+            format!("{:.1}", (x - board.left()) / scale * 1000.),
+            13.,
+            c.ink,
+        );
+        txt(
+            &p,
+            pos2(board.left() - 27., (board.top() + pt.y) * 0.5),
+            Align2::RIGHT_CENTER,
+            format!("{:.1}", (pt.y - board.top()) / scale * 1000.),
+            13.,
+            c.ink,
+        );
+        if let Some((end, _, _)) = centers.get(1) {
+            p.extend(egui::Shape::dashed_line(
+                &[*pt, *end],
+                Stroke::new(1., Color32::from_black_alpha(95)),
+                4.,
+                4.,
+            ));
+            let off = if f.vertical {
+                vec2(if pt.x > board.center().x { -27. } else { 27. }, 0.)
+            } else {
+                vec2(0., if pt.y > board.center().y { -14. } else { 14. })
+            };
+            txt(
+                &p,
+                pt.lerp(*end, 0.5) + off,
+                Align2::CENTER_CENTER,
+                format!("{}", f.spacing),
+                13.,
+                Color32::from_rgb(68, 42, 31),
+            );
+        }
+        for (i, (point, _, _)) in centers.iter().enumerate() {
+            let at = *point
+                + vec2(
+                    0.,
+                    if point.y >= board.center().y {
+                        -27.
+                    } else {
+                        27.
+                    },
+                );
+            p.circle_filled(at, 10., Color32::from_rgb(68, 42, 31));
+            txt(&p, at, Align2::CENTER_CENTER, i + 1, 11.5, Color32::WHITE);
+        }
+        txt(
+            &p,
+            board.center_bottom() + vec2(0., 24.),
+            Align2::CENTER_CENTER,
+            format!("{} · {:.0} × {:.0} mm", names[index], w * 1000., h * 1000.),
+            14.,
+            c.ink,
+        );
+        txt(
+            &p,
+            board.center_bottom() + vec2(0., 46.),
+            Align2::CENTER_CENTER,
+            format!("{} · {detail}", tr!("assembly.holes", centers.len())),
+            12.,
+            c.muted,
+        );
+        return;
+    }
+    let right = pt.x > board.center().x;
+    let edge = if right { board.right() } else { board.left() };
+    let dir = if right { -1. } else { 1. };
+    let y = board.top() - 24.;
+    p.add(egui::Shape::line(
+        vec![
+            pos2(edge, board.top()),
+            pos2(edge, y - 6.),
+            pos2(edge, y),
+            pos2(pt.x, y),
+            pos2(pt.x, y - 6.),
+            *pt,
+        ],
+        pen,
+    ));
+    txt(
+        &p,
+        pos2((edge + pt.x) / 2., y - 14.),
+        Align2::CENTER_CENTER,
+        format!("{:.0}", (pt.x - edge).abs() / scale * 1000.),
+        13.,
+        c.ink,
+    );
+    let end = *pt + vec2(dir * 85., -34.);
+    p.line_segment([*pt + vec2(dir * radius * 0.72, -radius * 0.3), end], pen);
+    txt(
+        &p,
+        end + vec2(dir * 8., 0.),
+        if right {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::LEFT_CENTER
+        },
+        detail,
+        13.,
+        Color32::from_rgb(48, 39, 32),
+    );
+    let last = centers
+        .iter()
+        .rev()
+        .find(|(_, v, _)| v == radius)
+        .unwrap()
+        .0;
+    for (hole, from) in [(*pt, board.top()), (last, board.bottom())] {
+        let x = edge - dir * 28.;
+        p.add(egui::Shape::line(
+            vec![
+                hole,
+                pos2(x - dir * 5., hole.y),
+                pos2(x, hole.y),
+                pos2(x, from),
+                pos2(x - dir * 5., from),
+                pos2(edge, from),
+            ],
+            pen,
+        ));
+        txt(
+            &p,
+            pos2(x - dir * 19., (hole.y + from) * 0.5),
+            Align2::CENTER_CENTER,
+            format!("{:.0}", (hole.y - from).abs() / scale * 1000.),
+            13.,
+            c.ink,
+        );
+    }
+    txt(
+        &p,
+        board.center_bottom() + vec2(0., 24.),
+        Align2::CENTER_CENTER,
+        format!("{} · {:.0} × {:.0} mm", names[index], w * 1000., h * 1000.),
+        14.,
+        c.ink,
+    );
+    if f.kind == Kind::Hinge && id == f.part {
+        txt(
+            &p,
+            board.center_bottom() + vec2(0., 46.),
+            Align2::CENTER_CENTER,
+            if f.right {
+                tr!("assembly.rightedge")
+            } else {
+                tr!("assembly.leftedge")
+            },
+            12.,
+            c.muted,
+        );
+    }
+}
+
+fn lid_pattern(ui: &egui::Ui, r: Rect, m: &Model, f: &Fitting, index: usize, top: f32) {
+    let c = Palette::for_ui(ui);
+    let p = ui.painter_at(r);
+    p.rect_filled(r, 0, crate::color_theme::Surfaces::for_ui(ui).report);
+    let index = index.min(1);
+    let Some(id) = (if index == 0 { Some(f.part) } else { f.support }) else {
+        return;
+    };
+    let Some(b) = f.bounds(m, id) else { return };
+    let Ok(layout) = f.layout(m) else { return };
+    let w = (b.hi.x - b.lo.x) as f32;
+    let h = (b.hi.y - b.lo.y) as f32;
+    let area = Rect::from_min_max(pos2(r.left() + 53., top + 88.), r.max - vec2(53., 78.));
+    let k = (area.width() / w).min(area.height() / h);
+    if k <= 0. || !k.is_finite() {
+        return;
+    }
+    let board = Rect::from_center_size(area.center(), vec2(w, h) * k);
+    let face = if index == 0 {
+        tr!("assembly.lid_under")
+    } else {
+        tr!("assembly.lid_top")
+    };
+    txt(
+        &p,
+        board.center_top() - vec2(0., 61.),
+        Align2::CENTER_CENTER,
+        face,
+        16.,
+        c.ink,
+    );
+    let wood = Color32::from_rgb(183, 132, 82);
+    panel(&p, board, wood.gamma_multiply(0.22), wood, 2);
+    p.hline(board.x_range(), board.top(), Stroke::new(2., c.accent));
+    let pen = Stroke::new(1., c.muted);
+    p.hline(board.x_range(), board.top() - 15., pen);
+    for x in [board.left(), board.right()] {
+        p.vline(x, board.top() - 20.0..=board.top(), pen);
+    }
+    let pos = |x: f64, y: f64| board.min + vec2((x - b.lo.x) as f32, (b.hi.y - y) as f32) * k;
+    if let Some(body) = f.bounds(m, f.part) {
+        for x in f.lid_centers(body) {
+            let at = pos(x, body.hi.y - 0.006);
+            let center = pos2(at.x, board.top());
+            p.vline(at.x, center.y - 20.0..=center.y, pen);
+            txt(
+                &p,
+                center - vec2(0., 29.),
+                Align2::CENTER_CENTER,
+                format!("{:.0}", (x - b.lo.x) * 1000.),
+                11.5,
+                c.ink,
+            );
+            panel(
+                &p,
+                Rect::from_center_size(at, vec2(f.size() as f32 * 0.001, 0.011) * k),
+                c.accent.gamma_multiply(0.12),
+                c.accent,
+                2,
+            );
+        }
+    }
+    for bore in layout.bores.iter().filter(|b| b.part == id) {
+        let at = pos(bore.center.x, bore.center.y);
+        p.circle(at, (0.001 * k).max(3.), c.paper, Stroke::new(1.5, c.accent));
+        if ui.rect_contains_pointer(Rect::from_center_size(at, Vec2::splat(13.))) {
+            tag(
+                &p,
+                at + vec2(0., 30.),
+                &format!(
+                    "{:.1}, {:.1} mm",
+                    (bore.center.x - b.lo.x) * 1000.,
+                    (b.hi.y - bore.center.y) * 1000.
+                ),
+                &c,
+                false,
+            )
+        }
+    }
+    txt(
+        &p,
+        board.left_center() - vec2(10., 0.),
+        Align2::RIGHT_CENTER,
+        format!("{:.0}", h * 1000.),
+        12.,
+        c.muted,
+    );
+    txt(
+        &p,
+        board.center_bottom() + vec2(0., 18.),
+        Align2::CENTER_CENTER,
+        format!("{:.0} mm", w * 1000.),
+        12.,
+        c.muted,
+    );
+    txt(
+        &p,
+        board.center_bottom() + vec2(0., 43.),
+        Align2::CENTER_CENTER,
+        format!("{} · Ø 2 × 8 mm", tr!("assembly.holes", f.count * 2)),
+        13.,
+        c.ink,
+    );
+}
+
+fn callout(
+    ui: &mut egui::Ui,
+    r: Rect,
+    target: Pos2,
+    at: Pos2,
+    label: &str,
+    selected: bool,
+    id: u8,
+) -> egui::Response {
+    let c = Palette::for_ui(ui);
+    let p = ui.painter_at(r);
+    let col = if selected { c.accent } else { c.ink };
+    let text = p.layout_no_wrap(label.into(), FontId::proportional(12.), col);
+    let size = vec2((text.size().x + 40.).min(r.width() - 8.), 33.);
+    let center = pos2(
+        at.x.clamp(r.left() + size.x * 0.5 + 3., r.right() - size.x * 0.5 - 3.),
+        at.y.clamp(r.top() + 57., r.bottom() - 55.),
+    );
+    let rect = Rect::from_center_size(center, size);
+    let result = ui
+        .interact(
+            rect,
+            ui.make_persistent_id(("panel_pin", id)),
+            Sense::click(),
+        )
+        .accessible_name(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    p.line_segment(
+        [target, center],
+        Stroke::new(2.8, Color32::BLACK.gamma_multiply(0.4)),
+    );
+    p.line_segment([target, center], Stroke::new(1.3, col));
+    p.circle(target, 5., col, Stroke::new(1.4, Color32::WHITE));
+    panel(
+        &p,
+        rect,
+        c.surface,
+        if selected || result.hovered() {
+            c.accent
+        } else {
+            c.border
+        },
+        8,
+    );
+    let q = rect.left_center() + vec2(15., 0.);
+    p.circle(
+        q,
+        7.,
+        if selected {
+            c.accent
+        } else {
+            Color32::TRANSPARENT
+        },
+        Stroke::new(1., if selected { c.accent } else { c.border }),
+    );
+    if selected {
+        p.add(egui::Shape::line(
+            vec![q + vec2(-3., 0.), q + vec2(-1., 2.), q + vec2(3., -2.)],
+            Stroke::new(1.3, c.surface),
+        ));
+    }
+    p.with_clip_rect(rect).galley(
+        rect.left_center() + vec2(27., -text.size().y * 0.5),
+        text,
+        col,
+    );
+    result
+}
+fn panel_targets(
+    ui: &mut egui::Ui,
+    r: Rect,
+    view: &benchup_core::CameraView,
+    p: &mut controls::panels::Picker,
+) {
+    let mut selected = None;
+    let c = Palette::for_ui(ui);
+    tag(
+        &ui.painter_at(r),
+        r.center_top() + vec2(0., 67.),
+        tr!("assembly.hidden_lid"),
+        &c,
+        false,
+    );
+    for w in &p.walls {
+        let Some(pt) = view.project(w.anchor) else {
+            continue;
+        };
+        let point = r.min + vec2(pt.x as f32, pt.y as f32);
+        let delta = point - r.center();
+        let dir = if delta.length() > 1. {
+            delta.normalized()
+        } else {
+            Vec2::Y
+        };
+        let at = point + dir * (r.width() * 0.22).clamp(75., 176.);
+        let res = callout(
+            ui,
+            r,
+            point,
+            at,
+            controls::lid::edge_name(w.edge),
+            p.selected == Some(w.id),
+            w.edge,
+        );
+        if res.hovered() {
+            p.hover = Some(w.id);
+        }
+        if res.clicked() {
+            selected = Some(w.id);
+        }
+    }
+    if let Some(id) = selected {
+        p.select(id);
+    }
+}

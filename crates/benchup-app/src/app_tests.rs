@@ -1050,7 +1050,14 @@ fn planning_tabs_require_a_part_in_both_full_and_compact_layouts() {
             assert_eq!(node.is_disabled(), planning, "{section:?} at {width}");
             let bounds = node.bounds().unwrap();
             h.click(egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, 32.));
-            assert_eq!(h.app.main_section, if planning { MainSection::Shaping } else { section });
+            assert_eq!(
+                h.app.main_section,
+                if planning {
+                    MainSection::Assembly
+                } else {
+                    section
+                }
+            );
         }
         crate::test_ui::add_part(&mut h.app.doc.model);
         let frame = h.frame(vec![], egui::Modifiers::NONE);
@@ -4563,6 +4570,8 @@ fn numbered_section_shortcuts_use_the_top_bar_transitions() {
     assert_eq!(h.app.main_section, MainSection::Shaping);
     assert_eq!(h.app.tool, Tool::Select);
     assert!(h.app.inspector);
+    h.key(Key::Num4);
+    assert_eq!(h.app.main_section, MainSection::Assembly);
     h.key(Key::Num1);
     assert_eq!(h.app.main_section, MainSection::Design);
     assert_eq!(h.app.selected, BTreeSet::from([edge]));
@@ -10191,7 +10200,7 @@ fn sidebar_header_drag_cancels_on_escape_or_release_outside_the_inspector() {
 
 #[test]
 fn inspector_toggle_slides_both_sidebars_and_restores_their_widths() {
-    for stage in [MainSection::Design, MainSection::Joinery, MainSection::Shaping] {
+    for stage in MainSection::NUMBERED {
         let mut h = Harness::new();
         h.app.inspector_layout = Default::default();
         crate::test_ui::add_part(&mut h.app.doc.model);

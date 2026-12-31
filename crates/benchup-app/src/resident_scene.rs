@@ -33,11 +33,33 @@ struct FaceVertex {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
-struct SurfaceVertex {
+pub(super) struct SurfaceVertex {
     grain: [f32; 3],
     finish: [u8; 4],
     direction: [f32; 3],
 }
+impl SurfaceVertex {
+    pub(super) fn at(p: DVec3, surface: Option<FaceMaterial>, direction: Option<(DVec3,DVec3,DVec3,bool)>) -> Self {
+        Self {
+            grain: surface.map_or([0.; 3], |material| material.coordinates(p)),
+            finish: surface.map_or([0; 4], |material| material.params),
+            direction: direction.map_or([0.; 3], |(anchor, along, across, end)| {
+                let delta = (p - anchor) * 10.;
+                [delta.dot(along) as f32, delta.dot(across) as f32, if end { 1. } else { -1. }]
+            }),
+        }
+    }
+}
+
+impl CachedFace {
+    pub(super) fn grain_direction(&self, model: &Model, entities: &EntityCache, face: u64) -> Option<(DVec3,DVec3,DVec3,bool)> {
+        if model.routing_appearance.faces.contains(&face) {return None;}
+        std::iter::successors(entities.parent(face), |id| entities.parent(*id))
+            .find_map(|id| model.objects.get(&id)?.world_grain_axis())
+            .and_then(|axis| self.grain_frame(axis))
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct EdgeInstance {
@@ -688,8 +710,7 @@ impl SceneCache {
         self.image_depth = None;
         let eye = key.camera.eye();
         let toward_eye = (eye - key.camera.target).normalize();
-        let light =
-            (toward_eye * 0.8 - key.camera.right() * 0.45 + key.camera.up() * 0.65).normalize();
+        let light = crate::app::display_scene::FaceLighting::key_direction(&key.camera);
         let appearance = self.resident.hierarchy.as_ref().unwrap().update_with_effects(
             &mut self.resident.appearance,
             key,
@@ -903,13 +924,9 @@ impl Geometry {
                 (cached.triangles.as_slice(), &[][..], None),
                 |glue| (glue.bare.as_slice(), glue.coated.as_slice(), Some(glue.material)),
             );
-            let direction = if key.display.grain_direction && !model.routing_appearance.faces.contains(&face.id) {
-                std::iter::successors(entities.parent(face.id), |id| entities.parent(*id))
-                    .find_map(|id| model.objects.get(&id)?.world_grain_axis())
-                    .and_then(|axis| cached.grain_frame(axis))
-            } else {
-                None
-            };
+            let direction = if key.display.grain_direction {
+                cached.grain_direction(model, entities, face.id)
+            } else { None };
             for (triangle, finish) in bare.iter().map(|triangle| (triangle, finish))
                 .chain(coated.iter().map(|triangle| (triangle, glue)))
             {
@@ -917,14 +934,7 @@ impl Geometry {
                     let surface = finish.filter(|_| !paper);
                     if surface.is_some() || direction.is_some() {
                         material_vertices.resize(vertices.len(), SurfaceVertex::default());
-                        material_vertices.push(SurfaceVertex {
-                            grain: surface.map_or([0.; 3], |material| material.coordinates(p)),
-                            finish: surface.map_or([0; 4], |material| material.params),
-                            direction: direction.map_or([0.; 3], |(anchor, along, across, end)| {
-                                let delta = (p - anchor) * 10.;
-                                [delta.dot(along) as f32, delta.dot(across) as f32, if end { 1. } else { -1. }]
-                            }),
-                        });
+                        material_vertices.push(SurfaceVertex::at(p, surface, direction));
                     }
                     vertices.push(FaceVertex {
                         position: point(p),
@@ -1666,7 +1676,7 @@ mod tests {
             ..Default::default()
         };
         let shared = include_str!("surface_appearance.wgsl");
-        for shader in [include_str!("resident_scene.wgsl"), include_str!("edges.wgsl"), include_str!("agent_robot.wgsl")] {
+        for shader in [include_str!("resident_scene.wgsl"), include_str!("edges.wgsl"), include_str!("agent_robot.wgsl"), include_str!("cnc_view.wgsl")] {
             let effects = include_str!("agent_effects.wgsl");
             let source = format!("{shared}\n{effects}\n{shader}");
             let module = wgsl::parse_str(&source).unwrap();

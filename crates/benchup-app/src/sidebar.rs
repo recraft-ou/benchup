@@ -58,6 +58,8 @@ pub(super) struct InspectorPreferences {
     /// The Cut list stage's own sidebar layout, separate from Design's.
     plan_sidebar: SidebarDocking<plan_stage::Section>,
     plan_options: plan_stage::Preferences,
+    assembly_sidebar: SidebarDocking<assembly_stage::Section>,
+    assembly_options: assembly_stage::Options,
     cnc_sidebar: SidebarDocking<cnc_stage::Section>,
     cnc_angles: Option<[f64; 2]>,
     cnc_selection: bool,
@@ -176,6 +178,8 @@ impl Default for InspectorPreferences {
             drawings_sidebar_version: 1,
             plan_sidebar: Default::default(),
             plan_options: Default::default(),
+            assembly_sidebar: Default::default(),
+            assembly_options: Default::default(),
             cnc_sidebar: Default::default(),
             cnc_angles: None,
             cnc_selection: false,
@@ -492,6 +496,51 @@ mod guide_preference_tests {
         }));
         assert_eq!(moved.areas(InspectorSide::Left), vec![vec![Batch, Parts]]);
         assert_eq!(moved.areas(InspectorSide::Right), vec![vec![Operations, View, Frame]]);
+    }
+
+    #[test]
+    fn assembly_preferences_persist_without_a_model_edit() {
+        let ctx = egui::Context::default();
+        let mut storage = Storage::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.assembly_options, assembly_stage::Options::default());
+        app.assembly.options.angles = Some([0.75, 0.4]);
+        app.assembly.options.mode = assembly_stage::Mode::Motion;
+        let mut options = serde_json::to_value(&app.assembly.options).unwrap();
+        assert_eq!(options["catalog"]["items"].as_array().unwrap().len(),9);
+        options["catalog"]["items"][0]["price"] = serde_json::json!(8.25);
+        for key in ["product_view", "placement_view"] {
+            assert_eq!(options[key]["zoom"], 1.);
+            options[key]["angles"] = serde_json::json!([1.4, 0.2]);
+            options[key]["zoom"] = serde_json::json!(1.8);
+        }
+        options["handle_face"] = serde_json::json!(5);
+        options["handle_alignment"] = serde_json::json!([{"End": 32.0}, {"Start": 18.0}]);
+        options["vertical"] = serde_json::json!(true);
+        options["library_open"] = serde_json::json!(true);
+        options["library_query"] = serde_json::json!("hinge");
+        options["catalog_query"] = serde_json::json!("steel");
+        options["catalog"]["filter"] = serde_json::json!("Lid");
+        options["catalog"]["preferred"][0] = serde_json::json!(2);
+        for (key, value) in [
+            ("lid_step",serde_json::json!(2)), ("lid_edge",serde_json::json!(3)),
+            ("lid_count",serde_json::json!(3)), ("lid_gap",serde_json::json!(35.)),
+            ("lid_limit",serde_json::json!(75.)), ("lid_face",serde_json::json!(1)),
+            ("lid_steel",serde_json::json!(true)), ("lid_model",serde_json::json!(true)),
+            ("lid_shelf",serde_json::json!(true)), ("lid_drill",serde_json::json!(false)),
+        ] {options[key] = value;}
+        app.assembly.options = serde_json::from_value(options).unwrap();
+        app.main_section = MainSection::Assembly;
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(storage.flushed && !app.project.modified);
+        let mut reopened = BenchUpApp::with_document(Document::default(), None, true);
+        reopened.restore_inspector_preferences(&ctx, Some(&storage));
+        assert_eq!(reopened.assembly.options, app.assembly.options);
+        assert_eq!(
+            reopened.assembly_sidebar.saved(),
+            app.assembly_sidebar.saved()
+        );
     }
 
     #[test]
@@ -1640,6 +1689,7 @@ impl BenchUpApp {
             ),
             MainSection::CutList => (cut_list_stage::CutListSection::Parts.key(), OUTLINER_SEARCH_ID),
             MainSection::Cnc => (cnc_stage::Section::Parts.key(), OUTLINER_SEARCH_ID),
+            MainSection::Assembly => (assembly_stage::Section::Parts.key(), OUTLINER_SEARCH_ID),
             MainSection::Plan => (plan_stage::Section::Steps.key(), plan_stage::SEARCH_ID),
             MainSection::Drawings => (drawings::Section::Sheets.key(), drawings::SEARCH_ID),
             MainSection::Estimate => return,
@@ -1713,6 +1763,8 @@ impl BenchUpApp {
         }
         self.plan_sidebar = SidebarLayout::restore_stage(&preferences.plan_sidebar);
         self.plan_options = preferences.plan_options.clone();
+        self.assembly_sidebar = SidebarLayout::restore_stage(&preferences.assembly_sidebar);
+        self.assembly.options = preferences.assembly_options.clone();
         self.cnc_sidebar = SidebarLayout::restore_stage(&preferences.cnc_sidebar);
         self.cnc_angles = preferences.cnc_angles;
         self.cnc_selection = preferences.cnc_selection;
@@ -1998,6 +2050,8 @@ impl BenchUpApp {
             drawings_sidebar_version: 1,
             plan_sidebar: self.plan_sidebar.saved(),
             plan_options: self.plan_options.clone(),
+            assembly_sidebar: self.assembly_sidebar.saved(),
+            assembly_options: self.assembly.options.clone(),
             cnc_sidebar: self.cnc_sidebar.saved(),
             cnc_angles: self.cnc_angles,
             cnc_selection: self.cnc_selection,
@@ -7134,7 +7188,10 @@ fn inspector_header(
         InspectorHeaderAction::AddAtRight => (trailing_edge - 8.).max(title_left),
         _ => trailing_edge,
     };
-    let title = section_label(ui, title);
+    let title = match style.heading_size {
+        Some(size) => crate::theme::semibold_text(title, size),
+        None => section_label(ui, title),
+    };
     let secondary = crate::theme::PartsTextColors::for_ui(ui);
     if divider {
         painter.hline(rect.x_range(), rect.top(), Stroke::new(1., colors.border));
@@ -7162,7 +7219,7 @@ fn inspector_header(
         egui::TextStyle::Button,
     );
     if let Some(detail) = detail_galley {
-        let detail_left = if compact || note.is_some() {
+        let detail_left = if (compact && style.heading_size.is_none()) || note.is_some() {
             title_right - detail.size().x
         } else {
             title_left + galley.size().x + 6.
@@ -7223,6 +7280,7 @@ pub(super) fn inspector_section_with_remove(
                 count: None,
                 note: None,
                 compact: false,
+                heading_size: None,
                 divider: false,
                 flush: false,
             },
@@ -7290,6 +7348,7 @@ fn inspector_section_sized<R>(
         count,
         note: None,
         compact,
+        heading_size: None,
         divider: compact && count.is_some(),
         flush: key == "outliner",
     };
@@ -7303,6 +7362,7 @@ struct SectionStyle<'a> {
     action: InspectorHeaderAction,
     count: Option<usize>,
     note: Option<&'a str>,
+    heading_size: Option<f32>,
     compact: bool,
     divider: bool,
     /// Uses tighter spacing for lists that draw their own rows.

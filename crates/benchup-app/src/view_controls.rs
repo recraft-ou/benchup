@@ -581,7 +581,7 @@ impl BenchUpApp {
                 )
                 .clicked()
             {
-                self.fit_viewport_bounds(self.doc.model.bounds());
+                self.fit_viewport_bounds(self.viewport_model_bounds());
             }
             ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
                 if ui
@@ -600,7 +600,7 @@ impl BenchUpApp {
             .clicked()
         {
             self.doc.camera = Camera::default();
-            self.fit_viewport_bounds(self.doc.model.bounds());
+            self.fit_viewport_bounds(self.viewport_model_bounds());
         }
         if before != self.doc.camera {
             self.camera_changed(ui.ctx());

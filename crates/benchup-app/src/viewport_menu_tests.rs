@@ -582,3 +582,397 @@ fn relational_pick_birdhouse_menu_keeps_stock_edge_on_machined_boards() {
         assert_eq!(h.app.picked_part_edge, Some((owner, id)));
     }
 }
+
+#[test]
+fn assembly_shares_design_viewport_controls_and_keeps_its_camera() {
+    let mut h = Harness::new();
+    let design_camera = h.app.doc.camera.clone();
+    let labels = [
+        tr!("sidebar.display"),
+        tr!("sidebar.units"),
+        tr!("sidebar.grid"),
+        tr!("view_controls.camera"),
+        tr!("app.toggle_model_inspector_tab"),
+    ];
+    let design = labels.map(|label| accessible_control_position(&mut h, label));
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let assembly = labels.map(|label| accessible_control_position(&mut h, label));
+    for (a, b) in assembly.into_iter().zip(design) {
+        assert!((a.y - b.y).abs() < 1.);
+        assert!(((a.x - assembly[4].x) - (b.x - design[4].x)).abs() < 1.);
+    }
+    let open = h.app.inspector;
+    h.click(assembly[4]);
+    assert_eq!(h.app.inspector, !open);
+    let camera = h.app.doc.camera.clone();
+    h.app.doc.camera.yaw += 0.43;
+    h.app.switch_main_section(MainSection::Design, &h.ctx);
+    assert_eq!(h.app.doc.camera, design_camera);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    assert_eq!(h.app.doc.camera.yaw, camera.yaw + 0.43);
+}
+
+#[test]
+fn assembly_stage_toggle_precedes_the_camera_and_preserves_the_selected_handle() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    let mut handle = benchup_core::assembly::Fitting { part: 346, ..Default::default() };
+    handle.set_product(benchup_core::assembly::Kind::Pull, false);
+    handle.front = benchup_core::assembly::Fitting::TOP;
+    let id = h.app.doc.model.set_fitting(None, Some(handle)).unwrap();
+    let applied = h.app.doc.model.fittings[&id].clone();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let output = h.frame(vec![], Modifiers::NONE);
+    let drilling = text_position(&output, tr!("assembly.drilling"));
+    let interact = text_position(&output, tr!("assembly.interact"));
+    assert!(h.app.tool_rail_rect(h.app.viewport).unwrap().contains(interact));
+    assert_eq!(h.app.viewport_tool_label(Tool::Select), tr!("assembly.interact"));
+    let camera = text_position(&output, tr!("viewports.three_d"));
+    assert!(drilling.x < camera.x && (drilling.y - camera.y).abs() < 2.);
+    assert!(find_text_position(&output, tr!("assembly.in_project")).is_none());
+    assert!(text_position(&output, &tr!("assembly.in_project").to_uppercase()).x < h.app.viewport.left());
+    let fixed = h.at(DVec3::new(0.15, 0.10, 0.14));
+    assert_eq!(hover(&mut h, fixed).platform_output.cursor_icon, egui::CursorIcon::Default);
+    assert!(find_text_position(&output, tr!("assembly.select_or_add")).is_none());
+    let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    h.app.main_section = MainSection::Joinery;
+    assert_eq!(Some(rail), h.app.tool_rail_rect(h.app.viewport));
+    h.app.main_section = MainSection::Assembly;
+    h.click(rail.right_center() - egui::vec2(32.,0.));
+    assert_eq!(h.app.assembly.navigation(),Some(Tool::Orbit));
+    h.click(drilling);
+    assert!(h.app.assembly.show_pattern());
+    let sheet = h.frame(vec![], Modifiers::NONE);
+    assert!(find_text_position(&sheet, tr!("viewports.three_d")).is_none());
+    assert!(h.app.tool_rail_rect(h.app.viewport).is_none());
+    h.click(camera);
+    assert!(h.app.assembly.show_pattern());
+    h.click(text_position_in(&sheet, tr!("assembly.hardware"), h.app.viewport));
+    assert!(!h.app.assembly.show_pattern());
+    assert_eq!(h.app.assembly.navigation(),Some(Tool::Orbit));
+    assert_eq!(applied, h.app.doc.model.fittings[&id]);
+}
+
+#[test]
+fn assembly_stage_list_keeps_saved_handle_separate_and_removes_only_its_own_drills() {
+    use benchup_core::assembly::{Fitting,Kind};
+    let mut h=Harness::new();
+    h.app.doc=crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    let mut pull=Fitting{part:346,..Default::default()};
+    pull.set_product(Kind::Pull,true);
+    pull.front=Fitting::TOP;
+    let model=&mut h.app.doc.model;
+    let id=model.set_fitting(None,Some(pull)).unwrap();
+    let mut lid=Fitting{part:346,lid:true,limit:90.,offset:45.,..Default::default()};
+    lid.lid_edge(model,0);
+    let hinges=model.set_fitting(None,Some(lid)).unwrap();
+    let saved=model.fittings.clone();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly,&h.ctx);
+    let tap=|h:&mut Harness,key:&str|{
+        h.frame(vec![],Modifiers::NONE);
+        let frame=h.frame(vec![],Modifiers::NONE);
+        h.click(text_position(&frame,key));
+    };
+    tap(&mut h,tr!("router.edit"));
+    tap(&mut h,tr!("drawings.vertical"));
+    assert!(h.app.assembly.can_move_lid());
+    h.app.assembly.set_endpoint(true);
+    assert!(h.app.assembly.at_endpoint(true));
+    assert!(h.app.assembly.dialog_open());
+    assert_eq!(h.app.doc.model.fittings,saved);
+    tap(&mut h,tr!("common.cancel"));
+    assert_eq!(h.app.doc.model.fittings,saved);
+    tap(&mut h,tr!("router.edit"));
+    tap(&mut h,tr!("drawings.vertical"));
+    tap(&mut h,tr!("common.apply"));
+    assert!(h.app.doc.model.fittings[&id].vertical);
+    tap(&mut h,tr!("common.remove"));
+    tap(&mut h,tr!("assembly.remove_project"));
+    assert!(!h.app.doc.model.fittings.contains_key(&id));
+    assert_eq!(h.app.doc.model.fittings[&hinges],saved[&hinges]);
+    assert_eq!(h.app.doc.model.drills().len(),saved[&hinges].holes.len());
+    h.app.undo(&h.ctx,false);
+    assert!(h.app.doc.model.fittings.contains_key(&id));
+}
+
+fn start_lid_assembly(h: &mut Harness, initial: &egui::FullOutput) {
+    let add = format!("+  {}", tr!("assembly.add_assembly"));
+    h.click(text_position(initial, &add));
+    h.frame(vec![], Modifiers::NONE);
+    let menu = h.frame(vec![], Modifiers::NONE);
+    h.click(text_position(&menu, tr!("assembly.lift")));
+    h.frame(vec![], Modifiers::NONE);
+}
+
+#[test]
+fn assembly_stage_empty_inspector_returns_when_a_new_assembly_is_cancelled() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    let empty = |h: &mut Harness| {
+        h.frame(vec![], Modifiers::NONE);
+        let frame = h.frame(vec![], Modifiers::NONE);
+        let viewport = h.app.viewport;
+        let heading = text_position(&frame, tr!("app.nothing_selected"));
+        let subtitle = text_position(&frame, tr!("assembly.select_or_add"));
+        assert!(heading.x > viewport.right() && subtitle.x > viewport.right());
+        assert!(heading.y < subtitle.y);
+        assert!(text_position(&frame, tr!("assembly.manage")).x < viewport.left());
+        for label in [tr!("assembly.lid_add"), tr!("assembly.add_assembly"), "Lid"] {
+            assert!(find_text_position(&frame, label).is_none(), "{label}");
+        }
+        frame
+    };
+    let initial = empty(&mut h);
+    start_lid_assembly(&mut h, &initial);
+    let draft = h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.assembly.dialog_open());
+    assert!(h.app.doc.model.fittings.is_empty());
+    assert!(find_text_position(&draft, tr!("assembly.which_model")).is_some());
+    h.click(menu_text_position(&draft, tr!("common.cancel")));
+    assert!(h.app.doc.model.fittings.is_empty());
+    empty(&mut h);
+}
+
+#[test]
+fn assembly_stage_lid_select_moves_the_lid_without_orbiting() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let initial = h.frame(vec![], Modifiers::NONE);
+    assert!(!h.app.assembly.can_switch_view());
+    start_lid_assembly(&mut h, &initial);
+    assembly_wizard_tap(&mut h, tr!("assembly.continue"));
+    assembly_wizard_tap(&mut h, tr!("assembly.install"));
+    assert!(h.app.doc.model.fittings.is_empty());
+    assembly_wizard_tap(&mut h, tr!("assembly.add_assembly"));
+    assert!(!h.app.assembly.dialog_open());
+    assert_eq!(h.app.doc.model.fittings.len(), 1);
+    h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.assembly.is_lid());
+    assert_eq!(h.app.assembly.navigation(), Some(Tool::Select));
+    let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    h.app.main_section = MainSection::Joinery;
+    assert_eq!(Some(rail), h.app.tool_rail_rect(h.app.viewport));
+    h.app.main_section = MainSection::Assembly;
+
+    let drag = |h: &mut Harness, start: Pos2, delta: Vec2| {
+        h.pointer(start, PointerButton::Primary, true, false);
+        for i in 1..=3 {
+            h.frame(vec![Event::PointerMoved(start + delta * (i as f32 / 3.))], Modifiers::NONE);
+        }
+        h.pointer(start + delta, PointerButton::Primary, false, false);
+    };
+    let camera = h.app.doc.camera.clone();
+    let background = h.app.viewport.left_center() + egui::vec2(32., 0.);
+    let saved = hover(&mut h, background);
+    assert!(find_text_position(&saved, tr!("assembly.in_project")).is_none());
+    assert_eq!(saved.platform_output.cursor_icon, egui::CursorIcon::Default);
+    let sideways = egui::vec2(60., 0.);
+    drag(&mut h, background, sideways);
+    assert_eq!(h.app.doc.camera, camera);
+
+    h.app.assembly.set_endpoint(false);
+    let lid = h.at(DVec3::new(0.15, 0.10, 0.14));
+    let side = h.at(DVec3::new(0.15, 0., 0.06));
+    assert_eq!(hover(&mut h, lid).platform_output.cursor_icon, egui::CursorIcon::None);
+    assert_eq!(hover(&mut h, side).platform_output.cursor_icon, egui::CursorIcon::Default);
+    h.click(lid);
+    h.frame(vec![], Modifiers::NONE);
+    assert!(!h.app.assembly.at_endpoint(false));
+    h.app.assembly.set_endpoint(false);
+    drag(&mut h, lid, egui::vec2(0., -210.));
+    assert!(!h.app.assembly.at_endpoint(false));
+    assert_eq!(h.app.doc.camera, camera);
+
+    h.click(rail.right_center() - egui::vec2(32., 0.));
+    assert_eq!(h.app.assembly.navigation(), Some(Tool::Orbit));
+    assert_eq!(hover(&mut h, background).platform_output.cursor_icon, egui::CursorIcon::None);
+    drag(&mut h, background, sideways);
+    assert_ne!(h.app.doc.camera, camera);
+    h.click(rail.left_center() + egui::vec2(32., 0.));
+    assert_eq!(h.app.assembly.navigation(), Some(Tool::Select));
+    let rotated = h.app.doc.camera.clone();
+    drag(&mut h, background, sideways);
+    assert_eq!(h.app.doc.camera, rotated);
+}
+
+#[test]
+fn assembly_stage_zoom_keeps_design_projection_and_lid_pickable() {
+    use benchup_core::Projection;
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        let mut h = Harness::new();
+        h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+        h.app.changed(&h.ctx);
+        h.app.doc.camera.projection = projection;
+        h.app.doc.camera.yaw = -0.83;
+        h.app.doc.camera.pitch = 0.5;
+        h.app.doc.camera.fov = 0.72;
+        h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+        h.frame(vec![], Modifiers::NONE);
+        h.frame(vec![], Modifiers::NONE);
+        h.app.assembly.set_endpoint(false);
+        let top = DVec3::new(0.15, 0.10, 0.14);
+        let anchor = h.at(top);
+        for _ in 0..5 {
+            let previous = h.app.doc.camera.distance;
+            h.app.zoom_camera_at(-350., anchor);
+            h.frame(vec![], Modifiers::NONE);
+            let camera = &h.app.doc.camera;
+            assert!(camera.distance > previous);
+            assert_eq!(camera.projection, projection);
+            assert_eq!((camera.yaw, camera.pitch, camera.fov), (-0.83, 0.5, 0.72));
+            assert!(h.at(top).distance(anchor) < 0.1);
+            let ray = camera.ray(dv(anchor - h.app.viewport.min), dv(h.app.viewport.size()));
+            let (_, point) = h.app.assembly.hit(ray).unwrap();
+            assert!(point.distance(top) < 0.0001);
+        }
+    }
+}
+
+fn assembly_wizard_tap(h: &mut Harness, text: &str) {
+    h.frame(vec![], Modifiers::NONE);
+    let frame = h.frame(vec![], Modifiers::NONE);
+    h.click(menu_text_position(&frame, text));
+}
+
+#[test]
+fn assembly_stage_wizard_adds_handle_and_drills_only_on_confirmation() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    let holes = h.app.doc.model.drills().len();
+    let tap = assembly_wizard_tap;
+    tap(&mut h, &format!("+  {}", tr!("assembly.add_assembly")));
+    tap(&mut h, tr!("assembly.straight_pull"));
+    tap(&mut h, tr!("cutting_view.parts"));
+    tap(&mut h, tr!("assembly.install"));
+    tap(&mut h, tr!("app.model"));
+    tap(&mut h, tr!("assembly.install"));
+    assert!(h.app.doc.model.fittings.is_empty());
+    assert_eq!(h.app.doc.model.drills().len(), holes);
+    tap(&mut h, tr!("assembly.add_assembly"));
+    assert!(!h.app.assembly.dialog_open());
+    assert_eq!(h.app.doc.model.fittings.len(), 1);
+    let handle = h.app.doc.model.fittings.values().next().unwrap();
+    assert_eq!(handle.front, benchup_core::assembly::Fitting::TOP);
+    assert_eq!(handle.holes.len(), 2);
+    assert_eq!(h.app.doc.model.drills().len(), holes + 2);
+    h.frame(vec![], Modifiers::NONE);
+    let saved = h.frame(vec![], Modifiers::NONE);
+    assert!(find_text_position(&saved, &tr!("assembly.adding").to_uppercase()).is_none());
+    assert!(find_text_position(&saved, tr!("assembly.project_now")).is_none());
+    assert!(find_text_position(&saved, tr!("assembly.edit")).is_none());
+    tap(&mut h, tr!("router.edit"));
+    h.frame(vec![], Modifiers::NONE);
+    let edit = h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.assembly.dialog_open());
+    assert!(find_text_position(&edit, tr!("assembly.mount_face")).is_some());
+    assert!(find_text_position(&edit, &tr!("assembly.editing").to_uppercase()).is_none());
+    tap(&mut h, tr!("common.apply"));
+    assert!(!h.app.assembly.dialog_open());
+    assert_eq!(h.app.doc.model.fittings.len(), 1);
+    assert_eq!(h.app.doc.model.drills().len(), holes + 2);
+}
+
+#[test]
+fn assembly_stage_edit_lid_starts_on_placement_and_keeps_configuration_usable() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    let model = &mut h.app.doc.model;
+    let mut lid = benchup_core::assembly::Fitting {
+        part: 346, lid: true, limit: 90., offset: 45., ..Default::default()
+    };
+    lid.lid_edge(model, 0);
+    let id = model.set_fitting(None, Some(lid)).unwrap();
+    let saved = model.fittings.clone();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    let tap = assembly_wizard_tap;
+    let sidebar = |h: &mut Harness| {
+        h.frame(vec![], Modifiers::NONE);
+        let frame = h.frame(vec![], Modifiers::NONE);
+        for label in [tr!("assembly.edit"), tr!("assembly.lid_edit"), tr!("assembly.project_now")] {
+            assert!(find_text_position(&frame, label).is_none(), "{label}");
+        }
+        assert!(find_text_position(&frame, &tr!("assembly.editing").to_uppercase()).is_none());
+        frame
+    };
+    sidebar(&mut h);
+    tap(&mut h, tr!("router.edit"));
+    assert!(h.app.assembly.dialog_open());
+    tap(&mut h, "60°");
+    assert_eq!(h.app.doc.model.fittings, saved);
+    tap(&mut h, tr!("common.cancel"));
+    assert_eq!(h.app.doc.model.fittings, saved);
+    sidebar(&mut h);
+    tap(&mut h, tr!("router.edit"));
+    tap(&mut h, tr!("app.model"));
+    tap(&mut h, tr!("cutting_view.parts"));
+    tap(&mut h, tr!("assembly.install"));
+    tap(&mut h, "75°");
+    tap(&mut h, tr!("common.apply"));
+    assert!(!h.app.assembly.dialog_open());
+    assert_eq!(h.app.doc.model.fittings.len(), 1);
+    assert_eq!(h.app.doc.model.fittings[&id].limit, 75.);
+    assert_eq!(h.app.doc.model.drills().len(), saved[&id].holes.len());
+    tap(&mut h, tr!("assembly.lid_open"));
+    tap(&mut h, "60°");
+    let frame = sidebar(&mut h);
+    assert!(text_position(&frame, tr!("common.apply")).x > h.app.viewport.right());
+    tap(&mut h, tr!("common.apply"));
+    assert_eq!(h.app.doc.model.fittings[&id].limit, 60.);
+    sidebar(&mut h);
+}
+
+#[test]
+fn assembly_stage_wizard_stays_behind_settings_and_requires_the_missing_panel() {
+    let mut h = Harness::new();
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    let visible = |h: &mut Harness| {
+        h.frame(vec![], Modifiers::NONE);
+        h.frame(vec![], Modifiers::NONE)
+    };
+    let tap = |h: &mut Harness, text: &str| {
+        let frame = visible(h);
+        h.click(menu_text_position(&frame, text));
+    };
+    tap(&mut h, &format!("+  {}", tr!("assembly.add_assembly")));
+    tap(&mut h, tr!("assembly.swing_door"));
+    let model = visible(&mut h);
+    let link = menu_text_position(&model, tr!("assembly.manage"));
+    let before = hover(&mut h, link);
+    let title = text_position(&before, tr!("assembly.which_model"));
+    h.click(link);
+    let nested = visible(&mut h);
+    assert!(h.app.settings_open);
+    assert_eq!(h.app.general_settings.section, settings::Section::Hardware);
+    // The centered egui area can round to an adjacent pixel on a layout pass.
+    assert!(text_position(&nested, tr!("assembly.which_model")).distance(title) <= 1.);
+    h.key(Key::Escape);
+    assert!(!h.app.settings_open);
+    assert!(h.app.assembly.dialog_open());
+    assert!(text_position(&visible(&mut h), tr!("assembly.which_model")).distance(title) <= 1.);
+    tap(&mut h, tr!("assembly.continue"));
+    let parts = visible(&mut h);
+    assert!(find_text_position(&parts, tr!("assembly.complete_parts")).is_none());
+    tap(&mut h, tr!("assembly.install"));
+    let warning = visible(&mut h);
+    assert!(find_text_position(&warning, tr!("assembly.complete_parts")).is_some());
+    assert!(find_text_position(&warning, tr!("assembly.support")).is_some());
+    tap(&mut h, "Bottom");
+    tap(&mut h, tr!("assembly.continue"));
+    let placement = visible(&mut h);
+    assert!(find_text_position(&placement, tr!("assembly.facing")).is_some());
+    assert!(find_text_position(&placement, tr!("assembly.complete_parts")).is_none());
+}

@@ -2,6 +2,26 @@
 use super::*;
 use benchup_core::{LengthFormat, LengthUnit, UnitSettings};
 
+/// Both retained and projected viewports use the same lattice, fade and axes.
+pub(super) fn paint_references(
+    mesh: &mut renderer::Mesh,
+    ui: &egui::Ui,
+    camera: &Camera,
+    display: &benchup_core::DisplaySettings,
+    size: DVec2,
+    bounds: Option<(DVec3, DVec3)>,
+) {
+    if display.grid {
+        let colors = GridPalette::for_ui(ui);
+        let fade = bounds.filter(|_| display.grid_fade_beyond_model);
+        for line in visible_lines(camera, display, size, fade) {
+            let color = if line.major { colors.major } else { colors.minor };
+            mesh.background_grid_line(line.points, line.opacity, line.major, color);
+        }
+    }
+    mesh.world_axes(camera, display);
+}
+
 /// Minor spacing in metres and the number of intervals between major lines.
 fn automatic_grid(camera: &Camera, units: UnitSettings) -> (f64, i64) {
     let target = camera.distance / 15.;

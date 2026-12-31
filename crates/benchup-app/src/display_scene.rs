@@ -31,16 +31,19 @@ pub(crate) struct FaceLighting {
 }
 
 impl FaceLighting {
+    pub(crate) fn key_direction(camera: &Camera) -> DVec3 {
+        let toward_eye = (camera.eye() - camera.target).normalize();
+        (toward_eye * 0.8 - camera.right() * 0.45 + camera.up() * 0.65).normalize()
+    }
+
     pub(super) fn new(camera: &Camera) -> Self {
         let eye = camera.eye();
         let toward_eye = (eye - camera.target).normalize();
-        let right = camera.right();
-        let up = camera.up();
         Self {
             eye,
             parallel: (camera.projection == benchup_core::Projection::Parallel)
                 .then_some(toward_eye),
-            direction: (toward_eye * 0.8 - right * 0.45 + up * 0.65).normalize(),
+            direction: Self::key_direction(camera),
         }
     }
 

@@ -97,7 +97,7 @@
   if (variant === "dropdown") {
     const menu = document.createElement("div");
     menu.className = "stage-menu";
-    menu.innerHTML = `<button class="stagex stage-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span class="n">4</span><span class="lbl">Preparation</span><span class="sub"></span><span class="chev">${iconTag("chevronDown", 14)}</span></button><div class="stage-pop" role="menu"></div>`;
+    menu.innerHTML = `<button class="stagex stage-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span class="n">${find("Assembly") ? 5 : 4}</span><span class="lbl">Preparation</span><span class="sub"></span><span class="chev">${iconTag("chevronDown", 14)}</span></button><div class="stage-pop" role="menu"></div>`;
     nav.appendChild(menu);
     const trigger = menu.querySelector(".stage-trigger");
     const pop = menu.querySelector(".stage-pop");

@@ -3177,12 +3177,29 @@ impl BenchUpApp {
     }
 
     pub(super) fn parts_add_menu(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let label = tr!("outliner.place_component");
-        let button = header_add_button(ui, rect, "parts_add", label, self.component_library_open);
+        self.component_library_open = Self::add_library_menu(
+            ui,
+            rect,
+            "parts_add",
+            tr!("outliner.place_component"),
+            self.component_library_open,
+            |ui, height, focus| self.component_library(ui, height, focus),
+        );
+    }
+
+    pub(in crate::app) fn add_library_menu(
+        ui: &mut egui::Ui,
+        rect: Rect,
+        salt: &'static str,
+        label: &'static str,
+        was_open: bool,
+        contents: impl FnOnce(&mut egui::Ui, f32, bool),
+    ) -> bool {
+        let button = header_add_button(ui, rect, salt, label, was_open);
         if !button.enabled() {
-            return;
+            return false;
         }
-        let mut open = self.component_library_open ^ button.clicked();
+        let mut open = was_open ^ button.clicked();
         let focus_search = button.clicked() && open && !ui.input(|i| i.has_touch_screen());
         let screen = ui.ctx().content_rect();
         let width = (screen.width() - 36.).clamp(1., 336.);
@@ -3195,9 +3212,64 @@ impl BenchUpApp {
             .accessible_name(label)
             .show(|ui| {
                 ui.set_width(width);
-                self.component_library(ui, (screen.height() * 0.48).min(320.), focus_search);
+                contents(ui, (screen.height() * 0.48).min(320.), focus_search);
             });
-        self.component_library_open = open;
+        open
+    }
+
+    pub(in crate::app) fn library_search(
+        ui: &mut egui::Ui,
+        hint: &'static str,
+        query: &mut String,
+        focus_search: bool,
+    ) -> egui::Response {
+        let colors = crate::theme::ControlPalette::for_ui(ui);
+        let clear_slot = egui::IdSalt::new("clear_component_search");
+        let field = list_section::search_field(
+            ui,
+            hint,
+            egui::TextEdit::singleline(&mut *query)
+                .return_key(None)
+                .suffix(
+                    egui::Atom::custom(clear_slot, Vec2::splat(24.))
+                        .atom_align(Align2::CENTER_CENTER),
+                ),
+        );
+        let clear_rect = field.rect(clear_slot);
+        let mut search = field.response.accessible_name(hint);
+        if !query.is_empty()
+            && let Some(rect) = clear_rect
+        {
+            let label = tr!("common.clear_search");
+            let icon = egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
+                icons::sized_line_icon(
+                    ui.painter(),
+                    args.rect.center(),
+                    "close",
+                    colors.muted,
+                    20.,
+                );
+            });
+            if ui
+                .place(
+                    rect,
+                    egui::Button::new(icon)
+                        .frame_when_inactive(false)
+                        .corner_radius(6),
+                )
+                .accessible_name(label)
+                .on_hover_text(label)
+                .clicked()
+            {
+                query.clear();
+                search.mark_changed();
+                search.request_focus();
+            }
+        }
+        if focus_search {
+            search.request_focus();
+        }
+        search
     }
 
     fn component_library(&mut self, ui: &mut egui::Ui, list_height: f32, focus_search: bool) {
@@ -3228,46 +3300,12 @@ impl BenchUpApp {
 
         ui.text_small(RichText::new(tr!("outliner.component_placement_help")).color(colors.muted));
         ui.add_space(8.);
-        let hint = tr!("sidebar.search_components");
-        let clear_slot = egui::IdSalt::new("clear_component_search");
-        let field = list_section::search_field(
+        let search = Self::library_search(
             ui,
-            hint,
-            egui::TextEdit::singleline(&mut self.component_filter)
-                .return_key(None)
-                .suffix(
-                    egui::Atom::custom(clear_slot, Vec2::splat(24.))
-                        .atom_align(Align2::CENTER_CENTER),
-                ),
+            tr!("sidebar.search_components"),
+            &mut self.component_filter,
+            focus_search,
         );
-        let clear_rect = field.rect(clear_slot);
-        let mut search = field.response.accessible_name(hint);
-        if !self.component_filter.is_empty()
-            && let Some(rect) = clear_rect
-        {
-            let label = tr!("common.clear_search");
-            let icon = egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
-                icons::sized_line_icon(ui.painter(), args.rect.center(), "close", colors.muted, 20.);
-            });
-            if ui
-                .place(
-                    rect,
-                    egui::Button::new(icon)
-                        .frame_when_inactive(false)
-                        .corner_radius(6),
-                )
-                .accessible_name(label)
-                .on_hover_text(label)
-                .clicked()
-            {
-                self.component_filter.clear();
-                search.mark_changed();
-                search.request_focus();
-            }
-        }
-        if focus_search {
-            search.request_focus();
-        }
         ui.add_space(4.);
         ui.separator();
 
@@ -3322,9 +3360,17 @@ impl BenchUpApp {
     }
 
     pub(in crate::app) fn parts_search_input(&mut self) -> ListSearch<'_> {
-        ListSearch::new(OUTLINER_SEARCH_ID, tr!("design.find_part"), &mut self.outliner_filter)
-            .with_focus(std::mem::take(&mut self.focus_outliner_search))
-            .with_help(tr!("outliner.find_groups_and_components_at_any_depth_by"))
+        ListSearch::new(
+            OUTLINER_SEARCH_ID,
+            if self.main_section == MainSection::Assembly {
+                tr!("assembly.search")
+            } else {
+                tr!("design.find_part")
+            },
+            &mut self.outliner_filter,
+        )
+        .with_focus(std::mem::take(&mut self.focus_outliner_search))
+        .with_help(tr!("outliner.find_groups_and_components_at_any_depth_by"))
     }
 
     #[cfg(test)]
