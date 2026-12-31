@@ -2,68 +2,6 @@
 use super::*;
 use catalog::{Family, Item};
 
-pub(super) fn face_name(face: u8) -> &'static str {
-    match face {
-        1 => tr!("core.camera.right"),
-        2 => tr!("core.camera.back"),
-        3 => tr!("core.camera.left"),
-        Fitting::TOP => tr!("core.camera.top"),
-        Fitting::BOTTOM => tr!("core.camera.bottom"),
-        _ => tr!("core.camera.front"),
-    }
-}
-
-fn handle_faces(ui: &mut egui::Ui, face: &mut u8) {
-    let c = Palette::for_ui(ui);
-    ui.text_weak(tr!("assembly.mount_face"));
-    for row in [[0, 1, Fitting::TOP], [2, 3, Fitting::BOTTOM]] {
-        ui.columns(3, |cols| {
-            for (ui, side) in cols.iter_mut().zip(row) {
-                let label = face_name(side);
-                let selected = side == *face;
-                let (r, response) = hit(ui, vec2(ui.available_width(), 34.), label);
-                let p = ui.painter_at(r);
-                let hot = selected || response.hovered();
-                panel(
-                    &p,
-                    r,
-                    if selected {
-                        c.accent.gamma_multiply(0.12)
-                    } else if hot {
-                        c.hovered
-                    } else {
-                        Color32::TRANSPARENT
-                    },
-                    if hot { c.accent } else { c.border },
-                    7,
-                );
-                // Support diagrams index the wall opposite the cabinet front.
-                let wall = if side < 4 { (side + 2) % 4 } else { side };
-                let ink = if hot { c.accent } else { c.ink };
-                panels::diagram(
-                    &p,
-                    Rect::from_center_size(r.left_center() + vec2(20., 0.), vec2(24., 22.)),
-                    wall,
-                    None,
-                    ink,
-                    c.muted,
-                );
-                txt(
-                    &p,
-                    r.left_center() + vec2(39., 0.),
-                    Align2::LEFT_CENTER,
-                    label,
-                    12.5,
-                    ink,
-                );
-                if response.clicked() {
-                    *face = side;
-                }
-            }
-        });
-    }
-}
-
 #[derive(Clone)]
 pub(in crate::app::assembly_stage) struct Wizard {
     f: Fitting,
@@ -180,28 +118,6 @@ impl Wizard {
             }
         }
         first.is_none()
-    }
-
-    fn remember(&self, options: &mut Options) {
-        let f = &self.f;
-        if let Some(id) = self.selected {
-            *options.catalog.preference(Family::of(f)) = Some(id);
-        }
-        if f.lid {
-            options.lid_edge = f.front;
-            options.lid_steel = f.alternate;
-            options.lid_count = f.count;
-            options.lid_gap = f.offset;
-            options.lid_drill = f.drill;
-            options.lid_limit = f.limit;
-        } else {
-            options.kind = f.kind;
-            if f.kind != Pull {
-                options.front = f.front;
-            }
-            options.right = f.right;
-            options.alternate[f.kind as usize] = f.alternate;
-        }
     }
 
     fn navigate(&mut self, m: &Model, step: usize) {
@@ -572,7 +488,7 @@ impl Wizard {
                 } else {
                     tr!("assembly.facing")
                 },
-                face_name(self.f.front)
+                placement::face_name(self.f.front)
             )
         };
         let Some(id) = self.preview.placement(
@@ -608,89 +524,6 @@ impl Wizard {
             self.choose_part(m, id);
         }
         ui.ctx().request_repaint();
-    }
-    fn placement(&mut self, ui: &mut egui::Ui, m: &Model, curr: &str) {
-        ui.spacing_mut().item_spacing.x = 6.;
-        let f = &mut self.f;
-        let (title, sub) = product(f);
-        ui.text_strong(title);
-        ui.text_weak(sub);
-        ui.separator();
-        if f.lid {
-            panels::angles(ui, &mut f.limit);
-            if let Some(b) = f.bounds(m, f.part) {
-                let max = f.max_lid_count(b);
-                inspector_field(ui, "lid_count", tr!("estimate_pdf.quantity"), |ui| {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 54.).max(24.);
-                    ui.control_slider(egui::Slider::new(&mut f.count, 2..=max).integer())
-                });
-                let range = f.min_lid_offset()..=f.max_lid_offset(b);
-                f.offset = f.offset.clamp(*range.start(), *range.end());
-                inspector_field(ui, "lid_offset", tr!("assembly.lid_end"), |ui| {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 80.).max(24.);
-                    ui.control_slider(
-                        egui::Slider::new(&mut f.offset, range)
-                            .suffix(" mm")
-                            .max_decimals(0)
-                            .step_by(1.),
-                    )
-                });
-            }
-        } else {
-            if f.kind == Pull {
-                let previous = f.front;
-                handle_faces(ui, &mut f.front);
-                if previous != f.front
-                    && let Some(b) = f.bounds(m, f.part)
-                {
-                    handle::fit_to_face(f, b);
-                }
-                handle::controls(ui, m, f);
-            } else {
-                ui.text_weak(tr!("assembly.facing"));
-                ui.horizontal_wrapped(|ui| {
-                    for (i, dir) in ["↓", "→", "↑", "←"].into_iter().enumerate() {
-                        let text = face_name(i as u8);
-                        ui.selectable_value(&mut f.front, i as u8, format!("{dir} {text}"));
-                    }
-                });
-                if f.kind == Hinge {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut f.right, false, tr!("assembly.leftedge"));
-                        ui.selectable_value(&mut f.right, true, tr!("assembly.rightedge"));
-                    });
-                    hinge_placement(ui, f);
-                } else {
-                    number(ui, tr!("app.offset"), &mut f.offset, 4., 2000., " mm");
-                }
-                if f.kind == Slide {
-                    number(ui, tr!("app.height"), &mut f.rise, -3000., 3000., " mm");
-                }
-            }
-            if f.max_travel() > 0. {
-                let max = f.max_travel();
-                let suffix = unit(f);
-                number(ui, tr!("assembly.limit"), &mut f.limit, 1., max, suffix);
-            }
-        }
-        ui.checkbox(&mut f.drill, tr!("assembly.drill"));
-        ui.separator();
-        if f.lid {
-            ui.text_weak(format!(
-                "{} · {}",
-                tr!("assembly.support"),
-                panels::panel_name(f.front)
-            ));
-        }
-        number(
-            ui,
-            &tr!("estimate_pdf.unit_price", currency::code(curr)),
-            &mut f.unit_price,
-            0.,
-            1e7,
-            "",
-        );
-        lid::stat(ui, tr!("assembly.lid_estimate"), cost(curr, f.cost()));
     }
 }
 // List and viewport use the same candidates, including the active search.
@@ -907,8 +740,8 @@ impl BenchUpApp {
                             &mut a.options,
                             settings,
                         );
-                        if w.phase == 2 && w.f.kind == Pull {
-                            handle::diagram(ui, m, &mut w.f);
+                        if w.phase == 2 {
+                            placement::diagram(ui, m, &mut w.f);
                         }
                     } else if w.phase == 0 {
                         ui.text_strong(tr!("assembly.which_model"));
@@ -975,7 +808,11 @@ impl BenchUpApp {
                     } else if w.phase == 1 {
                         w.parts_ui(ui, m, &settings.stock)
                     } else {
-                        w.placement(ui, m, curr);
+                        let (title, sub) = product(&w.f);
+                        ui.text_strong(title);
+                        ui.text_weak(sub);
+                        ui.separator();
+                        placement::fields(ui, m, &mut w.f, curr);
                     }
                 };
                 ui.spacing_mut().item_spacing.x = 20.;
@@ -1045,7 +882,9 @@ impl BenchUpApp {
             } else {
                 let previous_error = a.error.take();
                 if self.commit_fitting(ctx, w.owner, &w.f, false) {
-                    w.remember(&mut self.assembly.options);
+                    if let Some(id) = w.selected {
+                        *self.assembly.options.catalog.preference(family) = Some(id);
+                    }
                     ctx.request_repaint();
                     return;
                 }

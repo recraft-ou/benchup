@@ -61,11 +61,6 @@ fn detail(m: &Model, f: &Fitting) -> String {
     };
     format!("{} · {}", name(m, f.part), spec)
 }
-fn handle_center(f: &Fitting, b: Bounds) -> [f64; 2] {
-    let d = b.hi - b.lo;
-    let [x, y] = f.handle_displacement(b);
-    [d.x * 500. + x, d.z * 500. - y]
-}
 pub(super) fn vertical_edge(f: &Fitting) -> &'static str {
     if f.horizontal_mount() {
         tr!("core.camera.back")
@@ -351,17 +346,6 @@ pub(super) fn inspector(ui: &mut egui::Ui, a: &mut State) {
         a.options.mode = Mode::Motion;
         a.position = a.end();
     }
-}
-pub(super) fn handle_summary(ui: &mut egui::Ui, m: &Model, f: &Fitting) {
-    if !f.knob {
-        lid::stat(ui, tr!("joinery.orientation"), orientation(f));
-    }
-    if let Some(b) = f.bounds(m, f.part) {
-        let [x, y] = handle_center(f, b);
-        lid::stat(ui, tr!("core.camera.left"), format!("{x:.1} mm"));
-        lid::stat(ui, vertical_edge(f), format!("{y:.1} mm"));
-    }
-    handle::diagram_readonly(ui, m, f);
 }
 pub(super) fn sheet_controls(ui: &mut egui::Ui, m: &Model, f: &Fitting, index: &mut usize) {
     let Ok(layout) = f.layout(m) else { return };

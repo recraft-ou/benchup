@@ -271,9 +271,6 @@ fn opening(ui: &mut egui::Ui, m: &Model, a: &mut State) {
 }
 fn placement(ui: &mut egui::Ui, m: &Model, a: &mut State, curr: &str) {
     let f = &mut a.draft;
-    let Some(body) = f.bounds(m, f.part) else {
-        return;
-    };
     heading_row(ui, tr!("app.model"));
     let (t, spec) = product(f);
     if catalog::artwork(
@@ -288,65 +285,7 @@ fn placement(ui: &mut egui::Ui, m: &Model, a: &mut State, curr: &str) {
         a.dialog = Some(Dialog::Edit(wizard::Wizard::new(m, f.clone(), a.active)));
     }
     heading_row(ui, tr!("assembly.placement"));
-    let span = (body.hi.x - body.lo.x) * 1000.;
-    let max = f.max_lid_count(body);
-    inspector_field(ui, "lid_qty", tr!("estimate_pdf.quantity"), |ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() - 48.).max(30.);
-        ui.control_slider(egui::Slider::new(&mut f.count, 2..=max).integer())
-    });
-    let max_gap = f.max_lid_offset(body);
-    let min_gap = f.min_lid_offset();
-    f.offset = f.offset.clamp(min_gap, max_gap);
-    number(
-        ui,
-        tr!("assembly.lid_end"),
-        &mut f.offset,
-        min_gap,
-        max_gap,
-        " mm",
-    );
-    a.options.lid_count = f.count;
-    a.options.lid_gap = f.offset;
-    let c = Palette::for_ui(ui);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 100.), Sense::hover());
-    let p = ui.painter_at(r);
-    panel(&p, r, Surfaces::for_ui(ui).report, c.border, 8);
-    let board = r.shrink2(vec2(20., 35.));
-    p.rect_filled(board, 2, Color32::from_rgb(187, 134, 80));
-    let scale = board.width() / span as f32;
-    for x in f.lid_centers(body) {
-        let mm = (x - body.lo.x) * 1000.;
-        let center = pos2(board.left() + mm as f32 * scale, board.center().y);
-        panel(
-            &p,
-            Rect::from_center_size(center, vec2(f.size() as f32 * scale, 21.)),
-            c.surface,
-            c.accent,
-            2,
-        );
-        p.vline(
-            center.x,
-            board.top() - 7.0..=board.bottom(),
-            Stroke::new(1., c.accent),
-        );
-        txt(
-            &p,
-            center - vec2(0., 32.),
-            Align2::CENTER_CENTER,
-            format!("{mm:.0}"),
-            11.,
-            c.ink,
-        );
-    }
-    txt(
-        &p,
-        r.center_bottom() - vec2(0., 15.),
-        Align2::CENTER_CENTER,
-        format!("{span:.0} mm"),
-        11.,
-        c.muted,
-    );
-    ui.text_weak(tr!("assembly.lid_even"));
+    placement::inspector(ui, m, a, curr);
 }
 fn drilling(ui: &mut egui::Ui, m: &Model, a: &mut State) {
     let f = &mut a.draft;

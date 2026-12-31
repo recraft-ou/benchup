@@ -200,6 +200,25 @@ pub(super) struct Options {
     placement_view: controls::preview::View,
 }
 impl Options {
+    fn remember_placement(&mut self, f: &Fitting) {
+        self.drill = f.drill;
+        if f.lid {
+            self.lid_edge = f.front;
+            self.lid_steel = f.alternate;
+            self.lid_count = f.count;
+            self.lid_gap = f.offset;
+            self.lid_drill = f.drill;
+            self.lid_limit = f.limit;
+        } else {
+            self.kind = f.kind;
+            if f.kind != Kind::Pull {
+                self.front = f.front;
+            }
+            self.right = f.right;
+            self.alternate[f.kind as usize] = f.alternate;
+        }
+    }
+
     fn fitting(&self, part: u64, kind: Kind) -> Fitting {
         let mut f = Fitting {
             part,
@@ -971,7 +990,7 @@ impl BenchUpApp {
                     self.say(ctx, tr!("assembly.removed"));
                 } else {
                     let o = &mut self.assembly.options;
-                    o.drill = f.drill;
+                    o.remember_placement(f);
                     if f.kind == Kind::Pull {
                         o.handle_face = Some(f.front);
                         if !f.knob {

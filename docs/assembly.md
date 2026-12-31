@@ -47,7 +47,9 @@ With **Create linked holes in Shaping** enabled, the fitting creates regular Dri
 3. For each axis, choose an edge and enter the distance to the nearest mounting hole in millimetres. For example, choose the left edge and enter **35 mm**, then click the middle button on the depth row to center the handle from front to back.
 4. With the center as reference, positive offsets move the handle right and up (toward the back on a lid). Click the middle button again to reset that axis to zero.
 
-After adding a handle, choose **Edit** in **Assemblies**. In **Placement**, choose the mounting face and edge alignment. Enter the offsets or drag the handle in the diagram. On a hinged lid, use **Closed** and **Open** to check the handle in either position. Choose **Apply** to move the handle and its linked holes together.
+After adding a handle or knob, select it under **In project**. In the right sidebar, **Placement** offers the same controls and draggable diagram as **Edit → Placement**. Choose the mounting face and alignment, enter the offsets or drag the handle. The main viewport previews the change. On a hinged lid, use **Closed** and **Open** to check both positions. Choose **Apply** to move the hardware and its linked holes together, or **Cancel** to restore the saved placement.
+
+For lid hinges, choose **Configuration → Hinges** to reach **Placement**. Drag either end marker to change the inset on both sides. Drawer slides and shelf pins also use symmetric end offsets. Door hinges have separate top and bottom offsets.
 
 ## Manage the hardware catalog
 

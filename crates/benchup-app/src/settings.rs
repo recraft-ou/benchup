@@ -89,7 +89,7 @@ impl Section {
             Self::Navigation => "settings_mouse",
             Self::Shortcuts => "settings_shortcuts",
             Self::Units => "units",
-            Self::Hardware => "settings_stock",
+            Self::Hardware => "settings_hardware",
             Self::StockPricing => "settings_stock",
             Self::SurfaceTreatment => "settings_brush",
             Self::Rendering => "settings_monitor",

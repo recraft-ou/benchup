@@ -373,7 +373,13 @@ impl Preview {
             &mut self.pan,
             center,
             radius,
-            if !parts && f.kind == Pull { 300. } else { 354. },
+            if parts {
+                354.
+            } else if f.kind == Pull {
+                300.
+            } else {
+                248.
+            },
             caption,
             false,
         );

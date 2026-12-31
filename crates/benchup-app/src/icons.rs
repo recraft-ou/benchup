@@ -945,7 +945,7 @@ pub(crate) const ALL_TOOLS: [Tool; 32] = [
     Tool::Clean,
 ];
 #[cfg(test)]
-pub(crate) const LINE_ICONS: [&str; 100] = [
+pub(crate) const LINE_ICONS: [&str; 101] = [
     "cut_list",
     "receipt",
     "plan_list",
@@ -985,6 +985,7 @@ pub(crate) const LINE_ICONS: [&str; 100] = [
     "settings_palette",
     "settings_language",
     "settings_saved",
+    "settings_hardware",
     "settings_stock",
     "settings/stock/wood",
     "materials",

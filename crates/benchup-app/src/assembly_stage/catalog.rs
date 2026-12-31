@@ -34,6 +34,18 @@ impl Family {
             Family::Pins => label(Kind::Pins),
         }
     }
+    fn tab(self) -> (egui::Atom<'static>, &'static str) {
+        let icon = egui::Atom::paint(Vec2::splat(19.), move |ui, args| {
+            symbol(
+                ui.painter(),
+                args.rect.center(),
+                18.,
+                self.symbol(false),
+                Palette::for_ui(ui).ink,
+            );
+        });
+        (icon, self.label())
+    }
     pub(super) fn task(self) -> &'static str {
         match self {
             Lid => tr!("assembly.lift"),
@@ -352,9 +364,11 @@ impl BenchUpApp {
         });
         let cat = &mut a.options.catalog;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.spacing_mut().button_padding.x = 8.;
             ui.selectable_value(&mut cat.filter, None, tr!("shaping.both"));
             for family in FAMILIES {
-                ui.selectable_value(&mut cat.filter, Some(family), family.label());
+                ui.selectable_value(&mut cat.filter, Some(family), family.tab());
             }
         });
         ui.spacing_mut().item_spacing.y = 2.;
@@ -466,7 +480,7 @@ impl BenchUpApp {
                     ui.horizontal_wrapped(|ui| {
                         for family in FAMILIES {
                             if ui
-                                .selectable_value(&mut p.family, family, family.label())
+                                .selectable_value(&mut p.family, family, family.tab())
                                 .changed()
                             {
                                 let init = Catalog::default()

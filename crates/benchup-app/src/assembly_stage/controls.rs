@@ -10,6 +10,8 @@ pub(super) mod lid;
 mod list;
 #[path = "panels.rs"]
 pub(super) mod panels;
+#[path = "placement.rs"]
+mod placement;
 #[path = "preview.rs"]
 pub(super) mod preview;
 #[path = "wizard.rs"]
@@ -249,88 +251,6 @@ fn notice(ui: &mut egui::Ui, warn: bool, text: impl Into<String>) {
         }
     });
 }
-fn placement(ui: &mut egui::Ui, m: &Model, f: &mut Fitting) {
-    let c = Palette::for_ui(ui);
-    if f.kind == Hinge {
-        hinge_placement(ui, f);
-    } else if f.kind == Pull {
-        handle::controls(ui, m, f);
-        handle::diagram(ui, m, f);
-        return;
-    } else {
-        number(ui, tr!("app.offset"), &mut f.offset, 4., 2000., " mm");
-    }
-    let Some(b) = f.bounds(m, f.part) else { return };
-    let len = 1000.
-        * match f.kind {
-            Hinge => b.hi.z - b.lo.z,
-            _ => b.hi.y - b.lo.y,
-        };
-    let (l, h, n) = match f.kind {
-        Hinge => (f.top, f.bottom, f.count),
-        _ => (f.offset, f.offset, 2),
-    };
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 88.), Sense::hover());
-    let p = ui.painter_at(r);
-    panel(&p, r, Surfaces::for_ui(ui).report, c.border, 8);
-    let board = Rect::from_min_max(r.min + vec2(21., 40.), r.max - vec2(21., 15.));
-    panel(
-        &p,
-        board,
-        Color32::from_rgb(222, 181, 130),
-        Color32::from_rgb(159, 113, 75),
-        1,
-    );
-    txt(
-        &p,
-        board.center_top() - vec2(0., 16.),
-        Align2::CENTER_CENTER,
-        format!("{len:.0} mm"),
-        11.5,
-        c.muted,
-    );
-    // An impossible pattern has no meaningful mounting centers. Keep the
-    // board dimension legible even when both offsets exceed the part length.
-    if l < 0. || h < 0. || l + h >= len {
-        return;
-    }
-    let mark = |d: f64| board.left() + (d / len).clamp(0., 1.) as f32 * board.width();
-    for (x, v, edge) in [
-        (mark(l), l, board.left()),
-        (mark(len - h), h, board.right()),
-    ] {
-        let y = board.top() - 17.;
-        p.add(egui::Shape::line(
-            vec![
-                pos2(x, board.center().y),
-                pos2(x, y),
-                pos2(edge, y),
-                pos2(edge, board.top()),
-            ],
-            Stroke::new(1., c.muted),
-        ));
-        txt(
-            &p,
-            pos2((x + edge) / 2., y - 9.),
-            Align2::CENTER_CENTER,
-            format!("{v:.0}"),
-            11.,
-            c.ink,
-        );
-    }
-    for i in 0..n {
-        p.circle(
-            pos2(
-                mark(l + (len - h - l) * i as f64 / (n - 1) as f64),
-                board.center().y,
-            ),
-            7.5,
-            c.surface,
-            Stroke::new(1.4, c.accent),
-        );
-    }
-}
-
 fn drilling(ui: &mut egui::Ui, m: &Model, f: &Fitting) {
     let Ok(layout) = f.layout(m) else {
         ui.text_weak(tr!("assembly.invalid"));
@@ -785,32 +705,20 @@ impl SectionContents<Section> for BenchUpApp {
             _ if m.objects.is_empty() => return,
             Section::Editor => {
                 list::inspector(ui, a);
-                self.configuration_actions(ui);
+                if a.options.mode != Mode::Hardware {
+                    self.configuration_actions(ui);
+                }
                 return;
             }
             Section::Placement => {
-                let old = a.draft.clone();
-                if a.draft.kind == Pull {
-                    if a.pending(m) {
-                        handle::placement(ui, m, &mut a.draft);
-                    } else {
-                        list::handle_summary(ui, m, &a.draft);
-                    }
-                } else {
-                    placement(ui, m, &mut a.draft);
-                }
-                if a.draft != old {
-                    a.error = None;
-                }
+                placement::inspector(ui, m, a, curr);
+                // Keep the map stationary as the first edit reveals the actions.
+                self.configuration_actions(ui);
             }
             Section::Check => {
                 if a.draft.kind == Pull {
-                    if a.pending(m)
-                        && ui
-                            .checkbox(&mut a.draft.drill, tr!("assembly.drill"))
-                            .changed()
-                    {
-                        a.options.drill = a.draft.drill;
+                    if let Some(error) = a.error.or_else(|| a.draft.layout(m).err()) {
+                        notice(ui, true, error);
                     }
                     let n = if a.draft.drill {
                         a.draft.layout(m).map_or(0, |l| l.bores.len())

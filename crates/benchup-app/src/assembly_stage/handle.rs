@@ -206,54 +206,6 @@ pub(super) fn controls(ui: &mut egui::Ui, m: &Model, f: &mut Fitting) {
         f.handle_position = Some(axes);
     }
     ui.text_weak(tr!("assembly.handle_reference"));
-}
-
-pub(super) fn placement(ui: &mut egui::Ui, m: &Model, f: &mut Fitting) {
-    let Some(b) = f.bounds(m, f.part) else {
-        return;
-    };
-    if !f.knob {
-        let old = f.vertical;
-        orientation(ui, &mut f.vertical);
-        if old != f.vertical {
-            fit_to_face(f, b);
-        }
-    }
-    let [x, y] = f.handle_displacement(b);
-    let dims = b.hi - b.lo;
-    let half = [dims.x * 500., dims.z * 500.];
-    let free = f.handle_half_free(b);
-    let mut values = [half[0] + x, half[1] - y];
-    let mut table = InspectorTable::new(
-        ui.available_width(),
-        [Column::flex(0.58), Column::flex(1.42)],
-    )
-    .centered();
-    let mut changed = false;
-    for i in 0..2 {
-        let lo = half[i] - (free[i] - 6.).max(0.);
-        let hi = 2. * half[i] - lo;
-        let label = if i == 0 {
-            tr!("core.camera.left")
-        } else {
-            super::list::vertical_edge(f)
-        };
-        table.field(ui, ("handle_center", i), label, |ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 77.).max(28.);
-            let response = ui.control_slider(
-                egui::Slider::new(&mut values[i], lo..=hi)
-                    .step_by(0.5)
-                    .max_decimals(1)
-                    .suffix(" mm"),
-            );
-            changed |= response.changed();
-            response
-        });
-    }
-    if changed {
-        f.handle_position = Some([Center(values[0] - half[0]), Center(half[1] - values[1])]);
-    }
-    draw_diagram(ui, m, f, true, 212.);
     if action(ui, tr!("assembly.center_on"), false) {
         f.handle_position = Some([Center(0.); 2]);
     }
@@ -275,26 +227,16 @@ fn dragged_axes(free: [f64; 2], offset: Vec2, scale: Vec2) -> [HandleAxis; 2] {
 /// A face-on map keeps both axes accessible even with the camera edge-on.
 /// The narrow dimension is enlarged on thin edges to keep a usable hit area.
 pub(super) fn diagram(ui: &mut egui::Ui, m: &Model, f: &mut Fitting) {
-    draw_diagram(ui, m, f, true, 158.);
-}
-pub(super) fn diagram_readonly(ui: &mut egui::Ui, m: &Model, f: &Fitting) {
-    draw_diagram(ui, m, &mut f.clone(), false, 212.);
-}
-fn draw_diagram(ui: &mut egui::Ui, m: &Model, f: &mut Fitting, edit: bool, height: f32) {
     let Some(b) = f.bounds(m, f.part) else { return };
     let c = Palette::for_ui(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 158.), Sense::hover());
     let p = ui.painter_at(rect);
     panel(&p, rect, Surfaces::for_ui(ui).report, c.border, 9);
     txt(
         &p,
         rect.left_top() + vec2(12., 16.),
         Align2::LEFT_CENTER,
-        if edit {
-            tr!("assembly.handle_drag")
-        } else {
-            wizard::face_name(f.front)
-        },
+        tr!("assembly.handle_drag"),
         12.,
         c.ink,
     );
@@ -320,50 +262,48 @@ fn draw_diagram(ui: &mut egui::Ui, m: &Model, f: &mut Fitting, edit: bool, heigh
     } else {
         axis * scale.abs() * (f.spacing as f32 * 0.5)
     };
-    if edit {
-        let response = ui.interact(
-            board.expand(5.),
-            ui.scope_id().with("move_handle"),
-            Sense::click_and_drag(),
-        );
-        let over_bar = |pos| {
-            Rect::from_two_pos(center - half, center + half)
-                .expand(8.)
-                .contains(pos)
-        };
-        let cursor = if response.dragged() {
-            egui::CursorIcon::Grabbing
-        } else if response.hover_pos().is_some_and(over_bar) {
-            egui::CursorIcon::Grab
+    let response = ui.interact(
+        board.expand(5.),
+        ui.scope_id().with("move_handle"),
+        Sense::click_and_drag(),
+    );
+    let over_bar = |pos| {
+        Rect::from_two_pos(center - half, center + half)
+            .expand(8.)
+            .contains(pos)
+    };
+    let cursor = if response.dragged() {
+        egui::CursorIcon::Grabbing
+    } else if response.hover_pos().is_some_and(over_bar) {
+        egui::CursorIcon::Grab
+    } else {
+        egui::CursorIcon::Crosshair
+    };
+    let response = response.on_hover_and_drag_cursor(cursor);
+    let grab = response.id.with("grab");
+    if response.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(center);
+        let delta = if over_bar(origin) {
+            origin - center
         } else {
-            egui::CursorIcon::Crosshair
+            Vec2::ZERO
         };
-        let response = response.on_hover_and_drag_cursor(cursor);
-        let grab = response.id.with("grab");
-        if response.drag_started() {
-            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(center);
-            let delta = if over_bar(origin) {
-                origin - center
-            } else {
-                Vec2::ZERO
-            };
-            ui.data_mut(|d| d.insert_temp(grab, delta));
-        }
-        if (response.clicked() || response.dragged())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let delta = if response.dragged() {
-                ui.data(|d| d.get_temp::<Vec2>(grab)).unwrap_or_default()
-            } else {
-                Vec2::ZERO
-            };
-            f.handle_position = Some(dragged_axes(
-                f.handle_half_free(b),
-                pos - delta - board.center(),
-                scale,
-            ));
-            ui.ctx().request_repaint();
-        }
+        ui.data_mut(|d| d.insert_temp(grab, delta));
+    }
+    if (response.clicked() || response.dragged())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let delta = if response.dragged() {
+            ui.data(|d| d.get_temp::<Vec2>(grab)).unwrap_or_default()
+        } else {
+            Vec2::ZERO
+        };
+        f.handle_position = Some(dragged_axes(
+            f.handle_half_free(b),
+            pos - delta - board.center(),
+            scale,
+        ));
+        ui.ctx().request_repaint();
     }
     let labels = if f.horizontal_mount() {
         [tr!("core.camera.back"), tr!("core.camera.front")]

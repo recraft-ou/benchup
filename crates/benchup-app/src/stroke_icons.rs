@@ -148,6 +148,9 @@ pub(crate) fn line(kind: &str) -> Option<&'static str> {
         }
         "settings_language" => "M2 6h13M8 3v3M5 9l7 8M12 6c0 4-5 10-9 12M12 21l5-12 5 12M14 17h6",
         "settings_saved" => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8 12l3 3 5-6",
+        "settings_hardware" => {
+            "M10 4L3 3v18l7-1M14 4l7-1v18l-7-1M10 2h4v20h-4zM10 9h4M10 15h4M6.5 8v.5M6.5 15.5v.5M17.5 8v.5M17.5 15.5v.5"
+        }
         "settings_stock" | "settings/stock/wood" | "materials" => {
             "M4 5h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM4 10h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM4 15h10a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-10a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z"
         }

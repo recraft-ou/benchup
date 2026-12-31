@@ -657,6 +657,56 @@ fn assembly_stage_toggle_precedes_the_camera_and_preserves_the_selected_handle()
 }
 
 #[test]
+fn assembly_stage_sidebar_drag_previews_then_updates_the_saved_handle_and_drills() {
+    use benchup_core::assembly::{Fitting, Kind};
+    let mut h = Harness::new();
+    h.size = egui::vec2(1440., 1050.);
+    h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    let mut pull = Fitting { part: 346, ..Default::default() };
+    pull.set_product(Kind::Pull, false);
+    pull.front = Fitting::TOP;
+    let id = h.app.doc.model.set_fitting(None, Some(pull)).unwrap();
+    let original = h.app.doc.model.fittings[&id].clone();
+    let original_holes = original.layout(&h.app.doc.model).unwrap().bores;
+    h.app.changed(&h.ctx);
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    for apply in [false, true] {
+        h.frame(vec![], Modifiers::NONE);
+        let frame = h.frame(vec![], Modifiers::NONE);
+        assert!(!h.app.assembly.dialog_open());
+        for label in [tr!("assembly.mount_face"), tr!("drawings.vertical"), tr!("grid_menu.spacing"),
+                      tr!("assembly.drill"), tr!("assembly.lid_estimate")] {
+            assert!(text_position(&frame, label).x > h.app.viewport.right(), "{label}");
+        }
+        assert!(find_text_position(&frame, tr!("common.apply")).is_none());
+        let hint = text_position(&frame, tr!("assembly.handle_drag"));
+        let center = egui::pos2((h.app.viewport.right() + h.size.x) * 0.5, hint.y + 75.);
+        let destination = center + egui::vec2(12., 18.);
+        h.pointer(center, egui::PointerButton::Primary, true, false);
+        h.frame(vec![egui::Event::PointerMoved(destination)], Modifiers::NONE);
+        h.pointer(destination, egui::PointerButton::Primary, false, false);
+        let pending = h.frame(vec![], Modifiers::NONE);
+        assert_eq!(text_position(&pending, tr!("assembly.handle_drag")), hint);
+        assert_eq!(h.app.doc.model.fittings[&id], original);
+        let action = if apply { tr!("common.apply") } else { tr!("common.cancel") };
+        h.click(text_position(&pending, action));
+        if !apply {
+            assert_eq!(h.app.doc.model.fittings[&id], original);
+        }
+    }
+    let saved = &h.app.doc.model.fittings[&id];
+    let centers = saved.layout(&h.app.doc.model).unwrap().bores;
+    assert_eq!(h.app.doc.model.fittings.len(), 1);
+    assert_eq!(saved.holes.len(), 2);
+    assert_eq!(h.app.doc.model.drills().len(), 2);
+    for (old, new) in original_holes.iter().zip(centers) {
+        assert!(new.center.x > old.center.x && new.center.z < old.center.z);
+    }
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model.fittings[&id], original);
+}
+
+#[test]
 fn assembly_stage_list_keeps_saved_handle_separate_and_removes_only_its_own_drills() {
     use benchup_core::assembly::{Fitting,Kind};
     let mut h=Harness::new();
@@ -675,7 +725,13 @@ fn assembly_stage_list_keeps_saved_handle_separate_and_removes_only_its_own_dril
     let tap=|h:&mut Harness,key:&str|{
         h.frame(vec![],Modifiers::NONE);
         let frame=h.frame(vec![],Modifiers::NONE);
-        h.click(text_position(&frame,key));
+        // The same orientation control is visible behind the dialog.
+        let position = if h.app.assembly.dialog_open() {
+            menu_text_position(&frame, key)
+        } else {
+            text_position(&frame, key)
+        };
+        h.click(position);
     };
     tap(&mut h,tr!("router.edit"));
     tap(&mut h,tr!("drawings.vertical"));
