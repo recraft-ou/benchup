@@ -3190,12 +3190,12 @@ impl BenchUpApp {
     pub(in crate::app) fn add_library_menu(
         ui: &mut egui::Ui,
         rect: Rect,
-        salt: &'static str,
+        button_id: &'static str,
         label: &'static str,
         was_open: bool,
         contents: impl FnOnce(&mut egui::Ui, f32, bool),
     ) -> bool {
-        let button = header_add_button(ui, rect, salt, label, was_open);
+        let button = header_add_button(ui, rect, button_id, label, was_open);
         if !button.enabled() {
             return false;
         }

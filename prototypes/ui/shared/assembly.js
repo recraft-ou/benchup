@@ -106,8 +106,15 @@
   const button=(action,text,style='btn',on=false,title='')=>`<button class="${style}${on?' on':''}" data-action="${action}" ${title?'title="'+title+'"':''}>${text}</button>`;
   const note=(warn,title,body='')=>`<div class="note">${badge(warn)}<div><b>${title}</b>${body}</div></div>`;
   const card=(title,body,extra='')=>`<section class="card"><h3>${title}<span>${extra}</span></h3>${body}</section>`;
-  const field=(name,options,value,label)=>`<div class="field"><label for="${name}">${label}</label><select class="select" id="${name}" data-prop="${name}">${options.map(([k,text])=>`<option value="${k}" ${String(value)===String(k)?'selected':''}>${text}</option>`).join('')}</select></div>`;
-  const dim=(name,label,min,max,unit='mm')=>`<label class="dim"><small>${label}</small><div><input type="number" min="${min}" max="${max}" step="1" data-prop="${name}" value="${item()[name]}"><span>${unit}</span></div></label>`;
+  // Keep the original typed choices. Never use DOM option text as markup.
+  const choicesByField=new Map();
+  function field(name,options,value,label){
+    choicesByField.set(name,options.map(([key])=>key));
+    return `<div class="field"><label for="${name}">${label}</label><select class="select" id="${name}" data-prop="${name}">${options.map(([k,text])=>`<option value="${k}" ${String(value)===String(k)?'selected':''}>${text}</option>`).join('')}</select></div>`;
+  }
+  const choice=el=>choicesByField.get(el.id)?.[el.selectedIndex];
+  const minInset=55,maxInset=180;
+  const dim=(name,label)=>`<label class="dim"><small>${label}</small><div><input type="number" min="${minInset}" max="${maxInset}" step="1" data-prop="${name}" value="${item()[name]}"><span>mm</span></div></label>`;
   const stat=(label,value)=>`<div class="stat"><span>${label}</span><b>${value}</b></div>`;
   const pair=body=>`<div class="dims two">${body}</div>`;
   function art(kind,variant){
@@ -172,7 +179,7 @@
         button('catalog',art(k,obj.variant)+`<span><b>${name}</b><small>${desc}</small></span>`+glyph('chevronRight',16),'product'),money(price)+(k==='slide'?' / pair':' each'));
       let placement=options.length>1?field('target',options,s.part,'Mount on'):'';
       if(k==='hinge'){
-        placement+=pair(dim('top','From top',55,180)+dim('bottom','From bottom',55,180))+
+        placement+=pair(dim('top','From top')+dim('bottom','From bottom'))+
           field('count',[[2,'2 hinges'],[3,'3 hinges'],[4,'4 hinges']],obj.count,'Quantity');
       }else if(k==='slide'){
         placement+=field('offset',[[25,'25 mm'],[35,'35 mm'],[50,'50 mm']],obj.offset,'Front offset');
@@ -345,11 +352,12 @@
       '<small>Replaces the existing fitting on this part. Review its placement and drilling next.</small>';
   }
   $('modal').onchange=e=>{
+    const id=choice(e.target);
+    if(id===undefined)return;
     if(e.target.id==='member'){
-      const id=e.target.value;
       mountForm={part:id,kind:id==='door'?'hinge':id==='shelf'?'pin':'slide',pick:0};
     } else if(e.target.id==='fitting'){
-      mountForm.kind=e.target.value;mountForm.pick=0;
+      mountForm.kind=id;mountForm.pick=0;
     }
     paintMount();
   };
@@ -436,18 +444,27 @@
   $('right').addEventListener('change',e=>{
     const el=e.target,k=el.dataset.prop;
     if(!k)return;
+    let value;
+    if(k==='path'||k==='drill')value=el.checked;
+    else if(k==='top'||k==='bottom'){
+      if(!Number.isFinite(el.valueAsNumber))return render();
+      value=Math.round(Math.min(maxInset,Math.max(minInset,el.valueAsNumber)));
+    }else{
+      value=choice(el);
+      if(value===undefined||k!==el.id)return;
+    }
     pause();
-    if(k==='target')choose(el.value,s.kind);
-    else if(k==='path')s.path=el.checked;
+    if(k==='target')choose(value,s.kind);
+    else if(k==='path')s.path=value;
     else{
       checkpoint();
-      item()[k]=el.type==='checkbox'?el.checked:el.type==='number'?Math.round(Math.min(+el.max,Math.max(+el.min,+el.value))):+el.value;
+      item()[k]=value;
       if(k==='limit')move(stop());
     }
     render();
   });
   $('right').addEventListener('input',e=>{
-    if(e.target.id==='position'){pause();move(+e.target.value);draw();save();}
+    if(e.target.id==='position'){pause();move(e.target.valueAsNumber);draw();save();}
   });
   $('search').value=s.filter;
   $('search').oninput=e=>{s.filter=e.target.value;list();save();};
