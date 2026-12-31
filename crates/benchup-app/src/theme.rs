@@ -247,14 +247,14 @@ impl ControlPalette {
         // Workshop marks a selection in pale red, like the design it comes from.
         let selected = if appearance.theme == ColorTheme::Workshop {
             color_theme::workshop_selected(dark)
-        } else if appearance.theme == ColorTheme::BenchUp {
+        } else if appearance.theme == ColorTheme::Original {
             colors.surface.lerp_to_gamma(colors.green, if dark { 0.26 } else { 0.18 })
         } else {
             colors.surface.lerp_to_gamma(colors.accent, if dark { 0.14 } else { 0.12 })
         };
         let [border, subtle, hover] = if appearance.theme == ColorTheme::Workshop {
             color_theme::workshop_controls(dark)
-        } else if appearance.theme != ColorTheme::BenchUp {
+        } else if appearance.theme != ColorTheme::Original {
             [colors.border, colors.canvas, colors.hovered]
         } else if dark {
             [
@@ -278,7 +278,7 @@ impl ControlPalette {
             subtle,
             hover,
             selected,
-            selected_tool: if appearance.theme != ColorTheme::BenchUp {
+            selected_tool: if appearance.theme != ColorTheme::Original {
                 colors.accent
             } else {
                 colors.ink
@@ -468,8 +468,8 @@ impl ControlUi for egui::Ui {
                 ui.spacing_mut().slider_rail_height = 4.;
                 // Tinted palettes need a lighter track to separate it from the ink outline.
                 let mix = match Appearance::for_ui(ui).theme {
-                    ColorTheme::BenchUp | ColorTheme::Workshop => 0.18,
-                    ColorTheme::Blueprint | ColorTheme::Forest | ColorTheme::Plum => 0.24,
+                    ColorTheme::Original | ColorTheme::Workshop => 0.18,
+                    ColorTheme::BenchUp | ColorTheme::Blueprint | ColorTheme::Forest | ColorTheme::Plum => 0.24,
                 };
                 colors.muted.lerp_to_gamma(colors.surface, mix)
             };
@@ -657,7 +657,7 @@ impl GridPalette {
         if theme == ColorTheme::Workshop {
             let [major, minor] = color_theme::workshop_grid(dark);
             Self { major, minor }
-        } else if theme != ColorTheme::BenchUp {
+        } else if theme != ColorTheme::Original {
             let p = Palette::new(Appearance { theme, dark });
             Self {
                 major: p.canvas.lerp_to_gamma(p.muted, 0.48),
@@ -952,7 +952,7 @@ fn style(appearance: Appearance) -> egui::Style {
         state.corner_radius = egui::CornerRadius::same(8);
         state.expansion = 0.;
     }
-    if appearance.theme != ColorTheme::BenchUp {
+    if appearance.theme != ColorTheme::Original {
         color_theme::interface_visuals(&mut visuals, appearance.theme, colors, controls.border);
     }
     style.visuals = visuals;

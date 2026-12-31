@@ -590,6 +590,32 @@ fn finishing_costs(
         .collect()
 }
 
+/// Shared by the estimate breakdown and the material cost inspector.
+#[derive(Clone, Copy)]
+struct EstimateTableColors {
+    header: Color32,
+    row: Color32,
+    hovered: Color32,
+    field: Color32,
+}
+
+impl EstimateTableColors {
+    fn new(colors: Palette, dark: bool) -> Self {
+        // Dark card surfaces can be very close to the page behind the table.
+        let row = colors.surface.lerp_to_gamma(colors.ink, if dark { 0.05 } else { 0. });
+        Self {
+            header: colors.border.lerp_to_gamma(colors.ink, 0.10),
+            row,
+            hovered: if dark {
+                colors.hovered.lerp_to_gamma(colors.ink, 0.04)
+            } else {
+                colors.hovered.lerp_to_gamma(row, 0.30)
+            },
+            field: row.lerp_to_gamma(colors.ink, 0.14),
+        }
+    }
+}
+
 // Monetary values always occupy one line; egui exposes the full value on hover
 // when it needs to elide the text to fit a narrow inspector column.
 fn price_text(ui: &mut egui::Ui, text: RichText) {
@@ -612,6 +638,7 @@ fn finishing_cost_rows(
     table: &mut InspectorTable<4>,
     costs: &[FinishCost],
     currency: &str,
+    row_fill: Color32,
 ) {
     let colors = Palette::for_ui(ui);
     for kind in finish_settings::FinishType::ALL
@@ -631,7 +658,7 @@ fn finishing_cost_rows(
             .enumerate()
             .filter(|(_, cost)| cost.kind == kind)
         {
-            table.row(ui, ("finish_cost", index), |column, ui| {
+            table.row_filled(ui, ("finish_cost", index), Some(row_fill), |column, ui| {
                 let text = match column {
                     0 => cost.name.clone(),
                     1 => cost
@@ -1485,7 +1512,7 @@ impl BenchUpApp {
             let title = tr!("time_estimates.cost_estimate");
             ui.text_label(RichText::new(title).small().color(colors.muted));
             ui.separator();
-            let mut table = InspectorTable::new(
+            let mut table = InspectorTable::with_column_spacing(
                 ui.available_width(),
                 [
                     Column::flex(0.4),
@@ -1493,8 +1520,11 @@ impl BenchUpApp {
                     Column::flex(0.23),
                     Column::flex(0.23),
                 ],
+                0.,
             )
-            .striped();
+            .cell_padding(4.)
+            .row_radius(4);
+            let fills = EstimateTableColors::new(colors, ui.visuals().dark_mode);
             let currency = currency::code(&catalog.currency);
             let headers = [
                 tr!("time_estimates.item").to_owned(),
@@ -1502,7 +1532,10 @@ impl BenchUpApp {
                 tr!("time_estimates.unit_price", currency = currency),
                 tr!("time_estimates.amount", currency = currency),
             ];
-            table.header(ui, headers.each_ref().map(String::as_str));
+            egui::Frame::new()
+                .fill(fills.header)
+                .corner_radius(4)
+                .show(ui, |ui| table.header(ui, headers.each_ref().map(String::as_str)));
             if !requirements.is_empty() { cost_group(ui, tr!("time_estimates.wood_stock")); }
             for (required, price) in &requirements {
                 let values = [
@@ -1519,9 +1552,10 @@ impl BenchUpApp {
                         })
                         .unwrap_or_else(|| "—".into()),
                 ];
-                table.row(
+                table.row_filled(
                     ui,
                     ("material_cost", &required.material.name),
+                    Some(fills.row),
                     |column, ui| {
                         if column == 0 {
                             let mut lines = vec![RichText::new(&required.material.name).semibold()];
@@ -1549,7 +1583,7 @@ impl BenchUpApp {
                     },
                 );
             }
-            finishing_cost_rows(ui, &mut table, &finish_costs, currency);
+            finishing_cost_rows(ui, &mut table, &finish_costs, currency, fills.row);
             if let Some(message) = stock_issue {
                 ui.text_label(RichText::new(tr!("time_estimates.no_stock_estimate_yet")).small().color(colors.muted))
                     .on_hover_text(message);

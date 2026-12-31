@@ -76,6 +76,13 @@ pub(crate) fn tool(tool: Tool) -> Option<&'static str> {
 /// carries a meaning, such as a warning or an open sidebar.
 pub(crate) fn line(kind: &str) -> Option<&'static str> {
     Some(match kind {
+        "cnc_trim" => "M6 3v15h15M3 6h15v15",
+        "cnc_minus" => "M5 12h14",
+        "cnc_plus" => "M5 12h14M12 5v14",
+        "cnc_check" => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M8 12l3 3 5-6",
+        "cnc_select" => return tool(Tool::Select),
+        "cnc_hand" => "M7 12V5a1.5 1.5 0 0 1 3 0v6M10 6V3a1.5 1.5 0 0 1 3 0v8M13 6V4a1.5 1.5 0 0 1 3 0v7M16 8V7a1.5 1.5 0 0 1 3 0v7q0 8-7 8-4 0-6-3l-4-7q0-3 3-1l2 2",
+        "cnc_rotate" => "M21 4v6h-6M21 10a9 9 0 1 0 -1 7",
         "cut_list" => {
             "M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1zM3 9h18M9 9v11"
         }

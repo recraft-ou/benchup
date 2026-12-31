@@ -6,6 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "cnc_export.rs"]
 mod export;
+pub(crate) use export::{Output, Format};
+#[path = "cnc_layout.rs"]
+pub(crate) mod layout;
 #[cfg(test)]
 #[path = "cnc_tests.rs"]
 mod tests;
@@ -78,7 +81,7 @@ impl Role {
         }
     }
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Operation {
     pub role: Role,
     pub depth: f64,

@@ -2,7 +2,7 @@ struct Uniform {
     matrix: mat4x4<f32>,
     pivot_and_floor: vec4<f32>,
     scale_and_opacity: vec4<f32>,
-    section: vec4<f32>,
+    section_and_explosion: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> settings: Uniform;
@@ -21,6 +21,7 @@ fn vertex_main(
     @location(0) center_and_scale: vec4<f32>,
     @location(1) axes: vec4<f32>,
     @location(2) inner: vec2<f32>,
+    @location(3) offset: vec3<f32>,
 ) -> Vertex {
     let corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0),
@@ -29,7 +30,8 @@ fn vertex_main(
     let point = corners[index];
     let scale = select(vec3<f32>(1.0), settings.scale_and_opacity.xyz, center_and_scale.w != 0.0);
     let pivot = settings.pivot_and_floor.xyz;
-    let center = pivot + (center_and_scale.xyz - pivot) * scale;
+    let center = pivot + (center_and_scale.xyz - pivot) * scale
+        + offset * settings.section_and_explosion.w;
     let x = axes.xy * scale.xy;
     let y = axes.zw * scale.xy;
     let floor = settings.pivot_and_floor.w;
@@ -50,13 +52,13 @@ fn vertex_main(
     let diffuse = pow(angular_extent.x * angular_extent.y, 0.4);
     let far_fade = smoothstep(0.05, 0.35, max(angular_extent.x, angular_extent.y));
     let strength = settings.scale_and_opacity.w * diffuse * far_fade;
-    let opacity = select(0.0, strength, center.z <= settings.section.z);
+    let opacity = select(0.0, strength, center.z <= settings.section_and_explosion.z);
     return Vertex(settings.matrix * vec4<f32>(xy, floor, 1.0), point, xy, core, opacity);
 }
 
 @fragment
 fn fragment_main(vertex: Vertex) -> @location(0) vec4<f32> {
-    if any(vertex.xy > settings.section.xy) {
+    if any(vertex.xy > settings.section_and_explosion.xy) {
         discard;
     }
     let coverage = vec2<f32>(1.0) - smoothstep(vertex.inner, vec2<f32>(1.0), abs(vertex.point));
