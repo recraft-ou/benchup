@@ -180,6 +180,8 @@ mod agent_link;
 mod credentials;
 #[path = "export_scale.rs"]
 mod export_scale;
+#[path = "face_svg.rs"]
+mod face_svg;
 #[path = "fasteners.rs"]
 mod fasteners;
 #[path = "pdf_export.rs"]
@@ -260,7 +262,7 @@ pub(crate) enum JoineryScope {
 
 impl MainSection {
     const NUMBERED: [Self; 3] = [Self::Design, Self::Joinery, Self::Shaping];
-    const PLANNING: [Self; 4] = [Self::CutList, Self::Cnc, Self::Estimate, Self::Drawings];
+    const PLANNING: [Self; 4] = [Self::CutList, Self::Estimate, Self::Drawings, Self::Cnc];
     const BADGE_SIZE: f32 = 20.;
 
     fn label(self) -> &'static str {
@@ -540,6 +542,7 @@ pub struct BenchUpApp {
     joinery: joinery::Preferences,
     joinery_dialog: joinery::Dialog,
     router: router::Preferences,
+    profile_dialog: Option<router::library::Dialog>,
     router_editor: router::Editor,
     fasteners: fasteners::Preferences,
     fastener_dialog: fasteners::Dialog,
@@ -700,6 +703,7 @@ pub struct BenchUpApp {
     cnc_sidebar: sidebar::SidebarLayout<cnc_stage::Section>,
     cnc_angles: Option<[f64; 2]>,
     cnc_selection: bool,
+    cnc_options: cnc_stage::Preferences,
     cnc_cache: Option<cnc_stage::Cache>,
     cut_list_sidebar: sidebar::SidebarLayout<cut_list_stage::CutListSection>,
     estimate_sidebar: sidebar::SidebarLayout<estimate_stage::Section>,
@@ -712,7 +716,7 @@ pub struct BenchUpApp {
     tag_rename: Option<(u64, String)>,
     help: bool,
     settings_open: bool,
-    material_removal: Option<benchup_core::MaterialId>,
+    material_confirmation: Option<stock_settings::MaterialConfirmation>,
     general_settings: settings::GeneralSettings,
     about: bool,
     release_notes: crate::release_notes::ReleaseNotes,
@@ -750,6 +754,7 @@ pub struct BenchUpApp {
     clipboard: Option<GeometryClipboard>,
     paste_preview: Option<PastePreview>,
     context_position: Option<Pos2>,
+    context_face: Option<(u64, face_svg::Target)>,
     object_creation: Option<ObjectCreation>,
     object_rename: Option<(u64, String)>,
 }
@@ -821,6 +826,7 @@ impl BenchUpApp {
             joinery: Default::default(),
             joinery_dialog: Default::default(),
             router: Default::default(),
+            profile_dialog: None,
             router_editor: Default::default(),
             fasteners: Default::default(),
             fastener_dialog: Default::default(),
@@ -967,6 +973,7 @@ impl BenchUpApp {
             cnc_sidebar: Default::default(),
             cnc_angles: None,
             cnc_selection: false,
+            cnc_options: Default::default(),
             cnc_cache: None,
             cut_list_sidebar: Default::default(),
             estimate_sidebar: Default::default(),
@@ -979,7 +986,7 @@ impl BenchUpApp {
             tag_rename: None,
             help: false,
             settings_open: false,
-            material_removal: None,
+            material_confirmation: None,
             general_settings: Default::default(),
             about: false,
             release_notes: crate::release_notes::ReleaseNotes::default(),
@@ -1019,6 +1026,7 @@ impl BenchUpApp {
             clipboard: None,
             paste_preview: None,
             context_position: None,
+            context_face: None,
             object_creation: None,
             object_rename: None,
         }
@@ -1293,6 +1301,9 @@ impl BenchUpApp {
         self.persist_edit();
     }
     fn history_action_label(&self, redo: bool) -> Option<String> {
+        if self.main_section == MainSection::Cnc {
+            return self.cnc_history_label(redo);
+        }
         if self.main_section == MainSection::Drawings {
             return self.drawing_history_label(redo);
         }
@@ -1303,6 +1314,10 @@ impl BenchUpApp {
         }
     }
     fn undo(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.main_section == MainSection::Cnc {
+            self.cnc_undo(ctx, redo);
+            return;
+        }
         if self.main_section == MainSection::Drawings {
             self.undo_drawing(ctx, redo);
             return;
@@ -3204,7 +3219,7 @@ impl BenchUpApp {
             return;
         }
 
-        if self.project.blocked() || self.screenshot.open {
+        if self.project.blocked() || self.screenshot.open || self.profile_dialog.is_some() {
             return;
         }
         if self.main_section.has_modeling_tools() && self.section_drag.is_some() {
@@ -3272,7 +3287,8 @@ impl BenchUpApp {
             }
         }
         if !self.project.start_open
-            && (matches!(self.main_section, MainSection::Plan | MainSection::Drawings) || self.checking_design())
+            && (matches!(self.main_section, MainSection::Plan | MainSection::Drawings | MainSection::Cnc)
+                || self.checking_design())
             && !ctx.egui_wants_keyboard_input()
         {
             for (modifiers, key, redo) in [
@@ -6813,7 +6829,7 @@ impl BenchUpApp {
             return false;
         }
 
-        if self.project.blocked() || self.screenshot.open {
+        if self.project.blocked() || self.screenshot.open || self.profile_dialog.is_some() {
             return false;
         }
         if self.settings_open
@@ -7004,6 +7020,7 @@ impl BenchUpApp {
                             dv(self.viewport.size()),
                             true,
                         ).filter(|&hit| !self.protected_machining_hit(hit));
+                        self.context_face = hit.and_then(|hit| self.svg_context_face(pos, hit));
                         self.remember_part_edge(pos, hit);
                         self.constraint_point = None;
                         let hit = hit.map(|h| h.target);
@@ -7922,10 +7939,7 @@ impl BenchUpApp {
         };
 
         let emphasize_group = joinery_parts.is_some()
-            || (self.doc.display.group_emphasis
-                && model
-                    .edit_context
-                    .is_some_and(|id| model.contains_entity(&id)));
+            || display_scene::emphasized_group(&self.doc.display, model).is_some();
         let size = dv(rect.size());
         let camera = &self.doc.camera;
         let view = camera.view(size);
@@ -8040,6 +8054,7 @@ impl BenchUpApp {
                     entities,
                     model_revision,
                     scale_preview,
+                    self.scene_cache.explosion.as_ref(),
                     display,
                     ui.visuals().dark_mode,
                 );
@@ -10192,6 +10207,7 @@ impl eframe::App for BenchUpApp {
             MainSection::Plan => self.plan_stage(ui),
             MainSection::Estimate => self.estimate_stage(ui),
         }
+        self.profile_library_window(&ctx);
         self.object_creation_window(&ctx);
         self.rename_object_window(&ctx);
         self.text_editor_window(&ctx);
@@ -10207,7 +10223,7 @@ impl eframe::App for BenchUpApp {
         self.agent_refresh_window(&ctx);
         // Opened from Settings in any section; show it after Settings so the
         // confirmation is the topmost modal and receives input.
-        self.material_removal_window(&ctx);
+        self.material_confirmation_window(&ctx);
         if self.about {
             self.about_window(&ctx);
         }
@@ -10217,6 +10233,7 @@ impl eframe::App for BenchUpApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.update_window(&ctx);
         self.export_scale_window(&ctx);
+        self.face_svg_window(&ctx);
         self.project_dialogs(&ctx);
         self.screenshot_dialog(&ctx);
         self.sync_walk_cursor(&ctx);

@@ -96,7 +96,7 @@ impl MachiningNotes {
             }
         }
         if sheet.machining.shaping {
-            for (&id, &settings) in &model.routes {
+            for (&id, settings) in &model.routes {
                 if settings.profile == Profile::None
                     || !entities.contains(&id)
                     || model.is_hidden(id)
@@ -110,8 +110,8 @@ impl MachiningNotes {
                     .route_board(id)
                     .and_then(|id| model.objects.get(&id))
                     .map_or_else(
-                        || settings.profile.label().to_owned(),
-                        |board| format!("{} · {}", settings.profile.label(), board.name),
+                        || settings.title(),
+                        |board| format!("{} · {}", settings.title(), board.name),
                     );
                 let values = errors.get(&id).map_or_else(
                     || route_dimensions(settings, model.route_on_surface(id), units),
@@ -472,7 +472,14 @@ fn length_fields(units: UnitSettings, fields: &[(&str, f64)]) -> Vec<String> {
         .collect()
 }
 
-fn route_dimensions(settings: Settings, surface: bool, units: UnitSettings) -> String {
+fn route_dimensions(settings: &Settings, surface: bool, units: UnitSettings) -> String {
+    if let Some(bit) = &settings.bit {
+        let mut fields = vec![(tr!("router.depth"),settings.depth)];
+        if bit.paired() {
+            fields.extend([(tr!("router.width"),settings.width),(tr!("router.offset"),settings.offset),(tr!("bits.clearance"),bit.clearance)]);
+        }
+        return length_fields(units, &fields).join(" · ");
+    }
     let width = crate::app::router::profile_width_label(settings.profile, surface);
     let mut fields = vec![(width, settings.width)];
     if surface && settings.profile == Profile::Bevel {
@@ -627,7 +634,7 @@ mod tests {
             })
             .unwrap();
         let route = Settings::default();
-        stock.routes.insert(edge, route);
+        stock.routes.insert(edge, route.clone());
         let scene = Scene::new("Project".into(), Default::default(), stock.clone());
         let units = UnitSettings {
             length: benchup_core::LengthUnit::Millimeters,

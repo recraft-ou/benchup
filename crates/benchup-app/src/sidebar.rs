@@ -16,7 +16,7 @@ pub(super) use outliner::{OutlinerCache, PartSize, PartsGrouping, format_part_si
 
 #[path = "sidebar_list.rs"]
 mod list_section;
-pub(super) use list_section::{ListSearch, SidebarList};
+pub(super) use list_section::{ListSearch, SidebarList, search_field};
 
 #[path = "inspector_docking.rs"]
 mod docking;
@@ -59,8 +59,11 @@ pub(super) struct InspectorPreferences {
     plan_sidebar: SidebarDocking<plan_stage::Section>,
     plan_options: plan_stage::Preferences,
     cnc_sidebar: SidebarDocking<cnc_stage::Section>,
+    #[serde(default)]
+    cnc_sidebar_version: u8,
     cnc_angles: Option<[f64; 2]>,
     cnc_selection: bool,
+    cnc_options: cnc_stage::Preferences,
     cut_list_sidebar: SidebarDocking<cut_list_stage::CutListSection>,
     estimate_sidebar: SidebarDocking<estimate_stage::Section>,
     joinery_sidebar: SidebarDocking<joinery_stage::JoinerySection>,
@@ -125,6 +128,7 @@ pub(super) struct InspectorPreferences {
     recent_projects: Vec<projects::RecentProject>,
     import_format: String,
     export_stl: bool,
+    face_svg_separate: bool,
     sections: std::collections::BTreeMap<String, bool>,
     section_aliases: std::collections::BTreeMap<String, String>,
     scroll_positions: std::collections::BTreeMap<String, [f32; 2]>,
@@ -179,8 +183,10 @@ impl Default for InspectorPreferences {
             plan_sidebar: Default::default(),
             plan_options: Default::default(),
             cnc_sidebar: Default::default(),
+            cnc_sidebar_version: 1,
             cnc_angles: None,
             cnc_selection: false,
+            cnc_options: Default::default(),
             cut_list_sidebar: Default::default(),
             estimate_sidebar: Default::default(),
             joinery_sidebar: Default::default(),
@@ -232,6 +238,7 @@ impl Default for InspectorPreferences {
             recent_projects: Vec::new(),
             import_format: "skp".into(),
             export_stl: false,
+            face_svg_separate: false,
             sections: Default::default(),
             section_aliases: Default::default(),
             scroll_positions: Default::default(),
@@ -480,7 +487,7 @@ mod guide_preference_tests {
 
     #[test]
     fn cnc_view_precedes_parts_once_and_respects_later_docking() {
-        use cnc_stage::Section::{Batch, Frame, Operations, Parts, View};
+        use cnc_stage::Section::{Batch, Check, Frame, Operations, Parts, View};
         let restore = |value| {
             let saved: SidebarDocking<cnc_stage::Section> = serde_json::from_value(value).unwrap();
             SidebarLayout::restore_stage(&saved)
@@ -495,7 +502,29 @@ mod guide_preference_tests {
             "right": {"Stack":{"id":0,"sections":["operations","view","frame"]}}
         }));
         assert_eq!(moved.areas(InspectorSide::Left), vec![vec![Batch, Parts]]);
-        assert_eq!(moved.areas(InspectorSide::Right), vec![vec![Operations, View, Frame]]);
+        assert_eq!(moved.areas(InspectorSide::Right), vec![vec![Operations, View, Frame, Check]]);
+    }
+
+    #[test]
+    fn cnc_layout_moves_above_part_details_once() {
+        use cnc_stage::Section::{Batch, Check, Frame, Operations};
+        let mut storage = Storage::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let mut old = InspectorPreferences::default();
+        let mut layout = SidebarLayout::restore_stage(&old.cnc_sidebar);
+        let Some(docking::DockLayout::Stack { sections, .. }) = &mut layout.dock else { panic!() };
+        assert_eq!(sections.as_slice(), [Batch, Operations, Frame, Check]);
+        sections[..3].rotate_left(1);
+        old.cnc_sidebar = layout.saved();
+        old.cnc_sidebar_version = 0;
+        eframe::set_value(&mut storage, PREFERENCE_KEY, &old);
+        let ctx = egui::Context::default();
+        app.restore_inspector_preferences(&ctx, Some(&storage));
+        assert_eq!(app.cnc_sidebar.areas(InspectorSide::Right)[0], [Batch, Operations, Frame, Check]);
+        app.cnc_sidebar = layout;
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        app.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+        assert_eq!(app.cnc_sidebar.areas(InspectorSide::Right)[0], [Operations, Frame, Batch, Check]);
     }
 
     #[test]
@@ -527,6 +556,12 @@ mod guide_preference_tests {
         let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert!(!old.cnc_selection);
         assert_eq!(old.cnc_angles, None);
+        app.doc.display.cnc_exploded = true;
+        app.doc.display.cnc_operations = false;
+        app.cnc_options.single = true;
+        app.cnc_options.grid_snap = false;
+        app.cnc_options.grid_mm = 15.;
+        app.cnc_options.machine = [950., 1200.];
         app.cnc_angles = Some([0.75, 0.4]);
         app.cnc_selection = true;
         app.main_section = MainSection::Cnc;
@@ -535,6 +570,9 @@ mod guide_preference_tests {
         let mut reopened = BenchUpApp::with_document(Document::default(), None, true);
         reopened.restore_inspector_preferences(&ctx, Some(&storage));
         assert!(reopened.cnc_selection);
+        assert!(reopened.doc.display.cnc_exploded);
+        assert!(!reopened.doc.display.cnc_operations);
+        assert_eq!(reopened.cnc_options, app.cnc_options);
         assert_eq!(reopened.cnc_angles, app.cnc_angles);
         assert_eq!(reopened.cnc_sidebar.saved(),app.cnc_sidebar.saved());
     }
@@ -1095,6 +1133,11 @@ mod guide_preference_tests {
         let old: InspectorPreferences =
             serde_json::from_str(r#"{"general":{"middle_mouse_pan":true}}"#).unwrap();
         assert_eq!(old.general.color_themes(), ColorThemes::both(DEFAULT_THEME));
+        let legacy: InspectorPreferences = serde_json::from_str(
+            r#"{"general":{"light_theme":"benchup","dark_theme":"benchup"}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.general.color_themes(), ColorThemes::both(ColorTheme::Original));
         // A theme from a newer version must not discard the other preferences.
         let unknown: InspectorPreferences = serde_json::from_str(
             r#"{"general":{"middle_mouse_pan":true,"light_theme":"midnight","dark_theme":"workshop"}}"#,
@@ -1111,6 +1154,8 @@ mod guide_preference_tests {
         for (light, dark) in [
             (ColorTheme::Workshop, ColorTheme::BenchUp),
             (ColorTheme::BenchUp, ColorTheme::Workshop),
+            (ColorTheme::Original, ColorTheme::BenchUp),
+            (ColorTheme::BenchUp, ColorTheme::Original),
             (ColorTheme::Blueprint, ColorTheme::Plum),
             (ColorTheme::Forest, ColorTheme::Blueprint),
             (ColorTheme::Plum, ColorTheme::Forest),
@@ -1739,8 +1784,22 @@ impl BenchUpApp {
         self.plan_sidebar = SidebarLayout::restore_stage(&preferences.plan_sidebar);
         self.plan_options = preferences.plan_options.clone();
         self.cnc_sidebar = SidebarLayout::restore_stage(&preferences.cnc_sidebar);
+        // Older stacks may have appended Sheet layout below the part details.
+        // Leave custom splits and subsequent manual reordering alone.
+        if preferences.cnc_sidebar_version == 0
+            && let Some(docking::DockLayout::Stack { sections, .. }) = &mut self.cnc_sidebar.dock
+        {
+            use cnc_stage::Section::{Batch, Frame, Operations};
+            if sections.contains(&Batch) && sections.contains(&Operations) && sections.contains(&Frame) {
+                let mut order = [Batch, Operations, Frame].into_iter();
+                for section in sections.iter_mut().filter(|s| matches!(s, Batch | Operations | Frame)) {
+                    *section = order.next().unwrap();
+                }
+            }
+        }
         self.cnc_angles = preferences.cnc_angles;
         self.cnc_selection = preferences.cnc_selection;
+        self.cnc_options = preferences.cnc_options.clone();
         self.cut_list_sidebar = SidebarLayout::restore_stage(&preferences.cut_list_sidebar);
         self.estimate_sidebar = SidebarLayout::restore_stage(&preferences.estimate_sidebar);
         self.joinery_sidebar = SidebarLayout::restore_stage(&preferences.joinery_sidebar);
@@ -1859,6 +1918,7 @@ impl BenchUpApp {
         self.fasteners = preferences.fasteners.clone();
         self.fasteners.sanitize();
         self.project.export_stl = preferences.export_stl;
+        self.project.face_svg_separate = preferences.face_svg_separate;
         self.time_estimates = preferences.time_estimates.clone();
         self.time_estimates.sanitize();
         self.joinery_rates = preferences.joinery_rates.clone();
@@ -2026,8 +2086,10 @@ impl BenchUpApp {
             plan_sidebar: self.plan_sidebar.saved(),
             plan_options: self.plan_options.clone(),
             cnc_sidebar: self.cnc_sidebar.saved(),
+            cnc_sidebar_version: 1,
             cnc_angles: self.cnc_angles,
             cnc_selection: self.cnc_selection,
+            cnc_options: self.cnc_options.clone(),
             cut_list_sidebar: self.cut_list_sidebar.saved(),
             estimate_sidebar: self.estimate_sidebar.saved(),
             joinery_sidebar: self.joinery_sidebar.saved(),
@@ -2093,6 +2155,7 @@ impl BenchUpApp {
             recent_projects: self.project.recent.clone(),
             import_format: self.project.import_format.clone(),
             export_stl: self.project.export_stl,
+            face_svg_separate: self.project.face_svg_separate,
             section_aliases: ctx.data_mut(|data| {
                 data.get_temp_mut_or_default::<SectionMemory>(section_memory_id())
                     .2
@@ -2258,6 +2321,29 @@ mod preference_tests {
     }
 
     #[test]
+    fn shaping_library_persists_before_a_model_edit() {
+        let ctx = egui::Context::default();
+        let mut storage = SavedPreferences::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let mut profile = benchup_core::router::Settings::matched_bit(benchup_core::router::Pattern::Ogee);
+        let bit = std::sync::Arc::make_mut(profile.bit.as_mut().unwrap());
+        bit.name = "Shop set".into();
+        bit.cope = true;
+        bit.clearance = 0.00015;
+        app.router.library = serde_json::from_value(serde_json::json!({
+            "saved": [profile], "current":{"Personal":0}, "filter":2,
+            "view":1, "angles":[0.44,-0.7], "gap":0.4, "tool":2, "snap":false
+        })).unwrap();
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        let mut restored = BenchUpApp::with_document(Document::default(), None, true);
+        restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+        assert_eq!(restored.router.library, app.router.library);
+        assert_ne!(restored.router.library, router::Preferences::default().library);
+        assert!(restored.doc.model.routes.is_empty());
+        assert!(!app.project.modified);
+    }
+
+    #[test]
     fn router_preferences_save_without_model_edits_and_default_for_older_projects() {
         let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(old.router, router::Preferences::default());
@@ -2277,6 +2363,7 @@ mod preference_tests {
         app.router.brush=true;
         app.router.settings = benchup_core::router::Settings {
             profile: benchup_core::router::Profile::Chamfer,
+            bit: None,
             width: 0.008,
             depth: 0.004,
             offset: 0.003,
@@ -2511,6 +2598,23 @@ mod preference_tests {
         restored.general_settings.stock.wood.clear();
         restored.persist_inspector_changes(&ctx, Some(&mut storage), false);
         assert!(load(&storage).1.general_settings.stock.wood.is_empty());
+
+        restored.general_settings.stock.add_default_wood_stock();
+        storage.flushed = false;
+        restored.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(storage.flushed);
+        assert!(!restored.project.modified);
+        let (ctx, mut reopened) = load(&storage);
+        assert_eq!(reopened.general_settings.stock.wood.len(), 10);
+        assert_eq!(
+            reopened.general_settings.stock.wood,
+            restored.general_settings.stock.wood
+        );
+        reopened.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        storage.flushed = false;
+        reopened.general_settings.stock.add_default_wood_stock();
+        reopened.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(!storage.flushed);
     }
 
     #[test]
@@ -3203,6 +3307,7 @@ mod preference_tests {
         app.persist_inspector_changes(&ctx, Some(&mut storage), false);
         app.project.import_format = "dxf".into();
         app.project.export_stl = true;
+        app.project.face_svg_separate = true;
         storage.flushed = false;
         app.persist_inspector_changes(&ctx, Some(&mut storage), false);
         assert!(storage.flushed);
@@ -3212,9 +3317,11 @@ mod preference_tests {
         restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
         assert_eq!(restored.project.import_format, "dxf");
         assert!(restored.project.export_stl);
+        assert!(restored.project.face_svg_separate);
         let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(old.import_format, "skp");
         assert!(!old.export_stl);
+        assert!(!old.face_svg_separate);
         let mut invalid = old;
         invalid.import_format = "unsupported".into();
         eframe::set_value(&mut storage, PREFERENCE_KEY, &invalid);
@@ -3876,18 +3983,20 @@ mod preference_tests {
     }
 
     #[test]
-    fn selected_dimensions_restore_without_model_edits_and_default_off() {
+    fn selected_dimensions_restore_without_model_edits_and_default_on() {
         let old: DisplaySettings = serde_json::from_str("{}").unwrap();
-        assert!(!old.selected_dimensions);
+        assert!(old.selected_dimensions);
         let old: DisplaySettings = serde_json::from_str(r#"{"face_side_lengths":true}"#).unwrap();
-        assert!(!old.selected_dimensions);
+        assert!(old.selected_dimensions);
+        let saved: DisplaySettings = serde_json::from_str(r#"{"selected_dimensions":false}"#).unwrap();
+        assert!(!saved.selected_dimensions);
         let ctx = egui::Context::default();
         let mut storage = SavedPreferences::default();
         storage.set_string(PREFERENCE_KEY, "(display:Some((face_side_lengths:true)))".into());
         let mut app = BenchUpApp::with_document(Document::default(), None, true);
         app.restore_inspector_preferences(&ctx, Some(&storage));
-        assert!(!app.doc.display.selected_dimensions);
-        for enabled in [true, false] {
+        assert!(app.doc.display.selected_dimensions);
+        for enabled in [false, true] {
             app.doc.display.selected_dimensions = enabled;
             storage.flushed = false;
             app.persist_inspector_changes(&ctx, Some(&mut storage), false);
@@ -7558,7 +7667,7 @@ impl BenchUpApp {
 
         // Model annotations and woodworking details.
         Self::menu_checkbox(ui, &mut d.group_names, tr!("sidebar.group_names"));
-        Self::menu_checkbox(ui, &mut d.dimensions, tr!("sidebar.dimensions"));
+        Self::menu_checkbox(ui, &mut d.dimensions, tr!("sidebar.placed_dimensions"));
         if self.main_section == MainSection::Design {
             Self::menu_checkbox(ui, &mut d.selected_dimensions, tr!("sidebar.selected_dimensions"));
         }

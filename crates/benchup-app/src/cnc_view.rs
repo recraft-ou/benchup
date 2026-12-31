@@ -10,18 +10,30 @@ struct Point {
     xyz: [f32; 3],
     part: u32,
     outline: u32,
+    exploded: [f32; 3],
 }
 
 struct Body {
     range: std::ops::Range<usize>,
     lo: DVec3,
     hi: DVec3,
+    offset: DVec3,
+}
+
+pub(crate) struct ProfileTriangle {
+    pub vertices: [DVec3; 3],
+    pub part: u32,
+    // Three bits for visible edges, three for highlighted cut edges.
+    pub outline: u32,
 }
 
 pub(crate) struct Assembly {
+    profile: bool,
     points: Vec<Point>,
     bodies: Vec<Body>,
+    spread: f64,
     buffer: OnceLock<wgpu::Buffer>,
+    selected: OnceLock<(wgpu::Buffer, std::sync::Mutex<Vec<usize>>)>,
     uniform: OnceLock<(wgpu::Buffer, wgpu::BindGroup)>,
 }
 
@@ -42,6 +54,7 @@ impl Assembly {
                 }
             }
             bodies.push(Body {
+                offset: DVec3::ZERO,
                 range: 0..0,
                 lo: DVec3::splat(f64::INFINITY),
                 hi: DVec3::splat(f64::NEG_INFINITY),
@@ -81,15 +94,59 @@ impl Assembly {
                             xyz: p.as_vec3().to_array(),
                             part: i as u32,
                             outline,
+                            exploded: [0.; 3],
                         });
                     }
                 }
             }
             body.range.end = points.len();
         }
+        // Retain both endpoints. Every point in a body gets the same
+        // translation. A single scale keeps the exploded set inside the orbit.
+        let mut spread = 1.0_f64;
+        for body in bodies.iter_mut().filter(|b| !b.range.is_empty()) {
+            let center = (body.lo + body.hi) * 0.5;
+            body.offset = center * 0.65 + center.normalize_or_zero() * 0.12;
+            for point in &points[body.range.clone()] {
+                let p = DVec3::from_array(point.xyz.map(f64::from));
+                spread = spread.max((p + body.offset).length());
+            }
+        }
+        for body in &bodies {
+            for point in &mut points[body.range.clone()] {
+                let p = DVec3::from_array(point.xyz.map(f64::from));
+                point.exploded = ((p + body.offset) / spread).as_vec3().to_array();
+            }
+        }
         Arc::new(Self {
+            spread,
+            selected: OnceLock::new(),
+            profile: false,
             points,
             bodies,
+            buffer: OnceLock::new(),
+            uniform: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn profile(triangles: Vec<ProfileTriangle>) -> Arc<Self> {
+        let points = triangles
+            .into_iter()
+            .flat_map(|t| {
+                t.vertices.map(|p| Point {
+                    xyz: p.as_vec3().to_array(),
+                    exploded: p.as_vec3().to_array(),
+                    part: t.part,
+                    outline: t.outline,
+                })
+            })
+            .collect();
+        Arc::new(Self {
+            profile: true,
+            spread: 1.,
+            selected: OnceLock::new(),
+            points,
+            bodies: Vec::new(),
             buffer: OnceLock::new(),
             uniform: OnceLock::new(),
         })
@@ -101,13 +158,26 @@ impl Assembly {
 
     // Orthographic rays start at the near plane. Test body bounds first,
     // then the actual triangles so openings remain pickable through.
+    #[cfg(test)]
     pub(crate) fn pick(&self, ray: Ray) -> Option<usize> {
+        self.pick_at(ray, 0.)
+    }
+
+    pub(crate) fn pick_at(&self, ray: Ray, fraction: f32) -> Option<usize> {
+        // Invert the shader interpolation for the ray. Scale is common to
+        // all bodies, so depth comparisons are still in one coordinate frame.
+        let fraction = f64::from(fraction);
+        let scale = 1. - fraction + fraction / self.spread;
         let mut best = f64::INFINITY;
         let mut hit = None;
         for (i, body) in self.bodies.iter().enumerate() {
             if body.range.is_empty() {
                 continue;
             }
+            let ray = Ray {
+                origin: (ray.origin - body.offset * (fraction / self.spread)) / scale,
+                ..ray
+            };
             let mut near = 0_f64;
             let mut far = best;
             for axis in 0..3 {
@@ -161,22 +231,24 @@ impl Assembly {
         ui: &egui::Ui,
         rect: Rect,
         view: &CameraView,
-        selected: usize,
+        selected: Vec<usize>,
+        fraction: f32,
         hovered: Option<usize>,
     ) {
         let params = Params {
             matrix: view.matrix().as_mat4().to_cols_array(),
             flags: [
-                selected as u32,
+                fraction.to_bits(),
                 hovered.map_or(u32::MAX, |i| i as u32),
                 ui.visuals().dark_mode as u32,
-                0,
+                self.profile as u32,
             ],
         };
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             Draw {
                 assembly: self.clone(),
+                selected,
                 params,
             },
         ));
@@ -203,6 +275,7 @@ struct Params {
     flags: [u32; 4],
 }
 struct Draw {
+    selected: Vec<usize>,
     assembly: Arc<Assembly>,
     params: Params,
 }
@@ -226,7 +299,11 @@ pub(super) fn install(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Point>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Uint32,2=>Uint32],
+                attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Uint32,2=>Uint32,3=>Float32x3],
+            }),Some(wgpu::VertexBufferLayout{
+                array_stride:4,
+                step_mode:wgpu::VertexStepMode::Vertex,
+                attributes:&wgpu::vertex_attr_array![4=>Uint32],
             })],
             compilation_options: Default::default(),
         },
@@ -268,6 +345,31 @@ impl egui_wgpu::CallbackTrait for Draw {
                     usage: wgpu::BufferUsages::VERTEX,
                 })
             });
+            let (selection, last) = self.assembly.selected.get_or_init(|| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("CNC selection"),
+                    size: (self.assembly.points.len() * 4) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (buffer, Default::default())
+            });
+            let mut previous = last.lock().unwrap();
+            if *previous != self.selected {
+                for (parts, value) in [(&*previous, 0u32), (&self.selected, 1u32)] {
+                    for &i in parts {
+                        let range = &self.assembly.bodies[i].range;
+                        if !range.is_empty() {
+                            queue.write_buffer(
+                                selection,
+                                (range.start * 4) as u64,
+                                bytemuck::cast_slice(&vec![value; range.len()]),
+                            );
+                        }
+                    }
+                }
+                previous.clone_from(&self.selected);
+            }
             let (camera, _) = self.assembly.uniform.get_or_init(|| {
                 let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("CNC camera"),
@@ -302,6 +404,7 @@ impl egui_wgpu::CallbackTrait for Draw {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_vertex_buffer(1, self.assembly.selected.get().unwrap().0.slice(..));
             pass.draw(0..self.assembly.points.len() as u32, 0..1);
         }
     }

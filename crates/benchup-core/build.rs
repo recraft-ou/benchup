@@ -186,6 +186,32 @@ fn main() {
                     "    ({key:?}) => {{ match $crate::i18n::current_language() {{ {labels}{LANGUAGE}::English => {text:?} }} }};"
                 )
                 .unwrap();
+                // Stock names are stored as displayed, even across language changes.
+                // The first alias is the English source used for the default swatch.
+                if matches!(
+                    key.as_str(),
+                    "stock_settings.plywood"
+                        | "stock_settings.pine"
+                        | "stock_settings.white_oak"
+                        | "stock_settings.hard_maple"
+                        | "stock_settings.black_walnut"
+                        | "stock_settings.western_red_cedar"
+                ) {
+                    let names: Vec<_> = std::iter::once(text.as_str())
+                        .chain(translations.iter().map(|translation| {
+                            translation
+                                .catalog
+                                .get(key)
+                                .and_then(Value::as_str)
+                                .unwrap_or(text)
+                        }))
+                        .collect();
+                    writeln!(
+                        code,
+                        "    (@stock_names {key:?}) => {{ ($crate::tr!({key:?}), &{names:?}) }};"
+                    )
+                    .unwrap();
+                }
                 if text.contains('{') {
                     writeln!(
                         code,

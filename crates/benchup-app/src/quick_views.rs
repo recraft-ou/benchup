@@ -85,7 +85,7 @@ impl QuickView {
     }
 }
 
-fn cube_icon(color: Color32) -> egui::Atom<'static> {
+pub(in crate::app) fn cube_icon(color: Color32) -> egui::Atom<'static> {
     egui::Atom::paint(Vec2::splat(14.), move |ui, args| {
         let center = args.rect.center();
         let outline = [

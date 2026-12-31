@@ -829,6 +829,17 @@ pub(crate) fn export_cnc(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>
     export_attachment(ctx, name, bytes, "zip", "application/zip", tr!("cnc.export"))
 }
 
+pub(crate) fn export_vectors(
+    ctx: &eframe::egui::Context,
+    name: &str,
+    bytes: Vec<u8>,
+    title: &'static str,
+    zip: bool,
+) -> Pending {
+    let (ext, mime) = if zip { ("zip", "application/zip") } else { ("svg", "image/svg+xml") };
+    export_attachment(ctx, name, bytes, ext, mime, title)
+}
+
 pub(crate) fn export_report(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
     export_attachment(ctx, name, bytes, "txt", "text/plain;charset=utf-8", tr!("checks.save"))
 }

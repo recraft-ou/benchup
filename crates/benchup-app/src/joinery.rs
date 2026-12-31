@@ -532,24 +532,45 @@ impl GeometryCache {
         self.update_in_scope(source, JoineryScope::EditContext);
     }
 
+    fn scoped_source(source: &Model, scope: JoineryScope) -> Option<Model> {
+        (scope == JoineryScope::EditContext && source.edit_context.is_some()).then(|| {
+            let mut model = source.clone();
+            scope_joints_for_view(&mut model);
+            model
+        })
+    }
+
+    // Validate against the same joint cache, suspended connections and derived
+    // ID ranges as the viewport. Keep the displayed model intact until commit.
+    pub(super) fn evaluate_route_draft(&mut self, source: &Model, scope: JoineryScope) -> GeometryEvaluation {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.finish_pending();
+        let scoped = Self::scoped_source(source, scope);
+        self.evaluation.evaluate_view(source, scoped.as_ref().unwrap_or(source))
+    }
+
     pub(super) fn update_in_scope(&mut self, source: &Model, scope: JoineryScope) {
+        self.update_geometry(source, scope, None);
+    }
+
+    pub(super) fn update_geometry(
+        &mut self,
+        source: &Model,
+        scope: JoineryScope,
+        validated: Option<GeometryEvaluation>,
+    ) {
         #[cfg(not(target_arch = "wasm32"))]
         self.finish_pending();
         if self.source.as_ref() != Some(source) || self.scope != scope {
             self.render_source_stamp = None;
             self.prepared_shadows = None;
-            let scoped = (scope == JoineryScope::EditContext && source.edit_context.is_some())
-                .then(|| {
-                    let mut model = source.clone();
-                    scope_joints_for_view(&mut model);
-                    model
-                });
+            let scoped = Self::scoped_source(source, scope);
             let viewport_source = scoped.as_ref().unwrap_or(source);
-            let evaluation = {
+            let evaluation = validated.unwrap_or_else(|| {
                 #[cfg(not(target_arch = "wasm32"))]
                 let _profile = super::viewport_benchmark::scope("joinery_evaluate");
                 self.evaluation.evaluate_view(source, viewport_source)
-            };
+            });
             self.source_errors = (viewport_source.connections == source.connections
                 && viewport_source.routes == source.routes)
                 .then(|| evaluation.errors.clone());

@@ -98,7 +98,8 @@ impl BenchUpApp {
             || (self.account.sharing_available() && (self.account.open || self.sharing.preferences.open))
             || self.agent_link.asking
             || self.project.export_scale_open
-            || self.material_removal.is_some()
+            || self.project.face_svg_dialog.is_some()
+            || self.material_confirmation.is_some()
             || (self.main_section.has_modeling_tools()
                 && (self.precision_available()
                     || self.general_settings.tool_for_key(key).is_some()

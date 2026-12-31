@@ -256,7 +256,7 @@ impl Model {
             let second = self.insert_edge(vertex, edge.b);
             drawing_edges.extend([first, second]);
             if let Some(settings) = self.routes.remove(&edge.id) {
-                self.routes.insert(first, settings);
+                self.routes.insert(first, settings.clone());
                 self.routes.insert(second, settings);
             }
         }
@@ -1059,6 +1059,8 @@ pub struct Document {
     pub cnc_confirmations: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cnc_focus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnc_plan: Option<crate::cnc_plan::Plan>,
     #[serde(default, skip_serializing_if = "QuoteDetails::is_empty")]
     pub quote: QuoteDetails,
     #[serde(default)]
@@ -1106,6 +1108,7 @@ impl Default for Document {
             quote: QuoteDetails::default(),
             cnc_confirmations: BTreeSet::new(),
             cnc_focus: None,
+            cnc_plan: None,
             drawings: DrawingSet::default(),
             project_id: None,
             shared_project: None,
@@ -1133,6 +1136,7 @@ impl Document {
             quote: self.quote.clone(),
             cnc_confirmations: self.cnc_confirmations.clone(),
             cnc_focus: self.cnc_focus.clone(),
+            cnc_plan: self.cnc_plan.clone(),
             drawings: self.drawings.clone(),
             shared_project: self.shared_project.clone(),
             project_author: self.project_author.clone(),
