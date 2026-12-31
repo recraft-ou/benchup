@@ -4485,9 +4485,27 @@ impl BenchUpApp {
 
         let group_gap = if groups[1].is_empty() { 0. } else { GROUP_GAP };
         let symbol_sizes = [MainSection::BADGE_SIZE, 14.];
-        let labeled_width = |group: usize, text: f32| {
-            LEADING_PADDING[group] + symbol_sizes[group] + LABEL_GAP + text + TRAILING_PADDING
+        // Whole-point widths keep the animated indicator aligned when it
+        // returns to a tab after a change of direction.
+        let ideal = |group: usize, text: f32| {
+            LEADING_PADDING[group] + symbol_sizes[group] + LABEL_GAP + text.ceil() + TRAILING_PADDING
         };
+        let group_width = |index: usize| {
+            let entries = &groups[index];
+            if entries.is_empty() {
+                return 0.;
+            }
+            2. * GROUP_PADDING + gaps(entries.len())
+                + entries.iter().map(|(_, label)| ideal(index, label.size().x)).sum::<f32>()
+        };
+        // Reduce padding before switching the report group to icons.
+        let full = [group_width(0), group_width(1)];
+        let count = groups.iter().map(Vec::len).sum::<usize>() as f32;
+        let excess = ((full[0] + full[1] + group_gap - gap.width()) / count).ceil();
+        let trim = if (1.0..=12.0).contains(&excess) { excess } else { 0. };
+        let leading = LEADING_PADDING.map(|padding| padding - (trim / 3.).floor());
+        let label_gap = LABEL_GAP - (trim / 6.).floor();
+        let labeled_width = |group: usize, text: f32| ideal(group, text) - trim;
         let mut widths = groups.each_ref().map(|entries| {
             if entries.is_empty() {
                 0.
@@ -4498,12 +4516,7 @@ impl BenchUpApp {
         let mut show_labels = [false; 2];
         // Spend the available width on workspace names first, then report names.
         for (index, entries) in groups.iter().enumerate() {
-            let full_width = 2. * GROUP_PADDING
-                + gaps(entries.len())
-                + entries
-                    .iter()
-                    .map(|(_, label)| labeled_width(index, label.size().x))
-                    .sum::<f32>();
+            let full_width = full[index] - trim * entries.len() as f32;
             if !entries.is_empty() && full_width + group_gap + widths[1 - index] <= gap.width() {
                 widths[index] = full_width;
                 show_labels[index] = true;
@@ -4634,7 +4647,7 @@ impl BenchUpApp {
             controls.paint_focus(ui, &response, 8);
             let center = if show_label {
                 egui::pos2(
-                    rect.left() + LEADING_PADDING[group] + symbol / 2.,
+                    rect.left() + leading[group] + symbol / 2.,
                     rect.center().y,
                 )
             } else {
@@ -4655,7 +4668,7 @@ impl BenchUpApp {
             }
             if show_label {
                 let pos = egui::pos2(
-                    center.x + symbol / 2. + LABEL_GAP,
+                    center.x + symbol / 2. + label_gap,
                     center.y - label.size().y / 2.,
                 );
                 painter.galley(pos, label, foreground);
