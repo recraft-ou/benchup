@@ -75,6 +75,10 @@ mod arc_tool;
 mod construction_guides;
 #[path = "chain_inspector.rs"]
 mod chain_inspector;
+#[path = "chain_placing.rs"]
+mod chain_placing;
+#[path = "knekt_dialog.rs"]
+mod knekt_dialog;
 #[path = "clipboard.rs"]
 mod clipboard;
 #[path = "context_menu.rs"]
@@ -626,6 +630,11 @@ pub struct BenchUpApp {
     /// What the next chain carries and shows.
     chain_settings: benchup_core::ChainSettings,
     chain_fit_cache: Option<chain_inspector::FitCache>,
+    chain_placing: Option<chain_placing::ChainPlacing>,
+    chain_timbers: chain_placing::ChainTimberSettings,
+    knekt_settings: benchup_core::KnektSettings,
+    knekt_draft: Option<benchup_core::KnektSettings>,
+    knekt_offer: Option<knekt_dialog::KnektOffer>,
     guide_modifier_down: bool,
     guide_toggle_pending: bool,
     text_editor: Option<text_tools::TextEditor>,
@@ -904,6 +913,11 @@ impl BenchUpApp {
             create_guides: true,
             chain_settings: Default::default(),
             chain_fit_cache: None,
+            chain_placing: None,
+            chain_timbers: Default::default(),
+            knekt_settings: Default::default(),
+            knekt_draft: None,
+            knekt_offer: None,
             guide_modifier_down: false,
             guide_toggle_pending: false,
             text_editor: None,
@@ -1134,6 +1148,7 @@ impl BenchUpApp {
         self.move_copy = false;
         self.last_move_copy = None;
         self.measurement = None;
+        self.chain_placing = None;
         self.text_editor = None;
         if tool == Tool::Router {
             self.inspector = true;
@@ -3140,6 +3155,16 @@ impl BenchUpApp {
             }
             return;
         }
+        // While placing braces on a chain, Tab offers the next slope.
+        if self.chain_placing.is_some()
+            && ctx.input(|i| i.focused && i.key_pressed(Key::Tab) && !i.modifiers.any())
+            && self.next_brace_slope()
+        {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab));
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            ctx.request_repaint();
+            return;
+        }
         // While sizing a rectangle, Tab switches between its width and height.
         if self.rect_fields_active() {
             let tab = ctx.input_mut(|i| {
@@ -3230,6 +3255,7 @@ impl BenchUpApp {
             || self.about
             || self.release_notes.open
             || self.object_creation.is_some()
+            || self.knekt_draft.is_some()
             || self.object_rename.is_some()
             || self.text_editor.is_some()
         {
@@ -3396,6 +3422,10 @@ impl BenchUpApp {
                 ctx.request_repaint();
                 return;
             }
+            if self.cancel_chain_placing() {
+                ctx.request_repaint();
+                return;
+            }
             let solid_operation = self.solid_first.take().is_some();
             self.flip_hover = None;
             let measurement_operation = self.measurement.take().is_some();
@@ -3408,6 +3438,7 @@ impl BenchUpApp {
                 || self.line_start.is_some()
                 || self.paste_preview.is_some()
                 || self.object_creation.is_some()
+                || self.knekt_draft.is_some()
                 || self.object_rename.is_some()
                 || self.text_editor.is_some()
                 || self.help
@@ -3424,6 +3455,7 @@ impl BenchUpApp {
             self.help = false;
             self.paste_preview = None;
             self.object_creation = None;
+            self.knekt_draft = None;
             self.object_rename = None;
             self.text_editor = None;
             ctx.memory_mut(|m| {
@@ -3457,6 +3489,7 @@ impl BenchUpApp {
         if ctx.egui_wants_keyboard_input()
             || self.help
             || self.object_creation.is_some()
+            || self.knekt_draft.is_some()
             || self.object_rename.is_some()
             || self.text_editor.is_some()
         {
@@ -6855,6 +6888,7 @@ impl BenchUpApp {
             || self.about
             || self.release_notes.open
             || self.object_creation.is_some()
+            || self.knekt_draft.is_some()
             || self.object_rename.is_some()
             || self.text_editor.is_some()
         {
@@ -10200,6 +10234,7 @@ impl eframe::App for BenchUpApp {
             MainSection::Estimate => self.estimate_stage(ui),
         }
         self.object_creation_window(&ctx);
+        self.knekt_window(&ctx);
         self.rename_object_window(&ctx);
         self.text_editor_window(&ctx);
         if self.help {

@@ -637,3 +637,136 @@ fn a_chain_is_drawn_between_the_clicked_feet_with_all_snapping_on() {
         assert!((guide.chain_height().unwrap() - 2.).abs() < 0.02, "{guide:?}");
     }
 }
+
+/// The trial: rafters and a collar around the chain, and the chain selected.
+fn bent() -> (Harness, u64) {
+    let mut h = Harness::new();
+    let model = &mut h.app.doc.model;
+    for (a, b, depth) in [((-2.7, 0.), (0., 3.6), 0.2), ((2.7, 0.), (0., 3.6), 0.2), ((-1.05, 2.225), (1.05, 2.225), 0.18)] {
+        let (a, b) = (DVec3::new(a.0, 0., a.1), DVec3::new(b.0, 0., b.1));
+        let n = (b - a).normalize().cross(DVec3::Y) * depth * 0.5;
+        let ring = [a + n, b + n, b - n, a - n];
+        let mut part = Model::default();
+        part.draw_polyline(&[ring[0], ring[1], ring[2], ring[3], ring[0]], false).unwrap();
+        let face = *part.faces.keys().next().unwrap();
+        part.push_pull_along(face, DVec3::Y * 0.15).unwrap();
+        let roots = model.paste_entities(&part, DVec3::ZERO);
+        model.make_object(&roots, false, "Timber").unwrap();
+    }
+    let id = model.add_chain(DVec3::X * -2.7, DVec3::X * 2.7, 2.225, Default::default()).unwrap();
+    h.app.selected = BTreeSet::from([id]);
+    h.frame(vec![], egui::Modifiers::NONE);
+    (h, id)
+}
+fn on_chain(h: &Harness, id: u64, x: f64) -> DVec3 {
+    *h.app.doc.model.guides[&id].points().iter().min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs())).unwrap()
+}
+
+#[test]
+fn braces_are_placed_on_both_sides_and_tab_offers_the_next_slope() {
+    let (mut h, id) = bent();
+    h.app.start_chain_placing(id, chain_placing::ChainTimber::Brace);
+    let at = on_chain(&h, id, 0.9);
+    hover(&mut h, at);
+    let first = h.app.brace_label().unwrap();
+    assert!(!first.contains("Best fit"), "a traditional slope comes first: {first}");
+    assert_eq!(h.app.chain_placing.as_ref().unwrap().outlines.len(), 1);
+    let inspector = h.app.inspector;
+    while !h.app.brace_label().unwrap().starts_with("3:4:5") {
+        h.key(Key::Tab);
+    }
+    assert!(h.app.brace_label().unwrap().contains("36.9°"));
+    assert_eq!(h.app.inspector, inspector, "Tab must not also hide the inspector");
+    let before = h.app.doc.model.clone();
+    h.click(h.at(at));
+    let made = |h: &Harness| h.app.doc.model.objects.values().filter(|o| o.name == "Brace").count();
+    assert_eq!(made(&h), 2);
+    assert!(h.app.chain_placing.is_some(), "ready for the next brace");
+    h.app.undo(&h.ctx.clone(), false);
+    assert_eq!(h.app.doc.model, before);
+    // Over wood there is nothing to place.
+    let crown = on_chain(&h, id, 0.);
+    h.click(h.at(crown));
+    assert_eq!(h.app.doc.model, before);
+    h.key(Key::Escape);
+    assert!(h.app.chain_placing.is_none() && h.app.tool == Tool::Chain);
+    assert_eq!(h.app.chain_timbers.slope.as_deref(), Some("3:4:5"));
+}
+
+#[test]
+fn a_curved_timber_takes_two_clicks_on_the_chain() {
+    let (mut h, id) = bent();
+    h.app.chain_timbers.mirror = false;
+    h.app.start_chain_placing(id, chain_placing::ChainTimber::Curved);
+    let before = h.app.doc.model.clone();
+    let (a, b) = (on_chain(&h, id, -1.8), on_chain(&h, id, 1.8));
+    h.click(h.at(a));
+    assert_eq!(h.app.doc.model, before);
+    hover(&mut h, b);
+    assert_eq!(h.app.chain_placing.as_ref().unwrap().outlines.len(), 1);
+    // Esc forgets the first end only.
+    h.key(Key::Escape);
+    assert!(h.app.chain_placing.as_ref().unwrap().start.is_none());
+    h.click(h.at(a));
+    h.click(h.at(b));
+    let made: BTreeSet<u64> = h.app.doc.model.objects.values().filter(|o| o.name == "Curved timber").map(|o| o.id).collect();
+    assert_eq!(made.len(), 1);
+    assert!(h.app.doc.model.solid_volume(*made.first().unwrap()).unwrap() > 0.1);
+    h.app.undo(&h.ctx.clone(), false);
+    assert_eq!(h.app.doc.model, before);
+}
+
+#[test]
+fn a_hidden_timber_is_not_braced_and_a_locked_chain_offers_nothing() {
+    let (mut h, id) = bent();
+    let rafter = *h.app.doc.model.objects.keys().nth(1).unwrap();
+    h.app.doc.model.hidden.insert(rafter);
+    h.app.start_chain_placing(id, chain_placing::ChainTimber::Brace);
+    let at = on_chain(&h, id, 0.9);
+    hover(&mut h, at);
+    assert!(h.app.chain_placing.as_ref().unwrap().problem.is_some());
+    let before = h.app.doc.model.clone();
+    h.click(h.at(at));
+    assert_eq!(h.app.doc.model, before);
+}
+
+#[test]
+fn knekts_are_offered_for_a_roof_and_added_as_one_undo_step() {
+    let mut h = Harness::new();
+    let model = &mut h.app.doc.model;
+    let mut parts = BTreeSet::new();
+    let mut timber = |ring: [(f64, f64); 4], y: [f64; 2], name: &str| {
+        let mut part = Model::default();
+        let ring = ring.map(|p| DVec3::new(p.0, y[0], p.1));
+        part.draw_polyline(&[ring[0], ring[1], ring[2], ring[3], ring[0]], false).unwrap();
+        let face = *part.faces.keys().next().unwrap();
+        part.push_pull_along(face, DVec3::Y * (y[1] - y[0])).unwrap();
+        let roots = model.paste_entities(&part, DVec3::ZERO);
+        parts.insert(model.make_object(&roots, false, name).unwrap());
+    };
+    for y in [0., 2.] {
+        timber([(0., 3.888), (5.4, -0.432), (5.4, -0.208), (0., 4.112)], [y - 0.075, y + 0.075], "Rafter");
+        timber([(0., -0.975), (4.9, -0.975), (4.9, -0.725), (0., -0.725)], [y - 0.1, y + 0.1], "Tie beam");
+    }
+    timber([(4.9, -0.325), (5.1, -0.325), (5.1, -0.125), (4.9, -0.125)], [-0.6, 2.6], "Wall plate");
+    h.app.selected = parts.iter().copied().take(4).collect();
+    h.frame(vec![], egui::Modifiers::NONE);
+    let ctx = h.ctx.clone();
+    assert!(!h.app.knekts_offered(&ctx), "no wall plate");
+    h.app.selected = parts.clone();
+    assert!(h.app.knekts_offered(&ctx));
+    h.app.context_action(&ctx, context_menu::ContextAction::AddKnekts);
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    let _ = text_position(&output, "Rail inside the wall plate");
+    assert!(h.app.knekt_draft.is_some());
+    let before = h.app.doc.model.clone();
+    let settings = benchup_core::KnektSettings { inside: 1.1, ..Default::default() };
+    assert!(h.app.add_knekts(settings, &ctx));
+    assert_eq!(h.app.knekt_settings, settings, "kept for the next row");
+    assert_eq!(h.app.selected.len(), 2 + 2 + 1 + 4);
+    h.app.undo(&ctx, false);
+    assert_eq!(h.app.doc.model, before);
+    h.app.selected = parts;
+    assert!(!h.app.add_knekts(benchup_core::KnektSettings { inside: 0.2, ..settings }, &ctx));
+    assert_eq!(h.app.doc.model, before);
+}

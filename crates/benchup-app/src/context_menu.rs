@@ -19,6 +19,7 @@ pub(super) enum ContextAction {
     CopyDimensions,
     Duplicate,
     CleanAligned,
+    AddKnekts,
     Paste,
     PasteInPlace,
     Delete,
@@ -136,6 +137,7 @@ impl BenchUpApp {
                     }
                 }
             }
+            AddKnekts if !locked => self.knekt_draft = Some(self.knekt_settings),
             CleanAligned if !locked && !self.selected.is_empty() => {
                 let before = self.doc.model.clone();
                 match self.doc.model.clean_collinear_vertices(&self.selected) {
@@ -447,6 +449,7 @@ impl BenchUpApp {
                 .is_some_and(|o| o.kind == ObjectKind::Group)
         });
         let cut_list = self.main_section == MainSection::CutList;
+        let knekts = self.knekts_offered(ui.ctx());
         let mut item = |ui: &mut egui::Ui, label: &str, enabled: bool, command| {
             if cut_list && !enabled {
                 return;
@@ -481,7 +484,7 @@ impl BenchUpApp {
                 ContextAction::Lock => Some("lock"),
                 ContextAction::Unlock => Some("unlock"),
                 ContextAction::CleanAligned => Some("clean_aligned"),
-                ContextAction::Ungroup | ContextAction::Explode
+                ContextAction::Ungroup | ContextAction::Explode | ContextAction::AddKnekts
                 | ContextAction::FinishSide | ContextAction::FinishAllSides
                 | ContextAction::PrimaryFace | ContextAction::SecondaryFace
                 | ContextAction::ZeroEnd | ContextAction::ClearReferenceFaces => None,
@@ -577,6 +580,9 @@ impl BenchUpApp {
                 editable,
                 ContextAction::CleanAligned,
             );
+            if knekts {
+                item(ui, tr!("knekt.add_knekts_menu"), editable, ContextAction::AddKnekts);
+            }
             ui.separator();
         }
         if !cut_list {

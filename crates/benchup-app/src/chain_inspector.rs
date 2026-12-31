@@ -13,7 +13,7 @@ pub(super) struct FitCache {
 
 impl BenchUpApp {
     /// The one chain in the selection; other selected things are what it is measured against.
-    fn selected_chain(&self) -> Option<u64> {
+    pub(super) fn selected_chain(&self) -> Option<u64> {
         let mut chains = self.selected.iter().copied()
             .filter(|id| self.doc.model.guides.get(id).is_some_and(|g| g.chain.is_some()));
         let chain = chains.next()?;
@@ -116,6 +116,14 @@ impl BenchUpApp {
             if fit.furthest > 0. {
                 ui.text_label(tr!("chain.furthest_out", distance = units.format_length(fit.furthest)));
             }
+        }
+        if let Some(push) = chain.and_then(|id| self.doc.model.guides.get(&id)).and_then(|g| g.chain_push()) {
+            let [a, b] = push.angles.map(|a| format!("{a:.0}°"));
+            ui.text_label(tr!("chain.outward_push", percent = format!("{:.0}", push.outward * 100.)));
+            ui.text_label(tr!("chain.angle_at_the_feet", angle = if a == b { a } else { format!("{a} / {b}") }));
+        }
+        if let Some(id) = chain.filter(|_| editable) {
+            self.chain_placing_inspector(ui, id);
         }
         ui.text_label(RichText::new(tr!("chain.not_a_strength_calculation")).small().color(Palette::for_ui(ui).muted));
         ui.add_space(12.);

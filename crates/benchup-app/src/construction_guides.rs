@@ -297,6 +297,7 @@ impl BenchUpApp {
         {
             self.paint_construction_guide(p, rect, &guide, GUIDE_COLOR, 1.5);
         }
+        self.paint_chain_placing(p, rect, GUIDE_COLOR);
     }
 
     fn paint_construction_guide(

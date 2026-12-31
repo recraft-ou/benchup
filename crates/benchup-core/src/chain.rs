@@ -47,14 +47,31 @@ pub struct ChainFit {
     pub at: DVec3,
 }
 
+/// How a chain pushes on whatever holds its feet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChainPush {
+    /// The outward push at each foot, as a share of the whole load.
+    pub outward: f64,
+    /// The way the push points at the first and the second foot, in degrees from level.
+    pub angles: [f64; 2],
+}
+
+/// The beam whose moment line is the curve, for a whole load and span of 1.
+struct Beam {
+    middle_moment: f64,
+    /// What the support at the first foot carries.
+    first: f64,
+}
+
 /// Height of the curve at each point from 0 at the feet to 1 at the crown: the
 /// moment line of a beam with the same load. `light` is the half (0 or 1) that
 /// carries half.
-fn shape(settings: &ChainSettings, chord: DVec3, rise: DVec3, light: Option<usize>) -> Vec<f64> {
+fn shape(settings: &ChainSettings, chord: DVec3, rise: DVec3, light: Option<usize>) -> (Vec<f64>, Beam) {
     let straight = |i: usize| 1. - (2. * i as f64 / PIECES as f64 - 1.).abs();
     let mut s: Vec<f64> = (0..=PIECES).map(straight).collect();
+    let mut beam = Beam { middle_moment: 0.25, first: 0.5 };
     if settings.ridge >= 1. {
-        return s;
+        return (s, beam);
     }
     // The load along the chain depends on its own shape: repeat until it settles.
     for _ in 0..200 {
@@ -72,12 +89,15 @@ fn shape(settings: &ChainSettings, chord: DVec3, rise: DVec3, light: Option<usiz
         }
         load[PIECES / 2] += whole * settings.ridge / (1. - settings.ridge);
         let mut shear: f64 = load.iter().enumerate().map(|(i, w)| w * (1. - i as f64 / PIECES as f64)).sum();
+        let first = shear;
         let mut moment = vec![0.; PIECES + 1];
         for i in 0..PIECES {
             shear -= load[i];
             moment[i + 1] = moment[i] + shear;
         }
         let crown = moment[PIECES / 2];
+        let total: f64 = load.iter().sum();
+        beam = Beam { middle_moment: crown / total / PIECES as f64, first: first / total };
         let change = s.iter_mut().zip(&moment).map(|(s, m)| {
             let old = std::mem::replace(s, m / crown);
             (*s - old).abs()
@@ -88,7 +108,7 @@ fn shape(settings: &ChainSettings, chord: DVec3, rise: DVec3, light: Option<usiz
     }
     // Rounding must not leave the feet.
     (s[0], s[PIECES]) = (0., 0.);
-    s
+    (s, beam)
 }
 
 impl Chain {
@@ -105,7 +125,7 @@ impl Chain {
     }
     fn curve(&self, start: DVec3, light: Option<usize>) -> Vec<DVec3> {
         let (chord, rise) = self.frame(start);
-        shape(&self.settings, chord, rise, light)
+        shape(&self.settings, chord, rise, light).0
             .into_iter()
             .enumerate()
             .map(|(i, s)| start + chord * (i as f64 / PIECES as f64) + rise * s)
@@ -140,6 +160,35 @@ impl ConstructionGuide {
         let (chord, rise) = chain.frame(self.origin);
         let middle = (self.origin + chain.end) * 0.5;
         MARKS.into_iter().flat_map(|f| [middle + rise * f, middle - chord * 0.5 * f, middle + chord * 0.5 * f]).collect()
+    }
+    pub(crate) fn chain_plane(&self) -> Option<ChainPlane> {
+        let (chord, rise) = self.chain.as_ref()?.frame(self.origin);
+        let upright = rise.z > 0. && rise.truncate().length() <= 1e-6 * rise.z;
+        let u = if upright { chord.truncate().extend(0.).normalize() } else { chord.normalize() };
+        let v = if upright { DVec3::Z } else { chord.cross(rise).cross(chord).normalize() };
+        Some(ChainPlane { origin: self.origin, u, v, n: u.cross(v) })
+    }
+    /// Whether one half of the chain mirrors the other: the feet stand level under the crown.
+    pub(crate) fn chain_mirrors(&self) -> bool {
+        self.chain.as_ref().is_some_and(|c| {
+            let (chord, rise) = c.frame(self.origin);
+            chord.dot(rise).abs() <= 1e-6 * chord.length() * rise.length()
+        })
+    }
+    /// How the chain pushes at its feet; `None` unless it stands upright.
+    pub fn chain_push(&self) -> Option<ChainPush> {
+        let chain = self.chain.as_ref()?;
+        let (chord, rise) = chain.frame(self.origin);
+        if rise.z <= 0. || rise.truncate().length() > 1e-6 * rise.z {
+            return None;
+        }
+        let (_, beam) = shape(&chain.settings, chord, rise, None);
+        let span = chord.truncate().length();
+        let outward = beam.middle_moment * span / rise.z;
+        // With one foot higher, the push along the line between the feet moves load to the lower one.
+        let tilt = outward * chord.z / span;
+        let angles = [beam.first + tilt, 1. - beam.first - tilt].map(|down| down.atan2(outward).to_degrees());
+        Some(ChainPush { outward, angles })
     }
     /// Exact points to snap to: the origin of a line or point; feet, crown and marks of a chain.
     pub fn snap_points(&self) -> Vec<DVec3> {
@@ -177,6 +226,70 @@ impl ConstructionGuide {
     }
 }
 
+/// The plane a chain lies in: `u` runs level from the first towards the second
+/// foot (along the line between the feet when the chain was turned), `v` up.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChainPlane {
+    pub origin: DVec3,
+    pub u: DVec3,
+    pub v: DVec3,
+    pub n: DVec3,
+}
+
+impl ChainPlane {
+    pub fn flat(&self, p: DVec3) -> DVec2 {
+        DVec2::new((p - self.origin).dot(self.u), (p - self.origin).dot(self.v))
+    }
+    /// The point at `p` in the plane, `out` in front of it.
+    pub fn space(&self, p: DVec2, out: f64) -> DVec3 {
+        self.origin + self.u * p.x + self.v * p.y + self.n * out
+    }
+}
+
+/// Parts seen square to the chain's plane.
+pub(crate) struct Outline {
+    pub triangles: Vec<[DVec2; 3]>,
+    /// How far the parts reach in front of and behind the plane.
+    pub reach: (f64, f64),
+}
+
+impl Outline {
+    pub fn new(model: &Model, entities: &BTreeSet<u64>, plane: &ChainPlane) -> Option<Self> {
+        let mut reach = (f64::INFINITY, f64::NEG_INFINITY);
+        let triangles: Vec<[DVec2; 3]> = entities.iter()
+            .filter_map(|id| model.faces.get(id))
+            .flat_map(|face| model.face_triangles(face))
+            .map(|t| t.map(|p| {
+                let out = (p - plane.origin).dot(plane.n);
+                reach = (reach.0.min(out), reach.1.max(out));
+                plane.flat(p)
+            }))
+            .collect();
+        (!triangles.is_empty()).then_some(Self { triangles, reach })
+    }
+    /// 0 inside.
+    pub fn distance(&self, p: DVec2) -> f64 {
+        let mut best = f64::INFINITY;
+        for t in &self.triangles {
+            let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+            if (lo - p).max(p - hi).max(DVec2::ZERO).length() > best {
+                continue;
+            }
+            let side = |i: usize| (t[(i + 1) % 3] - t[i]).perp_dot(p - t[i]);
+            let (a, b, c) = (side(0), side(1), side(2));
+            // Faces seen edge-on have no inside.
+            if (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() > 1e-12
+                && ((a >= 0. && b >= 0. && c >= 0.) || (a <= 0. && b <= 0. && c <= 0.)) {
+                return 0.;
+            }
+            for i in 0..3 {
+                best = best.min(crate::selection::distance_to_segment(p, t[i], t[(i + 1) % 3]));
+            }
+        }
+        best
+    }
+}
+
 impl Model {
     pub fn add_chain(&mut self, start: DVec3, end: DVec3, height: f64, settings: ChainSettings) -> Result<u64, &'static str> {
         self.insert_guide(ConstructionGuide::chain_between(start, end, height, settings)?)
@@ -206,49 +319,19 @@ impl Model {
 
     /// How much of a chain runs inside `parts` (groups count with all their parts).
     pub fn chain_fit(&self, guide: &ConstructionGuide, parts: &BTreeSet<u64>) -> Option<ChainFit> {
-        let chain = guide.chain.as_ref()?;
-        let (chord, rise) = chain.frame(guide.origin);
-        let u = chord.normalize();
-        let v = chord.cross(rise).cross(chord).normalize();
-        let flat = |p: DVec3| DVec2::new((p - guide.origin).dot(u), (p - guide.origin).dot(v));
-        let triangles: Vec<[DVec2; 3]> = self.expand_entities(parts).iter()
-            .filter_map(|id| self.faces.get(id))
-            .flat_map(|face| self.face_triangles(face))
-            .map(|t| t.map(flat))
-            .collect();
-        if triangles.is_empty() {
-            return None;
-        }
-        let distance = |p: DVec2| {
-            let mut best = f64::INFINITY;
-            for t in &triangles {
-                let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
-                if (lo - p).max(p - hi).max(DVec2::ZERO).length() > best {
-                    continue;
-                }
-                let side = |i: usize| (t[(i + 1) % 3] - t[i]).perp_dot(p - t[i]);
-                let (a, b, c) = (side(0), side(1), side(2));
-                // Faces seen edge-on have no inside.
-                if (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() > 1e-12
-                    && ((a >= 0. && b >= 0. && c >= 0.) || (a <= 0. && b <= 0. && c <= 0.)) {
-                    return 0.;
-                }
-                for i in 0..3 {
-                    best = best.min(crate::selection::distance_to_segment(p, t[i], t[(i + 1) % 3]));
-                }
-            }
-            best
-        };
+        let plane = guide.chain_plane()?;
+        let outline = Outline::new(self, &self.expand_entities(parts), &plane)?;
+        let distance = |p: DVec3| outline.distance(plane.flat(p));
         let points = guide.points();
         let (mut inside, mut whole) = (0., 0.);
         for pair in points.windows(2) {
             let length = pair[0].distance(pair[1]);
             whole += length;
-            if distance(flat((pair[0] + pair[1]) * 0.5)) == 0. {
+            if distance((pair[0] + pair[1]) * 0.5) == 0. {
                 inside += length;
             }
         }
-        let (furthest, at) = points.iter().map(|p| (distance(flat(*p)), *p))
+        let (furthest, at) = points.iter().map(|p| (distance(*p), *p))
             .max_by(|a, b| a.0.total_cmp(&b.0))?;
         Some(ChainFit { inside: inside / whole, furthest, at })
     }
@@ -277,6 +360,52 @@ mod tests {
             assert!((p.z - H * (1. - (p.x / A).powi(2))).abs() < 1e-9 && p.y == 0.);
         }
         assert!((points[200] - DVec3::Z * H).length() < 1e-9);
+    }
+
+    #[test]
+    fn the_push_at_the_feet_follows_from_the_shape() {
+        let push = |settings| guide(settings).chain_push().unwrap();
+        for (ridge, outward, angle) in [(0., 0.3034, 58.76), (0.25, 0.3792, 52.82), (1., 0.6067, 39.49)] {
+            let p = push(ChainSettings { ridge, ..even() });
+            assert!((p.outward - outward).abs() < 1e-3, "{p:?}");
+            for a in p.angles { assert!((a - angle).abs() < 0.05, "{p:?}"); }
+        }
+        // The catenary: load per length w, thrust w k, whole load 2 w k sinh(a / k).
+        let (mut lo, mut hi) = (0.2, 50.);
+        for _ in 0..200 {
+            let k = (lo + hi) / 2.;
+            if k * ((A / k).cosh() - 1.) > H { lo = k } else { hi = k }
+        }
+        assert!((push(ChainSettings { own_weight: true, ..even() }).outward - 0.5 / (A / lo).sinh()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn pushes_and_load_balance_when_the_feet_differ() {
+        for own_weight in [false, true] {
+            let settings = ChainSettings { own_weight, ridge: 0.2, ..even() };
+            let guide = ConstructionGuide::chain_between(DVec3::ZERO, DVec3::new(3., 4., 1.), 2., settings).unwrap();
+            let push = guide.chain_push().unwrap();
+            let [a, b] = push.angles.map(|a| a.to_radians().tan() * push.outward);
+            assert!((a + b - 1.).abs() < 1e-9, "{push:?}");
+            // The angle is the direction of the drawn curve at the foot.
+            let points = guide.points();
+            for (angle, p, q) in [(push.angles[0], points[0], points[1]), (push.angles[1], points[400], points[399])] {
+                let d = q - p;
+                assert!((d.z.atan2(d.truncate().length()).to_degrees() - angle).abs() < 0.3, "{push:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_chain_that_does_not_stand_upright_has_no_push() {
+        let mut model = Model::default();
+        let id = model.add_chain(DVec3::X * -A, DVec3::X * A, H, even()).unwrap();
+        let selected = BTreeSet::from([id]);
+        model.rotate_selection(&selected, DVec3::ZERO, DVec3::Z, 30.).unwrap();
+        assert!(model.guides[&id].chain_push().is_some());
+        model.rotate_selection(&selected, DVec3::ZERO, DVec3::X, 30.).unwrap();
+        assert!(model.guides[&id].chain_push().is_none());
+        assert!(ConstructionGuide { origin: DVec3::ZERO, direction: None, chain: None }.chain_push().is_none());
     }
 
     #[test]

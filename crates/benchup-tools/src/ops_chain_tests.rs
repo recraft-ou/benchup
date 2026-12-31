@@ -29,7 +29,8 @@ fn chains_are_added_listed_and_changed() {
     let line = m.add_guide(DVec3::ZERO, Some(DVec3::X)).unwrap();
     let scene = ok(&mut m, "get_scene", json!({"sections": ["guides"]}));
     assert_eq!(scene["guides"][0], json!({"id": id, "kind": "chain", "start_mm": [-2700., 0., 0.], "end_mm": [2700., 0., 0.],
-        "top_mm": [0., 0., 2225.], "width_mm": 5400., "height_mm": 2225., "load": "even", "ridge_percent": 0., "one_side_lighter": false, "marks": true}));
+        "top_mm": [0., 0., 2225.], "width_mm": 5400., "height_mm": 2225., "load": "even", "ridge_percent": 0., "one_side_lighter": false, "marks": true,
+        "outward_push_percent": 30.3, "foot_angles_degrees": [58.8, 58.8]}));
     assert_eq!(scene["guides"][1], json!({"id": line, "kind": "line", "origin_mm": [0., 0., 0.], "direction": [1., 0., 0.]}));
     let r = ok(&mut m, "set_chain", json!({"id": id, "height_mm": 2000, "load": "own_weight", "ridge_percent": 25}));
     assert_eq!((&r["modified"], &r["height_mm"], &r["load"], &r["ridge_percent"]), (&json!([id]), &json!(2000.), &json!("own_weight"), &json!(25.)));
@@ -78,4 +79,57 @@ fn a_chain_inside_a_group_is_changed_there() {
     assert!((m.guides[&id].chain_height().unwrap() - 1.5).abs() < 1e-9);
     assert!(m.edit_path().is_empty());
     m.validate().unwrap();
+}
+
+fn bent(m: &mut Model) -> u64 {
+    for (name, points) in [("Left", [[-2620, -60], [80, 3540], [-80, 3660], [-2780, 60]]), ("Right", [[2620, -60], [-80, 3540], [80, 3660], [2780, 60]]), ("Collar", [[-1000, 2135], [1000, 2135], [1000, 2315], [-1000, 2315]])] {
+        ok(m, "create_profile_board", json!({"name": name, "plane": "xz", "origin_mm": [0, 0, 0], "points": points, "thickness_mm": 150}));
+    }
+    trial(m)
+}
+
+#[test]
+fn the_agent_places_the_same_timbers_as_the_app() {
+    let mut m = Model::default();
+    let id = bent(&mut m);
+    let clean = m.clone();
+    let r = ok(&mut m, "add_chain_brace", json!({"id": id, "at_mm": [900, 0, 1978], "slope": "3:4:5", "width_mm": 100, "depth_mm": 150}));
+    assert_eq!((&r["slope"], &r["degrees"], r["between"].as_array().unwrap().len()), (&json!("3:4:5"), &json!(36.9), 2));
+    assert!(r["others"].as_array().unwrap().iter().any(|o| o["slope"] == "best"), "{r}");
+    let mut direct = clean.clone();
+    let found = direct.chain_braces(id, DVec3::new(0.9, 0., 1.978), None, 0.15).unwrap();
+    let brace = found.iter().find(|p| p.slope.name() == Some("3:4:5")).unwrap();
+    direct.add_chain_brace(id, brace, None, 0.1, 0.15, true).unwrap();
+    assert_eq!(m, direct);
+    let mut m = clean.clone();
+    assert!(err(&mut m, "add_chain_brace", json!({"id": id, "at_mm": [0, 0, 2225], "width_mm": 100, "depth_mm": 150})).contains("free"));
+    assert!(err(&mut m, "add_chain_brace", json!({"id": id, "at_mm": [900, 0, 1978], "slope": "2:1", "width_mm": 100, "depth_mm": 150})).contains("3:4:5"));
+    let r = ok(&mut m, "add_chain_timber", json!({"id": id, "from_mm": [-2700, 0, 0], "to_mm": [0, 0, 2225], "depth_mm": 200, "width_mm": 150}));
+    assert_eq!(r["created"].as_array().unwrap().len(), 2);
+    let r = ok(&mut m, "add_chain_timber", json!({"id": id, "from_mm": [-2700, 0, 0], "to_mm": [0, 0, 2225], "depth_mm": 200, "width_mm": 150, "mirror": false}));
+    assert_eq!(r["created"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn the_agent_adds_a_row_of_knekts() {
+    let mut m = Model::default();
+    let mut parts = vec![];
+    for y in [0, 2000] {
+        // 175 deep around the line from (5000, 0) to the ridge at 4000, with a tail.
+        parts.push(ok(&mut m, "create_profile_board", json!({"name": "Rafter", "plane": "xz", "origin_mm": [0, y - 75, 0],
+            "points": [[0, 3888], [5400, -432], [5400, -208], [0, 4112]], "thickness_mm": 150}))["created"][0].clone());
+        parts.push(ok(&mut m, "create_profile_board", json!({"name": "Tie beam", "plane": "xz", "origin_mm": [0, y - 100, 0],
+            "points": [[0, -975], [4900, -975], [4900, -725], [0, -725]], "thickness_mm": 200}))["created"][0].clone());
+    }
+    parts.push(ok(&mut m, "create_profile_board", json!({"name": "Wall plate", "plane": "xz", "origin_mm": [0, -600, 0],
+        "points": [[4900, -325], [5100, -325], [5100, -125], [4900, -125]], "thickness_mm": 3200}))["created"][0].clone());
+    assert!(err(&mut m, "add_knekts", json!({"parts": parts, "inside_mm": 200})).contains("no room"));
+    assert!(err(&mut m, "add_knekts", json!({"parts": parts[..2]})).contains("wall plate"));
+    let r = ok(&mut m, "add_knekts", json!({"parts": parts, "tass_mm": [150, 140]}));
+    let count = |key: &str| r[key].as_array().unwrap().len();
+    assert_eq!(["knekts", "tassar", "rails", "pegs", "rafters", "tie_beams"].map(count), [2, 2, 1, 4, 2, 2]);
+    assert_eq!(count("erased"), 4, "{r}");
+    let all: Vec<u64> = m.objects.keys().copied().collect();
+    let checked = ok(&mut m, "check_parts", json!({"a": all}));
+    assert_eq!(checked["passed"], json!(true), "{checked}");
 }

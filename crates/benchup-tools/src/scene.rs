@@ -1001,7 +1001,6 @@ pub fn describe(model: &Model, id: u64) -> Option<Value> {
     None
 }
 
-/// A dimension (its points and measured length) or a text note (its anchor and text).
 /// How add_chain names what a chain carries.
 pub fn chain_load(chain: &benchup_core::Chain) -> &'static str {
     if chain.settings.own_weight { "own_weight" } else { "even" }
@@ -1016,12 +1015,18 @@ pub fn guide_json(model: &Model, id: u64) -> Option<Value> {
         }
         return Some(entry);
     };
-    Some(json!({
+    let mut entry = json!({
         "id": id, "kind": "chain", "start_mm": point_mm(guide.origin), "end_mm": point_mm(chain.end), "top_mm": point_mm(chain.top),
         "width_mm": mm(guide.chain_width()?), "height_mm": mm(guide.chain_height()?), "load": chain_load(chain),
         "ridge_percent": (chain.settings.ridge * 1e4).round() / 100., "one_side_lighter": chain.settings.one_side_lighter, "marks": chain.settings.marks,
-    }))
+    });
+    if let Some(push) = guide.chain_push() {
+        entry["outward_push_percent"] = json!((push.outward * 1000.).round() / 10.);
+        entry["foot_angles_degrees"] = json!(push.angles.map(|a| (a * 10.).round() / 10.));
+    }
+    Some(entry)
 }
+/// A dimension (its points and measured length) or a text note (its anchor and text).
 pub fn annotation_json(model: &Model, id: u64) -> Option<Value> {
     if let Some(dimension) = model.dimensions.get(&id) {
         let (a, b) = dimension.points(model);

@@ -265,6 +265,10 @@ impl BenchUpApp {
             self.update_text_pointer(pos);
             return;
         }
+        if self.chain_placing.is_some() {
+            self.update_chain_placing(pos);
+            return;
+        }
         self.prepare_picking();
         let size = dv(self.viewport.size());
         self.picking_cache.prepare_snapping(
@@ -400,6 +404,10 @@ impl BenchUpApp {
     pub(super) fn measurement_click(&mut self, pos: Pos2, ctx: &egui::Context) {
         if self.tool == Tool::Text {
             self.text_click(pos, ctx);
+            return;
+        }
+        if self.chain_placing.is_some() {
+            self.chain_placing_click(pos, ctx);
             return;
         }
         if self.measurement_precision_available() && !self.length_input.trim().is_empty() {
@@ -584,6 +592,9 @@ impl BenchUpApp {
         }
     }
     pub(super) fn measurement_status(&self) -> &'static str {
+        if let Some(status) = self.chain_placing_status() {
+            return status;
+        }
         if matches!(self.tool, Tool::TapeMeasure | Tool::Protractor) {
             return match (
                 self.create_guides,

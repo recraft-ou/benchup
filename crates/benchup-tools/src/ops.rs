@@ -192,6 +192,9 @@ const TOOLS: &[(&str, bool)] = &[
     ("add_text", true),
     ("add_chain", true),
     ("set_chain", true),
+    ("add_chain_brace", true),
+    ("add_chain_timber", true),
+    ("add_knekts", true),
     ("select", false),
     ("enter_object", false),
     ("exit_to_root", false),
@@ -2417,6 +2420,9 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "add_text" => add_text(model, parse(arguments)?),
         "add_chain" => chains::add_chain(model, parse(arguments)?),
         "set_chain" => chains::set_chain(model, parse(arguments)?),
+        "add_chain_brace" => chains::add_chain_brace(model, parse(arguments)?),
+        "add_chain_timber" => chains::add_chain_timber(model, parse(arguments)?),
+        "add_knekts" => chains::add_knekts(model, parse(arguments)?),
         "get_estimate" => more::get_estimate(model, parse(arguments)?),
         "measure_space" => more::measure_space(model, parse(arguments)?),
         "find_surfaces" => more::find_surfaces(model, parse(arguments)?),
@@ -2511,6 +2517,9 @@ const CREATING: &[&str] = &[
     "add_dimension",
     "add_text",
     "add_chain",
+    "add_chain_brace",
+    "add_chain_timber",
+    "add_knekts",
 ];
 /// Editing tools that open the group around their targets by themselves.
 const AUTO_SCOPE: &[&str] = &[
