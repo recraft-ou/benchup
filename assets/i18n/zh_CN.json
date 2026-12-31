@@ -1950,6 +1950,8 @@
   "joinery.see_inside": "查看内部",
   "joinery.solid": "实体",
   "joinery.recalculating": "正在重新计算…",
+  "joinery.no_parts_to_join": "暂无可接合的零件",
+  "joinery.add_touching_parts": "在“设计”中创建或导入两个相互接触的零件。",
   "joinery.select_connected_parts": "在视口中选择两个相连的零件，或在下方的字段中选择它们。",
   "joinery.choose_board": "选择板件",
   "joinery.named_board": "{name} (#{id})",

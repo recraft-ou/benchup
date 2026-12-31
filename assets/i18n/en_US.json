@@ -1950,6 +1950,8 @@
   "joinery.see_inside": "See inside",
   "joinery.solid": "Solid",
   "joinery.recalculating": "Recalculating…",
+  "joinery.no_parts_to_join": "No parts to join yet",
+  "joinery.add_touching_parts": "In Design, create or import two parts that touch.",
   "joinery.select_connected_parts": "Select two connected parts in the viewport or choose them from the fields below.",
   "joinery.choose_board": "Choose a board",
   "joinery.named_board": "{name} (#{id})",

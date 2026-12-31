@@ -12,7 +12,7 @@ pub(super) enum JoinerySection {
 }
 
 impl DockSection for JoinerySection {
-    type Visibility = bool;
+    type Visibility = ();
     const SECTIONS: &'static [Self] = &[Self::Outliner, Self::Editor, Self::Joints, Self::Contacts];
     const ID_SALT: &'static str = "joinery_stage";
 
@@ -38,17 +38,9 @@ impl DockSection for JoinerySection {
         }
     }
 
-    // Keep the serialized variant so old split layouts can be restored.
-    fn visible(self, has_geometry: bool) -> bool {
-        match self {
-            Self::Editor => has_geometry,
-            Self::Joints => true,
-            Self::Outliner | Self::Contacts => false,
-        }
-    }
-
-    fn reserve_empty_side(has_geometry: bool) -> bool {
-        has_geometry
+    // Keep the retired sections in saved layouts.
+    fn visible(self, _: ()) -> bool {
+        matches!(self, Self::Editor | Self::Joints)
     }
 
     fn default_open(self) -> bool {
@@ -79,8 +71,16 @@ impl SectionContents<JoinerySection> for BenchUpApp {
         self.inspector
     }
 
-    fn stage_visibility(&self) -> bool {
-        self.model_has_list_geometry()
+    fn pane_placeholder(
+        &self,
+        section: JoinerySection,
+    ) -> Option<crate::empty_state::EmptyState<'static>> {
+        (section == JoinerySection::Editor && !self.model_has_list_geometry()).then(|| {
+            crate::empty_state::EmptyState::new(
+                tr!("joinery.no_parts_to_join"),
+                tr!("joinery.add_touching_parts"),
+            )
+        })
     }
 
     fn scrolls_own_body(&self, section: JoinerySection, size: Vec2) -> bool {
@@ -146,6 +146,11 @@ impl SectionContents<JoinerySection> for BenchUpApp {
             JoinerySection::Joints => self.stage_joint_list(ui),
             JoinerySection::Contacts => self.stage_contacts(ui),
             JoinerySection::Editor => {
+                // Stacked sections and drag previews keep their normal header.
+                if let Some(placeholder) = self.pane_placeholder(section) {
+                    placeholder.show(ui);
+                    return;
+                }
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(3, 6))
                     .show(ui, |ui| {
