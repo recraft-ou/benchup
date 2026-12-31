@@ -1042,13 +1042,19 @@ fn planning_tabs_require_a_part_in_both_full_and_compact_layouts() {
         h.frame(vec![], egui::Modifiers::NONE);
         let frame = h.frame(vec![], egui::Modifiers::NONE);
         let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
-        for section in MainSection::NUMBERED.into_iter().chain(MainSection::PLANNING) {
+        let mut previous_right = 0.;
+        let planning_order = [
+            MainSection::CutList, MainSection::Estimate, MainSection::Drawings, MainSection::Cnc,
+        ];
+        for section in MainSection::NUMBERED.into_iter().chain(planning_order) {
             let (_, node) = nodes.iter().find(|(_, node)| {
                 node.label() == Some(section.label()) && node.bounds().is_some_and(|r| r.y1 <= 64.)
             }).unwrap_or_else(|| panic!("Missing {section:?} at {width}"));
             let planning = MainSection::PLANNING.contains(&section);
             assert_eq!(node.is_disabled(), planning, "{section:?} at {width}");
             let bounds = node.bounds().unwrap();
+            assert!(bounds.x0 >= previous_right, "{section:?} out of order at {width}");
+            previous_right = bounds.x1;
             h.click(egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, 32.));
             assert_eq!(h.app.main_section, if planning { MainSection::Shaping } else { section });
         }
@@ -1096,20 +1102,21 @@ fn planning_tabs_ignore_loose_geometry_and_use_all_project_parts() {
     assert!(h.app.doc.model.objects.is_empty());
     assert_eq!(h.app.main_section, MainSection::Design);
     assert!(!h.app.section_available(MainSection::Drawings));
-    h.app.undo(&h.ctx, false);
-    assert_eq!(h.app.main_section, MainSection::Design);
-    // Drawings has its own undo stack. Replay the model deletion explicitly
-    // there, then exercise the normal model redo command from CNC.
-    h.app.switch_main_section(MainSection::Drawings, &h.ctx);
-    assert_eq!(h.app.main_section, MainSection::Drawings);
-    h.app.navigate_history(&h.ctx, h.app.doc.history.position() + 1);
-    assert_eq!(h.app.main_section, MainSection::Design);
-    h.app.undo(&h.ctx, false);
-    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
-    assert_eq!(h.app.main_section, MainSection::Cnc);
-    h.app.undo(&h.ctx, true);
-    assert!(h.app.doc.model.objects.is_empty());
-    assert_eq!(h.app.main_section, MainSection::Design);
+    // Both workspaces have local undo stacks. Only explicit model history
+    // navigation should replay the deletion and return the user to Design.
+    for section in [MainSection::Drawings, MainSection::Cnc] {
+        h.app.undo(&h.ctx, false);
+        assert_eq!(h.app.main_section, MainSection::Design);
+        h.app.switch_main_section(section, &h.ctx);
+        assert_eq!(h.app.main_section, section);
+        let position = h.app.doc.history.position();
+        h.app.undo(&h.ctx, true);
+        assert_eq!(h.app.doc.history.position(), position);
+        assert!(h.app.doc.model.objects.contains_key(&part));
+        h.app.navigate_history(&h.ctx, position + 1);
+        assert!(h.app.doc.model.objects.is_empty());
+        assert_eq!(h.app.main_section, MainSection::Design);
+    }
 }
 
 #[test]
@@ -5750,6 +5757,7 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
             point
         });
         let mut replacement_submenu = None;
+        let mut audit_rect = Rect::NOTHING;
         let frame_count = if snapshot == "materials-replacement" { 6 } else { 4 };
         for frame in 0..frame_count {
             time += 0.1;
@@ -5847,6 +5855,21 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
                 }
             }
             if audit && frame == 3 {
+                // CNC renders the assembly in the left panel and sheets in the center.
+                // Its Design viewport is empty, so compare the relevant region instead.
+                audit_rect = if snapshot.starts_with("audit-cnc_exploded-") {
+                    output.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Callback(c) if c.rect.left() < app.left_inspector_width => Some(c.rect),
+                        _ => None,
+                    }).expect("CNC assembly viewport")
+                } else if app.main_section == MainSection::Cnc {
+                    Rect::from_min_max(
+                        egui::pos2(app.left_inspector_width, 0.),
+                        egui::pos2(width as f32 - app.inspector_width, height as f32),
+                    )
+                } else {
+                    app.viewport
+                };
                 eprintln!(
                     "DISPLAY_CPU {snapshot} {:.3} ms",
                     cpu_start.elapsed().as_secs_f64() * 1000.
@@ -5946,10 +5969,10 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
                 let (previous_pair, before) = previous_audit.take().unwrap();
                 assert_eq!(previous_pair, pair);
                 let mut changed = 0;
-                for y in app.viewport.top().ceil() as usize..app.viewport.bottom().floor() as usize
+                for y in audit_rect.top().ceil() as usize..audit_rect.bottom().floor() as usize
                 {
                     for x in
-                        app.viewport.left().ceil() as usize..app.viewport.right().floor() as usize
+                        audit_rect.left().ceil() as usize..audit_rect.right().floor() as usize
                     {
                         let offset = (y * width as usize + x) * 4;
                         changed +=
@@ -13492,7 +13515,175 @@ fn cnc_depth_values_align_in_the_operations_panel() {
 }
 
 #[test]
-fn cnc_search_and_row_actions_preserve_batch_and_footer() {
+fn cnc_sheet_edits_undo_and_redo_independently_of_design() {
+    let mut h = Harness::new();
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
+    h.app.replace_project(doc, None, &h.ctx);
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    for _ in 0..3 { h.frame(vec![], egui::Modifiers::NONE); }
+    let model = h.app.doc.model.clone();
+    h.key(Key::ArrowRight);
+    let moved = h.app.doc.cnc_plan.clone().unwrap();
+    h.app.undo(&h.ctx, false);
+    assert_ne!(h.app.doc.cnc_plan.as_ref(), Some(&moved));
+    h.app.undo(&h.ctx, true);
+    assert_eq!(h.app.doc.cnc_plan.as_ref(), Some(&moved));
+    assert!(h.app.doc.model == model);
+}
+
+#[test]
+fn cnc_sheet_headers_and_details_stay_visible_across_tabs() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1536., 960.);
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.replace_project(doc, None, &h.ctx);
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    for _ in 0..4 { h.frame(vec![], egui::Modifiers::NONE); }
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let area = Rect::from_min_max(egui::pos2(300., 103.), egui::pos2(1236., 820.));
+    for name in ["White oak", "Black walnut", "Birch plywood"] {
+        text_position_in(&frame, name, area);
+    }
+    let header = text_position_in(&frame, &format!("{} 01", tr!("cnc.sheet")), area);
+    assert!(header.y - area.top() > 25., "{header:?}");
+    for tab in [tr!("cnc.batch"), tr!("cnc.sheet"), tr!("cnc.selection_tab")] {
+        let frame = h.frame(vec![], egui::Modifiers::NONE);
+        let tabs = Rect::from_min_max(egui::pos2(1237., 100.), egui::pos2(1536., 158.));
+        h.click(text_position_in(&frame, tab, tabs));
+        for _ in 0..3 { h.frame(vec![], egui::Modifiers::NONE); }
+        let frame = h.frame(vec![], egui::Modifiers::NONE);
+        let layout = text_position(&frame, &tr!("cnc.plan").to_uppercase());
+        let ops = text_position(&frame, &tr!("cnc.operations").to_uppercase());
+        let reference = text_position(&frame, &tr!("cnc.frame").to_uppercase());
+        assert!(layout.y < ops.y && ops.y < reference.y, "{tab}");
+    }
+    assert!(h.app.doc.cnc_plan.is_none());
+}
+
+#[test]
+fn cnc_hover_connects_rows_to_sheets_without_changing_selection() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1536., 960.);
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.replace_project(doc, None, &h.ctx);
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    for _ in 0..4 { h.frame(vec![], egui::Modifiers::NONE); }
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let row = text_position(&frame, "P346-1");
+    let hover = |h: &mut Harness, pos| {
+        h.frame(vec![egui::Event::PointerMoved(pos)], egui::Modifiers::NONE);
+        h.frame(vec![], egui::Modifiers::NONE)
+    };
+    let marked = |frame: &egui::FullOutput| frame.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.stroke.color == Color32::from_rgb(0, 139, 159) => Some(r.rect),
+        _ => None,
+    });
+    let frame = hover(&mut h, row);
+    let lid = frame.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == Color32::from_rgb(164, 232, 238)) => Some(m.calc_bounds().center()),
+        _ => None,
+    }).expect("sheet highlights the lid");
+    assert!(lid.x > 300.);
+    assert!(marked(&hover(&mut h, egui::pos2(333., 450.))).is_none());
+    assert!(marked(&hover(&mut h, lid)).unwrap().contains(row));
+    assert!(marked(&hover(&mut h, egui::pos2(333., 450.))).is_none());
+    assert!(h.app.doc.cnc_focus.is_none());
+    assert!(h.app.doc.cnc_plan.is_none());
+    assert!(!h.app.project.modified);
+}
+
+#[test]
+fn cnc_sheet_selection_marks_only_the_sheet_shown_in_the_inspector() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1536., 960.);
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.replace_project(doc, None, &h.ctx);
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    for _ in 0..4 { h.frame(vec![], egui::Modifiers::NONE); }
+    let canvas = Rect::from_min_max(egui::pos2(300., 103.), egui::pos2(1236., 820.));
+    let inspector = Rect::from_min_max(egui::pos2(1237., 140.), h.size.to_pos2());
+    let outlines = |frame: &egui::FullOutput| frame.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.stroke.width == 2.5 && canvas.contains(r.rect.center()) => Some(r.rect),
+        _ => None,
+    }).collect::<Vec<_>>();
+    for n in [2, 3] {
+        let frame = h.frame(vec![], egui::Modifiers::NONE);
+        let label = format!("{} {n:02}", tr!("cnc.sheet"));
+        let point = text_position_in(&frame, &label, canvas) + egui::vec2(45., 150.);
+        h.click(point);
+        for _ in 0..3 { h.frame(vec![], egui::Modifiers::NONE); }
+        let frame = h.frame(vec![], egui::Modifiers::NONE);
+        text_position_in(&frame, &label, inspector);
+        let marked = outlines(&frame);
+        assert_eq!(marked.len(), 1);
+        assert!(marked[0].contains(point));
+    }
+    h.click(egui::pos2(332., 355.));
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    assert!(outlines(&frame).is_empty());
+    assert!(h.app.doc.cnc_plan.is_none());
+    assert!(!h.app.project.modified);
+}
+
+#[test]
+fn cnc_sheet_actions_open_on_primary_click_and_trim_in_one_edit() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1536., 960.);
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.replace_project(doc, None, &h.ctx);
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    for _ in 0..4 { h.frame(vec![], egui::Modifiers::NONE); }
+    let more = accessible_control_position(&mut h, &format!("{} · {} 01", tr!("cnc.sheet_menu"),tr!("cnc.sheet")));
+    h.click(more);
+    let menu = h.frame(vec![], egui::Modifiers::NONE);
+    menu_text_position(&menu, tr!("cnc.trim"));
+    h.key(Key::Escape);
+    for _ in 0..3 { h.frame(vec![], egui::Modifiers::NONE); }
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(text_position_in(&frame, tr!("cnc.batch"), Rect::from_min_max(egui::pos2(1240.,810.), h.size.to_pos2())));
+    for _ in 0..3 { h.frame(vec![], egui::Modifiers::NONE); }
+    let batch = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(text_position(&batch, tr!("cnc.trim_all")));
+    let trimmed = h.app.doc.cnc_plan.clone().unwrap();
+    assert!(trimmed.sheets.iter().all(|s| s.height < 600.));
+    h.app.undo(&h.ctx, false);
+    let before = h.app.doc.cnc_plan.as_ref().unwrap();
+    assert!(before.sheets.iter().all(|s| s.height == 2440.));
+    assert_eq!(before.placements, trimmed.placements);
+}
+
+#[test]
+fn cnc_sheet_context_removes_only_the_target_and_undo_restores_it() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1536., 960.);
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();
+    h.app.replace_project(doc, None, &h.ctx);
+    h.app.switch_main_section(MainSection::Cnc, &h.ctx);
+    for _ in 0..4 { h.frame(vec![], egui::Modifiers::NONE); }
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    let point = text_position(&frame, &format!("{} 02", tr!("cnc.sheet"))) + egui::vec2(45., 96.);
+    let menu = open_context_menu(&mut h, point);
+    menu_text_position(&menu, tr!("cnc.duplicate"));
+    menu_text_position(&menu, tr!("cnc.trim"));
+    h.click(menu_text_position(&menu, tr!("cnc.delete_sheet")));
+    for _ in 0..3 { h.frame(vec![], egui::Modifiers::NONE); }
+    let dialog = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&dialog, tr!("cnc.remove"));
+    h.click(menu_text_position(&dialog, tr!("common.remove")));
+    let after = h.app.doc.cnc_plan.clone().unwrap();
+    assert_eq!(after.sheets.len(), 2);
+    assert!(after.placements.values().any(|a| a.sheet.is_none()));
+    h.app.undo(&h.ctx, false);
+    let before = h.app.doc.cnc_plan.as_ref().unwrap();
+    assert_eq!(before.sheets.len(), 3);
+    assert_eq!(after.sheets, [before.sheets[0].clone(), before.sheets[2].clone()]);
+    for (id, a) in &before.placements {
+        assert_eq!(after.placements[id].sheet, match a.sheet {Some(2)=>Some(1),Some(1)=>None,x=>x});
+    }
+}
+
+#[test]
+fn cnc_search_and_row_actions_preserve_batch_and_fixed_footer() {
     let mut h = Harness::new();
     h.size = egui::vec2(1280., 800.);
     let doc = crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
@@ -13503,8 +13694,16 @@ fn cnc_search_and_row_actions_preserve_batch_and_footer() {
     }
     let frame = h.frame(vec![], egui::Modifiers::NONE);
     text_position(&frame, "P79-1");
+    let bottom = Rect::from_min_max(egui::pos2(980., 658.), h.size.to_pos2());
+    text_position_in(&frame, tr!("cnc.check"), bottom);
+    let fixed = text_position_in(&frame, tr!("cnc.export"), bottom);
+    h.click(text_position_in(&frame, tr!("cnc.batch"), bottom));
+    for _ in 0..3 { h.frame(vec![], egui::Modifiers::NONE); }
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
     let footer = text_position(&frame, tr!("cnc.export"));
-    assert!(footer.x > 980. && footer.y > 740. && footer.y < 800., "{footer:?}");
+    assert_eq!(footer, fixed);
+    assert!(footer.y > 740. && footer.y < h.size.y, "{footer:?}");
+    text_position(&frame, tr!("cnc.stock_rule"));
 
     h.app.request_outliner_search(&h.ctx);
     h.frame(vec![], egui::Modifiers::NONE);
@@ -13543,6 +13742,21 @@ fn cnc_view_orbits_without_editing_the_document_or_design_camera() {
         _ => None,
     }).expect("CNC assembly viewport");
     assert!(view.bottom() < text_position(&frame, "P79-1").y);
+    let toggle = view.right_top() + egui::vec2(-20., 20.);
+    let orbit = view.left_top() + egui::vec2(12., 12.);
+    for (point, cursor) in [
+        (orbit, egui::CursorIcon::Grab),
+        (toggle, egui::CursorIcon::PointingHand),
+    ] {
+        let frame = h.frame(vec![egui::Event::PointerMoved(point)], egui::Modifiers::NONE);
+        assert_eq!(frame.platform_output.cursor_icon, cursor);
+    }
+    h.click(toggle);
+    assert!(h.app.doc.display.cnc_exploded);
+    assert!(!h.app.doc.display.design_exploded);
+    assert!(h.app.doc.cnc_plan.is_none());
+    h.click(toggle);
+    assert!(!h.app.doc.display.cnc_exploded);
     let start = view.center();
     let end = start + egui::vec2(62., -12.);
     h.pointer(start, egui::PointerButton::Primary, true, false);

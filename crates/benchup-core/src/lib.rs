@@ -13,6 +13,7 @@ pub mod camera;
 mod csg;
 pub mod display;
 pub mod document;
+pub mod cnc_plan;
 mod drawing_parts;
 pub mod edit_context;
 pub mod faces;

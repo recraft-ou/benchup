@@ -59,8 +59,11 @@ pub(super) struct InspectorPreferences {
     plan_sidebar: SidebarDocking<plan_stage::Section>,
     plan_options: plan_stage::Preferences,
     cnc_sidebar: SidebarDocking<cnc_stage::Section>,
+    #[serde(default)]
+    cnc_sidebar_version: u8,
     cnc_angles: Option<[f64; 2]>,
     cnc_selection: bool,
+    cnc_options: cnc_stage::Preferences,
     cut_list_sidebar: SidebarDocking<cut_list_stage::CutListSection>,
     estimate_sidebar: SidebarDocking<estimate_stage::Section>,
     joinery_sidebar: SidebarDocking<joinery_stage::JoinerySection>,
@@ -177,8 +180,10 @@ impl Default for InspectorPreferences {
             plan_sidebar: Default::default(),
             plan_options: Default::default(),
             cnc_sidebar: Default::default(),
+            cnc_sidebar_version: 1,
             cnc_angles: None,
             cnc_selection: false,
+            cnc_options: Default::default(),
             cut_list_sidebar: Default::default(),
             estimate_sidebar: Default::default(),
             joinery_sidebar: Default::default(),
@@ -476,7 +481,7 @@ mod guide_preference_tests {
 
     #[test]
     fn cnc_view_precedes_parts_once_and_respects_later_docking() {
-        use cnc_stage::Section::{Batch, Frame, Operations, Parts, View};
+        use cnc_stage::Section::{Batch, Check, Frame, Operations, Parts, View};
         let restore = |value| {
             let saved: SidebarDocking<cnc_stage::Section> = serde_json::from_value(value).unwrap();
             SidebarLayout::restore_stage(&saved)
@@ -491,7 +496,29 @@ mod guide_preference_tests {
             "right": {"Stack":{"id":0,"sections":["operations","view","frame"]}}
         }));
         assert_eq!(moved.areas(InspectorSide::Left), vec![vec![Batch, Parts]]);
-        assert_eq!(moved.areas(InspectorSide::Right), vec![vec![Operations, View, Frame]]);
+        assert_eq!(moved.areas(InspectorSide::Right), vec![vec![Operations, View, Frame, Check]]);
+    }
+
+    #[test]
+    fn cnc_layout_moves_above_part_details_once() {
+        use cnc_stage::Section::{Batch, Check, Frame, Operations};
+        let mut storage = Storage::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let mut old = InspectorPreferences::default();
+        let mut layout = SidebarLayout::restore_stage(&old.cnc_sidebar);
+        let Some(docking::DockLayout::Stack { sections, .. }) = &mut layout.dock else { panic!() };
+        assert_eq!(sections.as_slice(), [Batch, Operations, Frame, Check]);
+        sections[..3].rotate_left(1);
+        old.cnc_sidebar = layout.saved();
+        old.cnc_sidebar_version = 0;
+        eframe::set_value(&mut storage, PREFERENCE_KEY, &old);
+        let ctx = egui::Context::default();
+        app.restore_inspector_preferences(&ctx, Some(&storage));
+        assert_eq!(app.cnc_sidebar.areas(InspectorSide::Right)[0], [Batch, Operations, Frame, Check]);
+        app.cnc_sidebar = layout;
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        app.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+        assert_eq!(app.cnc_sidebar.areas(InspectorSide::Right)[0], [Operations, Frame, Batch, Check]);
     }
 
     #[test]
@@ -502,6 +529,12 @@ mod guide_preference_tests {
         let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert!(!old.cnc_selection);
         assert_eq!(old.cnc_angles, None);
+        app.doc.display.cnc_exploded = true;
+        app.doc.display.cnc_operations = false;
+        app.cnc_options.single = true;
+        app.cnc_options.grid_snap = false;
+        app.cnc_options.grid_mm = 15.;
+        app.cnc_options.machine = [950., 1200.];
         app.cnc_angles = Some([0.75, 0.4]);
         app.cnc_selection = true;
         app.main_section = MainSection::Cnc;
@@ -510,6 +543,9 @@ mod guide_preference_tests {
         let mut reopened = BenchUpApp::with_document(Document::default(), None, true);
         reopened.restore_inspector_preferences(&ctx, Some(&storage));
         assert!(reopened.cnc_selection);
+        assert!(reopened.doc.display.cnc_exploded);
+        assert!(!reopened.doc.display.cnc_operations);
+        assert_eq!(reopened.cnc_options, app.cnc_options);
         assert_eq!(reopened.cnc_angles, app.cnc_angles);
         assert_eq!(reopened.cnc_sidebar.saved(),app.cnc_sidebar.saved());
     }
@@ -1721,8 +1757,22 @@ impl BenchUpApp {
         self.plan_sidebar = SidebarLayout::restore_stage(&preferences.plan_sidebar);
         self.plan_options = preferences.plan_options.clone();
         self.cnc_sidebar = SidebarLayout::restore_stage(&preferences.cnc_sidebar);
+        // Older stacks may have appended Sheet layout below the part details.
+        // Leave custom splits and subsequent manual reordering alone.
+        if preferences.cnc_sidebar_version == 0
+            && let Some(docking::DockLayout::Stack { sections, .. }) = &mut self.cnc_sidebar.dock
+        {
+            use cnc_stage::Section::{Batch, Frame, Operations};
+            if sections.contains(&Batch) && sections.contains(&Operations) && sections.contains(&Frame) {
+                let mut order = [Batch, Operations, Frame].into_iter();
+                for section in sections.iter_mut().filter(|s| matches!(s, Batch | Operations | Frame)) {
+                    *section = order.next().unwrap();
+                }
+            }
+        }
         self.cnc_angles = preferences.cnc_angles;
         self.cnc_selection = preferences.cnc_selection;
+        self.cnc_options = preferences.cnc_options.clone();
         self.cut_list_sidebar = SidebarLayout::restore_stage(&preferences.cut_list_sidebar);
         self.estimate_sidebar = SidebarLayout::restore_stage(&preferences.estimate_sidebar);
         self.joinery_sidebar = SidebarLayout::restore_stage(&preferences.joinery_sidebar);
@@ -2006,8 +2056,10 @@ impl BenchUpApp {
             plan_sidebar: self.plan_sidebar.saved(),
             plan_options: self.plan_options.clone(),
             cnc_sidebar: self.cnc_sidebar.saved(),
+            cnc_sidebar_version: 1,
             cnc_angles: self.cnc_angles,
             cnc_selection: self.cnc_selection,
+            cnc_options: self.cnc_options.clone(),
             cut_list_sidebar: self.cut_list_sidebar.saved(),
             estimate_sidebar: self.estimate_sidebar.saved(),
             joinery_sidebar: self.joinery_sidebar.saved(),
