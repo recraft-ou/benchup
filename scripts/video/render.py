@@ -56,7 +56,8 @@ def capture(board, dist, tmp):
                    cwd=ROOT, env=env, check=True)
 
 
-def mix(tmp, music, gain, length, out):
+def mix(tmp, music, gain, length, out, *, language="fra",
+        title="BenchUp | De la conception au plan de débit"):
     filters = (
         "[1:a]highpass=f=65,loudnorm=I=-19:TP=-2:LRA=7,aresample=48000,"
         "pan=stereo|c0=c0|c1=c0[voice];"
@@ -71,8 +72,8 @@ def mix(tmp, music, gain, length, out):
                     "-filter_complex", filters, "-map", "0:v:0", "-map", "[audio]",
                     "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
                     "-t", str(length), "-movflags", "+faststart",
-                    "-metadata", "title=BenchUp | De la conception au plan de débit",
-                    "-metadata:s:a:0", "language=fra", out], check=True)
+                    "-metadata", f"title={title}",
+                    "-metadata:s:a:0", f"language={language}", out], check=True)
 
 
 def main():

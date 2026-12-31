@@ -1,0 +1,116 @@
+{
+  "title": "BenchUp | Before you cut",
+  "language": "en-US",
+  "voice": "en_US-lessac-medium",
+  "format": "16:9",
+  "scenes": [
+    {
+      "id": "design",
+      "duration": 5,
+      "section": "Design",
+      "headline": "Will it fit?",
+      "visual": "Open on the armchair. Orbit to the front leg, then select a slat to reveal its dimensions. Cut on the selection.",
+      "text": "Will this chair fit together? Let’s check in BenchUp before we cut.",
+      "caption": "Sketch, extrude and size each board."
+    },
+    {
+      "id": "constraints",
+      "duration": 5,
+      "section": "Design",
+      "headline": "Linked dimensions",
+      "visual": "Flash from a sketch to an extruded board. Show the grain, then change a length variable shared by two rails.",
+      "text": "Choose your wood, then use one variable to resize matching rails.",
+      "caption": "Wood grain, stock sizes and constraints."
+    },
+    {
+      "id": "joinery",
+      "duration": 5,
+      "section": "Joinery",
+      "headline": "Inside the joint",
+      "visual": "Separate the seat rail from the chair leg. Hold on the tenon and its matching mortise, then slide them together.",
+      "text": "Pull the joint apart to see how the tenon fits inside the leg.",
+      "caption": "Exploded mortise and tenon."
+    },
+    {
+      "id": "checks",
+      "duration": 5,
+      "section": "Design checks",
+      "headline": "Catch the overlap",
+      "visual": "Switch to the hall bench. Select the red marker on the leg. Cut from the overlap to the proposed miter in section view.",
+      "text": "These tenons overlap by eight millimeters. Preview a miter to fix it.",
+      "caption": "A 45° miter clears the overlap."
+    },
+    {
+      "id": "shaping",
+      "duration": 5,
+      "section": "Shaping",
+      "headline": "Edges and holes",
+      "visual": "Trace the chamfer on a seat slat. Match the corner to its cross section, then change the spacing in a drill grid.",
+      "text": "Preview a chamfer, or adjust a whole grid of holes at once.",
+      "caption": "Edge profiles and editable drill grids."
+    },
+    {
+      "id": "assembly",
+      "duration": 5,
+      "section": "Assembly",
+      "headline": "Test the hinges",
+      "visual": "Show the lid closed, then open it to 90 degrees. Hold on the travel arc and cut to the linked drilling template.",
+      "text": "Add hinges, swing the lid open, and check the clearance.",
+      "caption": "Linked holes and a 90° swing."
+    },
+    {
+      "id": "cutlist",
+      "duration": 5,
+      "section": "Cut list",
+      "headline": "Plan the cuts",
+      "visual": "Follow one part mark from the grouped chair legs to the stock layout. Match that mark to its printed label.",
+      "text": "Group identical parts, plan your cuts, and print labels for the shop.",
+      "caption": "Quantities, stock layouts and labels."
+    },
+    {
+      "id": "cnc",
+      "duration": 5,
+      "section": "CNC",
+      "headline": "Lay out the sheets",
+      "visual": "Show the box sides, lid and bottom on separate stock. Select a part and highlight the DXF and SVG export options.",
+      "text": "Lay out each sheet and export the outlines for machining.",
+      "caption": "DXF and SVG files for CAM."
+    },
+    {
+      "id": "estimate",
+      "duration": 4.5,
+      "section": "Estimate",
+      "headline": "Time and cost",
+      "visual": "Return to the chair. Sweep across the material and labor totals, then isolate drying time in the breakdown.",
+      "text": "Price the materials and labor, then check the drying time.",
+      "caption": "Materials, labor and drying time."
+    },
+    {
+      "id": "drawings",
+      "duration": 4.5,
+      "section": "Drawings",
+      "headline": "Shop drawings",
+      "visual": "Reveal the dimensioned assembly sheet. Match a numbered callout to its row in the parts list, then highlight PDF export.",
+      "text": "Export dimensioned drawings with a numbered parts list.",
+      "caption": "Dimensions, part numbers and PDF export."
+    },
+    {
+      "id": "agent",
+      "duration": 5,
+      "section": "AI agents",
+      "headline": "Edit the live model",
+      "visual": "Switch to the desktop app with a connected agent. Show the request beside the loft bed and the space beneath it.",
+      "text": "Ask your AI agent to add a desk under this loft bed.",
+      "caption": "Connect a coding agent on desktop."
+    },
+    {
+      "id": "close",
+      "duration": 4,
+      "section": "BenchUp",
+      "headline": "Free and open source",
+      "visual": "Return to the finished chair beside the BenchUp logo. Hold the browser and desktop options through the last frame.",
+      "text": "Try BenchUp free, on desktop or in your browser.",
+      "caption": "Windows, macOS, Linux and the web."
+    }
+  ]
+}

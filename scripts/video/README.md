@@ -2,7 +2,22 @@
 
 Ce prototype pour Linux rejoue une démonstration en français sur une version web **déjà compilée** de BenchUp. Le navigateur Chromium fonctionne sans fenêtre. Le film montre comment ouvrir la table d’appoint, sélectionner sa tablette et la retrouver dans la liste de débit.
 
-## Installation et rendu
+## Storyboard anglais de 58 secondes
+
+Le fichier [overview.en.json](overview.en.json) décrit douze plans. Pour chaque plan, `headline` et `caption` apparaissent à l’écran, `text` est lu en anglais américain et `visual` donne les indications de tournage. Les durées sont fixes. Le script refuse un montage de plus de 60 secondes ou une réplique trop longue pour son plan.
+
+Depuis la racine, installer la [voix américaine Lessac de Piper](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium), puis générer la prévisualisation.
+
+```sh
+scripts/video/setup.sh --english
+scripts/video/.venv/bin/python -B scripts/video/overview.py
+```
+
+Les trois fichiers dans `scripts/video/output/overview/` sont remplacés après un rendu réussi. Le PDF contient les minutages et les indications de tournage. Le MP4 illustre le rythme avec des images fixes, la narration et la musique. Le WAV contient uniquement la voix.
+
+Cette prévisualisation utilise les images du projet sans lancer BenchUp. Pour retrouver les cinq vues complémentaires du montage de référence, copier le dossier `references/` du kit dans `scripts/video/output/` avant de lancer le script. Sans ces vues, les plans de contraintes, de vérification, de charnières et de CNC utilisent des illustrations de substitution du projet.
+
+## Démonstration interactive en français
 
 Depuis la racine de BenchUp, installer les dépendances une fois sous Linux. Prévoir Python 3.13 avec venv, les bibliothèques système de Chromium, une connexion Internet pour l’installation et environ 1,5 Go disponibles.
 
