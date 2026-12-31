@@ -358,7 +358,6 @@ pub(in crate::app) struct Relationships {
     left: bool,
     panel: Rect,
     drag_offset: Option<Vec2>,
-    undo: Option<(&'static str, usize)>,
     overlay: RelationOverlay,
 }
 

@@ -39,7 +39,6 @@ pub(super) enum Action {
     Delete,
     Apply,
     Remove,
-    Undo,
     Refresh,
 }
 
@@ -101,7 +100,6 @@ impl Relationships {
         }
         self.page = page;
         self.trial = None;
-        self.undo = None;
         self.links.clear();
         self.hover = None;
         self.connector_hover = None;
@@ -114,7 +112,6 @@ impl Relationships {
             Page::Overview
         };
         self.root = self.origin;
-        self.undo = None;
         self.scroll_to = None;
         self.from.clear();
         self.pick_root = self.origin;
@@ -339,7 +336,6 @@ impl BenchUpApp {
             panel: Rect::NOTHING,
             drag_offset: None,
             left,
-            undo: None,
             overlay: Default::default(),
         });
         v.reset(m, &self.entity_cache, self.constraint_variables_tab);
@@ -741,19 +737,11 @@ impl BenchUpApp {
                 }
                 v.overlay = Default::default();
             }
-            Action::Undo => {
-                if v.undo
-                    .is_some_and(|(_, p)| p == self.doc.history.position())
-                {
-                    self.undo(ctx, false);
-                    self.open_sheet(root, project, ctx);
-                }
-            }
             Action::Apply | Action::Remove | Action::Delete => {
                 if !editing {
                     return;
                 }
-                let (next, label, msg) = match action {
+                let (next, label) = match action {
                     Action::Apply => {
                         let preview = if let Some(var) = &mut v.variable {
                             var.preview.take()
@@ -768,7 +756,6 @@ impl BenchUpApp {
                             } else {
                                 tr!("pv.assign")
                             },
-                            tr!("rel.updated"),
                         )
                     }
                     Action::Delete => {
@@ -779,7 +766,7 @@ impl BenchUpApp {
                         }
                         let mut next = m.clone();
                         next.length_variables.remove(name);
-                        (next, tr!("pv.delete"), tr!("pv.delete"))
+                        (next, tr!("pv.delete"))
                     }
                     _ => {
                         let d = v.draft.as_ref().unwrap();
@@ -795,7 +782,7 @@ impl BenchUpApp {
                                 next.constraints.remove(&id);
                             }
                         }
-                        (next, tr!("pv.unlink"), tr!("rel.removed"))
+                        (next, tr!("pv.unlink"))
                     }
                 };
                 let created = v
@@ -814,7 +801,6 @@ impl BenchUpApp {
                     let v = self.relationships.as_mut().unwrap();
                     v.scroll_to =
                         created.and_then(|rule| v.rows.iter().position(|r| r.rule == rule));
-                    v.undo = Some((msg, self.doc.history.position()));
                 }
             }
         }
@@ -865,7 +851,7 @@ mod tests {
             .confirm = true;
         app.sheet_action(Action::Remove, &ctx);
         assert_eq!(app.doc.model, original);
-        app.sheet_action(Action::Undo, &ctx);
+        app.undo(&ctx, false);
         assert_eq!(app.doc.model.relations.len(), 1);
     }
 
@@ -1082,7 +1068,7 @@ mod tests {
         app.sheet_action(Action::Apply, &ctx);
         assert_eq!(app.doc.history.position(), pos + 1);
         assert_eq!(app.doc.model.relations[&a].gap(&app.doc.model), 2.25);
-        app.sheet_action(Action::Undo, &ctx);
+        app.undo(&ctx, false);
         assert_eq!(app.doc.model, original);
     }
 
@@ -1119,7 +1105,7 @@ mod tests {
             assert_eq!(app.doc.model.constraints[&edge].variable(), Some("Span"));
             assert_eq!(app.doc.model.edge_length(&app.doc.model.edges[&edge]), 2.);
         }
-        app.sheet_action(Action::Undo, &ctx);
+        app.undo(&ctx, false);
         assert_eq!(app.doc.model, original);
     }
 }

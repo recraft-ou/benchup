@@ -71,8 +71,6 @@
   "rel.type": "约束类型",
   "rel.preview": "预览",
   "rel.unlink": "解除",
-  "rel.updated": "约束已更新",
-  "rel.removed": "约束已移除",
   "rel.title": "关联到其他零件",
   "assembly.adjust_placement": "调整位置",
   "assembly.interact": "交互",

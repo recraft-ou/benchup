@@ -333,6 +333,15 @@ fn keyboard_can_enter_navigate_and_dismiss_without_a_pointer() {
     assert!(find_text_position(&output, tr!("app.fit_model_to_view")).is_none());
 }
 
+fn click_history_button(h: &mut Harness, redo: bool) {
+    let action = if redo { tr!("common.redo") } else { tr!("common.undo") };
+    let label = h.app.history_action_label(redo).unwrap();
+    let name = tr!("app.history_menu_action", action = action, label = label);
+    let button = accessible_control_position(h, &name);
+    assert!(button.y < h.app.viewport.top());
+    h.click(button);
+}
+
 #[test]
 fn parametric_menu_binds_selection_and_card_unlinks_with_undo() {
     let mut h = Harness::new();
@@ -357,8 +366,14 @@ fn parametric_menu_binds_selection_and_card_unlinks_with_undo() {
     assert!(!h.app.doc.model.constraints.is_empty());
     sheet_click(&mut h, tr!("pv.unlink"));
     assert!(h.app.doc.model.constraints.is_empty());
-    h.app.undo(&h.ctx, false);
+    let output = h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.relationships.is_some());
+    assert!(find_text_position(&output, tr!("common.undo")).is_none());
+    click_history_button(&mut h, false);
     assert_eq!(h.app.doc.model.constraints[&edge], benchup_core::Constraint::Variable("Rail".into()));
+    click_history_button(&mut h, true);
+    assert!(h.app.doc.model.constraints.is_empty());
+    click_history_button(&mut h, false);
     h.app.undo(&h.ctx, false);
     assert_eq!(h.app.doc.model.edge_length(&h.app.doc.model.edges[&edge]), 1.);
 }
@@ -907,8 +922,7 @@ fn relationship_badge_traces_shared_reference_edits_preview_and_undo() {
     let bytes = crate::project_files::encode(&serde_json::to_string(&h.app.doc).unwrap()).unwrap();
     let restored = crate::project_files::decode(&bytes).unwrap();
     assert_eq!(restored.model.relations, h.app.doc.model.relations);
-    let undo = accessible_control_position(&mut h, tr!("common.undo"));
-    h.click(undo);
+    click_history_button(&mut h, false);
     assert_eq!(h.app.doc.model, original);
     h.key(Key::Escape);
     assert!(h.app.relationships.is_none());

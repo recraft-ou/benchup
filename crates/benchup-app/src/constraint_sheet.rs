@@ -833,10 +833,8 @@ impl Relationships {
             sub(ui, tr!("pv.empty"));
         } else {
             let stride = 58. + ui.spacing().item_spacing.y;
-            let budget = (height
-                - if self.project { 283. } else { 246. }
-                - if self.undo.is_some() { 39. } else { 0. })
-            .clamp(58., 58. + 2. * stride);
+            let budget =
+                (height - if self.project { 283. } else { 246. }).clamp(58., 58. + 2. * stride);
             let mut area = egui::ScrollArea::vertical()
                 .id_salt("relationships")
                 .max_height(budget)
@@ -945,18 +943,7 @@ impl Relationships {
         ui.interact(heading, grip_id().with("heading"), Sense::drag())
             .on_hover_cursor(egui::CursorIcon::Default);
         if matches!(p, Page::Overview | Page::Variables) {
-            let result = self.overview(ui, doc, entities, c, height, allowed);
-            if let Some((msg, _)) = self.undo {
-                let mut undo = false;
-                ui.horizontal(|ui| {
-                    sub(ui, msg);
-                    undo = c.link(ui, tr!("common.undo"));
-                });
-                if undo {
-                    return Some(Action::Undo);
-                }
-            }
-            return result;
+            return self.overview(ui, doc, entities, c, height, allowed);
         }
         let mut action = None;
         let back = if self.draft.as_ref().is_some_and(|d| d.confirm) {

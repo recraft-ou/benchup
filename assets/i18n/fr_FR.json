@@ -71,8 +71,6 @@
   "rel.type": "Type de contrainte",
   "rel.preview": "Aperçu",
   "rel.unlink": "Dissocier",
-  "rel.updated": "Contrainte modifiée",
-  "rel.removed": "Contrainte supprimée",
   "rel.title": "Lier à une autre pièce",
   "assembly.adjust_placement": "Ajuster la position",
   "assembly.interact": "Interagir",
