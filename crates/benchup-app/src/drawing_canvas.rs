@@ -772,6 +772,44 @@ impl Canvas {
         menu_group(ui, "view", content_label(&block.content));
     }
 
+    pub(super) fn blank_sheet(&mut self, ui: &mut egui::Ui, page: &Page,
+        sheet: &mut DrawingSheet, prefs: &mut Preferences) {
+        use crate::empty_state::{EmptyState, Illustration};
+        EmptyState::new(tr!("empty.blank"), tr!("empty.blank_hint"))
+            .illustrated(Illustration::Blank)
+            .show_with_actions(ui, 1, |ui| {
+                let button = crate::modal::primary_button(ui, tr!("empty.add_view"), true);
+                egui::Popup::menu(&button).show(|ui| {
+                    if let Some(orientation) = orientations(ui, None, sheet.exploded) {
+                        let content = DrawingContent::View {
+                            orientation, scale: None, back_edges: None, dimensions: Default::default(),
+                        };
+                        self.insert_content(sheet, page, prefs, (page.size * 0.5).to_pos2(), content);
+                    }
+                });
+            });
+    }
+
+    fn insert_content(&mut self, sheet: &mut DrawingSheet, page: &Page, prefs: &mut Preferences,
+        at: Pos2, content: DrawingContent) {
+        if matches!(content, DrawingContent::View { orientation: 8, .. }) {
+            sheet.section.get_or_insert_with(Default::default);
+        }
+        let rect = insertion_rect(&content, at, page.size, prefs.grid_step());
+        let blocks = sheet.blocks.get_or_insert_with(|| page.blocks.clone());
+        let id = (13..)
+            .find(|&id| blocks.iter().all(|b| b.id != id))
+            .unwrap();
+        blocks.push(DrawingBlock {
+            id,
+            frame: page::normalized(rect, page.size),
+            content,
+        });
+        self.selected = Some(id);
+        self.selected_label = None;
+        prefs.drawing_tool = DrawingTool::Select;
+    }
+
     fn sheet_menu(
         &mut self,
         ui: &mut egui::Ui,
@@ -919,22 +957,7 @@ impl Canvas {
             }
         }
         if let Some(content) = insert {
-            if matches!(content, DrawingContent::View { orientation: 8, .. }) {
-                sheet.section.get_or_insert_with(Default::default);
-            }
-            let rect = insertion_rect(&content, at, page.size, prefs.grid_step());
-            let blocks = sheet.blocks.get_or_insert_with(|| page.blocks.clone());
-            let id = (13..)
-                .find(|&id| blocks.iter().all(|b| b.id != id))
-                .unwrap();
-            blocks.push(DrawingBlock {
-                id,
-                frame: page::normalized(rect, page.size),
-                content,
-            });
-            self.selected = Some(id);
-            self.selected_label = None;
-            prefs.drawing_tool = DrawingTool::Select;
+            self.insert_content(sheet, page, prefs, at, content);
             ui.close();
         }
     }

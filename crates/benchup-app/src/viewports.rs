@@ -276,7 +276,12 @@ impl BenchUpApp {
             return;
         }
         if self.main_section == MainSection::Assembly {
-            self.assembly_body(ui, &response);
+            if self.doc.model.objects.is_empty() {
+                let views = self.quick_view_bar(ui, rect);
+                self.model_guidance(ui, rect, views, None);
+            } else {
+                self.assembly_body(ui, &response);
+            }
             return;
         }
         if self.design_exploded() {
@@ -452,6 +457,53 @@ impl BenchUpApp {
         if let Some(action) = selection_action {
             self.apply_selection_toolbar_action(&ctx, action);
         }
+        if !self.model_has_list_geometry() && self.paste_preview.is_none()
+            && self.relationships.is_none() && self.pending_relation.is_none()
+            && (self.main_section != MainSection::Design
+                || (self.tool == Tool::Select && !self.checks.options.active))
+        {
+            self.model_guidance(ui, rect, top_overlays, bottom_overlays);
+        }
+    }
+
+    fn model_guidance(&mut self, ui: &mut egui::Ui, rect: Rect, top: Rect, bottom: Option<Rect>) {
+        use crate::empty_state::{EmptyState, Illustration};
+        let (art, heading, hint) = match self.main_section {
+            MainSection::Design => (Illustration::Design, tr!("empty.design"), tr!("empty.design_hint")),
+            MainSection::Joinery => (Illustration::Joinery, tr!("empty.joinery"), tr!("empty.joinery_hint")),
+            MainSection::Shaping => (Illustration::Shaping, tr!("empty.shaping"), tr!("empty.shaping_hint")),
+            MainSection::Assembly => (Illustration::Hardware, tr!("empty.hardware"), tr!("empty.hardware_hint")),
+            _ => return,
+        };
+        let draw = self.main_section == MainSection::Design;
+        let label = if draw { tr!("app.draw_rectangle") } else { tr!("empty.design_action") };
+        let mut space = rect.shrink(8.);
+        space.min.y = space.min.y.max(top.bottom() + 8.);
+        if let Some(rail) = bottom {
+            space.max.y = rail.top() - if self.doc.display.tool_tooltips { 42. } else { 8. };
+        }
+        if space.height() < 155. || space.width() < 180. {
+            return;
+        }
+        let card = Rect::from_center_size(space.center(), space.size().min(egui::vec2(512., 458.)));
+        let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(card));
+        panel.set_clip_rect(ui.clip_rect().intersect(card));
+        panel.painter().rect_filled(card, 14., Palette::for_ui(ui).surface);
+        let example = card.height() >= 225.;
+        EmptyState::new(heading, hint).illustrated(art)
+            .show_with_actions(&mut panel, if example { 2 } else { 1 }, |ui| {
+                if crate::modal::primary_button(ui, label, true).clicked() {
+                    if draw {
+                        self.set_tool(Tool::Rectangle);
+                    } else {
+                        self.start_in_parts(ui.ctx());
+                    }
+                    ui.ctx().request_repaint();
+                }
+                if example && ui.button(tr!("empty.example")).clicked() {
+                    self.request_project(projects::Action::Example, ui.ctx());
+                }
+            });
     }
 
     pub(super) fn can_lock_axes(&self) -> bool {

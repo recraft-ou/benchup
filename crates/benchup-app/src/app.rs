@@ -1059,7 +1059,9 @@ impl BenchUpApp {
         }
     }
     fn changed(&mut self, ctx: &egui::Context) {
-        self.ensure_section_available(ctx);
+        if !self.doc.model.objects.is_empty() {
+            self.deferred_section = None;
+        }
         self.document_model_frame = None;
         self.document_model_dirty = true;
         self.project.modified = true;
@@ -4639,10 +4641,7 @@ impl BenchUpApp {
                     egui::vec2(width, GROUP_HEIGHT - 2. * GROUP_PADDING),
                 );
                 x = rect.right() + TAB_GAP;
-                let mut button_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                if !self.section_available(button) {
-                    button_ui.disable();
-                }
+                let button_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 let response = button_ui.interact(
                     rect,
                     ui.make_persistent_id(("main_section", button)),
@@ -4715,9 +4714,7 @@ impl BenchUpApp {
                 rect.center()
             };
             // These icons and labels use the parent painter, outside button_ui.
-            let foreground = if !self.section_available(button) {
-                ui.visuals().disable(controls.muted)
-            } else if selected || response.hovered() {
+            let foreground = if selected || response.hovered() {
                 controls.ink
             } else {
                 controls.muted
@@ -9822,25 +9819,6 @@ impl BenchUpApp {
         }
     }
 
-    fn section_available(&self, section: MainSection) -> bool {
-        // Parts counts every object in the project, independent of the current
-        // outliner filters, visibility and edit context. Loose geometry isn't a part.
-        section.has_modeling_tools()
-            || section == MainSection::Assembly
-            || !self.doc.model.objects.is_empty()
-    }
-
-    fn ensure_section_available(&mut self, ctx: &egui::Context) {
-        if !self.section_available(self.main_section) {
-            let previous = self.main_section;
-            self.switch_main_section(MainSection::Design, ctx);
-            self.deferred_section = Some(previous);
-        } else if !self.doc.model.objects.is_empty() {
-            // Creating the first part enables the tabs without switching away from Design.
-            self.deferred_section = None;
-        }
-    }
-
     fn switch_main_section(&mut self, section: MainSection, ctx: &egui::Context) {
         let carry = section == MainSection::Cnc
             && matches!(self.main_section, MainSection::Design | MainSection::CutList);
@@ -9875,9 +9853,6 @@ impl BenchUpApp {
         carry_selection: bool,
         ctx: &egui::Context,
     ) -> bool {
-        if !self.section_available(section) {
-            return false;
-        }
         self.deferred_section = None;
         if section == self.main_section {
             return false;
@@ -10034,7 +10009,7 @@ impl BenchUpApp {
 
     fn restore_initial_section_selection(&mut self) {
         // Resolve the destination before applying the new project's saved selection.
-        if !self.section_available(self.main_section) {
+        if self.doc.model.objects.is_empty() && MainSection::PLANNING.contains(&self.main_section) {
             self.deferred_section = Some(self.main_section);
             self.main_section = MainSection::Design;
         }
@@ -10294,7 +10269,6 @@ impl eframe::App for BenchUpApp {
                 return;
             }
         }
-        self.ensure_section_available(&ctx);
         self.sync_material_tools();
         self.prune_design_machining_selection(&ctx);
         self.keyboard(&ctx);

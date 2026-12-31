@@ -25,6 +25,7 @@ fn file_hash(path: &std::path::Path) -> Option<u64> {
 #[derive(Clone)]
 pub(super) enum Action {
     New,
+    Example,
     Open,
     #[cfg(not(target_arch = "wasm32"))]
     OpenPath(PathBuf),
@@ -366,6 +367,7 @@ impl BenchUpApp {
                 self.project.operation = Operation::Open;
                 self.project.pending = Some(project_files::open_path(ctx, path));
             }
+            Action::Example => self.open_example(ctx),
             Action::New => {
                 self.new_model(ctx);
                 self.project.start_open = true;

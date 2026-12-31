@@ -526,7 +526,11 @@ impl Sections<'_> {
     pub(super) fn check_panel(&mut self, ui: &mut egui::Ui) {
         let total = layout::included(self.job, &self.ws.plan).count();
         let ready = total.saturating_sub(self.ws.issues.len());
-        key_value(ui, tr!("cnc.ready"), &format!("{ready} / {total}"));
+        if total == 0 {
+            key_value(ui, tr!("cnc.ready"), "—");
+        } else {
+            key_value(ui, tr!("cnc.ready"), &format!("{ready} / {total}"));
+        }
         let (track, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.), Sense::hover());
         ui.painter()
