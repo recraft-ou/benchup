@@ -252,6 +252,7 @@ struct ToolPreferences {
     push_pull_new_faces: bool,
     move_copy: bool,
     create_guides: bool,
+    guide_marks: bool,
     chain: benchup_core::ChainSettings,
     chain_timbers: chain_placing::ChainTimberSettings,
     knekts: benchup_core::KnektSettings,
@@ -1303,12 +1304,13 @@ mod guide_preference_tests {
     #[test]
     fn guide_mode_defaults_and_saves_immediately_without_a_model_edit() {
         let older: ToolPreferences = serde_json::from_str(r#"{"measurement":"tape_measure"}"#).unwrap();
-        assert!(older.create_guides);
+        assert!(older.create_guides && !older.guide_marks);
         let ctx = egui::Context::default();
         let mut app = BenchUpApp::with_document(Document::default(), None, true);
         let mut storage = Storage::default();
         for mode in [false, true] {
             app.create_guides = mode;
+            app.guide_marks = mode;
             app.chain_settings = benchup_core::ChainSettings { ridge: 0.25, marks: mode, ..Default::default() };
             app.chain_timbers = chain_placing::ChainTimberSettings { brace: [0.12, 0.18], mirror: mode, slope: Some("3:4:5".into()), ..Default::default() };
             app.knekt_settings = benchup_core::KnektSettings { inside: 1.1, ..Default::default() };
@@ -1321,6 +1323,7 @@ mod guide_preference_tests {
             let mut restored = BenchUpApp::with_document(Document::default(), None, true);
             restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
             assert_eq!(restored.create_guides, mode);
+            assert_eq!(restored.guide_marks, mode);
             assert_eq!(restored.tool, Tool::TapeMeasure);
             assert_eq!(restored.chain_settings, app.chain_settings);
             assert_eq!(restored.chain_timbers, app.chain_timbers);
@@ -1344,6 +1347,7 @@ impl Default for ToolPreferences {
             push_pull_new_faces: false,
             move_copy: false,
             create_guides: true,
+            guide_marks: false,
             chain: Default::default(),
             chain_timbers: Default::default(),
             knekts: Default::default(),
@@ -1366,6 +1370,7 @@ impl ToolPreferences {
             push_pull_new_faces: app.push_pull_new_faces,
             move_copy: app.move_copy,
             create_guides: app.create_guides,
+            guide_marks: app.guide_marks,
             chain: app.chain_settings,
             chain_timbers: app.chain_timbers.clone(),
             knekts: app.knekt_settings,
@@ -1407,6 +1412,7 @@ impl ToolPreferences {
         app.push_pull_new_faces = self.push_pull_new_faces;
         app.move_copy = self.move_copy;
         app.create_guides = self.create_guides;
+        app.guide_marks = self.guide_marks;
         app.chain_settings = benchup_core::ChainSettings { ridge: self.chain.ridge.clamp(0., 1.), ..self.chain };
         app.chain_timbers = self.chain_timbers.clone().checked();
         app.knekt_settings = if self.knekts.valid() { self.knekts } else { Default::default() };

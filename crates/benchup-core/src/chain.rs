@@ -142,7 +142,7 @@ impl ConstructionGuide {
             return Err(tr!("core.chain.the_height_must_be_above_zero"));
         }
         let top = (start + end) * 0.5 + DVec3::Z * height;
-        let guide = Self { origin: start, direction: None, chain: Some(Chain { end, top, settings }) };
+        let guide = Self { origin: start, direction: None, chain: Some(Chain { end, top, settings }), start: None, show_marks: false };
         if guide.valid() { Ok(guide) } else { Err(tr!("core.guides.invalid_guide_coordinates")) }
     }
     /// The curve from foot to foot; empty for a line or a point.
@@ -154,8 +154,13 @@ impl ConstructionGuide {
         self.chain.as_ref().filter(|c| c.settings.one_side_lighter)
             .map(|c| [0, 1].map(|half| c.curve(self.origin, Some(half))))
     }
-    /// Marks on the height and on both half spans, when shown.
+    /// Marks on the height and on both half spans of a chain, or on a line
+    /// between its two points, counted from both ends; empty when not shown.
     pub fn marks(&self) -> Vec<DVec3> {
+        if let Some(start) = self.start.filter(|_| self.show_marks) {
+            let along = self.origin - start;
+            return MARKS.into_iter().chain(MARKS[1..].iter().map(|f| 1. - f)).map(|f| start + along * f).collect();
+        }
         let Some(chain) = self.chain.as_ref().filter(|c| c.settings.marks) else { return vec![] };
         let (chord, rise) = chain.frame(self.origin);
         let middle = (self.origin + chain.end) * 0.5;
@@ -190,16 +195,20 @@ impl ConstructionGuide {
         let angles = [beam.first + tilt, 1. - beam.first - tilt].map(|down| down.atan2(outward).to_degrees());
         Some(ChainPush { outward, angles })
     }
-    /// Exact points to snap to: the origin of a line or point; feet, crown and marks of a chain.
+    /// Exact points to snap to: the origin of a line or point; feet, crown and marks of a chain;
+    /// both ends and marks of a line that shows them.
     pub fn snap_points(&self) -> Vec<DVec3> {
         let mut points = vec![self.origin];
         if let Some(chain) = &self.chain {
             points.extend([chain.end, chain.top]);
-            points.extend(self.marks());
+        } else if self.show_marks {
+            points.extend(self.start);
         }
+        points.extend(self.marks());
         points
     }
-    /// The point of a chain under the pointer, and whether it is a foot, the crown or a mark.
+    /// The point of a chain under the pointer, and whether it is a foot, the crown or a mark;
+    /// of a line with marks only its ends and marks.
     pub fn chain_at(&self, camera: &crate::Camera, size: DVec2, cursor: DVec2, reach: f64, usable: impl Fn(DVec3) -> bool) -> Option<(DVec3, bool)> {
         let ray = camera.ray(cursor, size);
         let nearest = |points: Vec<DVec3>| points.into_iter()
@@ -207,7 +216,9 @@ impl ConstructionGuide {
             .filter(|(distance, p)| *distance < reach && usable(*p))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, p)| p);
-        self.chain.as_ref()?;
+        if self.chain.is_none() && !self.show_marks {
+            return None;
+        }
         if let Some(point) = nearest(self.snap_points()) {
             return Some((point, true));
         }
@@ -309,7 +320,7 @@ impl Model {
         }
         let up = old.chain.as_ref().unwrap().frame(old.origin).1.normalize();
         let top = (start + end) * 0.5 + up * height;
-        let guide = ConstructionGuide { origin: start, direction: None, chain: Some(Chain { end, top, settings }) };
+        let guide = ConstructionGuide { origin: start, direction: None, chain: Some(Chain { end, top, settings }), start: None, show_marks: false };
         if !guide.valid() {
             return Err(tr!("core.chain.place_the_feet_apart"));
         }
@@ -405,7 +416,7 @@ mod tests {
         assert!(model.guides[&id].chain_push().is_some());
         model.rotate_selection(&selected, DVec3::ZERO, DVec3::X, 30.).unwrap();
         assert!(model.guides[&id].chain_push().is_none());
-        assert!(ConstructionGuide { origin: DVec3::ZERO, direction: None, chain: None }.chain_push().is_none());
+        assert!(ConstructionGuide { origin: DVec3::ZERO, direction: None, chain: None, start: None, show_marks: false }.chain_push().is_none());
     }
 
     #[test]
@@ -595,7 +606,7 @@ mod tests {
         let far = DVec2::new(A - 1.35, H - 0.1).length();
         assert!((fit.furthest - far).abs() < 1e-6 && (fit.at.x.abs() - A).abs() < 1e-6, "{fit:?}");
         assert!(model.chain_fit(&chain, &BTreeSet::new()).is_none());
-        let line = ConstructionGuide { origin: DVec3::ZERO, direction: Some(DVec3::X), chain: None };
+        let line = ConstructionGuide { origin: DVec3::ZERO, direction: Some(DVec3::X), chain: None, start: None, show_marks: false };
         assert!(model.chain_fit(&line, &BTreeSet::from([collar])).is_none());
     }
 }

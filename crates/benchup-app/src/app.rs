@@ -628,6 +628,8 @@ pub struct BenchUpApp {
     measurement: Option<measurement_tools::Measurement>,
     create_guides: bool,
     /// What the next chain carries and shows.
+    /// Whether lines drawn with Measure show marks between their two points.
+    guide_marks: bool,
     chain_settings: benchup_core::ChainSettings,
     chain_fit_cache: Option<chain_inspector::FitCache>,
     chain_placing: Option<chain_placing::ChainPlacing>,
@@ -911,6 +913,7 @@ impl BenchUpApp {
             last_move_copy: None,
             measurement: None,
             create_guides: true,
+            guide_marks: false,
             chain_settings: Default::default(),
             chain_fit_cache: None,
             chain_placing: None,
@@ -3811,6 +3814,7 @@ impl BenchUpApp {
                                     | ' '
                                     | '°'
                             )
+                            || c == ':' && matches!(self.tool, Tool::Rotate | Tool::Protractor)
                     }) && self.length_input.len() + text.len() <= precision::MAX_INPUT_LEN
                     {
                         if self.rect_fields_active() {
@@ -5409,6 +5413,7 @@ impl BenchUpApp {
         self.cut_allowance_field(ui);
         self.solid_inspector(ui);
         self.measurement_inspector(ui);
+        self.guide_marks_inspector(ui);
         self.chain_inspector(ui);
         self.text_entity_info(ui);
         self.selection_geometry_properties(ui, revision);

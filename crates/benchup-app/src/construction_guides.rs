@@ -87,6 +87,11 @@ impl BenchUpApp {
                 }
                 continue;
             }
+            if let Some((point, _)) = guide.chain_at(&self.doc.camera, size, cursor, 8., |p| {
+                start.zip(constraint).is_none_or(|(start, c)| c.contains(p - start)) && visible(p)
+            }) {
+                chain.get_or_insert(Snap { point, kind: Inference::GuidePoint });
+            }
             let point = match guide.direction {
                 None => guide.origin,
                 Some(direction) => match start.zip(constraint) {
@@ -237,6 +242,44 @@ impl BenchUpApp {
             })
     }
 
+    /// The line whose marks the checkbox shows: the one selected, or the one just measured.
+    fn guide_with_marks(&self) -> Option<u64> {
+        let drawn = self.measurement.as_ref().filter(|_| self.tool == Tool::TapeMeasure).and_then(|m| m.guide_id);
+        let mut selected = self.selected.iter().copied();
+        let only = selected.next().filter(|_| selected.next().is_none());
+        [drawn, only].into_iter().flatten()
+            .find(|id| self.doc.model.guides.get(id).is_some_and(|g| g.start.is_some()))
+    }
+
+    /// Show or hide marks on a measured line as one undo step, and on the next ones.
+    pub(super) fn change_guide_marks(&mut self, show: bool, ctx: &egui::Context) {
+        self.guide_marks = show;
+        let Some(id) = self.guide_with_marks() else { return };
+        let before = self.doc.model.clone();
+        match self.doc.model.set_guide_marks(id, show) {
+            Ok(()) => {
+                // An edit ends the measurement; a length can still be typed for this line.
+                let measurement = self.measurement.take();
+                self.finish_edit(tr!("construction_guides.change_marks"), before, ctx);
+                self.measurement = measurement;
+            }
+            Err(message) => self.say(ctx, message),
+        }
+    }
+
+    pub(super) fn guide_marks_inspector(&mut self, ui: &mut egui::Ui) {
+        let guide = self.guide_with_marks();
+        if guide.is_none() && !(self.tool == Tool::TapeMeasure && self.create_guides) {
+            return;
+        }
+        let mut show = guide.map_or(self.guide_marks, |id| self.doc.model.guides[&id].show_marks);
+        let editable = guide.is_none_or(|id| !self.doc.model.is_locked(id) && self.shared_edit_allowed(ui.ctx()));
+        if ui.add_enabled(editable, egui::Checkbox::new(&mut show, tr!("chain.marks"))).changed() {
+            self.change_guide_marks(show, ui.ctx());
+        }
+        ui.add_space(12.);
+    }
+
     pub(super) fn delete_construction_guides(&mut self, ctx: &egui::Context) {
         let before = self.doc.model.clone();
         self.doc.model.clear_guides();
@@ -310,6 +353,17 @@ impl BenchUpApp {
     ) {
         let camera = &self.doc.camera;
         let size = dv(rect.size());
+        // On a line the crosses must show beside its dashes, and its ends count too.
+        let (arm, ends) = if guide.chain.is_some() { (3., vec![]) } else {
+            (5., guide.start.filter(|_| guide.show_marks).map_or(vec![], |start| vec![start, guide.origin]))
+        };
+        for mark in guide.marks().into_iter().chain(ends) {
+            if let Some(at) = camera.project(mark, size) {
+                let at = rect.min + pv(at);
+                p.line_segment([at - egui::vec2(arm, 0.), at + egui::vec2(arm, 0.)], Stroke::new(1., color));
+                p.line_segment([at - egui::vec2(0., arm), at + egui::vec2(0., arm)], Stroke::new(1., color));
+            }
+        }
         if guide.chain.is_some() {
             let dashed = |points: &[DVec3], width: f32| {
                 let mut path: Vec<Pos2> = vec![];
@@ -326,13 +380,6 @@ impl BenchUpApp {
             dashed(&guide.points(), width);
             for curve in guide.lighter().into_iter().flatten() {
                 dashed(&curve, width * 0.5);
-            }
-            for mark in guide.marks() {
-                if let Some(at) = camera.project(mark, size) {
-                    let at = rect.min + pv(at);
-                    p.line_segment([at - egui::vec2(3., 0.), at + egui::vec2(3., 0.)], Stroke::new(1., color));
-                    p.line_segment([at - egui::vec2(0., 3.), at + egui::vec2(0., 3.)], Stroke::new(1., color));
-                }
             }
         } else if guide.direction.is_some() {
             if let Some((a, b)) = guide.screen_segment(camera, size) {

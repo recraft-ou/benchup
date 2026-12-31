@@ -770,3 +770,74 @@ fn knekts_are_offered_for_a_roof_and_added_as_one_undo_step() {
     assert!(!h.app.add_knekts(benchup_core::KnektSettings { inside: 0.2, ..settings }, &ctx));
     assert_eq!(h.app.doc.model, before);
 }
+
+fn type_text(h: &mut Harness, text: &str) {
+    for c in text.chars() {
+        h.frame(vec![egui::Event::Text(c.to_string())], egui::Modifiers::NONE);
+    }
+}
+
+#[test]
+fn a_proportion_can_be_typed_for_the_protractor_but_not_for_a_length() {
+    let mut h = Harness::new();
+    h.app.set_tool(Tool::Protractor);
+    h.click(h.at(DVec3::ZERO));
+    h.click(h.at(DVec3::X));
+    type_text(&mut h, "3:4:5");
+    assert_eq!(h.app.length_input, "3:4:5");
+    h.key(Key::Enter);
+    let direction = h.app.doc.model.guides.values().next().unwrap().direction.unwrap();
+    assert!((direction.x - 0.8).abs() < 1e-9 && (direction.y.abs() - 0.6).abs() < 1e-9, "{direction}");
+    // Lengths have no use for it.
+    h.app.set_tool(Tool::TapeMeasure);
+    h.click(h.at(DVec3::ZERO));
+    type_text(&mut h, "3:4");
+    assert_eq!(h.app.length_input, "34");
+}
+
+#[test]
+fn a_measured_line_gets_marks_that_other_tools_catch() {
+    let mut h = Harness::new();
+    h.app.set_tool(Tool::TapeMeasure);
+    h.click(h.at(DVec3::X * -2.));
+    h.click(h.at(DVec3::X * 1.));
+    let line = |h: &Harness| h.app.doc.model.guides.iter().next().map(|(id, g)| (*id, g.clone())).unwrap();
+    let (id, guide) = line(&h);
+    assert!(guide.start.unwrap().distance(DVec3::X * -2.) < 1e-6 && guide.marks().is_empty());
+    let third = DVec3::X * -1.;
+    assert_eq!(h.app.construction_snap(h.at(third) + egui::vec2(2., -2.), None, None).unwrap().kind, Inference::OnGuide);
+    // Ticking the box marks the line just drawn, and the next ones.
+    h.app.change_guide_marks(true, &h.ctx);
+    assert!(h.app.guide_marks && line(&h).1.show_marks);
+    let snap = h.app.construction_snap(h.at(third) + egui::vec2(2., -2.), None, None).unwrap();
+    assert!(snap.kind == Inference::GuidePoint && snap.point.distance(third) < 1e-6, "{snap:?}");
+    // Away from a mark the line itself is caught as before.
+    let snap = h.app.construction_snap(h.at(DVec3::X * 3.), None, None).unwrap();
+    assert_eq!(snap.kind, Inference::OnGuide);
+    // A typed length moves the end; the marks go with it.
+    h.app.length_input = "6m".into();
+    h.key(Key::Enter);
+    let (_, longer) = line(&h);
+    assert!(longer.origin.distance(DVec3::X * 4.) < 1e-6);
+    assert!(longer.show_marks && longer.marks().iter().any(|p| p.distance(DVec3::ZERO) < 1e-6), "{longer:?}");
+    h.app.undo(&h.ctx, false);
+    h.app.undo(&h.ctx, false);
+    assert!(h.app.doc.model.guides[&id].marks().is_empty());
+    // The selected line is the one that changes with another tool.
+    h.app.set_tool(Tool::Select);
+    h.app.selected = BTreeSet::from([id]);
+    h.app.change_guide_marks(true, &h.ctx);
+    assert_eq!(h.app.doc.model.guides[&id].marks().len(), 5);
+}
+
+#[test]
+fn a_line_beside_an_edge_has_no_marks() {
+    let mut h = Harness::new();
+    h.app.guide_marks = true;
+    h.app.doc.model.add_edge(DVec3::X * -2., DVec3::X * 2.).unwrap();
+    h.app.set_tool(Tool::TapeMeasure);
+    h.click(h.at(DVec3::X * 0.7));
+    h.click(h.at(DVec3::new(0.7, 1., 0.)));
+    let guide = h.app.doc.model.guides.values().next().unwrap();
+    assert!(guide.direction.unwrap().y.abs() < 1e-9 && guide.start.is_none() && guide.marks().is_empty(), "{guide:?}");
+}

@@ -1013,6 +1013,11 @@ pub fn guide_json(model: &Model, id: u64) -> Option<Value> {
             entry["kind"] = json!("line");
             entry["direction"] = json!([d.x, d.y, d.z]);
         }
+        if let Some(start) = guide.start {
+            entry["start_mm"] = point_mm(start);
+            entry["end_mm"] = point_mm(guide.origin);
+            entry["marks"] = json!(guide.show_marks);
+        }
         return Some(entry);
     };
     let mut entry = json!({

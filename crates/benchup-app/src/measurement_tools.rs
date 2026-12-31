@@ -37,6 +37,9 @@ impl BenchUpApp {
             origin,
             direction: Some(direction),
             chain: None,
+            // A line beside an edge does not run between the two points.
+            start: (self.tool == Tool::TapeMeasure && reference.is_none()).then(|| points[0]),
+            show_marks: self.tool == Tool::TapeMeasure && reference.is_none() && self.guide_marks,
         })
     }
 
@@ -99,7 +102,7 @@ impl BenchUpApp {
                 }
             }
             if let Some(guide) = guide {
-                let id = next.add_guide(guide.origin, guide.direction)?;
+                let id = next.insert_guide(guide)?;
                 if let Some(previous) = m.guide_id { next.erase(&BTreeSet::from([previous])); }
                 m.guide_id = Some(id);
             }

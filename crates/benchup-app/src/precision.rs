@@ -299,8 +299,35 @@ pub(super) fn positive_length(input: &str, unit: LengthUnit) -> Result<f64, &'st
 }
 
 /// Bare angles use the display unit; a suffix can override it for the whole formula.
+/// Degrees from a proportion, as carpenters lay out a slope: `rise:run`, or
+/// `rise:run:slope` as in 3:4:5. `None` when the input is no proportion.
+fn proportion(input: &str) -> Option<Result<f64, &'static str>> {
+    let (sign, sides) = input.strip_prefix('-').map_or((1., input), |rest| (-1., rest));
+    // A roof pitch known by this name: sides 3 and 3 over a base of 5.
+    if sides == "3-5-3" {
+        return Some(Ok(sign * (2.5_f64 / 3.).acos().to_degrees()));
+    }
+    if !sides.contains(':') {
+        return None;
+    }
+    let numbers: Option<Vec<f64>> = sides.split(':')
+        .map(|side| side.trim().parse().ok().filter(|n: &f64| n.is_finite() && *n > 0.))
+        .collect();
+    Some(match numbers.as_deref() {
+        // Rounded slopes such as 12:12:17 are common; a slip such as 3:4:6 is not.
+        Some([rise, run, slope]) if (slope / rise.hypot(*run) - 1.).abs() > 0.01 => {
+            Err(tr!("precision.sides_make_no_right_angle"))
+        }
+        Some([rise, run] | [rise, run, _]) => Ok(sign * rise.atan2(*run).to_degrees()),
+        _ => Err(tr!("precision.enter_a_proportion")),
+    })
+}
+
 pub(super) fn angle(input: &str, unit: benchup_core::AngleUnit) -> Result<f64, &'static str> {
     let input = input.trim();
+    if let Some(degrees) = proportion(input) {
+        return degrees;
+    }
     let lower = input.to_ascii_lowercase();
     let (formula, factor) = [
         ("degrees", 1.),
@@ -503,6 +530,29 @@ mod tests {
 
     fn modeling_value(tool: Tool, input: &str) -> Result<f64, &'static str> {
         super::modeling_value(tool, input, LengthUnit::Meters)
+    }
+
+    #[test]
+    fn angles_can_be_typed_as_a_proportion() {
+        use benchup_core::AngleUnit;
+        for (input, rise, run) in [
+            ("3:4", 3., 4.), ("3:4:5", 3., 4.), (" 5 : 12 ", 5., 12.), ("5:12:13", 5., 12.), ("1:1", 1., 1.),
+            ("-3:4", -3., 4.), ("2.5:10", 2.5, 10.), ("12:12:17", 1., 1.),
+            // Sides 3 and 3 over a base of 5.
+            ("3-5-3", (9_f64 - 2.5 * 2.5).sqrt(), 2.5),
+        ] {
+            // The display unit does not matter: a proportion has none.
+            for unit in [AngleUnit::Degrees, AngleUnit::Radians] {
+                let degrees = angle(input, unit).unwrap();
+                assert!((degrees - f64::atan2(rise, run).to_degrees()).abs() < 1e-9, "{input}: {degrees}");
+            }
+        }
+        for invalid in ["3:4:6", "3:", ":4", "0:4", "3:0", "3:4:5:6", "3:-4", "3:4°", "a:b", "3:inf"] {
+            assert!(angle(invalid, AngleUnit::Degrees).is_err(), "{invalid}");
+        }
+        assert!(length("3:4").is_err());
+        let rotated = modeling_value_with_units(Tool::Rotate, "3:4", Default::default()).unwrap();
+        assert!((rotated - 36.869_897_645_844_02).abs() < 1e-9);
     }
 
     #[test]

@@ -8,6 +8,12 @@ pub struct ConstructionGuide {
     pub direction: Option<DVec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain: Option<crate::Chain>,
+    /// Where a line drawn between two points began; it ended at `origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<DVec3>,
+    /// Marks on a line between those two points. A chain has its own setting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_marks: bool,
 }
 
 impl ConstructionGuide {
@@ -31,12 +37,15 @@ impl ConstructionGuide {
             None => None,
         };
         let chain = self.chain.as_ref().map(|c| crate::Chain { end: f(c.end), top: f(c.top), settings: c.settings });
-        let guide = Self { origin, direction, chain };
+        let guide = Self { origin, direction, chain, start: self.start.map(&f), show_marks: self.show_marks };
         guide.valid().then_some(guide)
     }
 
     pub fn shift(&mut self, offset: DVec3) {
         self.origin += offset;
+        if let Some(start) = &mut self.start {
+            *start += offset;
+        }
         if let Some(chain) = &mut self.chain {
             chain.end += offset;
             chain.top += offset;
@@ -66,6 +75,7 @@ impl ConstructionGuide {
             && self
                 .direction
                 .is_none_or(|d| d.is_finite() && (d.length() - 1.).abs() < 1e-7)
+            && self.start.is_none_or(|p| self.direction.is_some() && p.is_finite() && p.abs().max_element() <= 1e10)
             && self.chain.as_ref().is_none_or(|chain| self.direction.is_none() && chain.valid(self.origin))
     }
 }
@@ -96,10 +106,24 @@ impl Model {
         let direction = direction
             .map(|d| d.try_normalize().ok_or(tr!("core.guides.choose_a_direction_for_the_guide")))
             .transpose()?;
-        self.insert_guide(ConstructionGuide { origin, direction, chain: None })
+        self.insert_guide(ConstructionGuide { origin, direction, chain: None, start: None, show_marks: false })
     }
 
-    pub(crate) fn insert_guide(&mut self, guide: ConstructionGuide) -> Result<u64, &'static str> {
+    /// Show or hide the marks on a line that was drawn between two points.
+    pub fn set_guide_marks(&mut self, id: u64, show: bool) -> Result<(), &'static str> {
+        if self.edit_context.is_some() {
+            return self.edit_in_context(|model| model.set_guide_marks(id, show));
+        }
+        if self.is_locked(id) {
+            return Err(tr!("core.modeling.unlock_the_selection_before_editing_it"));
+        }
+        if let Some(guide) = self.guides.get_mut(&id).filter(|g| g.start.is_some()) {
+            guide.show_marks = show;
+        }
+        Ok(())
+    }
+
+    pub fn insert_guide(&mut self, guide: ConstructionGuide) -> Result<u64, &'static str> {
         if let Some(context) = self.edit_context {
             if !self.objects.contains_key(&context)
                 || self
@@ -232,6 +256,76 @@ mod tests {
         assert!(model.guides.is_empty());
         assert_eq!(model.edges, edges);
         model.validate().unwrap();
+    }
+
+    fn measured(start: DVec3, end: DVec3, show_marks: bool) -> ConstructionGuide {
+        ConstructionGuide { origin: end, direction: Some((end - start).normalize()), chain: None, start: Some(start), show_marks }
+    }
+
+    #[test]
+    fn a_line_between_two_points_is_marked_from_both_ends() {
+        let guide = measured(DVec3::X, DVec3::X * 4., true);
+        let golden = (5_f64.sqrt() - 1.) / 2.;
+        let mut at: Vec<f64> = guide.marks().iter().map(|p| (p.x - 1.) / 3.).collect();
+        at.sort_by(f64::total_cmp);
+        let expected = [1. / 3., 1. - golden, 0.5, golden, 2. / 3.];
+        assert_eq!(at.len(), 5);
+        assert!(at.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-12), "{at:?}");
+        // Both ends are caught as well, but only while the marks are shown.
+        assert_eq!(guide.snap_points().len(), 7);
+        let plain = measured(DVec3::X, DVec3::X * 4., false);
+        assert!(plain.marks().is_empty());
+        assert_eq!(plain.snap_points(), vec![DVec3::X * 4.]);
+        let endless = ConstructionGuide { start: None, ..guide };
+        assert!(endless.marks().is_empty() && endless.snap_points().len() == 1);
+    }
+
+    #[test]
+    fn marks_follow_move_rotate_copy_and_groups_and_are_saved() {
+        let mut model = Model::default();
+        let id = model.insert_guide(measured(DVec3::ZERO, DVec3::X * 3., true)).unwrap();
+        let selected = BTreeSet::from([id]);
+        let middle = |model: &Model, id: u64| model.guides[&id].marks().into_iter()
+            .find(|p| (p.distance(model.guides[&id].origin) - 1.5).abs() < 1e-6).unwrap();
+        model.move_selection(&selected, DVec3::Y).unwrap();
+        assert!(middle(&model, id).distance(DVec3::new(1.5, 1., 0.)) < 1e-6);
+        model.rotate_selection(&selected, DVec3::ZERO, DVec3::Z, 90.).unwrap();
+        assert!(middle(&model, id).distance(DVec3::new(-1., 1.5, 0.)) < 1e-6);
+        let copy = model.copy_entities(&selected);
+        let pasted = *model.paste_entities(&copy, DVec3::X * 2.).first().unwrap();
+        assert!(middle(&model, pasted).distance(DVec3::new(1., 1.5, 0.)) < 1e-6);
+        // Linked components: the marks of the other one stay on its own line.
+        let edge = model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
+        let group = model.make_object(&BTreeSet::from([id, edge]), true, "Wall").unwrap();
+        let copy = model.copy_entities(&BTreeSet::from([group]));
+        let peer = *model.paste_entities(&copy, DVec3::X * 5.).first().unwrap();
+        let line_in = |model: &Model, object: u64| *model.objects[&object].entities.iter().find(|id| model.guides.contains_key(id)).unwrap();
+        assert!(model.enter_object(group));
+        let inner = line_in(&model, group);
+        model.set_guide_marks(inner, false).unwrap();
+        assert!(model.guides[&line_in(&model, peer)].marks().is_empty());
+        model.set_guide_marks(inner, true).unwrap();
+        let (own, other) = (line_in(&model, group), line_in(&model, peer));
+        assert!(middle(&model, other).distance(middle(&model, own) + DVec3::X * 5.) < 1e-6);
+        model.validate().unwrap();
+        let doc = Document { model, ..Default::default() };
+        let loaded = Document::from_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+        assert_eq!(loaded.model.guides, doc.model.guides);
+    }
+
+    #[test]
+    fn marks_need_two_points_and_an_unlocked_line_and_leave_other_files_alone() {
+        let mut model = Model::default();
+        let line = model.add_guide(DVec3::ZERO, Some(DVec3::X)).unwrap();
+        model.set_guide_marks(line, true).unwrap();
+        assert!(!model.guides[&line].show_marks);
+        let json = serde_json::to_string(&model.guides[&line]).unwrap();
+        assert!(!json.contains("start") && !json.contains("marks"), "{json}");
+        let id = model.insert_guide(measured(DVec3::ZERO, DVec3::X, false)).unwrap();
+        model.locked.insert(id);
+        assert!(model.set_guide_marks(id, true).is_err());
+        let broken = ConstructionGuide { start: Some(DVec3::NAN), ..measured(DVec3::ZERO, DVec3::X, false) };
+        assert!(model.insert_guide(broken).is_err());
     }
 
     #[test]
