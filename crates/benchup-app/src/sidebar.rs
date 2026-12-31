@@ -126,6 +126,7 @@ pub(super) struct InspectorPreferences {
     recent_projects: Vec<projects::RecentProject>,
     import_format: String,
     export_stl: bool,
+    face_svg_separate: bool,
     sections: std::collections::BTreeMap<String, bool>,
     section_aliases: std::collections::BTreeMap<String, String>,
     scroll_positions: std::collections::BTreeMap<String, [f32; 2]>,
@@ -233,6 +234,7 @@ impl Default for InspectorPreferences {
             recent_projects: Vec::new(),
             import_format: "skp".into(),
             export_stl: false,
+            face_svg_separate: false,
             sections: Default::default(),
             section_aliases: Default::default(),
             scroll_positions: Default::default(),
@@ -1889,6 +1891,7 @@ impl BenchUpApp {
         self.fasteners = preferences.fasteners.clone();
         self.fasteners.sanitize();
         self.project.export_stl = preferences.export_stl;
+        self.project.face_svg_separate = preferences.face_svg_separate;
         self.time_estimates = preferences.time_estimates.clone();
         self.time_estimates.sanitize();
         self.joinery_rates = preferences.joinery_rates.clone();
@@ -2123,6 +2126,7 @@ impl BenchUpApp {
             recent_projects: self.project.recent.clone(),
             import_format: self.project.import_format.clone(),
             export_stl: self.project.export_stl,
+            face_svg_separate: self.project.face_svg_separate,
             section_aliases: ctx.data_mut(|data| {
                 data.get_temp_mut_or_default::<SectionMemory>(section_memory_id())
                     .2
@@ -3250,6 +3254,7 @@ mod preference_tests {
         app.persist_inspector_changes(&ctx, Some(&mut storage), false);
         app.project.import_format = "dxf".into();
         app.project.export_stl = true;
+        app.project.face_svg_separate = true;
         storage.flushed = false;
         app.persist_inspector_changes(&ctx, Some(&mut storage), false);
         assert!(storage.flushed);
@@ -3259,9 +3264,11 @@ mod preference_tests {
         restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
         assert_eq!(restored.project.import_format, "dxf");
         assert!(restored.project.export_stl);
+        assert!(restored.project.face_svg_separate);
         let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(old.import_format, "skp");
         assert!(!old.export_stl);
+        assert!(!old.face_svg_separate);
         let mut invalid = old;
         invalid.import_format = "unsupported".into();
         eframe::set_value(&mut storage, PREFERENCE_KEY, &invalid);

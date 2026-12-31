@@ -662,3 +662,61 @@ fn design_viewport_omits_assignment_menus_for_loose_geometry() {
         assert!(find_text_position(&menu, label).is_none(), "{label}");
     }
 }
+
+#[test]
+fn face_svg_viewport_menu_keeps_closed_group_and_mixed_face_selection() {
+    let mut h = Harness::new();
+    let x = DVec3::X * 2.;
+    let y = DVec3::Y;
+    let mut model =
+        Model::solid_from_rectangle([DVec3::ZERO, x, x + y, y], DVec3::Z * 0.2).unwrap();
+    let group = model
+        .make_object(&model.root_entities(), false, "Panel")
+        .unwrap();
+    let center = DVec3::new(0.8, 0.5, 0.2);
+    let top = model
+        .faces
+        .values()
+        .find(|f| model.face_contains(f, center, false))
+        .unwrap()
+        .id;
+    h.app.doc.model = model;
+    h.app
+        .doc
+        .camera
+        .set_standard_view(benchup_core::StandardView::Top);
+    h.app.fit(&h.ctx);
+    let pos = h.at(center);
+    let menu = open_context_menu(&mut h, pos);
+    menu_text_position(&menu, tr!("face_svg.single"));
+    assert_eq!(h.app.selected, BTreeSet::from([group]));
+    assert!(
+        matches!(h.app.context_face, Some((owner, face_svg::Target::Stock(id))) if owner == group && id == top)
+    );
+    h.key(Key::Escape);
+
+    let edge = h.at(DVec3::new(0.8, 0., 0.2));
+    let menu = open_context_menu(&mut h, edge);
+    assert!(find_text_position(&menu, tr!("face_svg.single")).is_none());
+    assert!(h.app.context_face.is_none());
+    h.key(Key::Escape);
+
+    h.app.enter_object(group, &h.ctx);
+    let second = *h.app.doc.model.faces.keys().find(|&&id| id != top).unwrap();
+    let edge = *h.app.doc.model.edges.keys().next().unwrap();
+    let selection = BTreeSet::from([top, second, edge]);
+    h.app.selected = selection.clone();
+    let before = h.app.doc.model.clone();
+    let menu = open_context_menu(&mut h, pos);
+    h.click(menu_text_position(&menu, tr!("face_svg.multiple")));
+    let dialog = h.frame(vec![], egui::Modifiers::NONE);
+    assert_eq!(h.app.project.face_svg_dialog.as_ref().unwrap().len(), 2);
+    text_position(&dialog, tr!("face_svg.combined"));
+    h.click(text_position(&dialog, tr!("face_svg.separate")));
+    assert!(h.app.project.face_svg_separate);
+    h.key(Key::Escape);
+    assert!(h.app.project.face_svg_dialog.is_none());
+    assert!(h.app.project.pending.is_none());
+    assert_eq!(h.app.selected, selection);
+    assert_eq!(h.app.doc.model, before);
+}

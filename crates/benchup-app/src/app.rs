@@ -178,6 +178,8 @@ mod agent_link;
 mod credentials;
 #[path = "export_scale.rs"]
 mod export_scale;
+#[path = "face_svg.rs"]
+mod face_svg;
 #[path = "fasteners.rs"]
 mod fasteners;
 #[path = "pdf_export.rs"]
@@ -747,6 +749,7 @@ pub struct BenchUpApp {
     clipboard: Option<GeometryClipboard>,
     paste_preview: Option<PastePreview>,
     context_position: Option<Pos2>,
+    context_face: Option<(u64, face_svg::Target)>,
     object_creation: Option<ObjectCreation>,
     object_rename: Option<(u64, String)>,
 }
@@ -1015,6 +1018,7 @@ impl BenchUpApp {
             clipboard: None,
             paste_preview: None,
             context_position: None,
+            context_face: None,
             object_creation: None,
             object_rename: None,
         }
@@ -6973,6 +6977,7 @@ impl BenchUpApp {
                             dv(self.viewport.size()),
                             true,
                         ).filter(|&hit| !self.protected_machining_hit(hit));
+                        self.context_face = hit.and_then(|hit| self.svg_context_face(pos, hit));
                         self.remember_part_edge(pos, hit);
                         self.constraint_point = None;
                         let hit = hit.map(|h| h.target);
@@ -10134,6 +10139,7 @@ impl eframe::App for BenchUpApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.update_window(&ctx);
         self.export_scale_window(&ctx);
+        self.face_svg_window(&ctx);
         self.project_dialogs(&ctx);
         self.screenshot_dialog(&ctx);
         self.sync_walk_cursor(&ctx);
