@@ -601,7 +601,7 @@ mod tests {
             for (display, appearance) in [
                 (&fog, workshop),
                 (&custom, workshop),
-                (&plain, Appearance { theme: ColorTheme::BenchUp, dark }),
+                (&plain, Appearance::original(dark)),
             ] {
                 let expected = for_theme(display, appearance).background;
                 assert!(matches!(

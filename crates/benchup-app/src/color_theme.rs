@@ -12,6 +12,7 @@ pub(crate) const DEFAULT_THEME: ColorTheme = ColorTheme::Workshop;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(from = "String", into = "String")]
 pub(crate) enum ColorTheme {
+    Original,
     BenchUp,
     Workshop,
     Blueprint,
@@ -26,13 +27,15 @@ impl Default for ColorTheme {
 }
 
 impl ColorTheme {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::BenchUp, Self::Workshop, Self::Blueprint, Self::Forest, Self::Plum,
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Original, Self::BenchUp, Self::Workshop, Self::Blueprint, Self::Forest, Self::Plum,
     ];
 
     fn name(self) -> &'static str {
         match self {
-            Self::BenchUp => "benchup",
+            // Keep the original key so saved choices retain their colors after the rename.
+            Self::Original => "benchup",
+            Self::BenchUp => "benchup-red",
             Self::Workshop => "workshop",
             Self::Blueprint => "blueprint",
             Self::Forest => "forest",
@@ -42,6 +45,7 @@ impl ColorTheme {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Original => benchup_core::tr!("settings.theme_default"),
             Self::BenchUp => benchup_core::tr!("start.brand"),
             Self::Workshop => benchup_core::tr!("settings.theme_workshop"),
             Self::Blueprint => benchup_core::tr!("settings.theme_blueprint"),
@@ -87,7 +91,7 @@ impl ColorThemes {
     /// such as the one that renders drawings, keeps the original colors.
     pub(crate) fn active(ctx: &egui::Context) -> Self {
         ctx.data(|data| data.get_temp(Self::id()))
-            .unwrap_or(Self::both(ColorTheme::BenchUp))
+            .unwrap_or(Self::both(ColorTheme::Original))
     }
 
     /// Only records the themes. Use `theme::set_color_themes` for a context
@@ -129,7 +133,7 @@ impl Appearance {
     /// The original colors, which ignore the chosen theme.
     pub(crate) fn original(dark: bool) -> Self {
         Self {
-            theme: ColorTheme::BenchUp,
+            theme: ColorTheme::Original,
             dark,
         }
     }
@@ -177,7 +181,7 @@ impl Surfaces {
     pub(crate) fn new(appearance: Appearance) -> Self {
         let colors = Palette::new(appearance);
         match (appearance.theme, appearance.dark) {
-            (ColorTheme::BenchUp, false) => Self {
+            (ColorTheme::Original, false) => Self {
                 header: Color32::from_gray(235),
                 report: colors.canvas,
                 start: colors.canvas,
@@ -187,7 +191,7 @@ impl Surfaces {
                 plan_preview: Color32::from_rgb(237, 236, 229),
                 desk: Color32::from_rgb(232, 229, 224),
             },
-            (ColorTheme::BenchUp, true) => Self {
+            (ColorTheme::Original, true) => Self {
                 header: colors.canvas,
                 report: colors.paper.lerp_to_gamma(Color32::BLACK, 0.24),
                 start: colors.canvas,
@@ -197,7 +201,7 @@ impl Surfaces {
                 plan_preview: colors.paper,
                 desk: colors.canvas,
             },
-            (ColorTheme::Blueprint | ColorTheme::Forest | ColorTheme::Plum, dark) => Self {
+            (ColorTheme::BenchUp | ColorTheme::Blueprint | ColorTheme::Forest | ColorTheme::Plum, dark) => Self {
                 header: colors.paper,
                 report: colors.canvas,
                 start: colors.canvas,
@@ -245,7 +249,7 @@ fn workshop_background(dark: bool) -> Color32 {
 /// Background for viewports where the user has not chosen a color.
 pub(crate) fn viewport_background(appearance: Appearance) -> Option<[u8; 3]> {
     match (appearance.theme, appearance.dark) {
-        (ColorTheme::BenchUp, _) => None,
+        (ColorTheme::Original, _) => None,
         (ColorTheme::Workshop, false) => Some([245, 244, 241]),
         // One step above the page, so the model stays separate from the panels.
         (ColorTheme::Workshop, true) => Some([31, 30, 26]),
@@ -259,7 +263,7 @@ pub(crate) fn viewport_background(appearance: Appearance) -> Option<[u8; 3]> {
 /// Colors at the center and at the edges of the default viewport background.
 pub(crate) fn viewport_glow(appearance: Appearance) -> Option<[Color32; 2]> {
     match (appearance.theme, appearance.dark) {
-        (ColorTheme::BenchUp, _) => None,
+        (ColorTheme::Original, _) => None,
         (ColorTheme::Workshop, false) => {
             Some([Color32::from_rgb(251, 251, 250), Color32::from_rgb(236, 234, 230)])
         }
@@ -277,7 +281,7 @@ pub(crate) fn viewport_glow(appearance: Appearance) -> Option<[Color32; 2]> {
 pub(crate) fn interface_palette(theme: ColorTheme, dark: bool) -> Palette {
     match (theme, dark) {
         (ColorTheme::Workshop, _) => workshop_palette(dark),
-        (ColorTheme::BenchUp, true) => Palette {
+        (ColorTheme::Original, true) => Palette {
             ink: Color32::from_rgb(229, 234, 226),
             accent: Color32::from_rgb(246, 142, 125),
             muted: Color32::from_rgb(174, 181, 191),
@@ -288,7 +292,7 @@ pub(crate) fn interface_palette(theme: ColorTheme, dark: bool) -> Palette {
             green: Color32::from_rgb(143, 187, 151),
             hovered: Color32::from_rgb(51, 64, 53),
         },
-        (ColorTheme::BenchUp, false) => Palette {
+        (ColorTheme::Original, false) => Palette {
             ink: INK,
             accent: ACCENT,
             muted: MUTED,
@@ -298,6 +302,30 @@ pub(crate) fn interface_palette(theme: ColorTheme, dark: bool) -> Palette {
             surface: Color32::WHITE,
             green: GREEN,
             hovered: Color32::from_rgb(235, 239, 229),
+        },
+        // The logo's ivory and salmon pair with a deeper version of its red
+        // for small text on light surfaces.
+        (ColorTheme::BenchUp, false) => Palette {
+            ink: Color32::from_rgb(57, 31, 29),
+            accent: Color32::from_rgb(174, 45, 31),
+            muted: Color32::from_rgb(108, 79, 75),
+            border: Color32::from_rgb(233, 202, 191),
+            paper: Color32::from_rgb(255, 249, 242),
+            canvas: Color32::from_rgb(248, 234, 229),
+            surface: Color32::from_rgb(255, 252, 250),
+            green: Color32::from_rgb(44, 105, 77),
+            hovered: Color32::from_rgb(255, 237, 230),
+        },
+        (ColorTheme::BenchUp, true) => Palette {
+            ink: Color32::from_rgb(255, 242, 235),
+            accent: Color32::from_rgb(242, 163, 139),
+            muted: Color32::from_rgb(223, 185, 176),
+            border: Color32::from_rgb(103, 62, 56),
+            paper: Color32::from_rgb(46, 27, 26),
+            canvas: Color32::from_rgb(32, 19, 18),
+            surface: Color32::from_rgb(60, 37, 35),
+            green: Color32::from_rgb(149, 216, 174),
+            hovered: Color32::from_rgb(70, 42, 40),
         },
         (ColorTheme::Blueprint, false) => Palette {
             ink: Color32::from_rgb(19, 46, 73),
@@ -450,7 +478,7 @@ pub(crate) fn workshop_grid(dark: bool) -> [Color32; 2] {
     }
 }
 
-/// Visuals that the BenchUp theme leaves at egui's neutral values.
+/// Visuals that the original theme leaves at egui's neutral values.
 pub(crate) fn interface_visuals(
     visuals: &mut egui::Visuals,
     theme: ColorTheme,
@@ -483,17 +511,17 @@ pub(crate) fn interface_visuals(
     visuals.window_stroke.color = border;
 }
 
-/// Preserve original message colors in BenchUp and use themed foregrounds elsewhere.
+/// Only the original theme keeps the message colors supplied by the caller.
 pub(crate) fn error_text(ui: &egui::Ui, default: Color32) -> Color32 {
     match Appearance::for_ui(ui).theme {
-        ColorTheme::BenchUp => default,
+        ColorTheme::Original => default,
         _ => ui.visuals().error_fg_color,
     }
 }
 
 pub(crate) fn warning_text(ui: &egui::Ui, default: Color32) -> Color32 {
     match Appearance::for_ui(ui).theme {
-        ColorTheme::BenchUp => default,
+        ColorTheme::Original => default,
         _ => ui.visuals().warn_fg_color,
     }
 }
@@ -527,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn benchup_theme_keeps_the_colors_from_before_themes_existed() {
+    fn default_theme_keeps_the_colors_from_before_themes_existed() {
         struct Expected {
             palette: [[u8; 3]; 9],
             controls: [[u8; 3]; 3],
@@ -601,7 +629,7 @@ mod tests {
                 },
             ),
         ] {
-            with_ui(ColorTheme::BenchUp, dark, |ui| {
+            with_ui(ColorTheme::Original, dark, |ui| {
                 let p = Palette::for_ui(ui);
                 let palette = [
                     p.ink, p.accent, p.muted, p.border, p.paper, p.canvas, p.surface, p.green,
@@ -645,6 +673,18 @@ mod tests {
     }
 
     #[test]
+    fn benchup_uses_the_logo_colors_and_red_accents_in_both_modes() {
+        let light = interface_palette(ColorTheme::BenchUp, false);
+        let dark = interface_palette(ColorTheme::BenchUp, true);
+        assert_eq!(rgb(light.paper), [255, 249, 242]);
+        assert_eq!(rgb(dark.accent), [242, 163, 139]);
+        for palette in [light, dark] {
+            assert!(palette.accent.r() > palette.accent.g());
+            assert!(palette.accent.r() > palette.accent.b());
+        }
+    }
+
+    #[test]
     fn themed_text_is_readable_on_every_surface() {
         // WCAG relative luminance.
         fn luminance(color: Color32) -> f32 {
@@ -656,7 +696,7 @@ mod tests {
             (a.max(b) + 0.05) / (a.min(b) + 0.05)
         }
         for (theme, dark) in ColorTheme::ALL.into_iter()
-            .filter(|theme| *theme != ColorTheme::BenchUp)
+            .filter(|theme| *theme != ColorTheme::Original)
             .flat_map(|theme| [false, true].map(|dark| (theme, dark)))
         {
             with_ui(theme, dark, |ui| {
@@ -737,17 +777,17 @@ mod tests {
                 assert_eq!(style.visuals.override_text_color, Some(colors.ink));
                 assert_eq!(style.visuals.dark_mode, dark);
                 assert_eq!(style.animation_time, 0.5);
-                assert_eq!(style == *original, theme == ColorTheme::BenchUp);
+                assert_eq!(style == *original, theme == ColorTheme::Original);
             }
         }
     }
 
     #[test]
     fn light_and_dark_mode_use_their_own_theme() {
-        use ColorTheme::{BenchUp, Workshop};
+        use ColorTheme::{BenchUp, Original};
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
-        for (light, dark) in [(BenchUp, Workshop), (Workshop, BenchUp)] {
+        for (light, dark) in [(BenchUp, Original), (Original, BenchUp)] {
             crate::theme::set_color_themes(&ctx, ColorThemes { light, dark });
             for (is_dark, theme) in [(false, light), (true, dark)] {
                 ctx.set_theme(mode(is_dark));
@@ -775,7 +815,10 @@ mod tests {
                     assert_eq!(ui.visuals().selection.bg_fill, controls.selected);
                     // Warm red and plum selections have more red than green.
                     let red = controls.selected.r() > controls.selected.g();
-                    assert_eq!(red, matches!(theme, ColorTheme::Workshop | ColorTheme::Plum));
+                    assert_eq!(
+                        red,
+                        matches!(theme, ColorTheme::BenchUp | ColorTheme::Workshop | ColorTheme::Plum)
+                    );
                 });
             }
         }
@@ -787,7 +830,7 @@ mod tests {
         crate::theme::apply(&ctx);
         ctx.set_theme(egui::Theme::Dark);
         let mut colors = Vec::new();
-        for theme in [ColorTheme::BenchUp, ColorTheme::Workshop, ColorTheme::BenchUp] {
+        for theme in [ColorTheme::Original, ColorTheme::BenchUp, ColorTheme::Original] {
             crate::theme::set_color_themes(&ctx, ColorThemes::both(theme));
             let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
                 let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::Vec2::splat(32.));

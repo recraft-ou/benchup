@@ -672,6 +672,7 @@ impl BenchUpApp {
                 &self.entity_cache,
                 revision,
                 None,
+                a.references.explosion.as_ref(),
                 &display,
                 ui.visuals().dark_mode,
             );

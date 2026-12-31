@@ -1,9 +1,10 @@
 //! Instanced soft ground shadows for visible connected parts.
-use super::{EntityCache, ScaleTransform};
+use super::{EntityCache, Explosion, ScaleTransform};
 use benchup_core::{Camera, DVec2, DVec3, DisplaySettings, Model, Projection};
 use eframe::{egui, egui_wgpu, wgpu};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    ops::Range,
     sync::{Arc, OnceLock},
 };
 use wgpu::util::DeviceExt;
@@ -22,7 +23,11 @@ struct Footprint {
     origin: DVec3,
     // Lowest visible point of the stationary and scaling parts, respectively.
     bottom: [f64; 2],
+    offsets: Option<Arc<BTreeMap<u64, DVec3>>>,
+    // Each owner's lowest visible point and vertical travel, including loose geometry.
+    floor_motion: Vec<(f64, f64)>,
     parts: Vec<Part>,
+    group_ranges: HashMap<u64, Range<u32>>,
     buffer: OnceLock<wgpu::Buffer>,
 }
 
@@ -32,6 +37,7 @@ struct Part {
     center_and_scale: [f32; 4],
     axes: [f32; 4],
     inner: [f32; 2],
+    offset: [f32; 3],
 }
 
 #[repr(C)]
@@ -40,7 +46,7 @@ struct Uniform {
     matrix: [[f32; 4]; 4],
     pivot_and_floor: [f32; 4],
     scale_and_opacity: [f32; 4],
-    section: [f32; 4],
+    section_and_explosion: [f32; 4],
 }
 
 struct Gpu {
@@ -56,6 +62,7 @@ struct Pane {
     size: [u32; 2],
     uniform: Uniform,
     footprint: std::sync::Weak<Footprint>,
+    instances: Range<u32>,
     prepared: Arc<OnceLock<()>>,
 }
 
@@ -69,6 +76,7 @@ struct Callback {
     uniform: Uniform,
     gpu: Arc<OnceLock<Gpu>>,
     footprint: Arc<Footprint>,
+    instances: Range<u32>,
 }
 
 fn root(links: &mut [usize], mut face: usize) -> usize {
@@ -154,6 +162,7 @@ fn fit_part(points: &[DVec3], scaling: bool) -> Option<Part> {
         ],
         axes: [a.x as f32, a.y as f32, b.x as f32, b.y as f32],
         inner: inner.as_vec2().to_array(),
+        offset: [0.; 3],
     })
 }
 
@@ -163,6 +172,7 @@ impl Footprint {
         entities: &EntityCache,
         revision: u64,
         selection: Option<&BTreeSet<u64>>,
+        offsets: Option<&Arc<BTreeMap<u64, DVec3>>>,
     ) -> Self {
         let scaled_faces = selection.map(|ids| model.expand_entities(ids));
         let mut links = Vec::new();
@@ -199,16 +209,35 @@ impl Footprint {
             .map_or(DVec3::ZERO, |v| v.position);
         let mut groups = BTreeMap::<usize, Vec<DVec3>>::new();
         let mut bottom = [f64::INFINITY; 2];
-        for ((_, scaled, vertex), face) in owners {
+        let mut owner_bottom = HashMap::new();
+        for ((owner, scaled, vertex), face) in owners {
             let point = model.vertices[&vertex].position - origin;
             let index = usize::from(scaled);
             bottom[index] = bottom[index].min(point.z);
+            if offsets.is_some() {
+                let z = owner_bottom.entry(owner).or_insert(point.z);
+                *z = z.min(point.z);
+            }
             groups
                 .entry(root(&mut links, face))
                 .or_default()
                 .push(point);
         }
-        let mut parts = Vec::new();
+        // Sort by the full ownership path so each group and its descendants
+        // occupy one contiguous slice of the retained instance buffer.
+        let mut by_path = BTreeMap::<Vec<u64>, Vec<Part>>::new();
+        let mut add_part = |id, points: &[DVec3], scaled| {
+            if let Some(part) = fit_part(points, scaled) {
+                let mut path = Vec::new();
+                let mut parent = entities.parent(id);
+                while let Some(object) = parent {
+                    path.push(object);
+                    parent = entities.parent(object);
+                }
+                path.reverse();
+                by_path.entry(path).or_default().push(part);
+            }
+        };
         let mut flat_groups = BTreeSet::new();
         for (index, points) in groups {
             if points
@@ -217,7 +246,7 @@ impl Footprint {
             {
                 flat_groups.insert(index);
             } else {
-                parts.extend(fit_part(&points, faces[index].1));
+                add_part(faces[index].0.id, &points, faces[index].1);
             }
         }
         if !flat_groups.is_empty() {
@@ -232,17 +261,47 @@ impl Footprint {
                             .iter()
                             .map(|id| model.vertices[id].position - origin),
                     );
-                    parts.extend(fit_part(&points, scaled));
+                    add_part(face.id, &points, scaled);
                 }
             }
         }
 
+        let offset = |owner: Option<u64>| {
+            owner
+                .and_then(|id| offsets?.get(&id))
+                .copied()
+                .unwrap_or_default()
+        };
+        let floor_motion = owner_bottom
+            .into_iter()
+            .map(|(owner, z)| (z, offset(owner).z))
+            .collect();
+        let mut parts = Vec::new();
+        let mut group_ranges = HashMap::new();
+        for (path, mut batch) in by_path {
+            // The resident renderer translates each face by its immediate owner.
+            if offsets.is_some() {
+                let delta = offset(path.last().copied()).as_vec3().to_array();
+                for part in &mut batch {
+                    part.offset = delta;
+                }
+            }
+            let start = parts.len() as u32;
+            parts.extend(batch);
+            let end = parts.len() as u32;
+            for group in path {
+                group_ranges.entry(group).or_insert(start..end).end = end;
+            }
+        }
         Self {
             revision,
             selection: selection.cloned(),
             origin,
             bottom,
+            offsets: offsets.cloned(),
+            floor_motion,
             parts,
+            group_ranges,
             buffer: OnceLock::new(),
         }
     }
@@ -258,6 +317,7 @@ impl Cache {
         entities: &EntityCache,
         revision: u64,
         scale_preview: Option<(ScaleTransform, &BTreeSet<u64>)>,
+        explosion: Option<&Explosion>,
         display: &DisplaySettings,
         dark: bool,
     ) {
@@ -265,25 +325,53 @@ impl Cache {
         if inclination <= 0.02 {
             return;
         }
-        // Orbit updates the camera uniform. GPU scaling transforms the same
-        // retained instances until the geometry or selection partition changes.
+        // Scaling and explosion progress only change the uniform. At full
+        // separation the cached offsets stay valid with a zero multiplier.
         let selection = scale_preview.map(|(_, selection)| selection);
+        let offsets = explosion.map(|(offsets, _)| offsets);
+        let amount = explosion.map_or(0., |(_, amount)| *amount);
         if self.footprint.as_ref().is_none_or(|footprint| {
-            footprint.revision != revision || footprint.selection.as_ref() != selection
+            footprint.revision != revision
+                || footprint.selection.as_ref() != selection
+                || offsets.is_some_and(|map| {
+                    footprint
+                        .offsets
+                        .as_ref()
+                        .is_none_or(|old| !Arc::ptr_eq(old, map))
+                })
         }) {
             self.footprint = Some(Arc::new(Footprint::new(
-                model, entities, revision, selection,
+                model, entities, revision, selection, offsets,
             )));
         }
         let footprint = self.footprint.as_ref().unwrap();
-        if footprint.parts.is_empty() {
+        // Wireframe neighbors still set the floor, even when only the active
+        // group casts a shadow. Changing scope only invalidates the pane mask.
+        let instances = match crate::app::display_scene::emphasized_group(display, model) {
+            Some(group) => footprint
+                .group_ranges
+                .get(&group)
+                .cloned()
+                .unwrap_or_default(),
+            None => 0..footprint.parts.len() as u32,
+        };
+        if instances.is_empty() {
             return;
         }
         let (pivot, factors) = scale_preview.map_or((DVec3::ZERO, DVec3::ONE), |(scale, _)| {
             (scale.pivot - footprint.origin, scale.factors)
         });
         let [stationary, moving] = footprint.bottom;
-        let floor = stationary.min(pivot.z + (moving - pivot.z) * factors.z);
+        let floor = if amount != 0. {
+            // The lowest owner can change during the transition.
+            footprint
+                .floor_motion
+                .iter()
+                .map(|(z, dz)| z + dz * f64::from(amount))
+                .fold(f64::INFINITY, f64::min)
+        } else {
+            stationary.min(pivot.z + (moving - pivot.z) * factors.z)
+        };
         if camera.projection == Projection::Perspective
             && camera.eye().z <= floor + footprint.origin.z
         {
@@ -299,9 +387,9 @@ impl Cache {
             matrix: camera.matrix(size).as_mat4().to_cols_array_2d(),
             pivot_and_floor: pivot.as_vec3().extend(floor as f32).to_array(),
             scale_and_opacity: factors.as_vec3().extend((opacity * fade) as f32).to_array(),
-            section: (DVec3::from_array(limits) - footprint.origin)
+            section_and_explosion: (DVec3::from_array(limits) - footprint.origin)
                 .as_vec3()
-                .extend(0.)
+                .extend(amount)
                 .to_array(),
         };
 
@@ -320,17 +408,23 @@ impl Cache {
             size,
             uniform,
             footprint: Arc::downgrade(footprint),
+            instances: instances.clone(),
             prepared: Default::default(),
         });
         pane.last_frame = frame;
         let source = Arc::downgrade(footprint);
-        if pane.size != size || pane.uniform != uniform || !pane.footprint.ptr_eq(&source) {
+        if pane.size != size
+            || pane.uniform != uniform
+            || pane.instances != instances
+            || !pane.footprint.ptr_eq(&source)
+        {
             if pane.size != size {
                 pane.gpu = Default::default();
             }
             pane.size = size;
             pane.uniform = uniform;
             pane.footprint = source;
+            pane.instances = instances.clone();
             pane.prepared = Default::default();
         }
         painter.add(egui_wgpu::Callback::new_paint_callback(
@@ -341,6 +435,7 @@ impl Cache {
                 prepared: pane.prepared.clone(),
                 gpu: pane.gpu.clone(),
                 footprint: Arc::clone(footprint),
+                instances,
             },
         ));
     }
@@ -369,7 +464,7 @@ pub(super) fn install(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Part>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x2],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x2, 3 => Float32x3],
             })],
             compilation_options: Default::default(),
         },
@@ -510,8 +605,10 @@ impl egui_wgpu::CallbackTrait for Callback {
             });
             pass.set_pipeline(&pipeline.coverage);
             pass.set_bind_group(0, &gpu.bind, &[]);
-            pass.set_vertex_buffer(0, parts.slice(..));
-            pass.draw(0..6, 0..self.footprint.parts.len() as u32);
+            // Offset the buffer instead of using a nonzero first instance on WebGL.
+            let offset = u64::from(self.instances.start) * std::mem::size_of::<Part>() as u64;
+            pass.set_vertex_buffer(0, parts.slice(offset..));
+            pass.draw(0..6, 0..self.instances.len() as u32);
             self.prepared.get_or_init(|| ());
         }
         vec![]
@@ -534,6 +631,7 @@ impl egui_wgpu::CallbackTrait for Callback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ui::ContextExt;
 
     fn rectangle(model: &mut Model, corners: [DVec3; 4]) -> u64 {
         let [a, b, c, d] = corners;
@@ -546,6 +644,139 @@ mod tests {
         let corners = [(-1., -0.1), (1., -0.1), (1., 0.1), (-1., 0.1)]
             .map(|(x, y)| (center + axis * x + axis.perp() * y).extend(0.));
         rectangle(model, corners)
+    }
+
+    fn paint_frame(
+        ctx: &egui::Context,
+        cache: &mut Cache,
+        model: &Model,
+        entities: &EntityCache,
+        group_emphasis: bool,
+        explosion: Option<&Explosion>,
+    ) {
+        let display = DisplaySettings {
+            group_emphasis,
+            ..Default::default()
+        };
+        let _ = ctx.run_test_ui(Default::default(), |ui| {
+            cache.paint(
+                ui.painter(),
+                ui.max_rect(),
+                &Camera::default(),
+                model,
+                entities,
+                1,
+                None,
+                explosion,
+                &display,
+                false,
+            );
+        });
+    }
+
+    #[test]
+    fn exploded_shadows_follow_nested_parts_and_reverse_without_rebuilding() {
+        let mut model = Model::default();
+        board(&mut model, DVec2::ZERO, 0.);
+        let child = model
+            .make_object(&model.selectable_entities(), false, "Child")
+            .unwrap();
+        let parent = model
+            .make_object(&BTreeSet::from([child]), false, "Parent")
+            .unwrap();
+        let child = *model.objects[&parent].entities.first().unwrap();
+        model
+            .move_selection(&BTreeSet::from([parent]), -DVec3::Z)
+            .unwrap();
+        board(&mut model, DVec2::Y * 4., 0.);
+        let offsets = Arc::new(BTreeMap::from([
+            (parent, DVec3::X),
+            (child, DVec3::new(0., -4., -2.)),
+        ]));
+        let ctx = egui::Context::default();
+        let mut entities = EntityCache::default();
+        entities.update(&model);
+        let mut cache = Cache::default();
+        // A restored exploded view starts at rest, before any offsets are supplied.
+        paint_frame(&ctx, &mut cache, &model, &entities, false, None);
+        let mut previous = None;
+        for amount in [-0.25, -0.75, -1., -0.5, 0., -0.25] {
+            let motion = (amount != 0.).then(|| (offsets.clone(), amount));
+            paint_frame(&ctx, &mut cache, &model, &entities, false, motion.as_ref());
+            let footprint = cache.footprint.as_ref().unwrap();
+            let pane = cache.panes.values().next().unwrap();
+            let uniform = pane.uniform;
+            assert_eq!(uniform.section_and_explosion[3], amount);
+            let floor = footprint.origin.z + f64::from(uniform.pivot_and_floor[3]);
+            assert!((floor - (-1. - 2. * f64::from(amount)).min(0.)).abs() < 1e-6);
+            let moving = footprint.group_ranges[&child].start as usize;
+            assert_eq!(footprint.parts[moving].offset, [0., -4., -2.]);
+            assert_eq!(footprint.parts[0].offset, [0.; 3]);
+            if let Some((old, mask)) = previous {
+                assert!(Arc::ptr_eq(&old, footprint));
+                assert!(!Arc::ptr_eq(&mask, &pane.prepared));
+            }
+            previous = Some((footprint.clone(), pane.prepared.clone()));
+        }
+    }
+
+    #[test]
+    fn group_edits_change_only_the_shadow_mask_and_keep_the_scene_floor() {
+        let mut model = Model::default();
+        board(&mut model, DVec2::ZERO, 0.);
+        model
+            .make_object(&model.selectable_entities(), false, "Child")
+            .unwrap();
+        board(&mut model, DVec2::Y * 3., 0.);
+        let outer = model
+            .make_object(&model.selectable_entities(), false, "Outer")
+            .unwrap();
+        let child = *model.objects[&outer]
+            .entities
+            .iter()
+            .find(|id| model.objects.contains_key(id))
+            .unwrap();
+        model
+            .move_selection(&BTreeSet::from([outer]), DVec3::Z)
+            .unwrap();
+        board(&mut model, DVec2::Y * 6., 0.);
+
+        let mut cache = Cache::default();
+        let mut entities = EntityCache::default();
+        let ctx = egui::Context::default();
+        let mut paint = |context, group_emphasis| {
+            model.edit_context = context;
+            entities.update_for_revision(&model, 1);
+            paint_frame(&ctx, &mut cache, &model, &entities, group_emphasis, None);
+            let footprint = cache.footprint.as_ref().unwrap();
+            let pane = cache.panes.values().next().unwrap();
+            let floor = footprint.origin.z + f64::from(pane.uniform.pivot_and_floor[3]);
+            assert!(floor.abs() < 1e-6);
+            let mut centers: Vec<_> = pane
+                .instances
+                .clone()
+                .map(|i| {
+                    let part = footprint.parts[i as usize];
+                    (footprint.origin.y + f64::from(part.center_and_scale[1])).round() as i32
+                })
+                .collect();
+            centers.sort();
+            (centers, footprint.clone(), pane.prepared.clone())
+        };
+        let (all, original, full_mask) = paint(None, true);
+        assert_eq!(all, [0, 3, 6]);
+        let (parent, _, parent_mask) = paint(Some(outer), true);
+        assert_eq!(parent, [0, 3]);
+        assert!(!Arc::ptr_eq(&full_mask, &parent_mask));
+        let (nested, _, nested_mask) = paint(Some(child), true);
+        assert_eq!(nested, [0]);
+        assert!(!Arc::ptr_eq(&parent_mask, &nested_mask));
+        assert!(Arc::ptr_eq(&nested_mask, &paint(Some(child), true).2));
+        assert_eq!(paint(Some(child), false).0, all);
+        assert_eq!(paint(Some(child), true).0, nested);
+        let (restored, retained, _) = paint(None, true);
+        assert_eq!(restored, all);
+        assert!(Arc::ptr_eq(&original, &retained));
     }
 
     #[test]
@@ -572,7 +803,7 @@ mod tests {
 
             let mut entities = EntityCache::default();
             entities.update(&model);
-            let shadow = Footprint::new(&model, &entities, 0, None);
+            let shadow = Footprint::new(&model, &entities, 0, None, None);
             assert_eq!(shadow.parts.len(), 2);
             for part in shadow.parts {
                 let [ax, ay, bx, by] = part.axes;
@@ -611,7 +842,7 @@ mod tests {
         model.push_pull(first, 0.04).unwrap();
         let mut entities = EntityCache::default();
         entities.update(&model);
-        let footprint = Footprint::new(&model, &entities, 0, None);
+        let footprint = Footprint::new(&model, &entities, 0, None, None);
         assert_eq!(footprint.parts.len(), 2);
         let mut parts = footprint.parts;
         parts.sort_by(|a, b| a.center_and_scale[1].total_cmp(&b.center_and_scale[1]));

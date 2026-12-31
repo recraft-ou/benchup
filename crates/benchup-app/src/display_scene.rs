@@ -1,6 +1,12 @@
 use super::*;
 use benchup_core::DisplaySettings;
 
+pub(crate) fn emphasized_group(display: &DisplaySettings, model: &Model) -> Option<u64> {
+    model
+        .edit_context
+        .filter(|id| display.group_emphasis && model.contains_entity(id))
+}
+
 /// Resolve scene appearance once for interactive and offscreen viewports.
 pub(super) fn effective_display(display: &DisplaySettings, model: &Model, appearance: impl Into<Appearance>) -> DisplaySettings {
     let mut effective = crate::environment::for_theme(display, appearance);
@@ -11,7 +17,7 @@ pub(super) fn effective_display(display: &DisplaySettings, model: &Model, appear
             .objects
             .values()
             .any(|object| object.grain_axis().is_some());
-    if display.group_emphasis && model.edit_context.is_some_and(|id| model.contains_entity(&id)) {
+    if emphasized_group(display, model).is_some() {
         if effective.face_style == benchup_core::FaceStyle::Wireframe {
             effective.face_style = benchup_core::FaceStyle::Shaded;
         }

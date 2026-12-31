@@ -15,6 +15,7 @@ struct Point {
     color: [u8; 4],
     tag: [u8; 4],
     surface: SurfaceVertex,
+    exploded: [f32; 3],
 }
 
 /// Material bits carried alongside the outline and motion flags in the vertex buffer.
@@ -51,6 +52,7 @@ pub(crate) struct SurfaceHit {
 }
 
 struct Body {
+    offset: DVec3,
     hardware_start: usize,
     moving: bool,
     range: std::ops::Range<usize>,
@@ -82,6 +84,8 @@ pub(crate) struct Assembly {
     pub(crate) radius: f64,
     points: Vec<Point>,
     bodies: Vec<Body>,
+    spread: f64,
+    selected: OnceLock<(wgpu::Buffer, std::sync::Mutex<Vec<usize>>)>,
     fitting_bits: std::collections::BTreeMap<u64, u32>,
     buffer: OnceLock<wgpu::Buffer>,
     uniform: OnceLock<(wgpu::Buffer, wgpu::BindGroup)>,
@@ -96,7 +100,32 @@ impl Assembly {
                 ..Default::default()
             })
             .collect();
-        Self::build(model, &geometry, &[])
+        let mut scene = Self::build(model, &geometry, &[]);
+        Arc::get_mut(&mut scene).unwrap().prepare_explosion();
+        scene
+    }
+
+    fn prepare_explosion(&mut self) {
+        let bodies = &mut self.bodies;
+        let points = &mut self.points;
+        // Retain both endpoints. Every point in a body gets the same
+        // translation. A single scale keeps the exploded set inside the orbit.
+        let mut spread = 1.0_f64;
+        for body in bodies.iter_mut().filter(|b| !b.range.is_empty()) {
+            let center = (body.lo + body.hi) * 0.5;
+            body.offset = center * 0.65 + center.normalize_or_zero() * 0.12;
+            for point in &points[body.range.clone()] {
+                let p = DVec3::from_array(point.xyz.map(f64::from));
+                spread = spread.max((p + body.offset).length());
+            }
+        }
+        for body in bodies {
+            for point in &mut points[body.range.clone()] {
+                let p = DVec3::from_array(point.xyz.map(f64::from));
+                point.exploded = ((p + body.offset) / spread).as_vec3().to_array();
+            }
+        }
+        self.spread = spread;
     }
     pub(crate) fn build(model: &Model, parts: &[Geometry], path: &[[DVec3; 2]]) -> Arc<Self> {
         Self::build_with_surfaces(model, parts, path, None)
@@ -138,6 +167,7 @@ impl Assembly {
                 }
             }
             bodies.push(Body {
+                offset: DVec3::ZERO,
                 moving: part.moving,
                 hardware_start: 0,
                 range: 0..0,
@@ -210,6 +240,7 @@ impl Assembly {
                             color,
                             tag,
                             surface,
+                            exploded: [0.; 3],
                         });
                     }
                 }
@@ -271,6 +302,8 @@ impl Assembly {
             }
         }
         Arc::new(Self {
+            spread: 1.,
+            selected: OnceLock::new(),
             center,
             radius,
             points,
@@ -360,6 +393,23 @@ impl Assembly {
         pose: glam::DMat4,
         hide_moving: bool,
     ) -> Option<SurfaceHit> {
+        self.hit_transformed(ray, pose, hide_moving, 0.)
+    }
+
+    pub(crate) fn pick_at(&self, ray: Ray, fraction: f32) -> Option<usize> {
+        self.hit_transformed(ray, glam::DMat4::IDENTITY, false, fraction as f64)
+            .map(|hit| hit.body)
+    }
+
+    fn hit_transformed(
+        &self,
+        ray: Ray,
+        pose: glam::DMat4,
+        hide_moving: bool,
+        fraction: f64,
+    ) -> Option<SurfaceHit> {
+        // Invert the CNC explosion or the Assembly motion in the same picking pass.
+        let scale = 1. - fraction + fraction / self.spread;
         let inv = pose.inverse();
         let local = Ray {
             origin: inv.transform_point3(ray.origin),
@@ -371,7 +421,16 @@ impl Assembly {
             if body.range.is_empty() || hide_moving && body.moving {
                 continue;
             }
-            let ray = if body.moving { &local } else { &ray };
+            let ray = if body.moving {
+                local
+            } else if fraction != 0. {
+                Ray {
+                    origin: (ray.origin - body.offset * (fraction / self.spread)) / scale,
+                    direction: ray.direction / scale,
+                }
+            } else {
+                ray
+            };
             let mut near = 0_f64;
             let mut far = best;
             for axis in 0..3 {
@@ -433,18 +492,21 @@ impl Assembly {
         ui: &egui::Ui,
         rect: Rect,
         view: &CameraView,
-        selected: usize,
+        selected: Vec<usize>,
+        fraction: f32,
         hovered: Option<usize>,
     ) {
-        self.paint_pose(
-            ui,
-            rect,
-            view,
-            selected,
-            hovered,
-            glam::DMat4::IDENTITY,
-            None,
-        );
+        let params = Params {
+            matrix: view.matrix().as_mat4().to_cols_array(),
+            flags: [
+                fraction.to_bits(),
+                hovered.map_or(u32::MAX, |i| i as u32),
+                ui.visuals().dark_mode as u32,
+                0,
+            ],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        self.submit(ui, rect, params, selected);
     }
     pub(crate) fn paint_pose(
         self: &Arc<Self>,
@@ -531,7 +593,7 @@ impl Assembly {
                 },
             ];
         }
-        self.submit(ui, rect, params);
+        self.submit(ui, rect, params, Vec::new());
     }
 
     /// Each retained mesh has its own uniform, independent of the workspace.
@@ -564,13 +626,14 @@ impl Assembly {
                 .to_normalized_gamma_f32(),
             ..bytemuck::Zeroable::zeroed()
         };
-        self.submit(ui, rect, params);
+        self.submit(ui, rect, params, Vec::new());
     }
 
-    fn submit(self: &Arc<Self>, ui: &egui::Ui, rect: Rect, params: Params) {
+    fn submit(self: &Arc<Self>, ui: &egui::Ui, rect: Rect, params: Params, selected: Vec<usize>) {
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             Draw {
+                selected,
                 assembly: self.clone(),
                 params,
             },
@@ -604,6 +667,7 @@ struct Params {
     front: [f32; 4],
 }
 struct Draw {
+    selected: Vec<usize>,
     assembly: Arc<Assembly>,
     params: Params,
 }
@@ -656,7 +720,11 @@ pub(super) fn install(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Point>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Uint32,2=>Uint32,3=>Unorm8x4,4=>Unorm8x4,5=>Float32x3,6=>Unorm8x4,7=>Float32x3],
+                attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Uint32,2=>Uint32,3=>Unorm8x4,4=>Unorm8x4,5=>Float32x3,6=>Unorm8x4,7=>Float32x3,8=>Float32x3],
+            }),Some(wgpu::VertexBufferLayout {
+                array_stride:4,
+                step_mode:wgpu::VertexStepMode::Vertex,
+                attributes:&wgpu::vertex_attr_array![9=>Uint32],
             })],
             compilation_options: Default::default(),
         },
@@ -706,6 +774,31 @@ impl egui_wgpu::CallbackTrait for Draw {
                     usage: wgpu::BufferUsages::VERTEX,
                 })
             });
+            let (selection, last) = self.assembly.selected.get_or_init(|| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("CNC selection"),
+                    size: (self.assembly.points.len() * 4) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (buffer, Default::default())
+            });
+            let mut previous = last.lock().unwrap();
+            if *previous != self.selected {
+                for (parts, value) in [(&*previous, 0u32), (&self.selected, 1u32)] {
+                    for &i in parts {
+                        let range = &self.assembly.bodies[i].range;
+                        if !range.is_empty() {
+                            queue.write_buffer(
+                                selection,
+                                (range.start * 4) as u64,
+                                bytemuck::cast_slice(&vec![value; range.len()]),
+                            );
+                        }
+                    }
+                }
+                previous.clone_from(&self.selected);
+            }
             let (camera, _) = self.assembly.uniform.get_or_init(|| {
                 let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("CNC camera"),
@@ -740,6 +833,7 @@ impl egui_wgpu::CallbackTrait for Draw {
             let range = 0..self.assembly.points.len() as u32;
             pass.set_bind_group(0, bind, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_vertex_buffer(1, self.assembly.selected.get().unwrap().0.slice(..));
             // Test the small hardware buffer against the already drawn boards.
             // Do not write depth until the opaque pass, which covers any hidden
             // fragments behind a visible face of the fitting itself.

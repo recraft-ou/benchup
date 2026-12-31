@@ -20,15 +20,21 @@ struct Out {
     @location(5) grain: vec3<f32>,
     @location(6) finish: vec4<f32>,
     @location(7) direction: vec3<f32>,
+    @location(8) @interpolate(flat) selected: u32,
 }
 
 @vertex fn project(@location(0) p: vec3<f32>, @location(1) part: u32,
                    @location(2) edges: u32, @location(3) color: vec4<f32>, @location(4) tag: vec4<f32>,
                    @location(5) grain: vec3<f32>, @location(6) finish: vec4<f32>,
-                   @location(7) direction: vec3<f32>, @builtin(vertex_index) index: u32) -> Out {
+                   @location(7) direction: vec3<f32>, @location(8) exploded: vec3<f32>,
+                   @location(9) selected: u32, @builtin(vertex_index) index: u32) -> Out {
     var out: Out;
     let world = select(vec4(p,1.), view.pose * vec4(p,1.), (edges & 8u) != 0u);
     out.position = view.matrix * world;
+    if view.flags.w == 0u {
+        out.position = view.matrix * vec4(mix(p, exploded, bitcast<f32>(view.flags.x)), 1.);
+    }
+    out.selected = selected;
     if (edges & 32u) != 0u && view.flags.w < 2u { out.position = vec4(2.,2.,2.,1.); }
     // Hide the lid without discarding the retained scene or changing its bounds.
     if view.style.w == 1u && (edges & 8u) != 0u { out.position = vec4(2.,2.,2.,1.); }
@@ -54,8 +60,8 @@ struct Out {
     let dark = view.flags.z != 0u;
     let hovered = view.style.w >= 2u && in.part == view.style.w - 2u && in.part != view.flags.y;
     var base = select(vec3(0.96,0.86,0.72), vec3(0.81,0.70,0.55), dark);
-    if in.part == view.flags.y { base = vec3(1.,0.70,0.48); }
-    if in.part == view.flags.x { base = vec3(1.,0.41,0.30); }
+    if in.selected != 0u { base = vec3(1.,0.41,0.30); }
+    if in.part == view.flags.y { base = vec3(0.24,0.82,0.89); }
     if view.flags.w != 0u {
         let board_face = (in.edges & (16u | 32u | 64u | 128u | 256u)) == 0u;
         let toward_eye = view.eye.xyz - view.eye.w * in.world;
