@@ -541,7 +541,10 @@ impl BenchUpApp {
         } else {
             self.shaping_brush_profile().map_or(RailItem::Tool(self.tool), RailItem::Profile)
         };
-        let profile_choice = if router::SHAPING_PROFILES.contains(&self.router.settings.profile) {
+        let saved = self.router.library.saved.len();
+        let profile_choice = if self.router.settings.bit.is_some() {
+            Profile::Library
+        } else if router::SHAPING_PROFILES.contains(&self.router.settings.profile) {
             self.router.settings.profile
         } else {
             router::SHAPING_PROFILES[0]
@@ -571,21 +574,42 @@ impl BenchUpApp {
                 }
                 RailItem::Profile(profile) => {
                     Self::flyout_arrow(ui, rect, color);
-                    let current = self.shaping_brush_profile();
-                    Self::rail_flyout(ui, &response, false, router::SHAPING_PROFILES.len(), |ui| {
-                        if let Some(choice) = router::profile_menu_items(ui, current) {
-                            self.choose_shaping_profile(choice, ui.ctx());
+                    let rows = router::SHAPING_PROFILES.len() + saved + usize::from(saved != 0);
+                    Self::rail_flyout(ui, &response, false, rows, |ui| {
+                        if let Some(choice) = router::profile_menu_items(ui, self.shaping_brush_profile()) {
+                            self.arm_shaping_brush(choice);
                             ui.close();
+                        }
+                        if saved > 0 {
+                            ui.separator();
+                        }
+                        let selected = self.router.library.matching(&self.router.settings);
+                        for i in 0..saved {
+                            let s = &self.router.library.saved[i];
+                            let icon = egui::Atom::paint(Vec2::splat(ui.spacing().icon_width), |ui, a| {
+                                router::library::section(ui, a.rect, s);
+                            });
+                            let item = egui::Button::new((icon, router::library::name(s)))
+                                .gap(ui.spacing().icon_spacing)
+                                .selected(active && selected == Some(i));
+                            if ui.add(item).menu_activated() {
+                                self.arm_saved_profile(i);
+                                ui.close();
+                            }
                         }
                     });
                     if self.doc.display.tool_tooltips {
                         response.clone().on_hover_ui(|ui| {
-                            ui.text_strong(profile.label());
+                            ui.text_strong(if profile == Profile::Library {
+                                router::library::name(&self.router.settings)
+                            } else {
+                                profile.label()
+                            });
                             ui.text_label(tr!("shaping.apply_profile"));
                         });
                     }
                     if response.clicked() {
-                        self.choose_shaping_profile(profile, ui.ctx());
+                        self.arm_shaping_brush(profile);
                     }
                 }
                 RailItem::Tool(tool) => {
@@ -662,6 +686,7 @@ impl BenchUpApp {
             color,
             |painter, icon| match item {
                 RailItem::Drill => drill::drill_icon(painter, icon, color),
+                RailItem::Profile(Profile::Library) => router::library::section(ui, icon, &self.router.settings),
                 RailItem::Profile(profile) => router::profile_tile_icon(painter, icon, profile, color),
                 // The group shows its open tool once that tool is in use.
                 RailItem::Tool(_) if group == Some(GroupKind::Advanced) && !active => {

@@ -16,7 +16,7 @@ pub(super) use outliner::{OutlinerCache, PartSize, PartsGrouping, format_part_si
 
 #[path = "sidebar_list.rs"]
 mod list_section;
-pub(super) use list_section::{ListSearch, SidebarList};
+pub(super) use list_section::{ListSearch, SidebarList, search_field};
 
 #[path = "inspector_docking.rs"]
 mod docking;
@@ -2292,6 +2292,29 @@ mod preference_tests {
     }
 
     #[test]
+    fn shaping_library_persists_before_a_model_edit() {
+        let ctx = egui::Context::default();
+        let mut storage = SavedPreferences::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let mut profile = benchup_core::router::Settings::matched_bit(benchup_core::router::Pattern::Ogee);
+        let bit = std::sync::Arc::make_mut(profile.bit.as_mut().unwrap());
+        bit.name = "Shop set".into();
+        bit.cope = true;
+        bit.clearance = 0.00015;
+        app.router.library = serde_json::from_value(serde_json::json!({
+            "saved": [profile], "current":{"Personal":0}, "filter":2,
+            "view":1, "angles":[0.44,-0.7], "gap":0.4, "tool":2, "snap":false
+        })).unwrap();
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        let mut restored = BenchUpApp::with_document(Document::default(), None, true);
+        restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+        assert_eq!(restored.router.library, app.router.library);
+        assert_ne!(restored.router.library, router::Preferences::default().library);
+        assert!(restored.doc.model.routes.is_empty());
+        assert!(!app.project.modified);
+    }
+
+    #[test]
     fn router_preferences_save_without_model_edits_and_default_for_older_projects() {
         let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(old.router, router::Preferences::default());
@@ -2311,6 +2334,7 @@ mod preference_tests {
         app.router.brush=true;
         app.router.settings = benchup_core::router::Settings {
             profile: benchup_core::router::Profile::Chamfer,
+            bit: None,
             width: 0.008,
             depth: 0.004,
             offset: 0.003,

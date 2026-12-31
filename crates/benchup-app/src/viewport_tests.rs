@@ -153,6 +153,33 @@ fn shaping_rail_places_profiles_and_tools_after_navigation_and_remembers_clicks(
     check_navigation_rail(MainSection::Shaping);
 }
 
+#[test]
+fn shaping_saved_profiles_only_appear_in_the_profiles_flyout_and_arm_their_full_settings() {
+    use benchup_core::router::{Node, Pattern, Settings};
+    let mut h = UiHarness::new();
+    h.app.main_section = MainSection::Shaping;
+    h.frame(vec![]);
+    let native = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    let mut settings = Settings::matched_bit(Pattern::Drawn(vec![
+        Node::new(0.007, 0.), Node::new(0., 0.004), Node::new(0., 0.01905),
+    ]));
+    std::sync::Arc::make_mut(settings.bit.as_mut().unwrap()).name = "My bevel".into();
+    settings.reverse = true;
+    h.app.router.library.saved.push(settings.clone());
+    h.frame(vec![]);
+    let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    assert_eq!(rail, native);
+    let profiles = h.label_in(tr!("sidebar.profiles"), rail);
+    h.frame(vec![egui::Event::PointerMoved(profiles)]);
+    h.frame(vec![]);
+    let saved = h.label_in("My bevel", Rect::from_min_max(Pos2::ZERO, rail.right_top()+egui::vec2(200.,0.)));
+    assert!(saved.y < rail.top());
+    h.click(saved);
+    assert_eq!(h.app.router.settings, settings);
+    assert_eq!(h.app.shaping_brush_profile(), Some(settings.profile));
+    assert!(!h.app.project.modified);
+}
+
 fn check_navigation_rail(section: MainSection) {
     let mut harness = UiHarness::new();
     harness.app.drop_rail_tool(
@@ -593,7 +620,7 @@ fn shaping_options_slide_above_the_rail_and_save_per_profile_without_model_edits
     h.frame(vec![egui::Event::Text("45".into())]);
     let reverse = h.label_in(tr!("router.reverse"), open);
     h.click(reverse);
-    let bevel = h.app.router.settings;
+    let bevel = h.app.router.settings.clone();
     assert_eq!(bevel.angle_degrees, 45.);
     assert!(bevel.reverse);
     assert!(h.app.doc.history.is_empty());

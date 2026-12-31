@@ -1731,7 +1731,7 @@ fn shaping_rail_applies_the_chosen_profile_to_successive_edges_without_selecting
             assert_eq!(h.app.router.settings.width, 0.007);
             assert!(h.app.doc.history.is_empty());
         }
-        let settings = h.app.router.settings;
+        let settings = h.app.router.settings.clone();
         let mut applied = BTreeSet::new();
         for (index, x) in [0.5, 1.75].into_iter().enumerate() {
             let point = h.at(DVec3::new(x, 0., 0.2));
@@ -2239,7 +2239,7 @@ fn shaping_clean_removes_only_clicked_profiles_and_keeps_stock_undoable() {
     });
     assert_eq!(edges.map(|edge| h.app.doc.model.parent(edge)), boards.map(Some));
     let settings = Settings { profile: Profile::Roundover, ..Settings::default() };
-    h.app.doc.model.routes.extend(edges.map(|edge| (edge, settings)));
+    h.app.doc.model.routes.extend(edges.map(|edge| (edge, settings.clone())));
     h.app.doc.model.locked.insert(boards[2]);
     let before = h.app.doc.model.clone();
 
@@ -2277,10 +2277,15 @@ fn shaping_clean_removes_only_clicked_profiles_and_keeps_stock_undoable() {
 }
 
 #[test]
-fn shaping_profile_controls_apply_to_multiple_selected_edges_in_one_edit() {
+fn shaping_rail_arms_the_tool_and_sidebar_applies_to_selected_edges_in_one_edit() {
     use benchup_core::router::Profile;
 
-    for use_rail in [false, true] {
+    for (use_rail, tool) in [
+        (false, Tool::Select),
+        (true, Tool::Select),
+        (false, Tool::Clean),
+        (true, Tool::Clean),
+    ] {
         let mut h = Harness::new();
         h.size = egui::vec2(1440., 1000.);
         h.app.main_section = MainSection::Shaping;
@@ -2303,17 +2308,35 @@ fn shaping_profile_controls_apply_to_multiple_selected_edges_in_one_edit() {
         h.app.select_click(&h.ctx, Pos2::ZERO, Some(edges[1]), true);
         let selected = BTreeSet::from(edges);
         assert_eq!(h.app.selected, selected);
+        if tool == Tool::Clean {
+            h.app.set_tool(tool);
+        }
         h.frame(vec![], egui::Modifiers::NONE);
         let output = h.frame(vec![], egui::Modifiers::NONE);
         let profile = Profile::Chamfer;
         if use_rail {
-            choose_rail_profile(&mut h, text_position(&output, tr!("sidebar.profiles")), profile);
-            assert_eq!(h.app.router.settings.profile, profile);
-        } else {
-            h.click(menu_text_position(&output, profile.label()));
+            let button = text_position(&output, tr!("sidebar.profiles"));
+            h.click(button);
+            assert_eq!(h.app.shaping_brush_profile(), Some(Profile::Roundover));
+            assert_eq!(h.app.selected, selected);
+            assert!(h.app.doc.model.routes.is_empty());
+            assert!(h.app.doc.history.is_empty());
+
+            choose_rail_profile(&mut h, button, profile);
+            assert_eq!(h.app.shaping_brush_profile(), Some(profile));
+            assert_eq!(h.app.selected, selected);
+            assert!(h.app.doc.model.routes.is_empty());
+            assert!(h.app.doc.history.is_empty());
         }
+        let output = h.frame(vec![], egui::Modifiers::NONE);
+        let sidebar = Rect::from_min_max(h.app.viewport.right_top(), h.size.to_pos2());
+        h.click(text_position_in(&output, profile.label(), sidebar));
         assert_eq!(h.app.selected, selected);
         assert_eq!(h.app.doc.model.routes.len(), selected.len());
+        if tool == Tool::Clean {
+            assert_eq!(h.app.shaping_brush_profile(), Some(profile));
+            assert!(!h.app.router.shaping_clean);
+        }
         for edge in selected {
             assert_eq!(h.app.doc.model.routes[&edge].profile, profile);
         }
@@ -2351,6 +2374,39 @@ fn shaping_viewport_context_menu_only_offers_shaping_actions() {
     assert!(h.app.doc.model.edges.contains_key(&edge));
     assert!(h.app.selected.is_empty());
     assert_eq!(h.app.shaping_brush_profile(), Some(Profile::Roundover));
+}
+
+#[test]
+fn shaping_library_resizes_with_aligned_actions_and_selects_the_brush() {
+    let mut h = Harness::new();
+    h.app.main_section = MainSection::Shaping;
+    h.size = egui::vec2(1440., 960.);
+    h.app.open_profile_library();
+    let mut distances = Vec::new();
+    let mut select = Pos2::ZERO;
+    for size in [egui::vec2(960., 600.), egui::vec2(1160., 790.)] {
+        remember_modal_size(&h.ctx, "profile_library", size);
+        for _ in 0..3 {
+            h.frame(vec![], egui::Modifiers::NONE);
+        }
+        let output = h.frame(vec![], egui::Modifiers::NONE);
+        let search = text_position(&output, tr!("bits.search"));
+        let new = text_position(&output, tr!("bits.new"));
+        let duplicate = text_position(&output, tr!("context_menu.duplicate"));
+        assert!((duplicate.y - new.y).abs() < 2., "{duplicate:?} {new:?}");
+        distances.push(new.y - search.y);
+        let footer = Rect::from_min_max(egui::pos2(800., new.y + 24.), egui::pos2(1300., 890.));
+        select = text_position_in(&output, tr!("tools.select"), footer);
+    }
+    assert!((distances[1] - distances[0] - 190.).abs() < 2., "{distances:?}");
+    h.click(select);
+    assert!(h.app.profile_dialog.is_none());
+    assert_eq!(h.app.shaping_brush_profile(), Some(benchup_core::router::Profile::Library));
+    assert!(h.app.doc.history.is_empty());
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    assert!(find_text_position(&output, tr!("bits.library")).is_some());
+    assert!(find_text_position(&output, tr!("common.apply")).is_none());
+    assert!(find_text_position(&output, tr!("common.cancel")).is_none());
 }
 
 #[test]

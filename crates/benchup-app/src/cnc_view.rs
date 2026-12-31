@@ -20,7 +20,15 @@ struct Body {
     offset: DVec3,
 }
 
+pub(crate) struct ProfileTriangle {
+    pub vertices: [DVec3; 3],
+    pub part: u32,
+    // Three bits for visible edges, three for highlighted cut edges.
+    pub outline: u32,
+}
+
 pub(crate) struct Assembly {
+    profile: bool,
     points: Vec<Point>,
     bodies: Vec<Body>,
     spread: f64,
@@ -113,8 +121,32 @@ impl Assembly {
         Arc::new(Self {
             spread,
             selected: OnceLock::new(),
+            profile: false,
             points,
             bodies,
+            buffer: OnceLock::new(),
+            uniform: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn profile(triangles: Vec<ProfileTriangle>) -> Arc<Self> {
+        let points = triangles
+            .into_iter()
+            .flat_map(|t| {
+                t.vertices.map(|p| Point {
+                    xyz: p.as_vec3().to_array(),
+                    exploded: p.as_vec3().to_array(),
+                    part: t.part,
+                    outline: t.outline,
+                })
+            })
+            .collect();
+        Arc::new(Self {
+            profile: true,
+            spread: 1.,
+            selected: OnceLock::new(),
+            points,
+            bodies: Vec::new(),
             buffer: OnceLock::new(),
             uniform: OnceLock::new(),
         })
@@ -209,7 +241,7 @@ impl Assembly {
                 fraction.to_bits(),
                 hovered.map_or(u32::MAX, |i| i as u32),
                 ui.visuals().dark_mode as u32,
-                0,
+                self.profile as u32,
             ],
         };
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(

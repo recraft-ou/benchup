@@ -254,7 +254,7 @@ impl Model {
             let second = self.insert_edge(vertex, edge.b);
             drawing_edges.extend([first, second]);
             if let Some(settings) = self.routes.remove(&edge.id) {
-                self.routes.insert(first, settings);
+                self.routes.insert(first, settings.clone());
                 self.routes.insert(second, settings);
             }
         }
