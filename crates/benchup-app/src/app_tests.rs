@@ -9048,24 +9048,41 @@ fn joinery_actions_require_two_editable_overlapping_boards_and_follow_deselectio
 }
 
 #[test]
-fn joinery_editor_follows_project_geometry_without_reserving_an_empty_sidebar() {
+fn joinery_editor_switches_to_guidance_without_resizing_the_sidebar() {
     let mut h = Harness::new();
     h.app.switch_main_section(MainSection::Joinery, &h.ctx);
     let layout = h.app.joinery_sidebar.saved();
     let widths = [h.app.left_inspector_width, h.app.inspector_width];
     let editor = &tr!("joinery.wood_joinery").to_uppercase();
     let first_board = format!("{}\u{a0}\u{a0}●", tr!("core.joinery.first_board"));
-    let check = |h: &mut Harness, visible: bool| {
+    let title = tr!("joinery.no_parts_to_join");
+    let hint = tr!("joinery.add_touching_parts");
+    let check = |h: &mut Harness, has_geometry: bool| {
         let output = h.frame(vec![], egui::Modifiers::NONE);
-        assert_eq!(find_text_position(&output, editor).is_some(), visible);
-        assert_eq!(find_text_position(&output, &first_board).is_some(), visible);
+        assert_eq!(find_text_position(&output, editor).is_some(), has_geometry);
+        assert_eq!(find_text_position(&output, &first_board).is_some(), has_geometry);
+        if has_geometry {
+            assert!(find_text_position(&output, title).is_none());
+            assert!(find_text_position(&output, hint).is_none());
+        } else {
+            let title = text_position(&output, title);
+            let hint = text_position(&output, hint);
+            assert!(title.x > h.app.viewport.right() && hint.x > h.app.viewport.right());
+            assert!(title.y < hint.y);
+        }
         text_position(&output, &tr!("sidebar.joints").to_uppercase());
         text_position(&output, &tr!("joinery.contacts").to_uppercase());
         let right = h.size.x - h.app.viewport.right();
-        assert!((right - if visible { widths[1] } else { 0. }).abs() <= 1., "right inset {right}");
+        assert!((right - widths[1]).abs() <= 1., "right inset {right}");
         assert_eq!(h.app.joinery_sidebar.saved(), layout);
         assert_eq!([h.app.left_inspector_width, h.app.inspector_width], widths);
     };
+    check(&mut h, false);
+    h.key(Key::Tab);
+    let hidden = h.frame(vec![], egui::Modifiers::NONE);
+    assert!(find_text_position(&hidden, title).is_none());
+    assert!((h.size.x - h.app.viewport.right()).abs() <= 1.);
+    h.key(Key::Tab);
     check(&mut h, false);
     let edge = h.app.doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
     h.app.changed(&h.ctx);

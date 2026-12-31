@@ -2670,8 +2670,8 @@ mod tests {
             assert!(storage.flushes > flushes);
             assert!(!app.project.modified && app.dirty_since.is_none());
             let restored = restored(&storage);
-            assert!(!Outliner.visible(true));
-            assert!(!Contacts.visible(true));
+            assert!(!Outliner.visible(()));
+            assert!(!Contacts.visible(()));
             assert_eq!(restored.joinery_sidebar.areas(InspectorSide::Left), [vec![Outliner, Joints, Editor]]);
             assert!(restored.joinery_sidebar.is_empty(InspectorSide::Right));
             assert_eq!(restored.joinery.contacts_search, "rail");
@@ -2682,7 +2682,33 @@ mod tests {
         }
 
         #[test]
-        fn joinery_empty_project_collapses_only_the_editor_split_and_preserves_its_state() {
+        fn joinery_empty_project_keeps_the_stacked_editor_header_above_its_hint() {
+            use crate::app::joinery_stage::JoinerySection::{Editor, Joints};
+            let ctx = egui::Context::default();
+            let mut app = BenchUpApp::with_document(Document::default(), None, true);
+            app.switch_main_section(MainSection::Joinery, &ctx);
+            app.joinery_sidebar = SidebarLayout::restore_stage(&SidebarDocking {
+                left: None,
+                right: Some(DockLayout::stack(&[Editor, Joints])),
+            });
+            let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+                app.joinery_stage_sidebars(ui);
+            });
+            let label = tr!("joinery.add_touching_parts");
+            let hint = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos),
+                    _ => None,
+                })
+                .expect("stacked editor guidance");
+            assert!(header_position(&output, Editor.title()).y < hint.y);
+            assert!(hint.y < header_position(&output, Joints.title()).y);
+        }
+
+        #[test]
+        fn joinery_empty_project_preserves_the_editor_split_and_its_disclosure() {
             use crate::app::joinery_stage::JoinerySection::{Contacts, Editor, Joints, Outliner};
             let saved = SidebarDocking {
                 left: Some(DockLayout::Split {
@@ -2705,17 +2731,11 @@ mod tests {
                     let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(300., 600.));
                     let mut panes = Vec::new();
                     let side = InspectorSide::Left;
-                    let visibility = app.joinery_sidebar.visibility;
-                    app.joinery_sidebar.dock_mut(side).panes(ui, side, rect, &mut panes, false, visibility);
-                    if has_geometry {
-                        assert_eq!(panes.len(), 2);
-                        assert_eq!(panes[0].sections, [Editor]);
-                        assert_eq!(panes[1].sections, [Joints]);
-                    } else {
-                        assert_eq!(panes.len(), 1);
-                        assert_eq!(panes[0].sections, [Joints]);
-                        assert_eq!(panes[0].rect, rect);
-                    }
+                    app.joinery_sidebar.dock_mut(side).panes(ui, side, rect, &mut panes, false, ());
+                    assert_eq!(panes.len(), 2);
+                    assert_eq!(panes[0].sections, [Editor]);
+                    assert_eq!(panes[1].sections, [Joints]);
+                    assert_eq!(app.pane_placeholder(Editor).is_some(), !has_geometry);
                 });
                 assert_eq!(app.joinery_sidebar.saved(), saved);
                 assert_eq!(remembered_section_open(&ctx, Editor.key()), Some(false));

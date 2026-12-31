@@ -1950,6 +1950,8 @@
   "joinery.see_inside": "Voir à l’intérieur",
   "joinery.solid": "Solide",
   "joinery.recalculating": "Recalcul en cours…",
+  "joinery.no_parts_to_join": "Aucune pièce à assembler",
+  "joinery.add_touching_parts": "Dans Conception, créez ou importez deux pièces en contact.",
   "joinery.select_connected_parts": "Sélectionnez deux pièces reliées dans la vue 3D ou choisissez-les dans les champs ci-dessous.",
   "joinery.choose_board": "Choisir une pièce",
   "joinery.named_board": "{name} (#{id})",
