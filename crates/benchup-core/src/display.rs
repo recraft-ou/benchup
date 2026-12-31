@@ -130,7 +130,7 @@ impl Default for DisplaySettings {
             guides: true,
             dimensions: true,
             drawing_part_indicators: true,
-            selected_dimensions: false,
+            selected_dimensions: true,
             dimension_input_overlay: true,
             hidden_geometry: false,
             hidden_objects: false,
