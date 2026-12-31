@@ -16,7 +16,7 @@ pub(super) use outliner::{OutlinerCache, PartSize, PartsGrouping, format_part_si
 
 #[path = "sidebar_list.rs"]
 mod list_section;
-pub(super) use list_section::{ListSearch, SidebarList};
+pub(super) use list_section::{ListSearch, SidebarList, search_field};
 
 #[path = "inspector_docking.rs"]
 mod docking;
@@ -69,6 +69,8 @@ pub(super) struct InspectorPreferences {
     cut_list_sidebar: SidebarDocking<cut_list_stage::CutListSection>,
     estimate_sidebar: SidebarDocking<estimate_stage::Section>,
     joinery_sidebar: SidebarDocking<joinery_stage::JoinerySection>,
+    checks: design_checks::Preferences,
+    checks_sidebar: SidebarDocking<design_checks::Section>,
     shaping_sidebar: SidebarDocking<shaping_stage::ShapingSection>,
     component_filter: String,
     outliner_filter: String,
@@ -192,6 +194,8 @@ impl Default for InspectorPreferences {
             cut_list_sidebar: Default::default(),
             estimate_sidebar: Default::default(),
             joinery_sidebar: Default::default(),
+            checks: Default::default(),
+            checks_sidebar: Default::default(),
             shaping_sidebar: Default::default(),
             component_filter: String::new(),
             outliner_filter: String::new(),
@@ -525,6 +529,27 @@ mod guide_preference_tests {
         app.persist_inspector_changes(&ctx, Some(&mut storage), false);
         app.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
         assert_eq!(app.cnc_sidebar.areas(InspectorSide::Right)[0], [Operations, Frame, Batch, Check]);
+    }
+
+    #[test]
+    fn design_checks_restore_without_a_model_edit() {
+        let ctx = egui::Context::default();
+        let mut storage = Storage::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let legacy: InspectorPreferences = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.checks.active);
+        assert!(app.doc.display.check_markers);
+        app.open_design_checks();
+        app.doc.display.check_markers = false;
+        app.doc.display.check_x_ray = true;
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(storage.flushed && !app.project.modified);
+        let mut reopened = BenchUpApp::with_document(Document::default(), None, true);
+        reopened.restore_inspector_preferences(&ctx, Some(&storage));
+        assert!(reopened.checking_design());
+        assert!(!reopened.doc.display.check_markers);
+        assert!(reopened.doc.display.check_x_ray);
+        assert_eq!(reopened.checks_sidebar.saved(), app.checks_sidebar.saved());
     }
 
     #[test]
@@ -1833,6 +1858,8 @@ impl BenchUpApp {
         self.cut_list_sidebar = SidebarLayout::restore_stage(&preferences.cut_list_sidebar);
         self.estimate_sidebar = SidebarLayout::restore_stage(&preferences.estimate_sidebar);
         self.joinery_sidebar = SidebarLayout::restore_stage(&preferences.joinery_sidebar);
+        self.checks.options = preferences.checks.clone();
+        self.checks_sidebar = SidebarLayout::restore_stage(&preferences.checks_sidebar);
         self.shaping_sidebar = SidebarLayout::restore_stage(&preferences.shaping_sidebar);
         for position in preferences.scroll_positions.values_mut() {
             *position = valid_scroll_position(*position);
@@ -2123,6 +2150,8 @@ impl BenchUpApp {
             cut_list_sidebar: self.cut_list_sidebar.saved(),
             estimate_sidebar: self.estimate_sidebar.saved(),
             joinery_sidebar: self.joinery_sidebar.saved(),
+            checks: self.checks.options.clone(),
+            checks_sidebar: self.checks_sidebar.saved(),
             shaping_sidebar: self.shaping_sidebar.saved(),
             component_filter: self.component_filter.clone(),
             outliner_filter: self.outliner_filter.clone(),
@@ -2349,6 +2378,29 @@ mod preference_tests {
     }
 
     #[test]
+    fn shaping_library_persists_before_a_model_edit() {
+        let ctx = egui::Context::default();
+        let mut storage = SavedPreferences::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let mut profile = benchup_core::router::Settings::matched_bit(benchup_core::router::Pattern::Ogee);
+        let bit = std::sync::Arc::make_mut(profile.bit.as_mut().unwrap());
+        bit.name = "Shop set".into();
+        bit.cope = true;
+        bit.clearance = 0.00015;
+        app.router.library = serde_json::from_value(serde_json::json!({
+            "saved": [profile], "current":{"Personal":0}, "filter":2,
+            "view":1, "angles":[0.44,-0.7], "gap":0.4, "tool":2, "snap":false
+        })).unwrap();
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        let mut restored = BenchUpApp::with_document(Document::default(), None, true);
+        restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+        assert_eq!(restored.router.library, app.router.library);
+        assert_ne!(restored.router.library, router::Preferences::default().library);
+        assert!(restored.doc.model.routes.is_empty());
+        assert!(!app.project.modified);
+    }
+
+    #[test]
     fn router_preferences_save_without_model_edits_and_default_for_older_projects() {
         let old: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(old.router, router::Preferences::default());
@@ -2368,6 +2420,7 @@ mod preference_tests {
         app.router.brush=true;
         app.router.settings = benchup_core::router::Settings {
             profile: benchup_core::router::Profile::Chamfer,
+            bit: None,
             width: 0.008,
             depth: 0.004,
             offset: 0.003,
@@ -7158,9 +7211,9 @@ fn inspector_header_height(ui: &egui::Ui, nested: bool) -> f32 {
     (ui.text_style_height(&egui::TextStyle::Button) + padding).max(minimum)
 }
 
-fn inspector_header_rect(ui: &mut egui::Ui) -> Rect {
+fn inspector_header_rect(ui: &mut egui::Ui, flush: bool) -> Rect {
     let nested = nested_inspector_header(ui);
-    let indent = if nested { 10. } else { 0. };
+    let indent = if nested && !flush { 10. } else { 0. };
     let height = inspector_header_height(ui, nested);
     let mut rect = ui
         .allocate_space(egui::vec2(ui.available_width(), height))
@@ -7262,7 +7315,9 @@ fn inspector_header(
     painter.rect_filled(rect, 6, fill);
 
     let title_left = rect.left()
-        + if nested {
+        + if nested && style.flush {
+            2.
+        } else if nested {
             8.
         } else if compact {
             6.
@@ -7355,7 +7410,7 @@ pub(super) fn inspector_section_with_remove(
         restore_section(ui.ctx(), id, key, true);
         let mut state =
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
-        let rect = inspector_header_rect(ui);
+        let rect = inspector_header_rect(ui, false);
         inspector_header(
             ui,
             rect,
@@ -7438,7 +7493,8 @@ fn inspector_section_sized<R>(
         compact,
         heading_size: None,
         divider: compact && count.is_some(),
-        flush: key == "outliner",
+        flush: matches!(key, "outliner" | "checks/errors" | "checks/warnings" | "checks/notes"
+            | "checks/deferred" | "checks/resolved"),
     };
     inspector_section_styled(ui, title, key, style, fill_height, sticky_viewport, contents)
 }
@@ -7481,7 +7537,10 @@ fn inspector_section_styled<R>(
 
     ui.scope(|ui| {
         ui.set_min_width(ui.available_width());
-        let body_margin = if nested_inspector_header(ui) {
+        let body_margin = if flush && nested_inspector_header(ui) {
+            // List rows draw their own icon and text gutters.
+            egui::Margin::symmetric(0, 4)
+        } else if nested_inspector_header(ui) {
             egui::Margin {
                 left: 18,
                 right: 4,
@@ -7496,7 +7555,7 @@ fn inspector_section_styled<R>(
         } else {
             egui::Margin::symmetric(4, 0)
         };
-        let natural_rect = inspector_header_rect(ui);
+        let natural_rect = inspector_header_rect(ui, flush);
         let body = |ui: &mut egui::Ui| {
             egui::Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
                 if let Some(height) = fill_height {

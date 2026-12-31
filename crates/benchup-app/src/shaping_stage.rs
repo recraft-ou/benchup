@@ -55,6 +55,7 @@ impl ShapingLists {
                 parent,
                 parent.is_none().then_some(id),
                 settings.profile as u8,
+                settings.bit.as_ref().map(|bit| serde_json::to_string(bit).unwrap_or_default()),
                 settings.width.to_bits(),
                 settings.depth.to_bits(),
                 settings.offset.to_bits(),
@@ -215,7 +216,7 @@ impl SectionContents<ShapingSection> for BenchUpApp {
         (section == ShapingSection::Editor)
             .then(|| self.shaping_feature())
             .flatten()
-            .map(|(_, settings)| router::shaping_feature_title(settings, self.doc.display.units))
+            .map(|(_, settings)| router::shaping_feature_title(&settings, self.doc.display.units))
     }
 
     fn sidebar_list(&self, section: ShapingSection) -> Option<sidebar::SidebarList<Self>> {
@@ -350,7 +351,7 @@ impl BenchUpApp {
             let detail = parent
                 .and_then(|parent| model.objects.get(&parent))
                 .map_or_else(|| edge.clone(), |piece| format!("{} · {edge}", piece.name));
-            let profile = router::shaping_feature_title(*settings, self.doc.display.units);
+            let profile = router::shaping_feature_title(settings, self.doc.display.units);
             if !query.is_empty()
                 && !format!("{profile} {detail}")
                     .to_lowercase()
@@ -386,12 +387,16 @@ impl BenchUpApp {
                         egui::pos2(row.rect.left() + 19., row.rect.center().y),
                         Vec2::splat(15.),
                     );
-                    router::profile_tile_icon(
-                        ui.painter(),
-                        icon,
-                        settings.profile,
-                        workshop_controls::muted(ui),
-                    );
+                    if settings.bit.is_some() {
+                        router::library::section(ui, icon.expand(3.), settings);
+                    } else {
+                        router::profile_tile_icon(
+                            ui.painter(),
+                            icon,
+                            settings.profile,
+                            workshop_controls::muted(ui),
+                        );
+                    }
                     row
                 })
                 .inner;

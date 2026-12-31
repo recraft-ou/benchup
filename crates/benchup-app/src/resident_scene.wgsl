@@ -39,8 +39,13 @@ fn interaction_state(pair: vec2<u32>) -> u32 {
     let own=slot_state(pair.y);
     var state=owner|own;
     if camera.interaction.x != 0u && camera.interaction.x == pair.y {state|=2u;}
-    if (state&8u)!=0u {state|=2u;}
+    if (state&8u)!=0u && !checking_design() {state|=2u;}
     return state;
+}
+// In Checks the outliner bit means an open issue. Only an explicit
+// inspection sets the selection bit. Neither changes the retained geometry.
+fn checking_design() -> bool {
+    return (camera.interaction.w & 16u) != 0u;
 }
 fn solid_sidebar_hover(state: u32) -> bool {
     return (camera.interaction.w & 8u) != 0u && (state & 8u) != 0u;
@@ -125,7 +130,14 @@ fn surface_vertex(position: vec3<f32>, normal: vec3<f32>, anchor: vec3<f32>, col
     var surface=finish;
     let role = joint_role_color(interaction.x);
     let tint = select(1.0, 0.22, any(finish != vec4<f32>(0.0)));
-    if (state&4u)==0u && (state&8u)==0u {
+    if checking_design() && (state&8u)!=0u {
+        if (state&1u)!=0u {
+            let amount = select(0.48, 0.66, (state&2u)!=0u);
+            material=vec4<f32>(mix(color.rgb, camera.face_selected.rgb, amount), color.a);
+        } else if (state&2u)!=0u {
+            material=vec4<f32>(mix(color.rgb, camera.edge_hovered.rgb, 0.32), color.a);
+        }
+    } else if (state&4u)==0u && (state&8u)==0u {
         material=camera.face_inactive;
         surface=vec4<f32>(0.0);
     } else if (state&32u)!=0u {
@@ -271,12 +283,16 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     let state=interaction_state(interaction);
     let wireframe = width == -3.0;
     var output: Output;
-    let stroke_active=(state&35u)!=0u;
+    let stroke_active=(state&35u)!=0u || (checking_design() && (state&8u)!=0u);
     let solid_hover=solid_sidebar_hover(state);
     let outside=camera.interaction.y!=0u && (state&4u)==0u && !solid_hover;
     let role = joint_role_color(interaction.x);
+    let review=checking_design() && (state&8u)!=0u && !wireframe;
+    let focused=review && (state&1u)!=0u;
+    let pointed=review && (state&2u)!=0u;
     var edge_color=color;
-    if outside {edge_color=camera.edge_muted;}
+    if review {edge_color=select(camera.edge_hovered,camera.edge_selected,focused);}
+    else if outside {edge_color=camera.edge_muted;}
     else if (state&4u)==0u && (state&8u)==0u {edge_color=camera.edge_inactive;}
     else if (state&32u)!=0u {edge_color=vec4<f32>(220.0/255.0,91.0/255.0,76.0/255.0,1.0);}
     else if solid_hover {edge_color=camera.edge_hovered;}
@@ -318,7 +334,8 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     let normal = normalize(vec2<f32>(-screen_delta.y,screen_delta.x));
     let fringe = (abs(normal.x) + abs(normal.y)) / camera.viewport.z;
     let normal_width = select(abs(width), 1.1, role.a > 0.0 && width >= 0.0);
-    let stroke_width=select(select(normal_width,select(3.0,6.0,width == 5.0),stroke_active),1.0,outside && !wireframe);
+    let base_width=select(select(normal_width,select(3.0,6.0,width == 5.0),stroke_active),1.0,outside && !wireframe);
+    let stroke_width=select(base_width,select(select(2.25,3.0,pointed),3.5,focused),review);
     let radius = (stroke_width + fringe) * 0.5;
     let offsets = array<vec2<f32>,12>(
         vec2<f32>(0.0,1.0),vec2<f32>(0.0,0.0),vec2<f32>(1.0,1.0),
@@ -344,7 +361,11 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     output.position = vec4<f32>(clip.xy + offset * clip.w,biased * clip.w,clip.w);
     // Carry screen distances times clip w for perspective-correct dot spacing
     // on both WebGL and WebGPU. The midpoint always gets a dot.
-    if width == 5.0 && !outside {
+    if review && !focused && !pointed {
+        // Center the dash so short edges always have ink and reversing an
+        // edge doesn't change its phase. Distances are in viewport points.
+        output.pattern = vec3<f32>((selector.x - 0.5) * length(screen_delta), 0.0, -1.0) * clip.w;
+    } else if width == 5.0 && !outside && !review {
         output.pattern = vec3<f32>((selector.x - 0.5) * length(screen_delta),
             selector.y * radius, 1.0) * clip.w;
     }
@@ -355,7 +376,12 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
 fn coverage(input: Output) -> f32 {
     let gradient = max(fwidth(input.lateral),0.0001);
     let peak = min(1.0,2.0/gradient-1.0);
-    return clamp((1.0-abs(input.lateral))/gradient,0.0,peak);
+    let amount = clamp((1.0-abs(input.lateral))/gradient,0.0,peak);
+    if input.pattern.z < 0.0 {
+        let distance = abs(fract(input.pattern.x * input.position.w / 14.0 + 0.5) - 0.5) * 14.0;
+        return amount * (1.0 - smoothstep(3.0, 4.0, distance));
+    }
+    return amount;
 }
 @fragment
 fn fragment_main(input: Output) -> @location(0) vec4<f32> {

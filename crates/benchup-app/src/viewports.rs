@@ -406,6 +406,11 @@ impl BenchUpApp {
         }
         let notice = self.paint_viewport_notice(ui, rect, view_bar);
         let top_overlays = notice.map_or(view_bar, |notice| view_bar.union(notice));
+        if self.main_section == MainSection::Design && self.gpu_ready {
+            let mut warning_area = rect;
+            warning_area.min.y = top_overlays.bottom();
+            self.paint_joinery(&ui.painter().with_clip_rect(rect), warning_area);
+        }
         self.paint_sketch_feedback(ui, rect, top_overlays);
         self.paint_shared_presence(ui, rect);
         self.paint_compass(ui, &response);

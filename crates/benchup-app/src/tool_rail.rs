@@ -95,6 +95,7 @@ impl MainSection {
 impl BenchUpApp {
     fn tool_rail_width(&self) -> f32 {
         match self.main_section {
+            MainSection::Design if self.checking_design() => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
             MainSection::Shaping => Self::rail_width(NAVIGATION_TOOLS.len() + 3, 1),
             MainSection::Joinery => Self::rail_width(NAVIGATION_TOOLS.len(), 0),
             MainSection::Assembly => Self::rail_width(assembly_stage::NAVIGATION_TOOLS.len(), 0),
@@ -135,7 +136,7 @@ impl BenchUpApp {
 
     pub(super) fn tool_rail(&mut self, ui: &mut egui::Ui, viewport: Rect) -> Option<Rect> {
         let rect = self.tool_rail_rect(viewport)?;
-        let navigation = self.main_section.has_navigation_rail();
+        let navigation = self.main_section.has_navigation_rail() || self.checking_design();
         let overflow = rect.width() < self.tool_rail_width();
         let inspecting = self.design_exploded();
         let enabled = ui.is_enabled() && self.gesture.is_none() && self.section_drag.is_none();
@@ -161,6 +162,7 @@ impl BenchUpApp {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing = egui::vec2(ITEM_GAP, 0.);
                         let scroll_key = match self.main_section {
+                            MainSection::Design if self.checking_design() => "checks/rail",
                             MainSection::Joinery => "joinery_stage/rail",
                             MainSection::Shaping => "shaping/rail",
                             MainSection::Assembly => "assembly/rail",
@@ -541,15 +543,21 @@ impl BenchUpApp {
         let content_left = ui.cursor().left();
         let selection = ui.painter().add(egui::Shape::Noop);
         let shaping = self.main_section == MainSection::Shaping;
+        let checks = self.checking_design();
         let assembly = self.main_section == MainSection::Assembly;
         let current = if assembly {
             RailItem::Tool(self.assembly.navigation().unwrap_or(Tool::Select))
+        } else if checks {
+            RailItem::Tool(if self.checks.options.orbit { Tool::Orbit } else { Tool::Select })
         } else if self.drilling() {
             RailItem::Drill
         } else {
             self.shaping_brush_profile().map_or(RailItem::Tool(self.tool), RailItem::Profile)
         };
-        let profile_choice = if router::SHAPING_PROFILES.contains(&self.router.settings.profile) {
+        let saved = self.router.library.saved.len();
+        let profile_choice = if self.router.settings.bit.is_some() {
+            Profile::Library
+        } else if router::SHAPING_PROFILES.contains(&self.router.settings.profile) {
             self.router.settings.profile
         } else {
             router::SHAPING_PROFILES[0]
@@ -579,21 +587,42 @@ impl BenchUpApp {
                 }
                 RailItem::Profile(profile) => {
                     Self::flyout_arrow(ui, rect, color);
-                    let current = self.shaping_brush_profile();
-                    Self::rail_flyout(ui, &response, false, router::SHAPING_PROFILES.len(), |ui| {
-                        if let Some(choice) = router::profile_menu_items(ui, current) {
-                            self.choose_shaping_profile(choice, ui.ctx());
+                    let rows = router::SHAPING_PROFILES.len() + saved + usize::from(saved != 0);
+                    Self::rail_flyout(ui, &response, false, rows, |ui| {
+                        if let Some(choice) = router::profile_menu_items(ui, self.shaping_brush_profile()) {
+                            self.arm_shaping_brush(choice);
                             ui.close();
+                        }
+                        if saved > 0 {
+                            ui.separator();
+                        }
+                        let selected = self.router.library.matching(&self.router.settings);
+                        for i in 0..saved {
+                            let s = &self.router.library.saved[i];
+                            let icon = egui::Atom::paint(Vec2::splat(ui.spacing().icon_width), |ui, a| {
+                                router::library::section(ui, a.rect, s);
+                            });
+                            let item = egui::Button::new((icon, router::library::name(s)))
+                                .gap(ui.spacing().icon_spacing)
+                                .selected(active && selected == Some(i));
+                            if ui.add(item).menu_activated() {
+                                self.arm_saved_profile(i);
+                                ui.close();
+                            }
                         }
                     });
                     if self.doc.display.tool_tooltips {
                         response.clone().on_hover_ui(|ui| {
-                            ui.text_strong(profile.label());
+                            ui.text_strong(if profile == Profile::Library {
+                                router::library::name(&self.router.settings)
+                            } else {
+                                profile.label()
+                            });
                             ui.text_label(tr!("shaping.apply_profile"));
                         });
                     }
                     if response.clicked() {
-                        self.choose_shaping_profile(profile, ui.ctx());
+                        self.arm_shaping_brush(profile);
                     }
                 }
                 RailItem::Tool(tool) => {
@@ -601,6 +630,8 @@ impl BenchUpApp {
                         if assembly {
                             self.assembly_navigation(tool);
                             ui.ctx().request_repaint();
+                        } else if checks {
+                            self.checks.options.orbit = tool == Tool::Orbit;
                         } else {
                             self.set_tool(tool);
                         }
@@ -676,6 +707,7 @@ impl BenchUpApp {
             color,
             |painter, icon| match item {
                 RailItem::Drill => drill::drill_icon(painter, icon, color),
+                RailItem::Profile(Profile::Library) => router::library::section(ui, icon, &self.router.settings),
                 RailItem::Profile(profile) => router::profile_tile_icon(painter, icon, profile, color),
                 // The group shows its open tool once that tool is in use.
                 RailItem::Tool(_) if group == Some(GroupKind::Advanced) && !active => {

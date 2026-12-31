@@ -10,6 +10,10 @@ struct Params {
 }
 @group(0) @binding(0) var<uniform> view: Params;
 
+// Matches PreviewLayer::Profile. Bits 3–5 mark cut edges in this layer
+// and are unrelated to hardware, motion or the motion path.
+const PROFILE_LAYER: u32 = 5u;
+
 struct Out {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -29,11 +33,12 @@ struct Out {
                    @location(7) direction: vec3<f32>, @location(8) exploded: vec3<f32>,
                    @location(9) selected: u32, @builtin(vertex_index) index: u32) -> Out {
     var out: Out;
-    let world = select(vec4(p,1.), view.pose * vec4(p,1.), (edges & 8u) != 0u);
+    let world = select(vec4(p,1.), view.pose * vec4(p,1.), view.flags.w != PROFILE_LAYER && (edges & 8u) != 0u);
     out.position = view.matrix * world;
     if view.flags.w == 0u {
         out.position = view.matrix * vec4(mix(p, exploded, bitcast<f32>(view.flags.x)), 1.);
     }
+    if view.flags.w == PROFILE_LAYER { out.position.z *= 0.001; }
     out.selected = selected;
     if (edges & 32u) != 0u && view.flags.w < 2u { out.position = vec4(2.,2.,2.,1.); }
     // Hide the lid without discarding the retained scene or changing its bounds.
@@ -62,7 +67,7 @@ struct Out {
     var base = select(vec3(0.96,0.86,0.72), vec3(0.81,0.70,0.55), dark);
     if in.selected != 0u { base = vec3(1.,0.41,0.30); }
     if in.part == view.flags.y { base = vec3(0.24,0.82,0.89); }
-    if view.flags.w != 0u {
+    if view.flags.w != 0u && view.flags.w != PROFILE_LAYER {
         let board_face = (in.edges & (16u | 32u | 64u | 128u | 256u)) == 0u;
         let toward_eye = view.eye.xyz - view.eye.w * in.world;
         let n = select(normal, -normal, dot(normal,toward_eye) < 0.);
@@ -96,6 +101,17 @@ struct Out {
     let normal_weight = select(1.,view.background.w,view.flags.w!=0u);
     let weight = select(normal_weight,max(normal_weight,2. * view.light.w),hovered);
     let fill = smoothstep(0.,max(0.95,weight*0.8),distance);
+    if view.flags.w == PROFILE_LAYER {
+        base = select(vec3(0.96,0.83,0.67), vec3(0.86,0.61,0.37), in.part == 1u);
+        let wood = select(in.world.xy, in.world.yx, in.part == 1u);
+        let phase = (wood.x + in.world.z * 0.8) * 170. + 1.6 * sin(wood.y * 6. + wood.x * 14.);
+        let grain = 0.033 * sin(phase) + 0.019 * sin(phase * 2.3);
+        let color = mix(base * 0.42,base * (light + grain),fill);
+        let cut = (vec3(in.edges) & vec3(8u,16u,32u)) != vec3(0u);
+        let rim = select(vec3(10.),dist,cut);
+        let accent = 1. - smoothstep(0.65,1.7,min(rim.x,min(rim.y,rim.z)));
+        return vec4(mix(color,vec3(0.85,0.24,0.18),select(0.,accent,in.part == view.flags.y)),1.);
+    }
     let board = (in.edges & (16u | 32u | 64u | 128u | 256u)) == 0u;
     if board && (view.style.y != 0u || view.style.z == 4u) && distance > 1. {
         // Screen-door transparency keeps the hardware and rear edges visible in one depth pass.

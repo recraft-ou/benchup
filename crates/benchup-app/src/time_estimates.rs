@@ -151,6 +151,7 @@ fn router_rows(model: &Model) -> Vec<RouterRow> {
     }
     Profile::ALL
         .into_iter()
+        .chain([Profile::Library])
         .filter_map(|profile| {
             let &(count, meters) = totals.get(&(profile as u8))?;
             Some(RouterRow {

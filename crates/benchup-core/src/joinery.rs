@@ -134,6 +134,10 @@ pub struct JointSettings {
     pub tenon_length: Option<f64>,
     pub mortise_extra_depth: f64,
     pub mitred: bool,
+    /// Bevel the opposite edge of the tenon when the mating rail approaches
+    /// from the other side of the receiver.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reverse_mitre: bool,
     pub haunched: bool,
     pub pegged: bool,
     pub fingers: u32,
@@ -182,6 +186,7 @@ impl Default for JointSettings {
             tenon_length: None,
             mortise_extra_depth: 0.,
             mitred: false,
+            reverse_mitre: false,
             haunched: false,
             pegged: false,
             fingers: 4,
@@ -836,7 +841,7 @@ impl Model {
                     let bevel = h[u] - l[u];
                     if bevel >= h[d] - l[d] - EPS { return Err(tr!("joinery.mitre_exceeds")); }
                     for (p, far) in points.iter_mut().zip(distal) {
-                        if far && (p[u] - h[u]).abs() < EPS { p[d] += if forward { -bevel } else { bevel }; }
+                        if far && (p[u] - if settings.reverse_mitre { l[u] } else { h[u] }).abs() < EPS { p[d] += if forward { -bevel } else { bevel }; }
                     }
                 }
                 profiles.push(prism(points.map(|p| stock_frame.world(p)), frame)?);

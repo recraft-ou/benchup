@@ -475,7 +475,15 @@ impl BenchUpApp {
         });
     }
 
+    // Only a fresh project overrides the saved Design subview. Opening a
+    // saved document can still resume Checks with its existing preferences.
+    pub(super) fn start_in_parts(&mut self, ctx: &egui::Context) {
+        self.switch_section_selection(MainSection::Design, false, ctx);
+        self.checks.options.active = false;
+    }
+
     pub(super) fn open_template(&mut self, mut doc: Document, name: &str, ctx: &egui::Context) {
+        self.start_in_parts(ctx);
         doc.name = name.into();
         doc.camera.projection = benchup_core::Projection::Perspective;
         doc.display = self.doc.display.clone();

@@ -231,7 +231,7 @@ fn cove_routes_around_wine_rack_corner_in_either_order() {
         let mut source = stock.clone();
         let mut previous_volume = joined_volume;
         for edge in edges {
-            source.routes.insert(edge, cove);
+            source.routes.insert(edge, cove.clone());
             let machined = evaluation.evaluate(&source);
             assert!(machined.errors.is_empty(), "Edge {edge}: {:?}", machined.errors);
             machined.model.validate().unwrap();

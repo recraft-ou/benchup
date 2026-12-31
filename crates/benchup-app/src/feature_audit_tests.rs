@@ -30,6 +30,8 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
                 "grain_direction" => "grain_direction",
                 "move_wireframe" => "move_wireframe",
                 "design_exploded" => "design_exploded",
+                "check_markers" => "check_markers",
+                "check_x_ray" => "check_x_ray",
                 "joinery_exploded" => "joinery_exploded",
                 "cnc_exploded" => "cnc_exploded",
                 "cnc_labels" => "cnc_labels",
@@ -198,6 +200,12 @@ pub(super) fn render_workspace(name: &str) -> BenchUpApp {
     app.doc.camera.target = DVec3::new(1., 0., 1.);
     app.doc.camera.distance = 22.;
     match case.key {
+        "check_markers" | "check_x_ray" => {
+            // Use a real set of findings and overlapping boards for both states.
+            app.doc.model = benchup_core::design_checks::hall_bench().unwrap();
+            app.doc.camera.fit(app.doc.model.bounds(), DVec2::new(800., 900.));
+            app.open_design_checks();
+        }
         "joinery_exploded" | "wood_joinery" => {
             app.doc.model = Model::default();
             let a = ui_solid_box(&mut app.doc.model, DVec3::ZERO, DVec3::new(0.3, 0.1, 0.04));

@@ -32,6 +32,8 @@ impl FaceStyle {
 #[serde(default)]
 pub struct DisplaySettings {
     pub design_exploded: bool,
+    pub check_markers: bool,
+    pub check_x_ray: bool,
     pub joinery_exploded: bool,
     pub cnc_exploded: bool,
     pub cnc_labels: bool,
@@ -114,6 +116,8 @@ impl Default for DisplaySettings {
     fn default() -> Self {
         Self {
             design_exploded: false,
+            check_markers: true,
+            check_x_ray: false,
             joinery_exploded: false,
             cnc_exploded: false,
             cnc_labels: true,

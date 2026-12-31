@@ -67,6 +67,7 @@ pub(crate) enum PreviewLayer {
     Boards = 2,
     Product = 3,
     Fitting = 4,
+    Profile = 5,
 }
 impl PreviewLayer {
     fn projection(self, view: &CameraView) -> glam::DMat4 {
@@ -77,6 +78,13 @@ impl PreviewLayer {
             * glam::DMat4::from_scale(DVec3::new(1., 1., 1e-5))
             * view.matrix()
     }
+}
+
+pub(crate) struct ProfileTriangle {
+    pub vertices: [DVec3; 3],
+    pub part: u32,
+    // Three bits for visible edges, three for highlighted cut edges.
+    pub outline: u32,
 }
 
 pub(crate) struct Assembly {
@@ -314,6 +322,31 @@ impl Assembly {
         })
     }
 
+    pub(crate) fn profile(triangles: Vec<ProfileTriangle>) -> Arc<Self> {
+        let points = triangles
+            .into_iter()
+            .flat_map(|t| {
+                t.vertices.map(|p| Point {
+                    xyz: p.as_vec3().to_array(),
+                    part: t.part,
+                    outline: t.outline,
+                    ..bytemuck::Zeroable::zeroed()
+                })
+            })
+            .collect();
+        Arc::new(Self {
+            center: DVec3::ZERO,
+            radius: 1.,
+            fitting_bits: Default::default(),
+            spread: 1.,
+            selected: OnceLock::new(),
+            points,
+            bodies: Vec::new(),
+            buffer: OnceLock::new(),
+            uniform: OnceLock::new(),
+        })
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.points.is_empty()
     }
@@ -508,6 +541,22 @@ impl Assembly {
         };
         self.submit(ui, rect, params, selected);
     }
+
+    pub(crate) fn paint_profile(
+        self: &Arc<Self>,
+        ui: &egui::Ui,
+        rect: Rect,
+        view: &CameraView,
+        active: u32,
+    ) {
+        let params = Params {
+            matrix: view.matrix().as_mat4().to_cols_array(),
+            flags: [0, active, 0, PreviewLayer::Profile as u32],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        self.submit(ui, rect, params, Vec::new());
+    }
+
     pub(crate) fn paint_pose(
         self: &Arc<Self>,
         ui: &egui::Ui,

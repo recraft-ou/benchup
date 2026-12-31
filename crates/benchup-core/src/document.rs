@@ -87,6 +87,8 @@ pub struct Model {
     pub relations: BTreeMap<u64, crate::EdgeRelation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
     pub plan_progress: BTreeMap<PlanStep, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
+    pub design_reviews: BTreeMap<String, crate::design_checks::Review>,
     #[serde(default, deserialize_with = "deserialize_map_or_empty_sequence")]
     pub guides: BTreeMap<u64, crate::ConstructionGuide>,
     #[serde(default)]
@@ -261,7 +263,7 @@ impl Model {
             let second = self.insert_edge(vertex, edge.b);
             drawing_edges.extend([first, second]);
             if let Some(settings) = self.routes.remove(&edge.id) {
-                self.routes.insert(first, settings);
+                self.routes.insert(first, settings.clone());
                 self.routes.insert(second, settings);
             }
         }

@@ -1563,11 +1563,12 @@ mod tests {
 
     #[test]
     fn sidebar_list_search_matches_across_design_joinery_and_shaping() {
-        use crate::app::{joinery_stage::JoinerySection, shaping_stage::ShapingSection};
+        use crate::app::{design_checks::Section as CheckSection, joinery_stage::JoinerySection, shaping_stage::ShapingSection};
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             let mut expected = None;
             for (stage, id, hint) in [
                 (MainSection::Design, OUTLINER_SEARCH_ID, tr!("design.find_part")),
+                (MainSection::Design, "checks/search", tr!("checks.find")),
                 (MainSection::Joinery, "joinery_stage/search", tr!("joinery.find_joint")),
                 (MainSection::Shaping, shaping_stage::ROUTES_SEARCH_ID, tr!("shaping.search_routes")),
             ] {
@@ -1580,6 +1581,7 @@ mod tests {
                 let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
                     let pos = ui.cursor().min;
                     header = match stage {
+                        MainSection::Design if id == "checks/search" => section_panel(ui, &mut app, CheckSection::Findings, pos, 360., None, false),
                         MainSection::Design => section_panel(ui, &mut app, InspectorSection::Outliner, pos, 360., None, false),
                         MainSection::Joinery => section_panel(ui, &mut app, JoinerySection::Joints, pos, 360., None, false),
                         MainSection::Shaping => section_panel(ui, &mut app, ShapingSection::Routes, pos, 360., None, false),

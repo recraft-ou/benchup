@@ -453,7 +453,7 @@ impl Model {
                 .filter(|(edge, _)| ids.contains(edge) && self.route_board(**edge).is_none_or(|board| {
                     self.objects[&board].entities.is_subset(&ids)
                 }))
-                .map(|(&edge, &settings)| (edge, settings))
+                .map(|(&edge, settings)| (edge, settings.clone()))
                 .collect(),
             routing_appearance: self.routing_appearance.subset(&ids),
             edges: subset(&self.edges, &ids),
@@ -677,9 +677,9 @@ impl Model {
                 self.drill_patterns.insert(leader, crate::drill::Pattern { members, ..pattern.clone() });
             }
         }
-        for (&edge, &settings) in &source.routes {
+        for (&edge, settings) in &source.routes {
             if let Some(&id) = ids.get(&edge) {
-                self.routes.insert(id, settings);
+                self.routes.insert(id, settings.clone());
             }
         }
         for connection in source.connections.values() {

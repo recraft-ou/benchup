@@ -273,6 +273,9 @@ impl BenchUpApp {
         doc.display.grain_direction = self.design_view_defaults()
             .map_or(self.doc.display.grain_direction, |view| view.grain_direction);
         doc.display.design_exploded = self.doc.display.design_exploded;
+        doc.display.check_markers = self.doc.display.check_markers;
+        doc.display.check_x_ray = self.doc.display.check_x_ray;
+        self.checks.reset_project();
         doc.display.router_preview = self.doc.display.router_preview;
         doc.display.environment_horizon = self.doc.display.environment_horizon;
         doc.display.ground_shadow = self.doc.display.ground_shadow;

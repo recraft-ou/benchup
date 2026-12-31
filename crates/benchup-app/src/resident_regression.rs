@@ -20,7 +20,7 @@ impl SceneCache {
             hidden_wireframes: Default::default(),
             hover: None,
             outliner_hover: Default::default(),
-            solid_sidebar_hover: false,
+            solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(),
             erasing: Default::default(),
             reference_bounds: None,
         };
@@ -139,7 +139,7 @@ impl SceneCache {
                 hidden_wireframes: Default::default(),
                 hover: None,
                 outliner_hover: Default::default(),
-                solid_sidebar_hover: false,
+                solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(),
                 erasing: Default::default(),
                 reference_bounds: None,
             };

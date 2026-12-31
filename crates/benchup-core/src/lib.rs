@@ -12,6 +12,7 @@ pub mod annotations;
 pub mod camera;
 mod csg;
 pub mod display;
+pub mod design_checks;
 pub mod document;
 pub mod cnc_plan;
 mod drawing_parts;
