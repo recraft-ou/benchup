@@ -1,6 +1,6 @@
 # BenchUp
 
-![BenchUp editor screenshot](assets/screenshots/benchup.jpg)
+[![Watch BenchUp in 30 seconds — 3D furniture design, constraints, joinery, assembly and CNC](site/media/benchup-demo.jpg)](https://zerobuck3d.github.io/benchup/media/benchup-demo.mp4)
 
 [![Try BenchUp in your browser](https://img.shields.io/badge/Try_BenchUp_in_your_browser-d63b32?style=for-the-badge)](https://zerobuck3d.github.io/benchup/play/)
 
@@ -316,7 +316,7 @@ Serve the resulting `dist/` directory with a static web server. Use HTTPS for We
 
 ## Development and verification
 
-Refresh the README screenshot from an existing desktop executable:
+Refresh the editor screenshot from an existing desktop executable:
 
 ```sh
 python3 -B scripts/capture_readme_desktop.py
@@ -328,11 +328,11 @@ release and debug output directories; `--binary /path/to/benchup-app` selects on
 explicitly. It launches the desktop app in an isolated temporary profile, loads
 [`assets/examples/Example.bup`](assets/examples/Example.bup) with its saved
 camera and display settings, dismisses open dialogs and popups, captures the
-settled window at 1920 × 1080, and updates `assets/screenshots/benchup.jpg` and its
-README link. Visually verify that no modal remains open before using the image.
-When refreshing the screenshot, update the landing page and its social preview
-references to the same capture.
-It never compiles the app, runs tests, or starts benchmarks. The screenshot
+settled window at 1920 × 1080, and updates `assets/screenshots/benchup.jpg`.
+Verify that no modal remains open and update the screenshot dimensions in
+the landing page’s structured data. The README and landing page share the
+[video and poster](site/media/) independently of this screenshot.
+The capture script never compiles the app, runs tests, or starts benchmarks. The screenshot
 reflects the existing executable; a missing executable is reported without
 building one.
 

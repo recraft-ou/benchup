@@ -6,7 +6,6 @@ import ctypes.util
 import io
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -192,17 +191,6 @@ def main():
                     temporary = destination.with_suffix(".jpg.tmp")
                     image.save(temporary, format="JPEG", quality=92)
                     temporary.replace(destination)
-                    readme = ROOT / "README.md"
-                    text = readme.read_text()
-                    link = "![BenchUp editor screenshot](assets/screenshots/benchup.jpg)"
-                    if re.search(r"!\[BenchUp editor screenshot\]\([^)]*\)", text):
-                        updated = re.sub(r"!\[BenchUp editor screenshot\]\([^)]*\)", link, text)
-                    else:
-                        updated = text.replace("# BenchUp\n", f"# BenchUp\n\n{link}\n", 1)
-                    if link not in updated:
-                        raise RuntimeError("README title not found.")
-                    if updated != text:
-                        readme.write_text(updated)
                     print(f"Captured desktop app at {WIDTH} × {HEIGHT}: {destination}\nExecutable: {binary}")
                 except Exception as error:
                     log.flush()
