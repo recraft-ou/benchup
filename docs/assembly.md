@@ -2,12 +2,12 @@
 
 [Documentation](README.md) · [Controls](controls.md)
 
-Open **Assembly** with **4**. In an empty project, choose **Insert sample cabinet** to try a hinged door, three sliding drawers, pulls and shelf pins. In the sample, the door pull reaches the side wall before the hinges reach full travel.
+Press **4** to open **Assembly**. A blank project opens with an empty viewport. Create parts in **Design**, then return to **Assembly** to fit hardware.
 
 ## Add, edit and remove assemblies
 
 - **In project** lists each saved assembly, including separate rows for a handle and hinges attached to the same lid. The hardware total, linked hole count and CSV reflect saved fittings.
-- Select a board and choose **Add assembly**. Choose a handle, square knob or hinges, or set up a door, drawer or shelf. The **+** in the header opens the searchable library. Both paths open the same three-step dialog. You can click a step title to navigate. **Add assembly** in **Placement** saves the assembly and its linked holes together. It appears immediately under **In project**. **Cancel** leaves the project unchanged.
+- Choose **+** beside **Assemblies** to open the searchable library. Choose a handle, square knob or hinges, or set up a door, drawer or shelf. You can click a step title to navigate. **Add assembly** in **Placement** saves the assembly and its linked holes together. It appears immediately under **In project**. **Cancel** leaves the project unchanged.
 - Choose **Edit** on a saved row to open **Placement** with its current settings. Click **Model** or **Parts** to change the product or boards. Choose **Apply** to update that assembly and its linked holes, or **Cancel** to leave the project unchanged.
 - Choose **Remove** on a saved row. Review the hardware, linked holes and motion that will be removed. Choose **Remove from project** to confirm. The wood and other assemblies stay in place. Use **Undo** to restore the assembly.
 
@@ -15,7 +15,7 @@ Use **Hardware** and **Drilling** above the viewport to switch between the model
 
 ## Open a lid vertically
 
-Open **Box with lid**, press **4** and choose **Add assembly → Lift a lid**. In your own project, select a horizontal board first.
+Open **Box with lid**, press **4** and choose **+** beside **Assemblies**, then **Lift a lid**. In your own project, select a horizontal board first.
 
 1. In **Model**, choose a hinge.
 2. In **Parts**, check the lid and select the fixed panel directly below the desired hinge edge. Hover over a wall or its card to identify it. Selecting the back panel lifts the front of the lid.
@@ -71,4 +71,4 @@ Choose the door or a drawer in **Assemblies**, then choose **Test motion**. Pres
 
 Playback stops at the first detected contact. The check samples visible board and pull bounds every half degree or half millimetre. Shaped parts may trigger early warnings. Fine features, other hardware and simultaneous motions may be missed. Test clearances with the actual parts.
 
-For the sample door, choose **Fit 90° restrictors** to apply a shorter swing and add one clip per hinge. The hardware CSV combines identical products at the same price and counts slides by the pair. In Assembly, open the project menu and choose **File → Export → Export hardware CSV**. Review costs in Estimate. Only saved fittings on visible parts contribute to the totals.
+For a hinged door, choose **Fit 90° restrictors** to apply a shorter swing and add one clip per hinge. The hardware CSV combines identical products at the same price and counts slides by the pair. In Assembly, open the project menu and choose **File → Export → Export hardware CSV**. Review costs in Estimate. Only saved fittings on visible parts contribute to the totals.

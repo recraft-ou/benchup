@@ -134,48 +134,6 @@ fn annotations(ui: &egui::Ui, rect: Rect, a: &State, view: &benchup_core::Camera
             );
         }
     }
-    if a.options.mode == Mode::Motion
-        && a.contact().is_some()
-        && a.position >= a.end() - 0.01
-        && let Some(b) = sc.obstacle
-        && sc.stop.is_some_and(|(_, id)| !sc.ids.contains(&id))
-    {
-        let x = b.hi.x;
-        let mut outline: Vec<_> = [
-            DVec3::new(x, b.lo.y, b.lo.z),
-            DVec3::new(x, b.hi.y, b.lo.z),
-            DVec3::new(x, b.hi.y, b.hi.z),
-            DVec3::new(x, b.lo.y, b.hi.z),
-        ]
-        .into_iter()
-        .filter_map(project)
-        .collect();
-        if outline.len() == 4 {
-            p.add(egui::Shape::convex_polygon(
-                outline.clone(),
-                c.accent.gamma_multiply(0.07),
-                Stroke::NONE,
-            ));
-            outline.push(outline[0]);
-            p.extend(egui::Shape::dashed_line(
-                &outline,
-                Stroke::new(1., c.accent),
-                5.,
-                4.,
-            ));
-        }
-        if let Some(pull) = sc.pull
-            && let Some(pt) = project(pose.transform_point3(pull.center()))
-        {
-            let center = pos2(
-                (pt.x - 10.).clamp(rect.left() + 65., rect.right() - 65.),
-                pt.y - 45.,
-            );
-            p.line_segment([pt, center], Stroke::new(1., c.accent));
-            dot(&p, pt, &c);
-            tag(&p, center, tr!("assembly.walllabel"), &c, true);
-        }
-    }
 }
 
 // Keep the original grab point and the board's pose for the entire gesture.

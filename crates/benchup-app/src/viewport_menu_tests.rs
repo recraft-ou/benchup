@@ -896,6 +896,28 @@ fn start_assembly_from_header(h: &mut Harness, family: &str) {
 }
 
 #[test]
+fn assembly_stage_blank_project_has_an_interactive_viewport() {
+    let mut h = Harness::new();
+    let before = h.app.doc.model.clone();
+    assert!(before.objects.is_empty());
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    h.frame(vec![], Modifiers::NONE);
+    let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    h.click(rail.center());
+    assert_eq!(h.app.assembly.navigation(), Some(Tool::Orbit));
+    let camera = h.app.doc.camera.clone();
+    let start = h.app.viewport.center();
+    let end = start + egui::vec2(80., 20.);
+    h.pointer(start, PointerButton::Primary, true, false);
+    h.frame(vec![Event::PointerMoved(start.lerp(end, 0.5))], Modifiers::NONE);
+    h.frame(vec![Event::PointerMoved(end)], Modifiers::NONE);
+    h.pointer(end, PointerButton::Primary, false, false);
+    assert_ne!(h.app.doc.camera, camera);
+    assert_eq!(h.app.doc.model, before);
+}
+
+#[test]
 fn assembly_stage_empty_inspector_returns_when_a_new_assembly_is_cancelled() {
     let mut h = Harness::new();
     h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/box.bup")).unwrap();

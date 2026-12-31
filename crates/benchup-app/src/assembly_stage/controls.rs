@@ -527,20 +527,13 @@ fn clearance(ui: &mut egui::Ui, a: &State) {
 }
 fn conflict_label(a: &State, m: &Model) -> Option<String> {
     let (n, id) = a.contact()?;
-    if a.draft.kind == Hinge
-        && name(m, id) == tr!("assembly.wall")
-        && a.scene.as_ref()?.pull.is_some()
-    {
-        Some(tr!("assembly.wallhit", n.round() as i32))
-    } else {
-        Some(format!(
-            "{} · {:.1}{} · {}",
-            tr!("assembly.contact"),
-            n,
-            unit(&a.draft),
-            name(m, id)
-        ))
-    }
+    Some(format!(
+        "{} · {:.1}{} · {}",
+        tr!("assembly.contact"),
+        n,
+        unit(&a.draft),
+        name(m, id)
+    ))
 }
 impl SectionContents<Section> for BenchUpApp {
     fn stage_sidebars_open(&self) -> bool {
