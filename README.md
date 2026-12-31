@@ -154,6 +154,10 @@ The application depends on these crates, so UI edits reuse their compiled
 artifacts. The native reader compiles C/C++ files in parallel and no
 longer rebuilds when application server or update configuration changes.
 
+### Record a demo video
+
+On Linux, run `scripts/video/setup.sh` once, then `scripts/video/render` to record a French walkthrough of an existing web build in `dist/`. The film and diagnostic captures stay in the Git-ignored `scripts/video/output/` directory by default. See the [video guide](scripts/video/README.md) for build selection, narration and export options.
+
 ## Compile for distribution
 
 Desktop, on the OS you want to target:

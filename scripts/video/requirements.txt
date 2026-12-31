@@ -1,0 +1,4 @@
+playwright==1.66.1
+pillow==13.0.0
+piper-tts==1.9.3
+imageio-ffmpeg==0.8.2

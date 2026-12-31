@@ -1,0 +1,52 @@
+# BenchUp en vidéo
+
+Ce prototype pour Linux rejoue une démonstration en français sur une version web **déjà compilée** de BenchUp. Le navigateur Chromium fonctionne sans fenêtre. Le film montre comment ouvrir la table d’appoint, sélectionner sa tablette et la retrouver dans la liste de débit.
+
+## Installation et rendu
+
+Depuis la racine de BenchUp, installer les dépendances une fois sous Linux. Prévoir Python 3.13 avec venv, les bibliothèques système de Chromium, une connexion Internet pour l’installation et environ 1,5 Go disponibles.
+
+```sh
+scripts/video/setup.sh
+```
+
+Utiliser la version web déjà compilée dans `dist/` ou indiquer le dossier d’une autre version avec `--dist`.
+
+```sh
+scripts/video/render
+scripts/video/render --dist /chemin/vers/benchup/dist --replace
+```
+
+Le dossier choisi doit contenir `index.html`, le module WebAssembly et les ressources de l’application, dont le projet d’exemple. Le rendu utilise cette compilation telle quelle. Il ne lance ni compilation ni publication.
+
+## Fichiers locaux
+
+Le film est enregistré dans `scripts/video/output/BenchUp.mp4` au format H.264/AAC stéréo, en 1280 × 720 à 30 images par seconde. Avec `--replace`, il remplace le film précédent uniquement après le succès du nouveau montage. Pour conserver plusieurs versions, utiliser par exemple `--out scripts/video/output/table.mp4`.
+
+Le fichier `.gitignore` exclut le dossier `output/` entier, les dépendances de `.venv/`, la voix téléchargée dans `models/` et les caches Python de cet outil. Les captures, la narration et le storyboard synchronisé sont temporaires. À l’intérieur d’un dépôt Git, `--out` et `--debug-dir` exigent un dossier ignoré. Un chemin extérieur au dépôt est aussi possible. Le dossier web utilisé pour le rendu reste protégé.
+
+## Adapter le récit
+
+- Modifier `text` dans `storyboard.json` pour changer la narration française. Écrire les nombres en lettres permet de régler la prononciation.
+- `duration` fixe la durée minimale en secondes. Une voix plus longue allonge la scène au lieu de couper la phrase. Le montage cale les raccords sur des images entières.
+- Les trois identifiants `model`, `dimensions`, `cutlist` correspondent aux étapes programmées dans `capture.py`. Pour ajouter une interaction, modifier aussi les actions Playwright, les vérifications et le montage dans ce fichier. Les textes et les mesures cités ne sont pas extraits automatiquement de l’interface.
+- `--model /chemin/voix.onnx` choisit une autre voix Piper avec son fichier voisin `.onnx.json`. Choisir une voix adaptée à la langue du texte.
+- `--music /chemin/musique.wav` remplace la musique par un enregistrement local. La piste est normalisée, répétée si nécessaire et atténuée en fin de film. `--music-gain -8` réduit le fond de 5 dB supplémentaires par rapport au réglage par défaut de −3 dB après normalisation.
+
+## Ressources du montage
+
+L’installation place les dépendances Python, Chromium et FFmpeg dans `.venv`, et la voix dans `models`. En cas de bibliothèques système manquantes, consulter le diagnostic de Playwright. Les rendus suivants utilisent les ressources locales. La musique d’origine, composée pour cet exemple avec Sound, est dans `audio/atelier.wav`. La synthèse française repose sur [Piper, voix SIWIS medium](https://huggingface.co/rhasspy/piper-voices/tree/main/fr/fr_FR/siwis/medium). La fiche du modèle est enregistrée dans `models/MODEL_CARD` et identifie le [corpus SIWIS](https://datashare.is.ed.ac.uk/handle/10283/2353).
+
+## Quand l’interface évolue
+
+BenchUp dessine les contrôles dans un canevas. Le navigateur rejoue les clics et la molette dans une session vierge et vérifie les états obtenus. L’outil repère l’icône de débit et la position du panneau dans les captures. Il utilise aussi des coordonnées et des couleurs connues pour ce parcours. Une refonte, un autre thème ou une modification du projet d’exemple peut donc exiger un ajustement.
+
+Le montage utilise les captures réelles des étapes et des survols. Il supprime les temps d’attente et anime le pointeur, les cercles de clic et les zooms entre ces images. Il ne reproduit pas toutes les images des animations internes de BenchUp.
+
+En cas d’arrêt sur un écran inattendu, cette commande conserve les captures dans `scripts/video/output/debug/`. Si toutes les étapes réussissent, elle écrit aussi la vidéo muette dans `scripts/video/output/silent.mp4`. Ajouter `--dist` pour choisir une autre compilation.
+
+```sh
+scripts/video/.venv/bin/python -B scripts/video/capture.py --debug-dir scripts/video/output/debug
+```
+
+Comparer la dernière image obtenue avec la vérification de même nom dans `record`. Après adaptation, contrôler aussi la trajectoire du pointeur dans `timeline` et réécouter la narration.
