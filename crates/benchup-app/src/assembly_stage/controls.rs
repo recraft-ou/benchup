@@ -21,7 +21,6 @@ use egui::{StrokeKind, pos2, vec2};
 
 #[derive(Clone)]
 pub(super) enum Dialog {
-    Add,
     Remove(u64),
     Edit(wizard::Wizard),
 }
@@ -856,7 +855,6 @@ impl BenchUpApp {
             return;
         };
         match dialog {
-            Dialog::Add => self.add_dialog(ctx),
             Dialog::Remove(id) => self.remove_dialog(ctx, id),
             Dialog::Edit(w) => self.fitting_wizard(ctx, w),
         }

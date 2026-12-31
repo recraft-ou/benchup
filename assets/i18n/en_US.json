@@ -27,7 +27,6 @@
   "assembly.center_on": "Center on face",
   "assembly.hole_centers": "Hole centers",
   "assembly.board_to_drill": "Part to drill",
-  "assembly.choose_hardware": "Choose hardware to configure the assembly.",
   "assembly.saved_only": "Applied hardware",
   "assembly.previous": "Back",
   "assembly.install": "Placement",

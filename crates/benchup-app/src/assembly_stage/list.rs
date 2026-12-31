@@ -94,13 +94,6 @@ impl BenchUpApp {
         let c = Palette::for_ui(ui);
         let working = a.pending(m);
         let mut cmd = None;
-        if !working
-            && !m.objects.is_empty()
-            && action(ui, &format!("+  {}", tr!("assembly.add_assembly")), true)
-        {
-            a.dialog = Some(Dialog::Add);
-        }
-        ui.add_space(8.);
         workshop_controls::group_heading(
             ui,
             tr!("assembly.in_project"),
@@ -248,85 +241,6 @@ impl BenchUpApp {
             self.commit_fitting(ctx, Some(id), &f, true);
         } else if !cancel && !response.should_close() {
             self.assembly.dialog = Some(Dialog::Remove(id));
-        }
-    }
-    pub(super) fn add_dialog(&mut self, ctx: &egui::Context) {
-        let a = &mut self.assembly;
-        let m = &self.doc.model;
-        let part = self
-            .selected
-            .iter()
-            .copied()
-            .find(|id| m.objects.contains_key(id))
-            .unwrap_or(a.draft.part);
-        let mut pick = None;
-        let mut cancel = false;
-        let response = Modal::new("assembly_add", 440.).show(ctx, |modal| {
-            modal.header(|ui| {
-                ui.text_heading(tr!("assembly.add_assembly"));
-            });
-            modal.body(|ui| {
-                ui.text_weak(tr!("assembly.choose_hardware"));
-                ui.add_space(6.);
-                for family in [
-                    Family::Handles,
-                    Family::Knobs,
-                    Family::Lid,
-                    Family::Door,
-                    Family::Slides,
-                    Family::Pins,
-                ] {
-                    let mut entries = a
-                        .options
-                        .catalog
-                        .items
-                        .iter()
-                        .filter(|it| it.family == family);
-                    let Some(item) = entries
-                        .clone()
-                        .find(|it| Some(it.id) == a.options.catalog.preferred_id(family))
-                        .or_else(|| entries.next())
-                    else {
-                        continue;
-                    };
-                    let exists = family == Family::Lid
-                        && m.fittings.values().any(|f| f.lid && f.part == part);
-                    let sub = if exists {
-                        tr!("assembly.in_project").to_owned()
-                    } else {
-                        item.detail()
-                    };
-                    let title = if matches!(family, Family::Handles | Family::Knobs) {
-                        item.name()
-                    } else {
-                        family.task()
-                    };
-                    if ui
-                        .add_enabled_ui(!exists, |ui| {
-                            catalog::artwork(
-                                ui,
-                                family,
-                                item.alt,
-                                title,
-                                &sub,
-                                &cost(&self.general_settings.stock.currency, item.price),
-                                false,
-                            )
-                        })
-                        .inner
-                    {
-                        pick = Some(item.clone());
-                    }
-                }
-            });
-            modal.footer(|ui| {
-                cancel = ui.button(tr!("common.cancel")).clicked();
-            });
-        });
-        if let Some(item) = pick {
-            self.start_assembly(&item);
-        } else if !cancel && !response.should_close() {
-            a.dialog = Some(Dialog::Add);
         }
     }
 }
