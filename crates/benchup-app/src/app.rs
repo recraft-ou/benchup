@@ -7598,7 +7598,7 @@ impl BenchUpApp {
             return;
         }
         if tool == Tool::Select {
-            if self.main_section == MainSection::Assembly && self.assembly_interactable(response, pos) {
+            if self.main_section == MainSection::Assembly && self.assembly.interact_cursor(response) {
                 // Place the hit point at the fingertip (9.5, 4.5 on the 24-unit icon).
                 let hotspot = egui::vec2(-2.5, -7.5) * (28. / 24.);
                 Self::paint_cursor_icon(ctx, icons::CursorGlyph::Interact, pos, hotspot, Vec2::ZERO);

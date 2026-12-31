@@ -35,6 +35,14 @@ pub(crate) struct Geometry {
 // Each hardware block contributes two triangles on each of six faces.
 const BLOCK_VERTICES: usize = 6 * 2 * 3;
 
+pub(crate) struct AssemblyView<'a> {
+    pub path: bool,
+    pub display: &'a benchup_core::DisplaySettings,
+    pub hide_moving: bool,
+    pub interact_hover: Option<usize>,
+    pub camera: &'a Camera,
+}
+
 pub(crate) struct SurfaceHit {
     pub body: usize,
     pub point: DVec3,
@@ -433,7 +441,7 @@ impl Assembly {
         selected: usize,
         hovered: Option<usize>,
         pose: glam::DMat4,
-        assembly: Option<(bool, &benchup_core::DisplaySettings, bool, &Camera)>,
+        assembly: Option<AssemblyView<'_>>,
     ) {
         let mut params = Params {
             pose: pose.as_mat4().to_cols_array(),
@@ -442,11 +450,18 @@ impl Assembly {
                 selected as u32,
                 hovered.map_or(u32::MAX, |i| i as u32),
                 ui.visuals().dark_mode as u32,
-                assembly.map_or(0, |(path, _, _, _)| 1 + path as u32),
+                assembly.as_ref().map_or(0, |a| 1 + a.path as u32),
             ],
             ..bytemuck::Zeroable::zeroed()
         };
-        if let Some((_, display, hide_moving, camera)) = assembly {
+        if let Some(AssemblyView {
+            display,
+            hide_moving,
+            interact_hover,
+            camera,
+            ..
+        }) = assembly
+        {
             params.light = crate::app::display_scene::FaceLighting::key_direction(camera)
                 .as_vec3()
                 .extend(ui.ctx().pixels_per_point())
@@ -489,7 +504,13 @@ impl Assembly {
                     FaceStyle::HiddenLine => 3,
                     FaceStyle::Wireframe => 4,
                 },
-                u32::from(hide_moving),
+                // Picking a support panel and hovering with Interact are exclusive.
+                // 0 = normal, 1 = hide moving parts, 2+ = interactive body index.
+                if hide_moving {
+                    1
+                } else {
+                    interact_hover.map_or(0, |i| i as u32 + 2)
+                },
             ];
         }
         self.submit(ui, rect, params);

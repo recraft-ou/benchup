@@ -308,6 +308,7 @@ pub(super) struct State {
     lid_saved: bool,
     closing: bool,
     dragging: bool,
+    pub(super) interact_hover: Option<usize>,
     placement_drag: Option<viewport::PlacementDrag>,
     pivot: Option<DVec3>,
     pub(super) frame_model: bool,
@@ -809,6 +810,7 @@ impl State {
     fn reset(&mut self) {
         self.editing = false;
         self.placement_drag = None;
+        self.interact_hover = None;
         self.clean = None;
         self.picker = None;
         self.lid_saved = false;

@@ -31,7 +31,7 @@ struct Out {
     out.position = view.matrix * world;
     if (edges & 32u) != 0u && view.flags.w < 2u { out.position = vec4(2.,2.,2.,1.); }
     // Hide the lid without discarding the retained scene or changing its bounds.
-    if view.style.w != 0u && (edges & 8u) != 0u { out.position = vec4(2.,2.,2.,1.); }
+    if view.style.w == 1u && (edges & 8u) != 0u { out.position = vec4(2.,2.,2.,1.); }
     out.world = world.xyz;
     out.bary = vec3(0.);
     out.bary[index % 3u] = 1.;
@@ -74,6 +74,10 @@ struct Out {
         if (in.edges & 64u) != 0u { base = vec3(0.93,0.69,0.27); }
         if (in.edges & 128u) != 0u { base = vec3(0.20,0.19,0.18); }
         if (in.edges & 256u) != 0u { base = vec3(1.,0.49,0.36); }
+        // Keep the original grain and shading visible through the hover tint.
+        if view.style.w >= 2u && in.part == view.style.w - 2u {
+            base = mix(base, vec3(1.,0.58,0.40), 0.19);
+        }
         if in.part == view.flags.y { base = vec3(1.,0.58,0.45); }
     }
     let dist = in.bary / max(fwidth(in.bary), vec3(0.00001));

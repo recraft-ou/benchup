@@ -21,7 +21,7 @@ Open **Box with lid**, press **4** and choose **Add assembly → Lift a lid**. I
 2. In **Parts**, check the lid and select the fixed panel directly below the desired hinge edge. Hover over a wall or its card to identify it. Selecting the back panel lifts the front of the lid.
 3. In **Placement**, set the travel limit to **90°**, choose the hinge quantity and adjust the distance from each end. Clear **Create linked holes in Shaping** if you only want the hardware. Choose **Add assembly**.
 
-With **Interact**, click the lid to open or close it, or drag it up and down to adjust the angle. Choose **Orbit** to rotate the view. Choose **Edit** on the saved row to change the hinge placement. You can also use the steps under **Configuration** to adjust the opening and hinges, inspect the drilling template and check clearance. For changes made in the sidebar, use **Apply** or **Cancel** in the inspector.
+With **Interact**, a light tint and hand cursor identify the part under the pointer. Click the lid to open or close it, or drag it up and down to adjust the angle. Choose **Orbit** to rotate the view. Choose **Edit** on the saved row to change the hinge placement. You can also use the steps under **Configuration** to adjust the opening and hinges, inspect the drilling template and check clearance. For changes made in the sidebar, use **Apply** or **Cancel** in the inspector.
 
 The guide uses boards aligned with the model axes and a fixed panel directly below the chosen edge. The four edge choices describe the closed box in the model’s front view. Orbiting does not change them.
 

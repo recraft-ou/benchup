@@ -926,7 +926,9 @@ fn assembly_stage_lid_select_moves_the_lid_without_orbiting() {
     let lid = h.at(DVec3::new(0.15, 0.10, 0.14));
     let side = h.at(DVec3::new(0.15, 0., 0.06));
     assert_eq!(hover(&mut h, lid).platform_output.cursor_icon, egui::CursorIcon::None);
+    assert!(h.app.assembly.interact_hover.is_some());
     assert_eq!(hover(&mut h, side).platform_output.cursor_icon, egui::CursorIcon::Default);
+    assert!(h.app.assembly.interact_hover.is_none());
     h.click(lid);
     h.frame(vec![], Modifiers::NONE);
     assert!(!h.app.assembly.at_endpoint(false));

@@ -464,6 +464,11 @@ impl State {
             selected,
         )
     }
+    pub(in crate::app) fn interact_cursor(&self, res: &egui::Response) -> bool {
+        // A grabbed part may move out from under the pointer during playback.
+        self.interact_hover.is_some()
+            || (self.dragging && res.dragged_by(egui::PointerButton::Primary))
+    }
     fn can_drag_part(&self, index: usize) -> bool {
         !self.options.orbit
             && !self.options.positioning
@@ -480,36 +485,42 @@ impl State {
 }
 
 impl BenchUpApp {
-    pub(in crate::app) fn assembly_interactable(&self, res: &egui::Response, pos: Pos2) -> bool {
+    fn interactive_body(&self, res: &egui::Response, camera: &Camera) -> Option<usize> {
         let a = &self.assembly;
-        if a.options.orbit || a.picker.is_some() || a.show_pattern() {
-            return false;
+        if a.navigation() != Some(Tool::Select)
+            || a.picker.is_some()
+            || a.dialog_open()
+            || a.show_pattern()
+            || !res.hovered()
+            || !res.contains_pointer()
+            || res.dragged()
+            || self.navigating()
+            || self.setting_orbit_focus
+            || res.ctx.memory(|m| m.top_modal_layer().is_some())
+        {
+            return None;
         }
-        if res.dragged() {
-            // Keep the hand on a grabbed part even when it moves away from the pointer.
-            return a.dragging && res.dragged_by(egui::PointerButton::Primary);
+        let pos = res.ctx.pointer_hover_pos()?;
+        if self.compass_contains(pos) || self.section_handle_at(pos) {
+            return None;
         }
         let can_switch = self.doc.model.fittings.len() > usize::from(a.active.is_some())
             && !a.pending(&self.doc.model);
         if !can_switch && a.motion().max_travel() <= 0. {
-            return false;
+            return None;
         }
-        // Use the same nearest visible surface and current pose as click and drag.
-        let ray = self
-            .doc
-            .camera
-            .ray(dv(pos - res.rect.min), dv(res.rect.size()));
-        let Some((index, _)) = a.hit(ray) else {
-            return false;
-        };
+        // A single nearest-surface query drives both the hand and the GPU tint.
+        let ray = camera.ray(dv(pos - res.rect.min), dv(res.rect.size()));
+        let (index, _) = a.hit(ray)?;
         if a.can_drag_part(index) {
-            return true;
+            return Some(index);
         }
-        can_switch
-            && a.scene.as_ref().is_some_and(|scene| {
-                self.fitting_for_part(scene.ids[index])
-                    .is_some_and(|id| Some(id) != a.active)
-            })
+        let id = a.scene.as_ref()?.ids[index];
+        (can_switch
+            && self
+                .fitting_for_part(id)
+                .is_some_and(|id| Some(id) != a.active))
+        .then_some(index)
     }
 
     pub(super) fn assembly_view(&mut self, ui: &mut egui::Ui, res: &egui::Response) {
@@ -613,6 +624,7 @@ impl BenchUpApp {
             Appearance::for_ui(ui),
             self.doc.display.shadows,
         );
+        self.assembly.interact_hover = self.interactive_body(res, camera);
         let a = &mut self.assembly;
         let sc = a.scene.as_ref().unwrap();
         let pose = a.pose();
@@ -698,12 +710,13 @@ impl BenchUpApp {
                 },
                 if choosing { tint } else { conflict.or(tint) },
                 sc.gpu.normalized(pose),
-                Some((
-                    a.options.path && !choosing && sc.parent_motion.is_none(),
-                    &display,
-                    choosing,
+                Some(cnc_view::AssemblyView {
+                    path: a.options.path && !choosing && sc.parent_motion.is_none(),
+                    display: &display,
+                    hide_moving: choosing,
+                    interact_hover: a.interact_hover,
                     camera,
-                )),
+                }),
             );
         }
         if let Some(p) = &mut a.picker {
