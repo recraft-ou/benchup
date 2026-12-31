@@ -50,6 +50,7 @@ struct Out {
     let normal = normalize(cross(dpdx(in.world), dpdy(in.world)));
     var light = 0.64 + dot(abs(normal), vec3(0.04,0.21,0.35));
     let dark = view.flags.z != 0u;
+    let hovered = view.style.w >= 2u && in.part == view.style.w - 2u && in.part != view.flags.y;
     var base = select(vec3(0.96,0.86,0.72), vec3(0.81,0.70,0.55), dark);
     if in.part == view.flags.y { base = vec3(1.,0.70,0.48); }
     if in.part == view.flags.x { base = vec3(1.,0.41,0.30); }
@@ -75,8 +76,8 @@ struct Out {
         if (in.edges & 128u) != 0u { base = vec3(0.20,0.19,0.18); }
         if (in.edges & 256u) != 0u { base = vec3(1.,0.49,0.36); }
         // Keep the original grain and shading visible through the hover tint.
-        if view.style.w >= 2u && in.part == view.style.w - 2u {
-            base = mix(base, vec3(1.,0.58,0.40), 0.19);
+        if hovered {
+            base = mix(base, vec3(1.,0.58,0.40), 0.23);
         }
         if in.part == view.flags.y { base = vec3(1.,0.58,0.45); }
     }
@@ -84,7 +85,8 @@ struct Out {
     let enabled = (vec3(in.edges) & vec3(1u,2u,4u)) != vec3(0u);
     let d = select(vec3(10.),dist,enabled);
     let distance = min(d.x,min(d.y,d.z));
-    let weight = select(1.,view.background.w,view.flags.w!=0u);
+    let normal_weight = select(1.,view.background.w,view.flags.w!=0u);
+    let weight = select(normal_weight,max(normal_weight,2. * view.light.w),hovered);
     let fill = smoothstep(0.,max(0.95,weight*0.8),distance);
     let board = (in.edges & (16u | 32u | 64u | 128u | 256u)) == 0u;
     if board && (view.style.y != 0u || view.style.z == 4u) && distance > 1. {
@@ -97,6 +99,7 @@ struct Out {
     let sample = view.flags.w >= 3u && dark && (in.edges & 128u) != 0u;
     if sample { base = vec3(0.33,0.34,0.37); }
     var edge = select(base*select(0.36,0.65,view.flags.w!=0u),vec3(0.86,0.20,0.14),selected);
+    if hovered && !selected { edge = vec3(1.,0.49,0.32); }
     if sample { edge = vec3(0.56,0.58,0.62); }
     if (in.edges & 32u) != 0u { return vec4(0.93,0.22,0.10,1.); }
     return vec4(mix(edge,base * light,select(fill,1.,weight == 0. && !selected && view.style.z != 4u)),1.);

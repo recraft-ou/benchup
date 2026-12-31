@@ -7591,10 +7591,13 @@ impl BenchUpApp {
                 tool => tool,
             }
         };
-        if tool == Tool::Move && self.main_section == MainSection::Assembly
-            && !self.assembly_positionable(response, pos)
-        {
-            ctx.set_cursor_icon(egui::CursorIcon::Default);
+        if tool == Tool::Move && self.main_section == MainSection::Assembly {
+            // Position replaces the system pointer directly over the hardware.
+            if self.assembly_positionable(response, pos) {
+                Self::paint_cursor_icon(ctx, icons::CursorGlyph::Tool(tool), pos, Vec2::ZERO, Vec2::ZERO);
+            } else {
+                ctx.set_cursor_icon(egui::CursorIcon::Default);
+            }
             return;
         }
         if tool == Tool::Select {

@@ -149,12 +149,7 @@ impl BenchUpApp {
                         {
                             cmd = Some(Command::Pick(id));
                         }
-                        if working && selected {
-                            ui.separator();
-                            if row_button(ui, "rename", tr!("router.edit")) {
-                                cmd = Some(Command::Edit(id));
-                            }
-                        } else if !working {
+                        if !working || selected {
                             ui.separator();
                             ui.columns(2, |cols| {
                                 if row_button(&mut cols[0], "rename", tr!("router.edit")) {

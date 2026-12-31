@@ -30,8 +30,9 @@ fn show_impl(ctx: &egui::Context, glyph: Option<CursorGlyph>, hotspot: egui::Vec
     let appearance = crate::color_theme::Appearance::of(ctx);
     let dark = appearance.dark;
     let scale = ctx.zoom_factor();
-    let key = format!("{glyph:?}:{appearance:?}:{scale}");
-    // Only generate geometry when the tool, theme, or browser zoom changes.
+    // Design Move and Assembly Position share a glyph but use different anchors.
+    let anchor = offset - hotspot;
+    let key = format!("{glyph:?}:{appearance:?}:{scale}:{}:{}", anchor.x, anchor.y);
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
     }
@@ -44,7 +45,7 @@ fn show_impl(ctx: &egui::Context, glyph: Option<CursorGlyph>, hotspot: egui::Vec
             let painter = icon_ctx.layer_painter(egui::LayerId::background());
             // A 64-point image leaves room for measurement icons' offset.
             let rect = egui::Rect::from_center_size(
-                egui::pos2(24., 24.) - hotspot + offset, egui::Vec2::splat(28.));
+                egui::pos2(24., 24.) + anchor, egui::Vec2::splat(28.));
             match glyph {
                 None => crate::icons::origin_target(&painter, rect.center(),
                     if dark { egui::Color32::WHITE } else { egui::Color32::BLACK }),

@@ -726,6 +726,9 @@ fn assembly_stage_position_drags_the_visible_handle_and_leaves_wood_and_camera_a
         let output = drag(&mut h, from, to);
         assert_eq!(h.app.doc.camera, camera);
         assert_eq!(h.app.doc.model.fittings[&id], original);
+        let edit = text_position(&output, tr!("router.edit"));
+        let remove = text_position(&output, tr!("common.remove"));
+        assert!(edit.x < remove.x && remove.x < h.app.viewport.left());
         let action = if apply { tr!("common.apply") } else { tr!("common.cancel") };
         h.click(text_position(&output, action));
     }
@@ -925,13 +928,19 @@ fn assembly_stage_lid_select_moves_the_lid_without_orbiting() {
     h.app.assembly.set_endpoint(false);
     let lid = h.at(DVec3::new(0.15, 0.10, 0.14));
     let side = h.at(DVec3::new(0.15, 0., 0.06));
-    assert_eq!(hover(&mut h, lid).platform_output.cursor_icon, egui::CursorIcon::None);
+    let first = h.frame(vec![Event::PointerMoved(lid)], Modifiers::NONE);
+    assert_eq!(first.platform_output.cursor_icon, egui::CursorIcon::None);
     assert!(h.app.assembly.interact_hover.is_some());
+    assert!(h.app.assembly.at_endpoint(false));
     assert_eq!(hover(&mut h, side).platform_output.cursor_icon, egui::CursorIcon::Default);
     assert!(h.app.assembly.interact_hover.is_none());
-    h.click(lid);
+    hover(&mut h, lid);
+    h.pointer(lid, PointerButton::Primary, true, false);
+    assert!(h.app.assembly.interact_hover.is_none());
+    h.pointer(lid, PointerButton::Primary, false, false);
     h.frame(vec![], Modifiers::NONE);
     assert!(!h.app.assembly.at_endpoint(false));
+    assert!(h.app.assembly.interact_hover.is_none());
     h.app.assembly.set_endpoint(false);
     drag(&mut h, lid, egui::vec2(0., -210.));
     assert!(!h.app.assembly.at_endpoint(false));

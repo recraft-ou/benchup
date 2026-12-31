@@ -493,7 +493,9 @@ impl BenchUpApp {
             || a.show_pattern()
             || !res.hovered()
             || !res.contains_pointer()
+            || res.ctx.input(|i| i.pointer.any_down())
             || res.dragged()
+            || a.playing
             || self.navigating()
             || self.setting_orbit_focus
             || res.ctx.memory(|m| m.top_modal_layer().is_some())
