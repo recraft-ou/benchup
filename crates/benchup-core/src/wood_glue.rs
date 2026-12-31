@@ -645,8 +645,8 @@ impl Model {
                             let owner = s.owner?;
                             let shell = shells
                                 .entry(owner)
-                                .or_insert_with(|| closed_shell(self, owner));
-                            inside_positive(self, shell.as_deref()?, s.id, center, a.plane.normal)
+                                .or_insert_with(|| faces::closed_shell(self, &self.objects[&owner].entities));
+                            faces::inside_positive(self, shell.as_deref()?, s.id, center, a.plane.normal)
                         };
                         if side(a, &mut shells)
                             .zip(side(b, &mut shells))
@@ -712,53 +712,6 @@ pub fn split_mesh<'a>(
         }
     }
     (bare, coated)
-}
-
-fn closed_shell(model: &Model, owner: u64) -> Option<Vec<u64>> {
-    let mut edges = BTreeMap::new();
-    let mut ids = vec![];
-    for face in model.objects[&owner]
-        .entities
-        .iter()
-        .filter_map(|id| model.faces.get(id))
-    {
-        ids.push(face.id);
-        for ring in std::iter::once(&face.vertices).chain(&face.holes) {
-            for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
-            }
-        }
-    }
-    (ids.len() >= 4 && edges.values().all(|n| *n == 2)).then_some(ids)
-}
-
-fn inside_positive(
-    model: &Model,
-    shell: &[u64],
-    face: u64,
-    point: DVec3,
-    normal: DVec3,
-) -> Option<bool> {
-    // A small oblique component avoids hitting opposite edges of rectangular
-    // stock head-on. De-duplicate crossings shared by multiple adjacent faces.
-    let tangent = normal.any_orthonormal_vector();
-    let direction = normal + tangent * 0.037 + normal.cross(tangent) * 0.019;
-    let mut hits = Vec::new();
-    for &id in shell.iter().filter(|id| **id != face) {
-        let face = &model.faces[&id];
-        let plane = faces::plane(model, &face.vertices)?;
-        let denominator = plane.normal.dot(direction);
-        if denominator.abs() < 1e-12 {
-            continue;
-        }
-        let t = (plane.origin - point).dot(plane.normal) / denominator;
-        if t > CONTACT && model.face_contains(face, point + direction * t, true) {
-            hits.push(t);
-        }
-    }
-    hits.sort_by(f64::total_cmp);
-    hits.dedup_by(|a, b| (*a - *b).abs() <= CONTACT);
-    Some(hits.len() % 2 != 0)
 }
 
 #[cfg(test)]

@@ -826,24 +826,37 @@ pub fn extract_preview(path: &std::path::Path, output: &std::path::Path) -> Resu
 
 
 pub(crate) fn export_cnc(ctx: &eframe::egui::Context, name: &str, bytes: Vec<u8>) -> Pending {
-    let file = exchange_name(name, "zip");
+    export_vectors(ctx, name, bytes, tr!("cnc.export"), true)
+}
+
+pub(crate) fn export_vectors(
+    ctx: &eframe::egui::Context,
+    name: &str,
+    bytes: Vec<u8>,
+    title: &'static str,
+    zip: bool,
+) -> Pending {
+    let extension = if zip { "zip" } else { "svg" };
+    let file = exchange_name(name, extension);
     #[cfg(not(target_arch = "wasm32"))]
     return run(ctx, move || {
         let Some(path) = rfd::FileDialog::new()
-            .set_title(tr!("cnc.export"))
-            .add_filter("ZIP", &["zip"])
+            .set_title(title)
+            .add_filter(extension.to_ascii_uppercase(), &[extension])
             .set_file_name(file)
             .save_file()
         else {
             return Ok(Outcome::Cancelled);
         };
-        write(&extension_path(path, "zip")?, &bytes)?;
+        write(&extension_path(path, extension)?, &bytes)?;
         Ok(Outcome::Exported)
     });
     #[cfg(target_arch = "wasm32")]
     {
         let (tx, rx) = mpsc::channel();
-        let result = download_bytes(&file, &bytes, "application/zip")
+        let _ = title;
+        let mime = if zip { "application/zip" } else { "image/svg+xml" };
+        let result = download_bytes(&file, &bytes, mime)
             .map(|_| Outcome::Exported)
             .map_err(browser_save_error);
         let _ = tx.send(result);

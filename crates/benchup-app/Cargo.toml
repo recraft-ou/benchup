@@ -17,6 +17,7 @@ skrifa = "0.44"
 kurbo = "0.13"
 glam.workspace = true
 earcutr = "0.5"
+i_overlay = "9.5"
 # `clipboard`: copied text (such as the agent pairing token) reaches the system
 # clipboard on the desktop, not only BenchUp.
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland", "accesskit", "persistence", "links", "clipboard"] }

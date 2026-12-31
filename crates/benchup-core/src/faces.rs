@@ -48,6 +48,75 @@ pub fn plane(model: &Model, ring: &[u64]) -> Option<Plane> {
         normal,
     })
 }
+/// Local frame as seen from outside the body. A drawn face can wind either
+/// way, even on opposite ends of an extrusion. For open sheets use the
+/// winding of the whole boundary (the first corner can be concave).
+pub fn outward_plane(model: &Model, face: &Face) -> Option<Plane> {
+    let mut p = plane(model, &face.vertices)?;
+    let shell = match model.parent(face.id) {
+        Some(owner) => closed_shell(model, &model.objects[&owner].entities),
+        None => model
+            .solid_entities(face.id)
+            .ok()
+            .and_then(|ids| closed_shell(model, &ids)),
+    };
+    let reverse = if let Some(shell) = shell {
+        let [a, b, c] = *model.face_triangles(face).first()?;
+        inside_positive(model, &shell, face.id, (a + b + c) / 3., p.normal)?
+    } else {
+        area(&projected(model, &face.vertices, p)) < 0.
+    };
+    if reverse {
+        p.normal = -p.normal;
+        p.v = -p.v;
+    }
+    Some(p)
+}
+
+pub(crate) fn closed_shell(model: &Model, entities: &BTreeSet<u64>) -> Option<Vec<u64>> {
+    let mut edges = BTreeMap::new();
+    let mut ids = vec![];
+    for face in entities.iter().filter_map(|id| model.faces.get(id)) {
+        ids.push(face.id);
+        for ring in std::iter::once(&face.vertices).chain(&face.holes) {
+            for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+    }
+    (ids.len() >= 4 && edges.values().all(|n| *n == 2)).then_some(ids)
+}
+
+pub(crate) fn inside_positive(
+    model: &Model,
+    shell: &[u64],
+    face: u64,
+    point: DVec3,
+    normal: DVec3,
+) -> Option<bool> {
+    const CONTACT: f64 = 1e-8;
+    // A small oblique component avoids hitting opposite edges of rectangular
+    // stock head-on. De-duplicate crossings shared by multiple adjacent faces.
+    let tangent = normal.any_orthonormal_vector();
+    let direction = normal + tangent * 0.037 + normal.cross(tangent) * 0.019;
+    let mut hits = Vec::new();
+    for &id in shell.iter().filter(|id| **id != face) {
+        let face = &model.faces[&id];
+        let plane = plane(model, &face.vertices)?;
+        let denominator = plane.normal.dot(direction);
+        if denominator.abs() < 1e-12 {
+            continue;
+        }
+        let t = (plane.origin - point).dot(plane.normal) / denominator;
+        if t > CONTACT && model.face_contains(face, point + direction * t, true) {
+            hits.push(t);
+        }
+    }
+    hits.sort_by(f64::total_cmp);
+    hits.dedup_by(|a, b| (*a - *b).abs() <= CONTACT);
+    Some(hits.len() % 2 != 0)
+}
+
 /// Smallest altitude of a triangle: twice its area over its longest edge.
 /// `plane` on a three-vertex ring only measures the third vertex against
 /// the first edge, so a thin triangle can pass it in one vertex order and
