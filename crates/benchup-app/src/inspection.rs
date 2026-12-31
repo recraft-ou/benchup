@@ -26,6 +26,9 @@ impl BenchUpApp {
         if self.inspection_camera.is_none() {
             self.inspection_separation = self.separation(ctx, "design/explosion-motion", false);
         }
+        // Inspection renders the committed assembly in a different pose.
+        self.relationships = None;
+        self.constraint_badges = Default::default();
         self.doc.display.design_exploded = true;
         self.view_transition = None;
         self.pending_viewport_action = None;

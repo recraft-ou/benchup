@@ -74,6 +74,7 @@ struct Outliner<'a> {
     show_geometry: bool,
     filtered_objects: Option<&'a BTreeSet<u64>>,
     selected: &'a BTreeSet<u64>,
+    constraints: Option<&'a mut parametric::Relationships>,
     reveal: Option<u64>,
     entities: &'a renderer::EntityCache,
     action: Option<OutlinerAction>,
@@ -264,7 +265,7 @@ pub(in crate::app) struct PartSize {
 }
 
 impl PartSize {
-    fn measure(model: &Model, id: u64) -> Option<Self> {
+    pub(in crate::app) fn measure(model: &Model, id: u64) -> Option<Self> {
         let basis = part_basis(&model.objects[&id]);
         let bounds = model.selection_bounds_in_basis(&BTreeSet::from([id]), basis)?;
         let size = bounds.1 - bounds.0;
@@ -1081,7 +1082,9 @@ impl Outliner<'_> {
                 .measurements
                 .entry(id)
                 .or_insert_with(|| PartSize::measure(self.model, id));
-            (size.map(|size| size.lengths()), material.label().to_owned())
+            // Keep transient measurements out of the committed stock cache.
+            let preview = self.constraints.as_deref_mut().and_then(|v| v.variable_size(id));
+            (preview.or(*size).map(|size| size.lengths()), material.label().to_owned())
         });
         let geometry_measurement = if object.is_none() {
             id.and_then(|id| geometry_length(self.model, id))
@@ -1219,7 +1222,11 @@ impl Outliner<'_> {
                     .corner_radius(8)
                     .truncate()
                     .sense(sense);
-                if selected {
+                if id.is_some_and(|id| self.constraints.as_deref().and_then(|v| v.variable_users()).is_some_and(|parts| parts.contains(&id))) {
+                    let accent = Palette::for_ui(ui).accent;
+                    button = button.fill(ControlPalette::for_ui(ui).selected)
+                        .stroke(Stroke::new(1., accent.gamma_multiply(0.42)));
+                } else if selected {
                     button = button.fill(crate::theme::ControlPalette::for_ui(ui).selected);
                 }
                 let response = ui.place(row, button);
@@ -3516,6 +3523,7 @@ impl BenchUpApp {
             paint: &self.outliner_cache.paint,
             filtered_objects: filtered_objects.as_ref(),
             selected: &self.selected,
+            constraints: self.relationships.as_deref_mut(),
             reveal,
             entities: &self.outliner_cache.entities,
             action: None,

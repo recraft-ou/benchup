@@ -20,7 +20,6 @@ pub(crate) const JOINERY_PART_COLORS: [Color32; 2] = [
     Color32::from_rgb(245, 155, 45),
 ];
 pub(crate) const JOINERY_PART_TINT: f32 = 0.44;
-
 pub(crate) fn warning_colors(dark: bool) -> (Color32, Color32) {
     if dark {
         (Color32::from_rgb(255, 221, 155), Color32::from_rgba_unmultiplied(48, 34, 12, 235))
@@ -171,6 +170,19 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Match A and B in the constraint sheet, its links and the temporary
+    /// selection tint. Keep the reference distinct even in the Forest theme.
+    pub(crate) fn constraint_roles(self) -> [Color32; 2] {
+        let similar = self.accent.to_array().into_iter().zip(self.green.to_array())
+            .all(|(a, b)| a.abs_diff(b) <= 50);
+        [self.accent, if similar { self.ink } else { self.green }]
+    }
+
+    pub(crate) fn constraint_tints(self) -> [(Color32, f32); 2] {
+        let [source, reference] = self.constraint_roles();
+        [(source, 0.27), (reference, 0.22)]
+    }
+
     pub fn sidebar_fill(ui: &egui::Ui) -> Color32 {
         let colors = Self::for_ui(ui);
         if ui.visuals().dark_mode {

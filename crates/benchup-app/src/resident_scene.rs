@@ -210,7 +210,7 @@ fn geometry_key(key: &SceneKey) -> SceneKey {
         pixels_per_point: 1., display: key.display.clone(), surface_catalog: key.surface_catalog.clone(), appearance: key.appearance.for_model(),
         tool: benchup_core::Tool::Orbit, selected: Default::default(), hover: None,
         hidden_wireframes: Default::default(),
-        outliner_hover: Default::default(), solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
+        outliner_hover: Default::default(), constraint_focus: None, solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
     };
     key.display.group_emphasis = false;
     // Reference overlays are submitted separately from the retained geometry.
@@ -218,6 +218,7 @@ fn geometry_key(key: &SceneKey) -> SceneKey {
     key.display.grid = false;
     key.display.guides = false;
     key.display.wood_joinery = false;
+    key.display.show_relationships = false;
     key.display.edges = true;
     key.display.ground_shadow = false;
     // Light, intensity and filtering affect the cached shadow map/uniform,
@@ -698,9 +699,12 @@ impl SceneCache {
             let padding = pose.first_offset.abs();
             (bounds.0 - padding, bounds.1 + padding)
         });
-        let [joint_first, joint_second] = self.joint_pose.map_or([0; 2], |pose| {
+        // Design constraints and Joinery never run simultaneously. Share
+        // their pair of owner uniforms to tint faces without remeshing.
+        let members = self.joint_pose.map(|pose| pose.members).or(key.constraint_focus);
+        let [joint_first, joint_second] = members.map_or([0; 2], |members| {
             let hierarchy = self.resident.hierarchy.as_ref().unwrap();
-            pose.members.map(|member| hierarchy.slot(member))
+            members.map(|member| hierarchy.slot(member))
         });
         let clip_bounds = include_reference_bounds(Some(bounds), key.reference_bounds).unwrap();
         let (near, far) = clip_planes(&key.camera, clip_bounds);
@@ -788,7 +792,8 @@ impl SceneCache {
                     u32::from(key.tool == benchup_core::Tool::Erase)
                         | (u32::from(!self.resident.removed.is_empty()) << 1)
                         | (u32::from(key.solid_sidebar_hover) << 3)
-                        | (u32::from(key.design_checks) << 4),
+                        | (u32::from(key.design_checks) << 4)
+                        | (u32::from(key.constraint_focus.is_some()) << 5),
                 ],
                 face_selected: rgba(if key.design_checks { crate::theme::CHECK_TINT } else { face_palette.selected }),
                 face_hovered: rgba(face_palette.hovered),
@@ -821,10 +826,17 @@ impl SceneCache {
                     (low - geometry.origin).extend(1.).as_vec4().to_array()),
                 volume_high: key.reference_bounds.map_or([0.; 4], |(_, high)|
                     (high - geometry.origin).extend(0.).as_vec4().to_array()),
-                joint_colors: JOINERY_PART_COLORS.map(|color| {
-                    let [r, g, b, _] = rgba(color);
-                    [r, g, b, JOINERY_PART_TINT]
-                }),
+                joint_colors: if key.constraint_focus.is_some() {
+                    Palette::new(key.appearance).constraint_tints().map(|(color, tint)| {
+                        let [r, g, b, _] = rgba(color);
+                        [r, g, b, tint]
+                    })
+                } else {
+                    JOINERY_PART_COLORS.map(|color| {
+                        let [r, g, b, _] = rgba(color);
+                        [r, g, b, JOINERY_PART_TINT]
+                    })
+                },
                 flags: [
                     0.,
                     key.camera.projection_blend.map_or_else(
@@ -1040,7 +1052,7 @@ impl Geometry {
             let (n2, i2, f2) = surface(2);
             let (n3, i3, f3) = surface(3);
             let (a, b) = model.points(edge);
-            let width = if model.constraints.contains_key(&edge.id) || related.contains(&edge.id) { 5. } else { 1.8 };
+            let width = if model.constraints.contains_key(&edge.id) || related.contains(&edge.id) { 3.25 } else { 1.8 };
             edges.push(EdgeInstance {
                 a: point(a),
                 b: point(b),
@@ -1767,6 +1779,7 @@ mod tests {
             hidden_wireframes: Default::default(),
             hover: None,
             outliner_hover: Default::default(),
+            constraint_focus: None,
             solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(),
             erasing: Default::default(),
             reference_bounds: None,
@@ -1901,14 +1914,14 @@ mod tests {
         assert_eq!(overlay.edges.len(), 1);
         assert!(overlay.edges[0].width > 3.);
 
-        // Rigid preserves positions. Both edges must still get the dotted
+        // Rigid preserves positions. Both edges must still get the thicker
         // shader style, without uploading the other 3,069 edge instances.
         model.relate_edges(11, 18, benchup_core::RelationKind::Rigid).unwrap();
         render(&model, &mut key, &mut cache);
         assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
         let overlay = cache.resident.overlay.as_ref().unwrap();
         assert_eq!(overlay.edges.len(), 3);
-        assert!(overlay.edges.iter().all(|edge| edge.width == 5.));
+        assert!(overlay.edges.iter().all(|edge| edge.width == 3.25));
     }
 
     #[test]
@@ -2035,8 +2048,14 @@ mod tests {
             cache.resident.appearance.values[hierarchy.slot(7) as usize] & appearance::SELECTED,
             0
         );
-        key.hover = Some(14);
+        key.constraint_focus = Some([7, 21]);
         key.outliner_hover.insert(21);
+        render(&model, &mut key, &mut cache);
+        assert_eq!(cache.resident.builds, 1);
+        assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
+        key.constraint_focus = None;
+        key.display.show_relationships = false;
+        key.hover = Some(14);
         key.edit_context = Some(900_000);
         model.edit_context = key.edit_context;
         key.display.edges = false;

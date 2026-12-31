@@ -256,7 +256,8 @@ impl Model {
                 }
             }
             self.edges.remove(&edge.id);
-            self.constraints.remove(&edge.id);
+            self.constraints.retain(|id, c| *id != edge.id
+                && !matches!(c, crate::Constraint::EqualSpacing(edges) if edges.contains(&edge.id)));
             self.relations.retain(|id, link| *id != edge.id && link.reference != edge.id);
             drawing_edges.remove(&edge.id);
             let first = self.insert_edge(edge.a, vertex);
@@ -496,9 +497,9 @@ impl Model {
         for id in vertices.difference(&used) {
             self.vertices.remove(id);
         }
-        self.prune_constraints();
         self.sync_dimensions();
         self.objects.retain(|id, _| !ids.contains(id));
+        self.prune_constraints();
         let removed: BTreeSet<_> = ids.union(&removed_faces).copied().collect();
         for id in &removed {
             self.entity_tags.remove(id);

@@ -121,6 +121,11 @@ pub(super) struct InspectorPreferences {
     units_menu_open: bool,
     grid_menu_open: bool,
     variables_menu_open: bool,
+    constraint_variables_tab: bool,
+    constraint_source_mode: parametric::PickMode,
+    constraint_reference_mode: parametric::PickMode,
+    constraint_geometry_reference_mode: Option<parametric::PickMode>,
+    constraint_sheet_position: Option<[f32; 2]>,
     tags_menu_open: bool,
     component_library_open: bool,
     camera: Option<CameraPreferences>,
@@ -171,6 +176,11 @@ impl Default for InspectorPreferences {
             units_menu_open: false,
             grid_menu_open: false,
             variables_menu_open: false,
+            constraint_variables_tab: false,
+            constraint_source_mode: Default::default(),
+            constraint_reference_mode: Default::default(),
+            constraint_geometry_reference_mode: None,
+            constraint_sheet_position: None,
             tags_menu_open: false,
             component_library_open: false,
             general: Default::default(),
@@ -1872,6 +1882,12 @@ impl BenchUpApp {
         self.units_menu_open = preferences.units_menu_open;
         self.grid_menu_open = preferences.grid_menu_open;
         self.variables_menu_open = preferences.variables_menu_open;
+        self.constraint_variables_tab = preferences.constraint_variables_tab;
+        self.constraint_source_mode = preferences.constraint_source_mode;
+        self.constraint_reference_mode = preferences.constraint_reference_mode;
+        self.constraint_geometry_reference_mode = preferences.constraint_geometry_reference_mode;
+        self.constraint_sheet_position = preferences.constraint_sheet_position
+            .filter(|position| position.iter().all(|v| (0.0..=1.0).contains(v)));
         self.tags_menu_open = preferences.tags_menu_open;
         self.component_library_open = preferences.component_library_open;
         self.general_settings = preferences.general.clone();
@@ -2127,6 +2143,11 @@ impl BenchUpApp {
             units_menu_open: self.units_menu_open,
             grid_menu_open: self.grid_menu_open,
             variables_menu_open: self.variables_menu_open,
+            constraint_variables_tab: self.constraint_variables_tab,
+            constraint_source_mode: self.constraint_source_mode,
+            constraint_reference_mode: self.constraint_reference_mode,
+            constraint_geometry_reference_mode: self.constraint_geometry_reference_mode,
+            constraint_sheet_position: self.constraint_sheet_position,
             tags_menu_open: self.tags_menu_open,
             component_library_open: self.component_library_open,
             general: self.general_settings.clone(),
@@ -2864,7 +2885,7 @@ mod preference_tests {
         let previous: Vec<_> = InspectorSection::ALL
             .into_iter()
             .filter(|section| {
-                !matches!(section, InspectorSection::History | InspectorSection::MaterialEstimate | InspectorSection::ParametricEdges)
+                !matches!(section, InspectorSection::History | InspectorSection::MaterialEstimate)
             })
             .collect();
         eframe::set_value(&mut storage, ORDER_PREFERENCE_KEY, &previous);
@@ -2875,7 +2896,6 @@ mod preference_tests {
         expected.extend([
             InspectorSection::History,
             InspectorSection::MaterialEstimate,
-            InspectorSection::ParametricEdges,
             InspectorSection::Outliner,
         ]);
         assert_eq!(app.inspector_order.as_slice(), expected.as_slice());
@@ -6170,7 +6190,6 @@ mod preference_tests {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
-            InspectorSection::ParametricEdges,
         ]);
     }
 
@@ -6192,7 +6211,6 @@ mod preference_tests {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
-            InspectorSection::ParametricEdges,
         ];
         let mut storage = SavedPreferences::default();
         eframe::set_value(&mut storage, ORDER_PREFERENCE_KEY, &original);
@@ -6306,7 +6324,6 @@ mod preference_tests {
             InspectorSection::EntityInfo,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
-            InspectorSection::ParametricEdges,
         ]);
 
         let previous = vec![
@@ -6331,7 +6348,6 @@ mod preference_tests {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
-            InspectorSection::ParametricEdges,
         ]);
     }
 
@@ -6612,7 +6628,6 @@ mod preference_tests {
                 InspectorSection::Router,
                 InspectorSection::Joints,
                 InspectorSection::MaterialEstimate,
-                InspectorSection::ParametricEdges,
             ]
         );
     }
@@ -6642,7 +6657,6 @@ mod preference_tests {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
-            InspectorSection::ParametricEdges,
             InspectorSection::Outliner,
         ]);
         assert_eq!(app.inspector_order.as_slice(), expected.as_slice());
@@ -6863,12 +6877,71 @@ mod preference_tests {
     }
 
     #[test]
+    fn relationship_visibility_defaults_on_and_survives_reloads_without_model_edits() {
+        let legacy: DisplaySettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.show_relationships);
+        let ctx = egui::Context::default();
+        let mut storage = SavedPreferences::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        assert!(app.doc.display.show_relationships);
+        for shown in [false, true] {
+            app.doc.display.show_relationships = shown;
+            storage.flushed = false;
+            app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+            assert!(storage.flushed && !app.project.modified);
+            let mut restored = BenchUpApp::with_document(Document::default(), None, true);
+            restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+            assert_eq!(restored.doc.display.show_relationships, shown);
+            let mut other = Document::default();
+            other.display.show_relationships = !shown;
+            restored.replace_project(other, None, &ctx);
+            assert_eq!(restored.doc.display.show_relationships, shown);
+        }
+    }
+
+    #[test]
+    fn constraint_source_and_reference_modes_save_independently_without_a_model_edit() {
+        use parametric::PickMode;
+        let legacy: InspectorPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.constraint_source_mode, PickMode::Object);
+        assert_eq!(legacy.constraint_reference_mode, PickMode::Object);
+        assert_eq!(legacy.constraint_geometry_reference_mode, None);
+        let ctx = egui::Context::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let mut storage = SavedPreferences::default();
+        app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        for (source, reference, geometry) in [
+            (PickMode::Edge, PickMode::Object, None),
+            (PickMode::Edge, PickMode::Edge, None),
+            (PickMode::Edge, PickMode::Edge, Some(PickMode::Point)),
+            (PickMode::Face, PickMode::Edge, Some(PickMode::Point)),
+            (PickMode::Point, PickMode::Object, Some(PickMode::Face)),
+            (PickMode::Object, PickMode::Edge, Some(PickMode::Object)),
+        ] {
+            storage.flushed = false;
+            app.constraint_source_mode = source;
+            app.constraint_reference_mode = reference;
+            app.constraint_geometry_reference_mode = geometry;
+            app.persist_inspector_changes(&ctx, Some(&mut storage), false);
+            assert!(storage.flushed && !app.project.modified);
+            let mut restored = BenchUpApp::with_document(Document::default(), None, true);
+            restored.restore_inspector_preferences(&egui::Context::default(), Some(&storage));
+            assert_eq!(restored.constraint_source_mode, source);
+            assert_eq!(restored.constraint_reference_mode, reference);
+            assert_eq!(restored.constraint_geometry_reference_mode, geometry);
+        }
+    }
+
+    #[test]
     fn parametric_menu_and_section_restore_without_model_edits() {
         let legacy: InspectorPreferences = serde_json::from_str("{}").unwrap();
         assert!(!legacy.variables_menu_open);
+        assert_eq!(legacy.constraint_sheet_position, None);
         let ctx = egui::Context::default();
         let mut app = BenchUpApp::with_document(Document::default(), None, true);
         app.variables_menu_open = true;
+        app.constraint_variables_tab = true;
+        app.constraint_sheet_position = Some([0.25, 0.5]);
         set_section_open(&ctx, "parametric_edges", true);
         remember_scroll(&ctx, "toolbar_variables/results", egui::vec2(0., 40.));
         let mut storage = SavedPreferences::default();
@@ -6878,6 +6951,8 @@ mod preference_tests {
         let mut restored = BenchUpApp::with_document(Document::default(), None, true);
         restored.restore_inspector_preferences(&ctx, Some(&storage));
         assert!(restored.variables_menu_open);
+        assert!(restored.constraint_variables_tab);
+        assert_eq!(restored.constraint_sheet_position, Some([0.25, 0.5]));
         assert_eq!(remembered_section_open(&ctx, "parametric_edges"), Some(true));
         assert_eq!(restored.current_inspector_preferences(&ctx).scroll_positions["toolbar_variables/results"], [0., 40.]);
     }
@@ -7041,14 +7116,15 @@ mod preference_tests {
 }
 
 impl InspectorSection {
-    pub(super) const COUNT: usize = 9;
-    const LEGACY: [Self; 7] = [
+    pub(super) const COUNT: usize = 8;
+    const LEGACY: [Self; 8] = [
         Self::Components,
         Self::Units,
         Self::Tags,
         Self::Display,
         Self::View,
         Self::Fasteners,
+        Self::ParametricEdges,
         Self::Appearance,
     ];
 
@@ -7061,7 +7137,6 @@ impl InspectorSection {
         Self::Router,
         Self::Joints,
         Self::MaterialEstimate,
-        Self::ParametricEdges,
     ];
 
     fn default_open(self) -> bool {
@@ -7078,6 +7153,7 @@ impl InspectorSection {
             | Self::Display
             | Self::View
             | Self::Fasteners
+            | Self::ParametricEdges
             | Self::Appearance => false,
             Self::Joints | Self::Materials | Self::MaterialEstimate => true,
             Self::Router => visibility.show_router,

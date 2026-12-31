@@ -840,7 +840,8 @@ impl Model {
         let used: BTreeSet<_> = self.edges.values().flat_map(|e| [e.a, e.b]).collect();
         self.vertices.retain(|id, _| used.contains(id));
         self.sync_dimensions();
-        for (old, constraint) in constraints {
+        for (old, mut constraint) in constraints {
+            constraint.remap_assembly(&remap);
             if let Some(&new) = remap.get(&old) {
                 self.constraints.remove(&old);
                 if matches!(constraint, crate::Constraint::Fixed(_)) {
@@ -850,6 +851,8 @@ impl Model {
                 } else {
                     self.constraints.insert(new, constraint);
                 }
+            } else if matches!(constraint, crate::Constraint::Overall { .. } | crate::Constraint::EqualSpacing(_)) {
+                self.constraints.insert(old, constraint);
             }
         }
         self.remap_relations(relations, &remap);

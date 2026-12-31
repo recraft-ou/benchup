@@ -283,6 +283,20 @@ impl BenchUpApp {
             self.inspection_viewport(ui, &response);
             return;
         }
+        // The isolated example owns the viewport, including pointer input.
+        // Skip rendering and navigating the actual assembly underneath it.
+        if self.relationships.as_ref().is_some_and(|v| v.trying()) {
+            self.sync_relationships(&ctx);
+            if self.relationships.is_some() {
+                self.show_constraint_badges(ui, rect, false);
+                self.paint_compass(ui, &response);
+                self.tool_rail(ui, rect);
+                if self.relationships.is_some(){
+                    self.relationship_card(ui, rect.shrink2(egui::vec2(10., 44.)));
+                }
+                return;
+            }
+        }
         let views = self.quick_view_bar(ui, rect);
         let (view_bar, rail) = if self.main_section == MainSection::Joinery {
             let overlays = self.stage_view_controls(ui, rect, views);
@@ -387,6 +401,7 @@ impl BenchUpApp {
 
         // Only the rendered frame uses the interpolated camera. The document
         // and the shared preferences keep the exact destination.
+        self.sync_relationships(&ctx);
         let destination = motion.map(|camera| std::mem::replace(&mut self.doc.camera, camera));
         if self.gpu_ready {
             self.paint_scene_with_background(ui, rect, true, show_live_snap, tool_options);
@@ -399,6 +414,10 @@ impl BenchUpApp {
                 ACCENT,
             );
         }
+        // Input can move the camera this frame. Project annotations with
+        // the same camera as the scene, including interpolated views.
+        self.prepare_constraint_badges(ui, rect, view_bar, rail);
+        self.show_constraint_badges(ui, rect, touch_navigation || transitioning);
         if self.main_section == MainSection::Joinery { self.stage_joint_labels(ui, rect); }
         if !touch_navigation && !transitioning {
             self.fastener_face_handles(ui, rect);
