@@ -297,6 +297,7 @@ pub struct SceneKey {
     pub hover: Option<u64>,
     pub outliner_hover: std::collections::BTreeSet<u64>,
     pub solid_sidebar_hover: bool,
+    pub constraint_focus: Option<[u64; 2]>,
     pub design_checks: bool,
     pub review_hover: std::collections::BTreeSet<u64>,
     pub erasing: std::collections::BTreeSet<u64>,
@@ -386,7 +387,7 @@ pub(crate) fn scale_preview_supported(camera: &Camera, display: &benchup_core::D
         pixels_per_point: 1., display: display.clone(), surface_catalog: None, appearance: Appearance::original(false),
         tool: benchup_core::Tool::Scale, selected: Default::default(), hover: None,
         hidden_wireframes: Default::default(),
-        outliner_hover: Default::default(), solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
+        outliner_hover: Default::default(), constraint_focus: None, solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
     }, model, faces)
 }
 
@@ -571,7 +572,6 @@ pub struct Mesh {
 }
 
 pub(crate) struct EdgeDraw {
-    pub constrained: bool,
     pub review_dash: bool,
     pub id: u64,
     pub key: (u64, u64),
@@ -1406,29 +1406,16 @@ impl Mesh {
                             .unwrap_or_default(),
                     );
                 }
-                // The projected path already clips the stroke into visible
-                // polygons. Store a continuous phase on these vertices so the
-                // fragment shader paints dots without extra primitives.
-                if (edge.constrained || edge.review_dash)
+                // Keep review dashes centered on the full edge, including
+                // when the visible stroke has been clipped into polygons.
+                if edge.review_dash
                     && let Some((a,b)) = mesh.section_line(a,b).and_then(|(a,b)|mesh.view.segment(a,b))
                 {
                     let axis = (b-a).normalize_or_zero();
-                    let half_length = a.distance(b) * 0.5;
-                    // Anchor the pattern at the midpoint, keeping dashes
-                    // positive and constraint dots in their negative range.
-                    let offset = if edge.review_dash {
-                        17.5 - half_length % 14.
-                    } else {
-                        16. - half_length % 16.
-                    };
+                    let offset = 17.5 - (a.distance(b) * 0.5) % 14.;
                     for v in &mut mesh.vertices[ink..] {
                         let p = DVec2::new(1. + v.position[0] as f64, 1. - v.position[1] as f64) * mesh.size * 0.5;
-                        let phase = (p - a).dot(axis) + offset;
-                        v.dash_phase = if edge.review_dash {
-                            (phase / 14.) as f32
-                        } else {
-                            -2. - (phase / 16.) as f32
-                        };
+                        v.dash_phase = (((p - a).dot(axis) + offset) / 14.) as f32;
                     }
                 }
             }
@@ -4781,7 +4768,7 @@ mod tests {
         let inverse = camera.matrix(size).inverse();
         let world = |x, y| inverse.project_point3(DVec3::new(x / 256. - 1., 1. - y / 256., 0.4));
         let edges: Vec<_> = (0..256).map(|i| EdgeDraw {
-            constrained: false, review_dash: false,
+            review_dash: false,
             id: i, key: (0, 1), points: [world(10., i as f64 * 1.8), world(500., i as f64 * 1.8)],
             color: Color32::BLACK, width: 1.8, visible: true, back: false, overlay: false, decorate: true,
         }).collect();
@@ -4977,7 +4964,7 @@ mod tests {
                     if selected { mesh.begin_selected_edges(); }
                     let edges: Vec<_> = (0..288).map(|i| {
                         let y = 20. + f64::from(i) * 1.5;
-                        EdgeDraw { constrained: false, review_dash: false, id: i as u64 + u64::from(selected) * 1000,
+                        EdgeDraw { review_dash: false, id: i as u64 + u64::from(selected) * 1000,
                             key: (0, 1), points: [world(10., y, 0.4), world(490., 500. - y, 0.4)],
                             color: if selected { Color32::RED } else { Color32::BLACK },
                             width: if selected { 3. } else { 1.8 },

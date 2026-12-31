@@ -101,6 +101,7 @@ impl BenchUpApp {
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(id, _)| (hit, id));
+            self.constraint_selection_clicked(ctx);
         }
         self.router_selection_click(position, hit);
         self.selection_click = Some(Click {

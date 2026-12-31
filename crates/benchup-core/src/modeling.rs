@@ -177,6 +177,9 @@ impl Model {
             changed.anchor.point = anchor;
             changed.offset = f(b) - anchor;
         }
+        if !self.constraints.is_empty() {
+            self.transform_assembly_axes(&vertices, update(Default::default()).linear());
+        }
         for id in vertices {
             let vertex = self.vertices.get_mut(&id).unwrap();
             vertex.position = f(vertex.position);
@@ -1436,6 +1439,7 @@ impl MovePreview {
             vertices.iter()
                 .chain(&edges)
                 .chain(faces.iter().map(|(id, _)| id))
+                .chain(model.constraints.keys().filter(|id| model.objects.contains_key(id)))
                 .filter(|id| model.constraints.contains_key(id))
                 .copied()
                 .collect()

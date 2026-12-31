@@ -52,6 +52,7 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
                 "guides" => "guides",
                 "dimensions" => "dimensions",
                 "drawing_part_indicators" => "drawing_part_indicators",
+                "show_relationships" => "show_relationships",
                 "hidden_geometry" => "hidden_geometry",
                 "hidden_objects" => "hidden_objects",
                 "group_emphasis" => "group_emphasis",
@@ -139,6 +140,17 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
 
 pub(super) fn render_workspace(name: &str) -> BenchUpApp {
     let case = render_cases().into_iter().find(|c| c.name == name).unwrap();
+    if case.key == "show_relationships" {
+        // The visibility option only affects an open constraint badge.
+        let (mut h, _, connector) = viewport_menus::distance_relationship_workspace();
+        let shown = case.value.as_bool().unwrap();
+        h.app.doc.display.show_relationships = shown;
+        h.frame(vec![], egui::Modifiers::NONE);
+        assert!(h.app.relationships.is_some());
+        assert_eq!(h.app.constraint_badge_at(connector), shown);
+        h.app.doc.model.validate().unwrap();
+        return h.app;
+    }
     if case.key.starts_with("cnc_") {
         let mut doc = crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
         // Give the bookshelf side enough stock for the margins and its four pockets.

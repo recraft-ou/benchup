@@ -150,6 +150,7 @@ fn birdhouse_front_dowels_keep_small_faces_after_width_change() {
         .model;
     // Preserve the exact result of repeated width and diameter edits.
     // Rounded coordinates change the triangulation of the dowel cuts.
+    m.define_length(Some("Width"), "Width", 0.209).unwrap();
     let points: std::collections::BTreeMap<u64, DVec3> = serde_json::from_str(
         include_str!("../tests/data/birdhouse-209mm-27mm.json")
     ).unwrap();
@@ -430,14 +431,13 @@ fn birdhouse_front_stays_closed_after_resize() {
         .model;
     // Reproduce the 209 mm wide birdhouse with a 27 mm opening.
     // The right edges move 5 mm. The opening stays on the midline.
+    m.define_length(Some("Width"), "Width", 0.209).unwrap();
     let hole = m.drills().into_values().next().unwrap();
     for (id, vertex) in &mut m.vertices {
         let p = &mut vertex.position;
         if hole.top.contains(id) || hole.bottom.contains(id) {
-            p.x = 0.0825 + (p.x - 0.08) * (27. / 32.);
+            p.x = 0.0825 + (p.x - 0.0825) * (27. / 32.);
             p.z = 0.157 + (p.z - 0.157) * (27. / 32.);
-        } else if p.x > 0.1 {
-            p.x += 0.005;
         }
     }
     // Isolate the side-to-front cut from the later roof dowels.

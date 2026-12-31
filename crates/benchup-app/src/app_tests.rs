@@ -628,7 +628,6 @@ impl Harness {
             Router,
             Joints,
             MaterialEstimate,
-            ParametricEdges,
         ];
         harness.app.inspector_order = order;
         harness.app.inspector_layout = sidebar::InspectorLayout::right_only(&order);
@@ -10384,7 +10383,6 @@ fn sidebar_headers_dock_and_rejoin_in_memory_and_keep_their_disclosure_state() {
             InspectorSection::Router,
             InspectorSection::Joints,
             InspectorSection::MaterialEstimate,
-            InspectorSection::ParametricEdges,
         ]
     );
     let order = h.app.inspector_order;

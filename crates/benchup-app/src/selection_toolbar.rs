@@ -22,7 +22,6 @@ pub(super) fn layer_id() -> egui::LayerId {
 
 #[derive(Default)]
 pub(super) struct SelectionToolbar {
-    constraint_height: Option<f32>,
     revision: Option<u64>,
     context: Option<u64>,
     language: Option<benchup_core::i18n::Language>,
@@ -391,8 +390,7 @@ impl BenchUpApp {
         rail: Option<Rect>,
     ) -> Option<Action> {
         if self.tool != Tool::Select
-            || self.pending_relation.is_some()
-            || self.selected.is_empty()
+            || (self.relationships.is_none() && (self.pending_relation.is_some() || self.selected.is_empty()))
             || self.gesture.is_some()
             || self.section_drag.is_some()
             || self.paste_preview.is_some()
@@ -420,6 +418,10 @@ impl BenchUpApp {
         if let Some(rail) = rail {
             available.max.y = available.bottom().min(rail.top() - GAP);
         }
+        if self.relationships.is_some() {
+            self.relationship_card(ui, available);
+            return None;
+        }
         let width = available.width().min(WIDTH);
         if width < 216. || available.height() < HEIGHT {
             return None;
@@ -429,50 +431,14 @@ impl BenchUpApp {
             .map(|center| Rect::from_center_size(center, Vec2::splat(2. * (COMPASS_RADIUS + GAP))));
 
         let ctx = ui.ctx();
-        if let Some(id) = self.constraint_target() {
-            let model = &self.doc.model;
-            let view = self.doc.camera.view(dv(viewport.size()));
-            let selection = if let Some(vertex) = model.vertices.get(&id) {
-                let p = viewport.min + pv(view.project(vertex.position)?);
-                if !viewport.contains(p) { return None; }
-                // A single selection handle identifies the active endpoint.
+        if let Some(id) = self.constraint_target()
+            && let Some(vertex) = self.doc.model.vertices.get(&id)
+        {
+            let point = self.doc.camera.view(dv(viewport.size())).project(vertex.position)?;
+            let p = viewport.min + pv(point);
+            if viewport.contains(p) {
                 ui.painter().circle(p, 5., Color32::from_rgb(32, 115, 240), Stroke::new(1.5, Color32::WHITE));
-                Rect::from_center_size(p, Vec2::splat(10.))
-            } else {
-                if !model.constraints.contains_key(&id) && !self.has_relation(id) {
-                    return None;
-                }
-                let bounds = model.selection_bounds(&self.selected)?;
-                projected_bounds(bounds, DMat3::IDENTITY, &view, viewport)
-            };
-            if self.viewport_menu_open(ctx) {
-                return None;
             }
-            // The constraint editor has one to three rows, with localized
-            // hints that can wrap. Keep the pointer aligned as its height changes.
-            let height = self.selection_toolbar.constraint_height.unwrap_or(HEIGHT);
-            let size = egui::vec2(width, height.min(available.height()));
-            let placement = card_position(selection, available, size, compass, &[])?;
-            let layer = layer_id();
-            egui::Area::new(layer.id)
-                .order(layer.order)
-                .fixed_pos(placement.position)
-                .default_size(size)
-                .movable(false)
-                .fade_in(false)
-                .show(ctx, |ui| {
-                    let (card, _) = ui.allocate_exact_size(size, Sense::hover());
-                    paint_card(ui, card, placement, Palette::for_ui(ui), ui.visuals().dark_mode);
-                    let editor = ui.scope_builder(
-                        egui::UiBuilder::new().max_rect(card.shrink(INSET)),
-                        |ui| self.constraint_card(ui, id),
-                    );
-                    let measured = editor.response.rect.height().ceil() + 2. * INSET;
-                    if (height - measured).abs() >= 1. {
-                        self.selection_toolbar.constraint_height = Some(measured);
-                        ctx.request_discard("Fit constraint card to its controls");
-                    }
-                });
             return None;
         }
         if !self.selected.iter().all(|id| self.doc.model.objects.contains_key(id)) {
