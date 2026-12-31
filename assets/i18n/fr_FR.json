@@ -2104,6 +2104,7 @@
   "settings.click_a_shortcut_then_press_a_letter_or": "Cliquez sur un raccourci, puis appuyez sur une lettre ou Espace. Échap annule. Réutiliser une touche échange les attributions. Les commandes de projet et les gestes de navigation gardent leurs raccourcis standard.",
   "settings.light_theme": "Thème clair",
   "settings.dark_theme": "Thème sombre",
+  "settings.theme_default": "Par défaut",
   "settings.theme_workshop": "Atelier",
   "settings.theme_blueprint": "Plan bleu",
   "settings.theme_forest": "Forêt",

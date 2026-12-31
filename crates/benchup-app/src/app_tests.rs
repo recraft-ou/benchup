@@ -976,14 +976,14 @@ fn settings_switch_and_navigation_tabs_respond_to_clicks() {
 
 #[test]
 fn choosing_a_theme_in_settings_recolors_only_its_mode_from_the_next_frame() {
-    use ColorTheme::{BenchUp, Workshop};
+    use ColorTheme::{BenchUp, Original};
     let mut h = Harness::new();
     for (label, light, dark) in [
-        (tr!("settings.dark_theme"), BenchUp, Workshop),
-        (tr!("settings.light_theme"), Workshop, BenchUp),
+        (tr!("settings.dark_theme"), Original, BenchUp),
+        (tr!("settings.light_theme"), BenchUp, Original),
     ] {
-        h.app.general_settings.light_theme = BenchUp;
-        h.app.general_settings.dark_theme = BenchUp;
+        h.app.general_settings.light_theme = Original;
+        h.app.general_settings.dark_theme = Original;
         h.ctx.set_theme(egui::Theme::Light);
         h.app.settings_open = true;
         h.frame(vec![], egui::Modifiers::NONE);
@@ -994,7 +994,7 @@ fn choosing_a_theme_in_settings_recolors_only_its_mode_from_the_next_frame() {
             text_position_in(&output, choice.label(), area);
         }
         // The preview and its caption share a single click target.
-        let caption = text_position_in(&output, Workshop.label(), area);
+        let caption = text_position_in(&output, BenchUp.label(), area);
         h.click(caption - egui::vec2(0., 30.));
         assert_eq!(h.app.general_settings.color_themes(), ColorThemes { light, dark });
         // Close the gallery before checking for stale colors, since it intentionally
@@ -1014,7 +1014,7 @@ fn choosing_a_theme_in_settings_recolors_only_its_mode_from_the_next_frame() {
                     _ => None,
                 })
                 .collect();
-            let other = if theme == Workshop { BenchUp } else { Workshop };
+            let other = if theme == BenchUp { Original } else { BenchUp };
             let [current, other] = [theme, other].map(|theme| Appearance { theme, dark });
             let [r, g, b] =
                 crate::environment::for_theme(&h.app.doc.display, current).background;

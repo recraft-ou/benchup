@@ -2104,6 +2104,7 @@
   "settings.click_a_shortcut_then_press_a_letter_or": "Fai clic su una scorciatoia, poi premi una lettera o Spazio. Esc annulla. Riutilizzare un tasto scambia le assegnazioni. I comandi del progetto e i gesti di navigazione mantengono le scorciatoie standard.",
   "settings.light_theme": "Tema chiaro",
   "settings.dark_theme": "Tema scuro",
+  "settings.theme_default": "Predefinito",
   "settings.theme_workshop": "Officina",
   "settings.theme_blueprint": "Cianografia",
   "settings.theme_forest": "Foresta",
