@@ -332,6 +332,17 @@ def design(t):
     return im
 
 
+def constraints(t):
+    # Continue from the animation with 750 mm already entered. Cut on Apply.
+    f = round(t * FPS)
+    if f < 20:
+        im = live("constraints", max(21, f + 18), [(21, (720, 470, 840)), (37, (725, 471, 825))])
+    else:
+        im = live("linked", f - 20, [(0, (725, 471, 825)), (48, (730, 470, 811))])
+    tag(im, "Constraints", t)
+    return im
+
+
 def detail(t):
     if t < 1.46:
         colors = [(215, 179, 122), (155, 82, 40), (109, 63, 39)]
@@ -406,15 +417,19 @@ def shop(t):
     return im
 
 
+def assembly(t):
+    p = ease((t - 0.1) / 1.32)
+    yaw = 39 - 16 * ease(t / 2.5)
+    im, _ = furniture("box", (871, 357 + p * 118), 1530 - 185 * p, yaw, 26, lid=1.5 * p)
+    logo(im, 65, 58, dark=False)
+    headline(im, ["Test your", "*assembly."], t, size=80, y=263)
+    return im
+
+
 def cnc(t):
-    if t < 1.18:
-        p = ease(t / 1.1)
-        im, _ = furniture("box", (871, 357 + p * 118), 1530 - 185 * p, 39 - 14 * p, 26, lid=1.5 * p)
-        headline(im, ["From parts", "*to sheets."], t, size=80, y=263)
-    else:
-        f = round(t * FPS) - 36
-        im = live("cnc", f, [(0, (720, 398, 1440)), (15, (720, 388, 1420)), (53, (720, 443, 1080))])
-        tag(im, "CNC export  ·  DXF / SVG", f / FPS, True)
+    f = round(t * FPS)
+    im = live("cnc", f, [(0, (720, 398, 1440)), (15, (720, 388, 1420)), (53, (720, 443, 1080))])
+    tag(im, "CNC export  ·  DXF / SVG", t, True)
     return im
 
 
@@ -426,15 +441,15 @@ def code():
 
 
 def cta(t):
-    if t < 2:
+    if round(t * FPS) < 39:
         key, scale = [("workbench", 439), ("bookshelf", 341), ("bed-frame", 281), ("armchair", 539)][
-            int(t * 2)
+            round(t * FPS) // 10
         ]
         im, _ = furniture(key, (880, 364), scale, 22 + t * 13, 24)
         logo(im, 67, 60, dark=False)
         headline(im, ["What will", "you build", "*next?"], t + 0.2, size=93)
     else:
-        r = t - 2
+        r = t - 1.3
         im = background(True).copy()
         logo(im, 82, 93, 78)
         headline(im, ["Try BenchUp", "*free today."], r, x=77, y=241, size=95, dark=True)
@@ -455,16 +470,25 @@ def cta(t):
 
 
 def shot(t):
-    scene = next(s for s in reversed(SCENES) if s["at"] <= t)
+    index = max(i for i, s in enumerate(SCENES) if s["at"] <= t)
+    scene = SCENES[index]
+    elapsed = t - scene["at"]
+    # Fit the original camera and mouse paths to their new voice-over cues.
+    source_frames = {"detail": 132, "checks": 114, "shop": 174}
+    if scene["id"] in source_frames:
+        duration = SCENES[index + 1]["at"] - scene["at"]
+        elapsed = round(elapsed / duration * source_frames[scene["id"]]) / FPS
     return {
         "hook": hook,
         "design": design,
+        "constraints": constraints,
         "detail": detail,
         "checks": checks,
         "shop": shop,
+        "assembly": assembly,
         "cnc": cnc,
         "cta": cta,
-    }[scene["id"]](t - scene["at"])
+    }[scene["id"]](elapsed)
 
 
 def encode(path):
@@ -503,9 +527,27 @@ def encode(path):
         raise subprocess.CalledProcessError(process.returncode, args)
 
 
-def mix(visuals, voice, music, output):
+def mix(visuals, voice, music, constraints_voice, assembly_voice, output):
+    # Source trims fall in pauses. Match the quieter pickups to the original
+    # narrator before normalizing, keeping the 30-second music bed intact.
+    cue = {scene["id"]: scene["at"] for scene in SCENES}
+
+    def line(source, name, start, end, duration, gain=0):
+        tempo = (end - start) / duration
+        return (
+            f"[{source}]atrim=start={start}:end={end},asetpts=PTS-STARTPTS,"
+            f"volume={gain}dB,atempo={tempo:.6f},apad,atrim=duration={duration:.3f}[{name}];"
+        )
+
     filters = (
-        "[1:a]highpass=f=75,loudnorm=I=-16:TP=-2:LRA=7,aresample=48000[voice];"
+        "[1:a]asplit=3[original][features][close];"
+        "[original]atrim=end=6.9[opening];"
+        + line("3:a", "width", 0.15, 2.69, cue["detail"] - 6.9, gain=2)
+        + line("features", "planning", 6.99, 19.26, cue["assembly"] - cue["detail"])
+        + line("4:a", "box", 0.09, 4.7, cue["cta"] - cue["assembly"], gain=2)
+        + line("close", "cta", 24.1, 29.7, BOARD["duration"] - cue["cta"])
+        + "[opening][width][planning][box][cta]concat=n=5:v=0:a=1,"
+        "highpass=f=75,loudnorm=I=-16:TP=-2:LRA=7,aresample=48000[voice];"
         "[2:a]loudnorm=I=-24:TP=-4:LRA=8,aresample=48000,afade=t=out:st=29.72:d=0.28[bed];"
         "[voice][bed]amix=inputs=2:duration=first:normalize=0,"
         "alimiter=limit=0.90:level=0:latency=1[audio]"
@@ -522,6 +564,10 @@ def mix(visuals, voice, music, output):
             voice,
             "-i",
             music,
+            "-i",
+            constraints_voice,
+            "-i",
+            assembly_voice,
             "-filter_complex",
             filters,
             "-map",
@@ -574,10 +620,10 @@ def storyboard(tmp, pdf):
     span,footer,header {font:600 13px Inter; letter-spacing:1px; text-transform:uppercase}
     span,time,a {margin-left:auto} a {text-transform:none; letter-spacing:0; color:#142d27}
     h1 {font-size:43px; letter-spacing:-1.5px; margin:15px 0 24px}
-    article {height:155px; border-top:1px solid #c3d1ce; gap:26px}
-    article img {width:237px; border-radius:7px} section {flex:1}
+    article {height:121px; border-top:1px solid #c3d1ce; gap:26px}
+    article img {width:190px; border-radius:7px} section {flex:1}
     header {color:#ba412c} time {font-variant-numeric:tabular-nums; color:#52605b}
-    p {font-size:20px; font-weight:600; margin:8px 0; line-height:1.2}
+    p {font-size:18px; font-weight:600; margin:5px 0; line-height:1.2}
     aside {color:#485d57; line-height:1.3; font-size:15px}
     footer {border-top:1px solid #c3d1ce; padding-top:15px}
     """.replace("FONT", (ASSETS / "fonts/Inter-UI.ttf").as_uri())
@@ -598,12 +644,9 @@ def storyboard(tmp, pdf):
 def main():
     target = destination(TARGET / "BenchUp-Promo-EN.mp4", DIST)
     target.parent.mkdir(parents=True, exist_ok=True)
-    voice, music = [TARGET / "audio" / name for name in ("advoice.wav", "music.wav")]
-    for path in (
-        voice,
-        music,
-        *(FOOTAGE / clip / "take.json" for clip in ("design", "edge", "joint", "checks", "shop", "cnc")),
-    ):
+    audio = [TARGET / "audio" / f"{name}.wav" for name in ("advoice", "music", "constraints", "assembly")]
+    takes = ("design", "constraints", "linked", "edge", "joint", "checks", "shop", "cnc")
+    for path in (*audio, *(FOOTAGE / clip / "take.json" for clip in takes)):
         if not path.is_file():
             raise FileNotFoundError(f"Missing local source {path}. See scripts/video/README.md")
     if BOARD["duration"] != 30:
@@ -614,7 +657,7 @@ def main():
         storyboard(Path(tmp), board)
         encode(visuals)
         ready = Path(tmp) / target.name
-        mix(visuals, voice, music, ready)
+        mix(visuals, *audio, ready)
         ready.replace(target)
         board.replace(target.with_suffix(".pdf"))
     print(target)

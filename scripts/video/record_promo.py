@@ -72,15 +72,26 @@ def open_project(browser, origin, project):
         page.mouse.wheel(0, 1200)
         page.wait_for_timeout(850)
         click(page, 488, 534)
+    elif project == "side-table":
+        click(page, 778, 438)
     elif project == "hall":
         click(page, 130, 195)
     elif project == "box":
         with page.expect_file_chooser(timeout=8000) as dialog:
             click(page, 275, 195)
         dialog.value.set_files(
-            {"name": "Box with lid.bup", "mimeType": "application/octet-stream", "buffer": box_project()}
+            {
+                "name": "Box with lid.bup",
+                "mimeType": "application/octet-stream",
+                "buffer": box_project(),
+            }
         )
-    title = {"armchair": "Armchair", "hall": "Untitled", "box": "Box with lid"}[project]
+    title = {
+        "armchair": "Armchair",
+        "hall": "Untitled",
+        "box": "Box with lid",
+        "side-table": "Side table",
+    }[project]
     page.wait_for_function("s => document.title.includes(s)", arg=title, timeout=15000)
     page.wait_for_timeout(940)
     if project != "hall":
@@ -111,7 +122,7 @@ def sample_rates(page):
     page.evaluate(EVENTS)
 
 
-def record(page, errors, folder, name, count, points, clicks=(), orbit=None):
+def record(page, errors, folder, name, count, points, clicks=(), orbit=None, *, keys=None):
     """Advance one real input step per output frame, at the pace Chromium can paint."""
     print(f"Recording {name} ({count} frames)", flush=True)
     track = []
@@ -134,6 +145,9 @@ def record(page, errors, folder, name, count, points, clicks=(), orbit=None):
                 # when capturing WebGL on a machine without a hardware GPU.
                 page.mouse.click(*pos, delay=100)
                 settle(page)
+            if keys and i in keys:
+                page.keyboard.press(keys[i])
+                settle(page)
             event = page.evaluate("""() => {
                 const sample=[...window.filmMouse, window.filmClick];
                 window.filmClick=null;
@@ -145,7 +159,8 @@ def record(page, errors, folder, name, count, points, clicks=(), orbit=None):
             if not track[-1]:
                 raise RuntimeError("No browser mouse events received")
             data = cdp.send(
-                "Page.captureScreenshot", {"format": "jpeg", "quality": 96, "optimizeForSpeed": True}
+                "Page.captureScreenshot",
+                {"format": "jpeg", "quality": 96, "optimizeForSpeed": True},
             )
             (tmp / f"{i:03}.jpg").write_bytes(base64.b64decode(data["data"]))
         cdp.detach()
@@ -225,6 +240,62 @@ def joint(page, errors, folder):
     )
 
 
+def verify_resize(folder):
+    # At this camera position the wider walnut top covers a patch of the
+    # previously empty grid. Check both the live preview and the saved edit.
+    for take, frame, expanded in (
+        ("constraints", 0, False),
+        ("constraints", 32, True),
+        ("linked", 24, True),
+    ):
+        with Image.open(folder / take / f"{frame:03}.jpg") as image:
+            patch = image.crop((697, 383, 715, 394)).convert("L")
+            covered = sum(patch.histogram()[:160]) > patch.width * patch.height * 0.9
+            if covered != expanded:
+                raise RuntimeError(f"Unexpected tabletop width in {take} frame {frame}")
+
+
+def constraints(page, errors, folder):
+    """Edit the template's overall width and show its linked frame and shelf."""
+    page.mouse.move(355, 392)
+    settle(page)
+    page.mouse.wheel(0, 350)
+    page.wait_for_timeout(900)
+    click(page, 455, 374)  # Front edge fx badge
+    click(page, 1040, 410)  # First Width relationship
+    record(
+        page,
+        errors,
+        folder,
+        "constraints",
+        48,
+        [
+            (0, (967, 456)),
+            (10, (860, 540)),
+            (21, (860, 540)),
+            (36, (1000, 653)),
+            (41, (1000, 653)),
+            (47, (1020, 585)),
+        ],
+        (11, 38),
+        keys={14: "Control+a", 17: "7", 19: "5", 21: "0"},
+    )
+    # Reopen the resized edge so the dimension annotation and links both
+    # refer to the new width. Cut straight from Apply to this close-up.
+    page.keyboard.press("Escape")
+    settle(page)
+    click(page, 497, 393)
+    record(
+        page,
+        errors,
+        folder,
+        "linked",
+        49,
+        [(0, (1000, 653)), (13, (976, 476)), (25, (976, 476)), (38, (974, 544)), (48, (974, 544))],
+    )
+    verify_resize(folder)
+
+
 def checks(page, errors, folder):
     click(page, 426, 129)
     click(page, 720, 506)
@@ -290,6 +361,7 @@ def cnc(page, errors, folder):
 
 SHOTS = {
     "armchair": (armchair, "armchair"),
+    "constraints": (constraints, "side-table"),
     "checks": (checks, "hall"),
     "shop": (shop, "armchair"),
     "cnc": (cnc, "box"),
