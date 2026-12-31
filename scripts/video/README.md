@@ -4,18 +4,21 @@
 
 [What will you build next?](promo.en.json) décrit sept séquences. Chaque séquence indique son début en secondes (`at`), la réplique en anglais (`text`), la mise en scène (`visual`) et le moment à illustrer dans le PDF (`still`). La voix et la musique originales ont été générées avec Sound. Modifier le texte demande de réenregistrer la voix et de vérifier les raccords.
 
-Le montage anime les pièces rectangulaires des modèles `.bup` de BenchUp en 3D. Le script compile temporairement `wood.cpp` avec `g++` pour dessiner les planches et le fil du bois. Les plans de l’interface proviennent de captures réelles avec des mouvements de caméra et de pointeur ajoutés au montage.
+Le montage anime les pièces rectangulaires des modèles `.bup` de BenchUp en 3D. Le script compile temporairement `wood.cpp` avec `g++` pour dessiner les planches et le fil du bois. Pour les plans d’interface, Chromium ouvre l’application web locale en anglais. Le script enregistre chaque image pendant les déplacements, les rotations et les clics. La cadence de capture s’adapte au temps de rendu de WebGL. Au montage, le pointeur suit les événements reçus par le navigateur et chaque clic apparaît au point enregistré.
 
 Le rendu sous Linux demande `g++` compatible C++17, les dépendances installées par `scripts/video/setup.sh` et les sources locales suivantes, conservées hors Git.
 
-- `scripts/video/output/references/` contient les captures `bench.png`, `miter.png` et `sheets.png` du kit de référence.
+- `dist/` ou le dossier choisi avec `--dist` contient une compilation web de BenchUp avec les vues Checks et CNC. Le serveur temporaire écoute uniquement sur la boucle locale. Utiliser une compilation de confiance.
 - `scripts/video/output/promo/audio/` contient les pistes de 30 secondes `advoice.wav` et `music.wav`. Conserver une copie de ces sources avant de nettoyer le dossier de sortie.
 
-Depuis la racine, lancer le rendu avec la commande suivante.
+Depuis la racine, enregistrer les plans dans `scripts/video/output/promo/footage/`, puis monter le film. Les prises utilisent des sessions vierges et des tarifs d’atelier fictifs pour le devis. Pour le CNC, le script ouvre une copie en mémoire du modèle de boîte avec trois formats de panneaux adaptés aux pièces. Chaque prise contient une suite d’images JPEG et un fichier `take.json` qui conserve les événements de souris.
 
 ```sh
+scripts/video/.venv/bin/python -B scripts/video/record_promo.py --dist dist
 scripts/video/.venv/bin/python -B scripts/video/promo.py
 ```
+
+Pour reprendre une séquence, ajouter `--only armchair`, `--only checks`, `--only shop` ou `--only cnc` à la commande de capture. Les positions correspondent au canevas de la version filmée en 1440 × 900. Si l’interface évolue, vérifier les plans et adapter les coordonnées dans `record_promo.py`. Pour modifier uniquement le montage ou le champ `url` de `promo.en.json`, relancer la deuxième commande. Le texte, le code QR et le lien du PDF utilisent l’adresse [https://benchup.io](https://benchup.io).
 
 Le script produit `BenchUp-Promo-EN.mp4` (H.264/AAC, 1280 × 720, 30 images par seconde) et `BenchUp-Promo-EN.pdf` (storyboard illustré d’une page) dans `scripts/video/output/promo/`. Il remplace les fichiers précédents à la fin du rendu.
 

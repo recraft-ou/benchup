@@ -14,21 +14,21 @@ import numpy as np
 import qrcode
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from capture import cursor
+from capture import cursor, interpolate
+from record_promo import FOOTAGE
 from storyboard_pdf import print_board
 from video_paths import DIST, ENV, OUTPUT, ROOT, destination
 
 ASSETS = ROOT.parents[1] / "assets"
 TARGET = OUTPUT / "promo"
-REFS = OUTPUT / "references"
 FF = ENV / "bin/ffmpeg"
 W, H, FPS, AA = 1280, 720, 30, 1.5
 CREAM = "#faf7ef"
 INK = "#142d27"
 RED = "#d94836"
-URL = "https://zerobuck3d.github.io/benchup/"
 BOARD = json.loads((ROOT / "promo.en.json").read_text(encoding="utf-8"))
 SCENES = BOARD["scenes"]
+URL = BOARD["url"]
 
 
 def ease(t):
@@ -214,14 +214,6 @@ def headline(im, words, t, x=67, y=204, size=88, dark=False, step=0.1):
             )
 
 
-@lru_cache(None)
-def art(name):
-    p = REFS / name
-    if not p.exists():
-        p = ASSETS / "screenshots" / name
-    return Image.open(p).convert("RGB")
-
-
 def zoom(im, cx, cy, width):
     width = min(width, im.width, im.height * 16 / 9)
     height = width * 9 / 16
@@ -233,7 +225,7 @@ def zoom(im, cx, cy, width):
     )
 
 
-def pointer(im, pt, elapsed=-1):
+def pulse(im, pt, elapsed):
     x, y = map(round, pt)
     if 0 <= elapsed < 0.48:
         d = ImageDraw.Draw(im, "RGBA")
@@ -245,7 +237,11 @@ def pointer(im, pt, elapsed=-1):
             outline=(217, 72, 54, round(255 * (1 - f))),
             width=4,
         )
-    arrow = cursor(0 <= elapsed < 0.13)
+
+
+def pointer(im, pt, pressed):
+    x, y = map(round, pt)
+    arrow = cursor(pressed)
     im.paste(arrow, (x - 5, y - 3), arrow)
 
 
@@ -258,6 +254,34 @@ def tag(im, text, t, right=False):
     d.rounded_rectangle((x, y, x + w, y + 77), 12, fill=INK)
     d.rounded_rectangle((x + 16, y + 18, x + 21, y + 59), 2, fill="#ff846c")
     d.text((x + 35, y + 36), text, font=label, fill=CREAM, anchor="lm")
+
+
+@lru_cache(None)
+def events(name):
+    return json.loads((FOOTAGE / name / "take.json").read_text())
+
+
+def live(name, frame, camera):
+    """Frame-accurate cut from browser footage, with the captured OS pointer restored."""
+    path = FOOTAGE / name / f"{frame:03}.jpg"
+    track = events(name)
+    x, y, buttons, _ = track[frame]
+    with Image.open(path) as source:
+        im, xy = zoom(source, *interpolate(frame, camera))
+    # The click happens between frames. Show the press on the original control
+    # before its panel changes, then keep the pulse at the recorded position.
+    click = next(
+        (
+            i
+            for i in range(min(frame + 1, len(track) - 1), max(frame - 15, -1), -1)
+            if track[i][3] is not None
+        ),
+        None,
+    )
+    if click is not None:
+        pulse(im, xy(*track[click][3]), (frame - click + 1) / FPS)
+    pointer(im, xy(x, y), buttons or (click is not None and frame - click < 3))
+    return im
 
 
 def hook(t):
@@ -277,10 +301,11 @@ def hook(t):
 
 def design(t):
     if t < 2.03:
-        p = ease((t - 0.2) / 1.7)
-        im, xy = zoom(art("benchup.jpg"), 720 - 24 * p, 395, 1440 - 520 * p)
-        r = ease(t / 0.92)
-        pointer(im, xy(1030 - 245 * r, 579 - 286 * r), t - 0.95)
+        im = live(
+            "design",
+            round(t * FPS),
+            [(0, (720, 405, 1440)), (36, (735, 450, 1080)), (60, (757, 394, 803))],
+        )
         tag(im, "Design in 3D", t)
         return im
     p = ease((t - 2.43) / 1.37)
@@ -303,7 +328,6 @@ def design(t):
     x, y = (a + b) / 2 + 34 * v
     d.rounded_rectangle((x - 87, y - 31, x + 87, y + 31), 9, fill=INK)
     d.text((x, y - 1), f"{round(500 + extra * 1000)} mm", font=font(34), anchor="mm", fill=CREAM)
-    pointer(im, b, t - 2.36)
     logo(im, 50, 44)
     return im
 
@@ -324,54 +348,61 @@ def detail(t):
                 d.circle((x, 452), 46, outline=INK, width=3)
         d.text((67, 531), label[selected], font=font(38), fill=RED)
     elif t < 2.65:
-        r = t - 1.46
-        p = ease(r / 1.28)
-        im, xy = zoom(art("shaping.jpg"), 818 - 164 * p, 431 - 44 * p, 1400 - 473 * p)
-        tag(im, "Shape the edges", r)
-        pointer(im, xy(486 + 295 * ease(r / 0.9), 314 + 104 * ease(r / 0.9)))
+        f = round(t * FPS) - 44
+        im = live("edge", f, [(0, (866, 369, 1130)), (15, (843, 428, 704)), (35, (821, 459, 476))])
+        tag(im, "Shape the edges", f / FPS)
     else:
-        r = t - 2.65
-        p = ease(r / 1.76)
-        im, xy = zoom(art("joinery.jpg"), 766 - 92 * p, 451 + 33 * p, 1440 - 607 * p)
-        tag(im, "Precision joinery", r, True)
-        pointer(im, xy(510 + 263 * ease(r / 1.1), 562 - 57 * ease(r / 1.1)))
+        f = round(t * FPS) - 80
+        im = live("joint", f, [(0, (774, 358, 1240)), (15, (761, 363, 1160)), (51, (688, 458, 937))])
+        tag(im, "Precision joinery", f / FPS, True)
     return im
 
 
 def checks(t):
-    if t < 1.87:
-        p = ease(t / 1.7)
-        im, xy = zoom(art("bench.png"), 745 + 260 * p, 440, 1440 - 443 * p)
+    f = round(t * FPS)
+    im = live(
+        "checks",
+        f,
+        [
+            (0, (720, 405, 1440)),
+            (36, (935, 407, 1080)),
+            (47, (962, 408, 1010)),
+            (48, (1060, 336, 752)),
+            (88, (1075, 371, 715)),
+            (113, (1097, 380, 688)),
+        ],
+    )
+    if f < 50:
         tag(im, "Catch clashes early", t)
-        r = ease((t - 0.65) / 0.92)
-        pointer(im, xy(966 + 315 * r, 399 + 256 * r), t - 1.62)
     else:
-        r = t - 1.87
-        p = ease(r / 1.85)
-        im, xy = zoom(art("miter.png"), 856 + 29 * p, 454, 1375 - 324 * p)
-        tag(im, "Preview the fix", r, True)
-        pointer(im, xy(942 - 152 * p, 574 - 85 * p))
+        tag(im, "Preview the fix", (f - 50) / FPS)
     return im
 
 
 def shop(t):
-    if t < 1.7:
-        p = ease(t / 1.7)
-        im, xy = zoom(art("cut-list.png"), 720, 384 - 59 * p, 1440 - 592 * p)
+    f = round(t * FPS)
+    im = live(
+        "shop",
+        f,
+        [
+            (0, (720, 363, 1324)),
+            (11, (720, 351, 1280)),
+            (34, (702, 336, 872)),
+            (51, (734, 326, 1170)),
+            (55, (734, 326, 1170)),
+            (76, (740, 276, 881)),
+            (96, (735, 344, 1236)),
+            (101, (735, 360, 1312)),
+            (129, (731, 434, 1103)),
+            (173, (836, 530, 770)),
+        ],
+    )
+    if f < 54:
         tag(im, "Cut lists", t)
-        pointer(im, xy(397 + 353 * p, 290 + 137 * p))
-    elif t < 3.18:
-        r = t - 1.7
-        p = ease(r / 1.48)
-        im, xy = zoom(art("estimate.png"), 664 + 58 * p, 401 - 142 * p, 1390 - 496 * p)
-        tag(im, "Cost estimates", r)
-        pointer(im, xy(380 + 389 * p, 271 - 36 * p))
+    elif f < 99:
+        tag(im, "Cost estimates", (f - 54) / FPS)
     else:
-        r = t - 3.18
-        p = ease(r / 2.61)
-        im, xy = zoom(art("drawings.png"), 720 + 64 * p, 400 + 112 * p, 1440 - 372 * p)
-        tag(im, "Workshop plans", r)
-        pointer(im, xy(421 + 478 * p, 391 + 180 * p))
+        tag(im, "Workshop plans", (f - 99) / FPS)
     return im
 
 
@@ -381,24 +412,15 @@ def cnc(t):
         im, _ = furniture("box", (871, 357 + p * 118), 1530 - 185 * p, 39 - 14 * p, 26, lid=1.5 * p)
         headline(im, ["From parts", "*to sheets."], t, size=80, y=263)
     else:
-        r = t - 1.18
-        im = background(True, True).copy()
-        sheet = art("sheets.png")
-        for i, box in enumerate([(312, 152, 655, 791), (675, 275, 953, 667), (973, 289, 1223, 655)]):
-            p = out((r - i * 0.1) / 0.45)
-            part = sheet.crop(box)
-            part.thumbnail((260, 480), Image.Resampling.LANCZOS)
-            x = [422, 712, 1001][i]
-            y = round(401 - part.height / 2 + 600 * (1 - p))
-            im.paste(part, (x, y))
-        headline(im, ["CNC", "*export"], r, size=75, dark=True, y=247)
-        ImageDraw.Draw(im).text((71, 444), "DXF  /  SVG", font=font(29), fill=CREAM)
+        f = round(t * FPS) - 36
+        im = live("cnc", f, [(0, (720, 398, 1440)), (15, (720, 388, 1420)), (53, (720, 443, 1080))])
+        tag(im, "CNC export  ·  DXF / SVG", f / FPS, True)
     return im
 
 
 @lru_cache(None)
 def code():
-    qr = qrcode.QRCode(box_size=6, border=3)
+    qr = qrcode.QRCode(box_size=7, border=4)
     qr.add_data(URL)
     return qr.make_image(fill_color=INK, back_color="white").convert("RGB")
 
@@ -418,7 +440,7 @@ def cta(t):
         headline(im, ["Try BenchUp", "*free today."], r, x=77, y=241, size=95, dark=True)
         d = ImageDraw.Draw(im)
         d.text((82, 501), "Open in your browser or download the app.", font=font(31, 450), fill=CREAM)
-        d.text((82, 604), URL[8:-1], font=font(33), fill="#ffad96")
+        d.text((82, 604), URL, font=font(42), fill="#ffad96")
         q = code()
         pos = (943, round(235 + 30 * (1 - out(r / 0.3))))
         im.paste(q, pos)
@@ -566,7 +588,7 @@ def storyboard(tmp, pdf):
         <title>{escape(BOARD["title"])}</title><style>{css}</style>
         <main><img src="{icon}">BenchUp<span>Campaign storyboard &nbsp; / &nbsp; 30 seconds &nbsp; / &nbsp; EN</span></main>
         <h1>{escape(SCENES[0]["text"])}</h1>{"".join(rows)}
-        <footer>Voice-over &amp; shot direction <a href="{URL}">{URL[8:-1]}</a></footer>
+        <footer>Voice-over &amp; shot direction <a href="{escape(URL)}">{escape(URL)}</a></footer>
         </html>""",
         encoding="utf-8",
     )
@@ -577,7 +599,11 @@ def main():
     target = destination(TARGET / "BenchUp-Promo-EN.mp4", DIST)
     target.parent.mkdir(parents=True, exist_ok=True)
     voice, music = [TARGET / "audio" / name for name in ("advoice.wav", "music.wav")]
-    for path in (voice, music, REFS / "bench.png", REFS / "miter.png", REFS / "sheets.png"):
+    for path in (
+        voice,
+        music,
+        *(FOOTAGE / clip / "take.json" for clip in ("design", "edge", "joint", "checks", "shop", "cnc")),
+    ):
         if not path.is_file():
             raise FileNotFoundError(f"Missing local source {path}. See scripts/video/README.md")
     if BOARD["duration"] != 30:

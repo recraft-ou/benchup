@@ -1,5 +1,6 @@
 """Film BenchUp's French side-table example from a local WebAssembly build."""
 import argparse
+from contextlib import contextmanager
 import io
 import json
 import math
@@ -59,7 +60,8 @@ def panel_top(im):
     return None
 
 
-def capture(dist, debug=None):
+@contextmanager
+def local_app(dist):
     if (ENV / "browsers").is_dir():
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(ENV / "browsers")
     if (ENV / "libs").is_dir():
@@ -69,19 +71,25 @@ def capture(dist, debug=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
         Thread(target=server.serve_forever, daemon=True).start()
         try:
-            return record(pw, f"http://127.0.0.1:{server.server_port}/", debug)
+            yield pw, f"http://127.0.0.1:{server.server_port}/"
         finally:
             server.shutdown()
 
 
-def record(pw, origin, debug):
-    shots = {}
+def capture(dist, debug=None):
+    with local_app(dist) as (pw, origin):
+        return record(pw, origin, debug)
 
-    browser = pw.chromium.launch(headless=True, args=[
+
+def chromium(pw):
+    return pw.chromium.launch(headless=True, args=[
         "--enable-unsafe-swiftshader", "--use-angle=swiftshader",
     ])
+
+
+def open_app(browser, origin, locale):
     page = browser.new_page(viewport=dict(zip(("width", "height"), SIZE)),
-                            locale="fr-FR", color_scheme="light",
+                            locale=locale, color_scheme="light",
                             device_scale_factor=1, service_workers="block")
     page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin) else r.abort())
     page.route_web_socket("**/*", lambda ws: ws.close())
@@ -90,6 +98,13 @@ def record(pw, origin, debug):
     page.goto(origin, wait_until="domcontentloaded")
     page.locator("#loading").wait_for(state="hidden", timeout=60000)
     page.locator("#benchup-canvas").wait_for(state="visible")
+    return page, errors
+
+
+def record(pw, origin, debug):
+    shots = {}
+    browser = chromium(pw)
+    page, errors = open_app(browser, origin, "fr-FR")
 
     def verify(name, check, delay=550):
         # BenchUp draws its controls on a single canvas. Check several
