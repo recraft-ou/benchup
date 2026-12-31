@@ -447,11 +447,6 @@ impl Scene {
             ) {
                 boxes.push((id, moves, bounds));
             }
-            // Keep the sample clearance plane in the collision set. It is
-            // drawn as a translucent guide only while inspecting interference.
-            if model.locked.contains(&id) && o.name == tr!("assembly.wall") {
-                continue;
-            }
             ids.push(id);
             parts.push(Geometry {
                 faces,
@@ -1154,33 +1149,6 @@ impl BenchUpApp {
     }
 
     pub(super) fn assembly_body(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
-        if self.doc.model.objects.is_empty() {
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.38);
-                ui.heading(tr!("drawings.assembly"));
-                ui.text_weak(tr!("assembly.empty"));
-                if self.doc.model.edges.is_empty()
-                    && self.doc.model.faces.is_empty()
-                    && ui.button(tr!("assembly.sample")).clicked()
-                    && !self.project.blocked()
-                    && self.history_preview.is_none()
-                    && self.shared_edit_allowed(ui.ctx())
-                {
-                    match benchup_core::assembly::sample() {
-                        Ok(sample) => {
-                            let before = self.doc.model.clone();
-                            self.doc.model.paste_entities(&sample, DVec3::ZERO);
-                            self.finish_edit(tr!("assembly.sample"), before, ui.ctx());
-                            self.assembly.revision = None;
-                            self.assembly.frame_model = true;
-                            ui.ctx().request_repaint();
-                        }
-                        Err(e) => self.say(ui.ctx(), e),
-                    }
-                }
-            });
-            return;
-        }
         self.assembly
             .refresh(&self.doc.model, &mut self.joinery_geometry);
         self.assembly_view(ui, response);
@@ -1527,13 +1495,56 @@ mod tests {
         assert!(Arc::ptr_eq(&mesh, &state.scene.as_ref().unwrap().gpu));
     }
 
+    pub(super) fn fitting_test_model() -> Model {
+        let mut m = Model::default();
+        let mut board = |lo: [f64; 3], hi: [f64; 3]| {
+            let a = DVec3::from_array(lo) * 0.001;
+            let size = DVec3::from_array(hi) * 0.001 - a;
+            let x = DVec3::X * size.x;
+            let y = DVec3::Y * size.y;
+            let body = Model::solid_from_rectangle([a, a + x, a + x + y, a + y], DVec3::Z * size.z)
+                .unwrap();
+            let ids = m.paste_entities(&body, DVec3::ZERO);
+            m.make_object(&ids, false, "Board").unwrap()
+        };
+        let left = board([0., 2., 0.], [18., 414., 750.]);
+        let door = board([2., -20., 2.], [498., -2., 558.]);
+        let right = board([491., 2., 0.], [509., 414., 750.]);
+        let shelf = board([20., 14., 270.], [489., 393., 288.]);
+        let slider = board([34., 2., 590.], [475., 355., 730.]);
+        let obstacle = board([-118., -540., 0.], [-100., 410., 560.]);
+        m.locked.insert(obstacle);
+        let mut fitting = Fitting {
+            part: door,
+            support: Some(left),
+            ..Default::default()
+        };
+        m.set_fitting(None, Some(fitting.clone())).unwrap();
+        fitting.set_product(Kind::Pull, false);
+        fitting.vertical = true;
+        fitting.right = true;
+        fitting.offset = 48.;
+        m.set_fitting(None, Some(fitting)).unwrap();
+        for (part, kind) in [(shelf, Kind::Pins), (slider, Kind::Slide)] {
+            let mut fitting = Fitting {
+                part,
+                support: Some(left),
+                opposite: Some(right),
+                ..Default::default()
+            };
+            fitting.set_product(kind, false);
+            m.set_fitting(None, Some(fitting)).unwrap();
+        }
+        m
+    }
+
     #[test]
     fn assembly_clearance_and_estimate_track_the_active_part() {
-        let model = benchup_core::assembly::sample().unwrap();
+        let model = fitting_test_model();
         let (&id, hinge) = model.fittings.iter().next().unwrap();
         let items = lines(&model, &BTreeSet::new());
-        assert_eq!(items.iter().map(|r| r.1).sum::<usize>(), 13);
-        assert_eq!(model.hardware_cost(&BTreeSet::new()), 119.);
+        assert_eq!(items.iter().map(|r| r.1).sum::<usize>(), 8);
+        assert_eq!(model.hardware_cost(&BTreeSet::new()), 47.);
         let scene = Scene::new(&model, &model, Some(id), hinge, None, false);
         let closed = scene.gpu.posed_bounds(DMat4::IDENTITY, None, true).unwrap();
         let motion = hinge.motion(scene.body.unwrap(), 90.);
@@ -1542,6 +1553,7 @@ mod tests {
         let (angle, obstacle) = scene.stop.unwrap();
         assert!(angle > 90. && angle < 110., "{angle}");
         assert!(model.locked.contains(&obstacle));
+        assert!(scene.ids.contains(&obstacle));
         let (&slide_id, slide) = model
             .fittings
             .iter()

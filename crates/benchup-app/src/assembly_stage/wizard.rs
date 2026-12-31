@@ -663,8 +663,7 @@ impl BenchUpApp {
         }
     }
 
-    // The illustrated chooser and the searchable + menu share one entry path.
-    pub(super) fn start_assembly(&mut self, item: &Item) {
+    fn start_assembly(&mut self, item: &Item) {
         let m = &self.doc.model;
         let a = &mut self.assembly;
         let selected = self

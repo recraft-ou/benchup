@@ -885,13 +885,36 @@ fn assembly_stage_list_keeps_saved_handle_separate_and_removes_only_its_own_dril
     assert!(h.app.doc.model.fittings.contains_key(&id));
 }
 
-fn start_lid_assembly(h: &mut Harness, initial: &egui::FullOutput) {
-    let add = format!("+  {}", tr!("assembly.add_assembly"));
-    h.click(text_position(initial, &add));
+fn start_assembly_from_header(h: &mut Harness, family: &str) {
+    let add = accessible_control_position(h, tr!("assembly.add_fitting"));
+    let sidebar = h.frame(vec![], Modifiers::NONE);
+    assert!(add.x < h.app.viewport.left());
+    assert!(find_text_position(&sidebar, &format!("+  {}", tr!("assembly.add_assembly"))).is_none());
+    h.click(add);
+    assembly_wizard_tap(h, family);
     h.frame(vec![], Modifiers::NONE);
-    let menu = h.frame(vec![], Modifiers::NONE);
-    h.click(text_position(&menu, tr!("assembly.lift")));
+}
+
+#[test]
+fn assembly_stage_blank_project_has_an_interactive_viewport() {
+    let mut h = Harness::new();
+    let before = h.app.doc.model.clone();
+    assert!(before.objects.is_empty());
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
     h.frame(vec![], Modifiers::NONE);
+    h.frame(vec![], Modifiers::NONE);
+    let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    h.click(rail.center());
+    assert_eq!(h.app.assembly.navigation(), Some(Tool::Orbit));
+    let camera = h.app.doc.camera.clone();
+    let start = h.app.viewport.center();
+    let end = start + egui::vec2(80., 20.);
+    h.pointer(start, PointerButton::Primary, true, false);
+    h.frame(vec![Event::PointerMoved(start.lerp(end, 0.5))], Modifiers::NONE);
+    h.frame(vec![Event::PointerMoved(end)], Modifiers::NONE);
+    h.pointer(end, PointerButton::Primary, false, false);
+    assert_ne!(h.app.doc.camera, camera);
+    assert_eq!(h.app.doc.model, before);
 }
 
 #[test]
@@ -912,10 +935,9 @@ fn assembly_stage_empty_inspector_returns_when_a_new_assembly_is_cancelled() {
         for label in [tr!("assembly.lid_add"), tr!("assembly.add_assembly"), "Lid"] {
             assert!(find_text_position(&frame, label).is_none(), "{label}");
         }
-        frame
     };
-    let initial = empty(&mut h);
-    start_lid_assembly(&mut h, &initial);
+    empty(&mut h);
+    start_assembly_from_header(&mut h, tr!("assembly.lift"));
     let draft = h.frame(vec![], Modifiers::NONE);
     assert!(h.app.assembly.dialog_open());
     assert!(h.app.doc.model.fittings.is_empty());
@@ -932,9 +954,8 @@ fn assembly_stage_lid_select_moves_the_lid_without_orbiting() {
     h.app.changed(&h.ctx);
     h.app.switch_main_section(MainSection::Assembly, &h.ctx);
     h.frame(vec![], Modifiers::NONE);
-    let initial = h.frame(vec![], Modifiers::NONE);
     assert!(!h.app.assembly.can_switch_view());
-    start_lid_assembly(&mut h, &initial);
+    start_assembly_from_header(&mut h, tr!("assembly.lift"));
     assembly_wizard_tap(&mut h, tr!("assembly.continue"));
     assembly_wizard_tap(&mut h, tr!("assembly.install"));
     assert!(h.app.doc.model.fittings.is_empty());
@@ -1047,8 +1068,7 @@ fn assembly_stage_wizard_adds_handle_and_drills_only_on_confirmation() {
     h.app.switch_main_section(MainSection::Assembly, &h.ctx);
     let holes = h.app.doc.model.drills().len();
     let tap = assembly_wizard_tap;
-    tap(&mut h, &format!("+  {}", tr!("assembly.add_assembly")));
-    tap(&mut h, tr!("assembly.straight_pull"));
+    start_assembly_from_header(&mut h, tr!("assembly.add_pull"));
     tap(&mut h, tr!("cutting_view.parts"));
     tap(&mut h, tr!("assembly.install"));
     tap(&mut h, tr!("app.model"));
@@ -1143,8 +1163,7 @@ fn assembly_stage_wizard_stays_behind_settings_and_requires_the_missing_panel() 
         let frame = visible(h);
         h.click(menu_text_position(&frame, text));
     };
-    tap(&mut h, &format!("+  {}", tr!("assembly.add_assembly")));
-    tap(&mut h, tr!("assembly.swing_door"));
+    start_assembly_from_header(&mut h, tr!("assembly.swing_door"));
     let model = visible(&mut h);
     let link = menu_text_position(&model, tr!("assembly.manage"));
     let before = hover(&mut h, link);

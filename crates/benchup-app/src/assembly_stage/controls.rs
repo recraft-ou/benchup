@@ -21,7 +21,6 @@ use egui::{StrokeKind, pos2, vec2};
 
 #[derive(Clone)]
 pub(super) enum Dialog {
-    Add,
     Remove(u64),
     Edit(wizard::Wizard),
 }
@@ -528,20 +527,13 @@ fn clearance(ui: &mut egui::Ui, a: &State) {
 }
 fn conflict_label(a: &State, m: &Model) -> Option<String> {
     let (n, id) = a.contact()?;
-    if a.draft.kind == Hinge
-        && name(m, id) == tr!("assembly.wall")
-        && a.scene.as_ref()?.pull.is_some()
-    {
-        Some(tr!("assembly.wallhit", n.round() as i32))
-    } else {
-        Some(format!(
-            "{} · {:.1}{} · {}",
-            tr!("assembly.contact"),
-            n,
-            unit(&a.draft),
-            name(m, id)
-        ))
-    }
+    Some(format!(
+        "{} · {:.1}{} · {}",
+        tr!("assembly.contact"),
+        n,
+        unit(&a.draft),
+        name(m, id)
+    ))
 }
 impl SectionContents<Section> for BenchUpApp {
     fn stage_sidebars_open(&self) -> bool {
@@ -856,7 +848,6 @@ impl BenchUpApp {
             return;
         };
         match dialog {
-            Dialog::Add => self.add_dialog(ctx),
             Dialog::Remove(id) => self.remove_dialog(ctx, id),
             Dialog::Edit(w) => self.fitting_wizard(ctx, w),
         }

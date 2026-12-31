@@ -673,7 +673,7 @@ mod tests {
 
     #[test]
     fn preview_covers_every_family_and_updates_travel_and_hardware() {
-        let m = benchup_core::assembly::sample().unwrap();
+        let m = crate::app::assembly_stage::tests::fitting_test_model();
         for f in m.fittings.values() {
             let draft = Draft::build(&m, f);
             assert!(!draft.invalid);

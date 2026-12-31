@@ -911,175 +911,45 @@ impl Model {
     }
 }
 
-/// Construct the example with the same board, fitting and drill operations as a
-/// user project. No saved camera pose or preview geometry is baked into it.
-pub fn sample() -> Result<Model, &'static str> {
-    fn board(m: &mut Model, name: &str, lo: [f64; 3], hi: [f64; 3]) -> Result<u64, &'static str> {
-        let mut body = Model::default();
-        let a = DVec3::from_array(lo) * 0.001;
-        let b = DVec3::from_array(hi) * 0.001;
-        let corners = [
-            a,
-            DVec3::new(b.x, a.y, a.z),
-            DVec3::new(b.x, b.y, a.z),
-            DVec3::new(a.x, b.y, a.z),
-        ];
-        for i in 0..4 {
-            body.add_edge(corners[i], corners[(i + 1) % 4])?;
-        }
-        let face = body.faces.values().next().ok_or(tr!("assembly.invalid"))?;
-        let normal = crate::faces::plane(&body, &face.vertices)
-            .ok_or(tr!("assembly.invalid"))?
-            .normal;
-        body.push_pull(face.id, (b.z - a.z) / normal.z)?;
-        let ids = m.paste_entities(&body, DVec3::ZERO);
-        m.make_object(&ids, false, name)
-            .ok_or(tr!("assembly.invalid"))
-    }
-    let mut m = Model::default();
-    let panel = tr!("assembly.panel");
-    let left = board(
-        &mut m,
-        tr!("assembly.lpanel"),
-        [0., 2., 166.],
-        [18., 414., 728.],
-    )?;
-    let mid = board(
-        &mut m,
-        tr!("assembly.divider"),
-        [491., 2., 166.],
-        [509., 414., 728.],
-    )?;
-    let right = board(
-        &mut m,
-        tr!("assembly.rpanel"),
-        [982., 2., 166.],
-        [1000., 414., 728.],
-    )?;
-    board(
-        &mut m,
-        tr!("core.camera.top"),
-        [-6., -24., 728.],
-        [1006., 418., 752.],
-    )?;
-    board(
-        &mut m,
-        tr!("core.camera.bottom"),
-        [0., 2., 144.],
-        [1000., 414., 166.],
-    )?;
-    for x in [52., 900.] {
-        for y in [40., 340.] {
-            board(&mut m, panel, [x, y, 0.], [x + 48., y + 48., 144.])?;
-        }
-    }
-    board(&mut m, panel, [18., 400., 166.], [491., 414., 728.])?;
-    board(&mut m, panel, [72., 64., 113.], [925., 86., 144.])?;
-    let wall = board(
-        &mut m,
-        tr!("assembly.wall"),
-        [-118., -540., 0.],
-        [-100., 410., 806.],
-    )?;
-    let door = board(
-        &mut m,
-        tr!("assembly.leftdoor"),
-        [2., -20., 169.],
-        [498., -2., 725.],
-    )?;
-    let shelf = board(
-        &mut m,
-        tr!("assembly.adjust"),
-        [20., 14., 432.],
-        [489., 393., 450.],
-    )?;
-    let mut drawers = Vec::new();
-    for (name, z) in [
-        (tr!("assembly.dtop"), 541.),
-        (tr!("assembly.dmid"), 355.),
-        (tr!("assembly.dbot"), 169.),
-    ] {
-        let mut parts = BTreeSet::new();
-        for x in [525., 950.] {
-            parts.insert(board(
-                &mut m,
-                panel,
-                [x, 2., z + 19.],
-                [x + 16., 355., z + 159.],
-            )?);
-        }
-        parts.insert(board(
-            &mut m,
-            panel,
-            [541., 2., z + 19.],
-            [950., 355., z + 35.],
-        )?);
-        parts.insert(board(
-            &mut m,
-            panel,
-            [541., 339., z + 35.],
-            [950., 355., z + 159.],
-        )?);
-        parts.insert(board(
-            &mut m,
-            tr!("core.camera.front"),
-            [502., -20., z],
-            [998., -2., z + 184.],
-        )?);
-        drawers.push(
-            m.make_object(&parts, false, name)
-                .ok_or(tr!("assembly.invalid"))?,
-        );
-    }
-    let mut hinge = Fitting {
-        part: door,
-        support: Some(left),
-        ..Default::default()
-    };
-    m.set_fitting(None, Some(hinge.clone()))?;
-    hinge.set_product(Kind::Pull, false);
-    hinge.vertical = true;
-    hinge.right = true;
-    hinge.offset = 48.;
-    m.set_fitting(None, Some(hinge))?;
-    let mut pins = Fitting {
-        part: shelf,
-        support: Some(left),
-        opposite: Some(mid),
-        ..Default::default()
-    };
-    pins.set_product(Kind::Pins, false);
-    m.set_fitting(None, Some(pins))?;
-    for drawer in drawers {
-        let mut slide = Fitting {
-            part: drawer,
-            support: Some(mid),
-            opposite: Some(right),
-            ..Default::default()
-        };
-        slide.set_product(Kind::Slide, false);
-        m.set_fitting(None, Some(slide))?;
-        let mut pull = Fitting {
-            part: drawer,
-            ..Default::default()
-        };
-        pull.set_product(Kind::Pull, false);
-        m.set_fitting(None, Some(pull))?;
-    }
-    m.locked.insert(wall);
-    Ok(m)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hinged_board_with_pull() -> Model {
+        let mut m = Model::default();
+        let mut board = |lo: [f64; 3], hi: [f64; 3]| {
+            let a = DVec3::from_array(lo) * 0.001;
+            let size = DVec3::from_array(hi) * 0.001 - a;
+            let x = DVec3::X * size.x;
+            let y = DVec3::Y * size.y;
+            let body = Model::solid_from_rectangle([a, a + x, a + x + y, a + y], DVec3::Z * size.z)
+                .unwrap();
+            let ids = m.paste_entities(&body, DVec3::ZERO);
+            m.make_object(&ids, false, "Board").unwrap()
+        };
+        let left = board([0., 2., 0.], [18., 414., 560.]);
+        let door = board([2., -20., 2.], [498., -2., 558.]);
+        let mut fitting = Fitting {
+            part: door,
+            support: Some(left),
+            ..Default::default()
+        };
+        m.set_fitting(None, Some(fitting.clone())).unwrap();
+        fitting.set_product(Kind::Pull, false);
+        fitting.vertical = true;
+        fitting.right = true;
+        fitting.offset = 48.;
+        m.set_fitting(None, Some(fitting)).unwrap();
+        m
+    }
+
     #[test]
-    fn assembly_sample_edits_are_atomic_owned_and_undoable() {
-        let mut m = sample().unwrap();
+    fn assembly_fitting_edits_are_atomic_owned_and_undoable() {
+        let mut m = hinged_board_with_pull();
         let key = *m.fittings.keys().next().unwrap();
         let mut f = m.fittings[&key].clone();
         assert_eq!(f.holes.len(), 10);
-        assert_eq!(m.drills().len(), 58);
+        assert_eq!(m.drills().len(), 12);
         let before = m.clone();
         assert!(m.change_drill(f.holes[0], None).is_err());
         f.top = 4.;
@@ -1087,7 +957,7 @@ mod tests {
         assert_eq!(m, before);
         f.top = 115.;
         m.set_fitting(Some(key), Some(f.clone())).unwrap();
-        assert_eq!(m.drills().len(), 58);
+        assert_eq!(m.drills().len(), 12);
         assert!(f.holes.iter().all(|h| !m.faces.contains_key(h)));
         let mut history = crate::History::default();
         history.record("edit", before.clone(), &m);
@@ -1097,18 +967,18 @@ mod tests {
         let mut m: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         m.validate().unwrap();
         m.set_fitting(Some(key), None).unwrap();
-        assert_eq!(m.drills().len(), 48);
-        assert_eq!(m.fittings.len(), 8);
-        assert_eq!(m.hardware_cost(&BTreeSet::new()), 106.);
+        assert_eq!(m.drills().len(), 2);
+        assert_eq!(m.fittings.len(), 1);
+        assert_eq!(m.hardware_cost(&BTreeSet::new()), 8.);
     }
 
     #[test]
-    fn assembly_sample_paste_regroup_and_restrict_travel_preserve_links() {
+    fn assembly_fitting_paste_regroup_and_restrict_travel_preserve_links() {
         let mut m = Model::default();
-        let example = sample().unwrap();
-        assert!(!m.paste_entities(&example, DVec3::X).is_empty());
+        let source = hinged_board_with_pull();
+        assert!(!m.paste_entities(&source, DVec3::X).is_empty());
         m.validate().unwrap();
-        assert_eq!(m.fittings.len(), 9);
+        assert_eq!(m.fittings.len(), 2);
         let key = *m.fittings.keys().next().unwrap();
         let part = m.fittings[&key].part;
         m.make_object(&BTreeSet::from([part]), false, "Cabinet door")
@@ -1120,8 +990,8 @@ mod tests {
         hinge.limit = 90.;
         m.set_fitting(Some(key), Some(hinge.clone())).unwrap();
         assert_eq!(hinge.holes, m.fittings[&key].holes);
-        assert_eq!(m.hardware_cost(&BTreeSet::new()), 121.5);
+        assert_eq!(m.hardware_cost(&BTreeSet::new()), 23.5);
         m.set_fitting(Some(key), None).unwrap();
-        assert_eq!(m.drills().len(), 48);
+        assert_eq!(m.drills().len(), 2);
     }
 }
