@@ -270,7 +270,7 @@ impl Shape {
                 let route = model
                     .routes
                     .get(&id)
-                    .copied()
+                    .cloned()
                     .filter(|settings| settings.profile != router::Profile::None);
                 shape.edges.insert(key, (model.is_hidden(id), route));
             }

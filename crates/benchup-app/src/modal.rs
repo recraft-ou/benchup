@@ -51,6 +51,7 @@ pub(crate) struct Modal {
     width: f32,
     key: &'static str,
     resizable: bool,
+    nested: bool,
     dismissible: bool,
     settings_layout: bool,
 }
@@ -62,6 +63,7 @@ impl Modal {
             width,
             key: id,
             resizable: false,
+            nested: false,
             dismissible: true,
             settings_layout: false,
         }
@@ -79,6 +81,13 @@ impl Modal {
     /// Opt in to resizing; ordinary dialogs retain their content-sized layout.
     pub(crate) fn resizable(mut self, resizable: bool) -> Self {
         self.resizable = resizable;
+        self
+    }
+
+    /// Leave the parent visible when a larger child opens over it. A dragged
+    /// dialog always retains its own position for the rest of this opening.
+    pub(crate) fn nested(mut self, nested: bool) -> Self {
+        self.nested = nested;
         self
     }
 
@@ -117,8 +126,14 @@ impl Modal {
                 .interactable(true)
                 .fixed_pos(position + egui::vec2(shake_offset, 0.))
         } else {
+            let offset = if self.nested {
+                let width = crate::app::modal_size(ctx, self.key).map_or(self.width, |size| size.x);
+                ((ctx.content_rect().width() - width - 34.) * 0.5).clamp(0., 208.)
+            } else {
+                0.
+            };
             egui::Modal::default_area(self.id)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(shake_offset, 0.))
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(offset + shake_offset, 0.))
         };
         let response = egui::Modal::new(self.id)
             .area(area)

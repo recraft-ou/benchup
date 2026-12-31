@@ -21,6 +21,7 @@ pub(super) struct Cache {
 struct Key {
     selected: BTreeSet<u64>,
     hover: Option<u64>,
+    review_hover: BTreeSet<u64>,
     outliner: BTreeSet<u64>,
     context: Option<u64>,
     erasing: BTreeSet<u64>,
@@ -199,6 +200,7 @@ impl Hierarchy {
         let hover = key.hover.filter(|id| self.objects.iter().any(|(object, _)| object == id));
         if cache.key.as_ref().is_some_and(|previous|
             previous.hover == hover && previous.context == key.edit_context
+                && previous.review_hover == key.review_hover
                 && previous.selected == key.selected && previous.outliner == key.outliner_hover
                 && previous.erasing == key.erasing && previous.removed == *removed
                 && previous.assembling == *assembling)
@@ -206,7 +208,7 @@ impl Hierarchy {
             return Arc::clone(&cache.values);
         }
         let next = Key {
-            selected: key.selected.clone(), hover,
+            selected: key.selected.clone(), hover, review_hover: key.review_hover.clone(),
             outliner: key.outliner_hover.clone(), context: key.edit_context,
             erasing: key.erasing.clone(), removed: removed.clone(), assembling: assembling.clone(),
         };
@@ -247,7 +249,10 @@ impl Hierarchy {
             if path.iter().any(|id| next.selected.contains(id)) {
                 state |= SELECTED;
             }
-            if root.is_some() && root == next.hover {
+            // A finding can span multiple nested boards in different assemblies.
+            if (root.is_some() && root == next.hover)
+                || (!next.review_hover.is_empty() && path.iter().any(|id| next.review_hover.contains(id)))
+            {
                 state |= HOVERED;
             }
             if path.iter().any(|id| next.outliner.contains(id)) {

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>BenchUp · Sélection du panneau fixe</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="shared/theme.js"></script>
+<script>try{if(!localStorage.getItem('benchup-proto-theme'))document.documentElement.dataset.theme='dark'}catch{}</script>
+<link rel="stylesheet" href="shared/workshop.css">
+<link rel="stylesheet" href="shared/lid.css">
+<link rel="stylesheet" href="shared/panel-picker.css">
+</head>
+<body>
+<div class="app">
+<header>
+  <div class="brand">
+    <button class="iconbtn compact" data-act="menu" title="Assemblages"><i data-icon="list"></i></button>
+    <img width="29" height="29" src="../../assets/branding/icon-48.png" alt="BenchUp">
+    <div class="project"><b>Boîte à couvercle</b><span id="status">Prototype interactif</span></div>
+    <button class="iconbtn" data-act="undo" title="Annuler"><i data-icon="undo"></i></button>
+    <button class="iconbtn" data-act="redo" title="Rétablir"><i data-icon="redo"></i></button>
+  </div>
+  <nav class="stages" aria-label="Étapes du projet">
+    <span class="stage"><span class="n">1</span>Conception</span>
+    <span class="stage"><span class="n">2</span>Assemblages</span>
+    <span class="stage"><span class="n">3</span>Façonnage</span>
+    <span class="stage active"><span class="n">4</span>Assemblage</span>
+  </nav>
+  <div class="hdr-actions">
+    <button class="iconbtn" data-theme-toggle></button>
+    <button class="iconbtn" data-act="help" title="Guide du prototype"><span class="help">?</span></button>
+    <button class="btn" data-act="reset" title="Recommencer"><i data-icon="rotate" data-size="15"></i><span>Recommencer</span></button>
+  </div>
+</header>
+<div class="body">
+  <aside class="left" id="left"></aside>
+  <main>
+    <div id="toolbar"></div>
+    <div id="vp">
+      <svg class="layer" id="floor"></svg>
+      <canvas class="layer" id="scene" aria-label="Boîte à couvercle. Faites glisser le couvercle pour l’ouvrir. Choisissez Orbite pour tourner la vue."></canvas>
+      <svg class="layer" id="guide"></svg>
+      <div class="layer" id="plan" hidden></div>
+      <div class="layer" id="targets"></div>
+      <div id="views"></div>
+      <div class="toolstrip"><div class="hint" id="hint"></div><div class="tools" id="tools"></div></div>
+    </div>
+  </main>
+  <aside class="right" id="right"></aside>
+</div>
+</div>
+<dialog id="modal"></dialog>
+<script src="shared/icons.js"></script>
+<script src="shared/lid-view.js"></script>
+<script src="shared/hardware-study.js"></script>
+<script src="shared/panel-picker.js"></script>
+<script src="shared/lid.js"></script>
+</body>
+</html>

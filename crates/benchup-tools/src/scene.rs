@@ -225,6 +225,7 @@ pub fn profiles_json(model: &Model, board: u64) -> Vec<Value> {
                     entry["radius_mm"] = json!(mm(settings.width));
                     entry["offset_mm"] = json!(mm(settings.offset));
                 }
+                Profile::Library => entry["settings"] = json!(settings),
                 Profile::None => {}
             }
             if settings.reverse {
@@ -257,6 +258,7 @@ pub fn profile_name(profile: benchup_core::router::Profile) -> &'static str {
         Profile::Groove => "groove",
         Profile::Ogee => "ogee",
         Profile::Bead => "bead",
+        Profile::Library => "library",
         Profile::None => "none",
     }
 }

@@ -30,7 +30,14 @@ pub(super) fn render_cases() -> Vec<RenderCase> {
                 "grain_direction" => "grain_direction",
                 "move_wireframe" => "move_wireframe",
                 "design_exploded" => "design_exploded",
+                "check_markers" => "check_markers",
+                "check_x_ray" => "check_x_ray",
                 "joinery_exploded" => "joinery_exploded",
+                "cnc_exploded" => "cnc_exploded",
+                "cnc_labels" => "cnc_labels",
+                "cnc_dimensions" => "cnc_dimensions",
+                "cnc_operations" => "cnc_operations",
+                "cnc_grain" => "cnc_grain",
                 "wood_joinery" => "wood_joinery",
                 "fasteners" => "fasteners",
                 "fastener_preview" => "fastener_preview",
@@ -144,6 +151,21 @@ pub(super) fn render_workspace(name: &str) -> BenchUpApp {
         h.app.doc.model.validate().unwrap();
         return h.app;
     }
+    if case.key.starts_with("cnc_") {
+        let mut doc = crate::project_files::decode(include_bytes!("../../../assets/start/bookshelf.bup")).unwrap();
+        // Give the bookshelf side enough stock for the margins and its four pockets.
+        let stock = doc.model.objects[&79].stock_material_id.unwrap();
+        doc.model.stock_materials.get_mut(&stock).unwrap().dimensions = [180, 12200, 24400];
+        doc.cnc_focus = Some("P79-1".into());
+        let mut display = serde_json::to_value(&doc.display).unwrap();
+        display[case.key] = case.value;
+        doc.display = serde_json::from_value(display).unwrap();
+        doc.model.validate().unwrap();
+        let mut app = BenchUpApp::with_document(doc, None, true);
+        app.main_section = MainSection::Cnc;
+        app.cnc_options.single = true;
+        return app;
+    }
     let mut app = BenchUpApp::with_document(Document::default(), None, true);
     app.inspector = false;
     let first = ui_solid_box(
@@ -190,6 +212,12 @@ pub(super) fn render_workspace(name: &str) -> BenchUpApp {
     app.doc.camera.target = DVec3::new(1., 0., 1.);
     app.doc.camera.distance = 22.;
     match case.key {
+        "check_markers" | "check_x_ray" => {
+            // Use a real set of findings and overlapping boards for both states.
+            app.doc.model = benchup_core::design_checks::hall_bench().unwrap();
+            app.doc.camera.fit(app.doc.model.bounds(), DVec2::new(800., 900.));
+            app.open_design_checks();
+        }
         "joinery_exploded" | "wood_joinery" => {
             app.doc.model = Model::default();
             let a = ui_solid_box(&mut app.doc.model, DVec3::ZERO, DVec3::new(0.3, 0.1, 0.04));
@@ -416,7 +444,7 @@ macro_rules! option {
 option!(option_axes, "axes", "Axes");
 option!(option_guides, "guides", "Guides");
 option!(option_grid, "grid", "Grid");
-option!(option_dimensions, "dimensions", "Dimensions");
+option!(option_dimensions, "dimensions", "Show Placed Dimensions");
 option!(option_hidden_geometry, "hidden_geometry", "Hidden geometry");
 option!(option_hidden_objects, "hidden_objects", "Hidden objects");
 option!(option_x_ray, "x_ray", "X-Ray");

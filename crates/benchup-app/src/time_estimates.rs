@@ -151,6 +151,7 @@ fn router_rows(model: &Model) -> Vec<RouterRow> {
     }
     Profile::ALL
         .into_iter()
+        .chain([Profile::Library])
         .filter_map(|profile| {
             let &(count, meters) = totals.get(&(profile as u8))?;
             Some(RouterRow {
@@ -421,11 +422,13 @@ pub(super) fn agent_costs(
                 "amount": cost.amount.map(money), "issue": cost.issue,
             })
         }).collect();
-    let subtotal = wood_subtotal + finishing_subtotal;
+    let hardware_subtotal = model.hardware_cost(selected);
+    let subtotal = wood_subtotal + finishing_subtotal + hardware_subtotal;
     partial |= !subtotal.is_finite();
     json!({
         "available": true, "currency": code, "partial": partial,
         "wood_subtotal": money(wood_subtotal),
+        "hardware_subtotal": money(hardware_subtotal),
         "finishing_subtotal": money(finishing_subtotal),
         "subtotal": money(subtotal),
         "wood": wood, "finishing": finishing,
@@ -589,6 +592,32 @@ fn finishing_costs(
         .collect()
 }
 
+/// Shared by the estimate breakdown and the material cost inspector.
+#[derive(Clone, Copy)]
+struct EstimateTableColors {
+    header: Color32,
+    row: Color32,
+    hovered: Color32,
+    field: Color32,
+}
+
+impl EstimateTableColors {
+    fn new(colors: Palette, dark: bool) -> Self {
+        // Dark card surfaces can be very close to the page behind the table.
+        let row = colors.surface.lerp_to_gamma(colors.ink, if dark { 0.05 } else { 0. });
+        Self {
+            header: colors.border.lerp_to_gamma(colors.ink, 0.10),
+            row,
+            hovered: if dark {
+                colors.hovered.lerp_to_gamma(colors.ink, 0.04)
+            } else {
+                colors.hovered.lerp_to_gamma(row, 0.30)
+            },
+            field: row.lerp_to_gamma(colors.ink, 0.14),
+        }
+    }
+}
+
 // Monetary values always occupy one line; egui exposes the full value on hover
 // when it needs to elide the text to fit a narrow inspector column.
 fn price_text(ui: &mut egui::Ui, text: RichText) {
@@ -611,6 +640,7 @@ fn finishing_cost_rows(
     table: &mut InspectorTable<4>,
     costs: &[FinishCost],
     currency: &str,
+    row_fill: Color32,
 ) {
     let colors = Palette::for_ui(ui);
     for kind in finish_settings::FinishType::ALL
@@ -630,7 +660,7 @@ fn finishing_cost_rows(
             .enumerate()
             .filter(|(_, cost)| cost.kind == kind)
         {
-            table.row(ui, ("finish_cost", index), |column, ui| {
+            table.row_filled(ui, ("finish_cost", index), Some(row_fill), |column, ui| {
                 let text = match column {
                     0 => cost.name.clone(),
                     1 => cost
@@ -1395,6 +1425,21 @@ impl BenchUpApp {
                 report.costs.push(group);
             }
         }
+        let mut hardware = Group {
+            title: tr!("assembly.hardware").into(),
+            rows: Vec::new(),
+        };
+        for (name, n, price) in assembly_stage::lines(&self.doc.model, &self.selected) {
+            let amount = n as f64 * price;
+            total += amount;
+            hardware.rows.push([
+                name,
+                n.to_string(),
+                currency::format_value(&catalog.currency, price),
+                currency::format_value(&catalog.currency, amount),
+            ]);
+        }
+        if !hardware.rows.is_empty(){report.costs.push(hardware);}
         report.notes.push(tr!("wood_glue.estimate_note", area = glue_area_value(
             self.estimate_cache.glue_area(&self.doc.model, &self.selected), self.doc.display.units
         )));
@@ -1484,7 +1529,7 @@ impl BenchUpApp {
             let title = tr!("time_estimates.cost_estimate");
             ui.text_label(RichText::new(title).small().color(colors.muted));
             ui.separator();
-            let mut table = InspectorTable::new(
+            let mut table = InspectorTable::with_column_spacing(
                 ui.available_width(),
                 [
                     Column::flex(0.4),
@@ -1492,8 +1537,11 @@ impl BenchUpApp {
                     Column::flex(0.23),
                     Column::flex(0.23),
                 ],
+                0.,
             )
-            .striped();
+            .cell_padding(4.)
+            .row_radius(4);
+            let fills = EstimateTableColors::new(colors, ui.visuals().dark_mode);
             let currency = currency::code(&catalog.currency);
             let headers = [
                 tr!("time_estimates.item").to_owned(),
@@ -1501,7 +1549,25 @@ impl BenchUpApp {
                 tr!("time_estimates.unit_price", currency = currency),
                 tr!("time_estimates.amount", currency = currency),
             ];
-            table.header(ui, headers.each_ref().map(String::as_str));
+            egui::Frame::new()
+                .fill(fills.header)
+                .corner_radius(4)
+                .show(ui, |ui| table.header(ui, headers.each_ref().map(String::as_str)));
+            let hardware = assembly_stage::lines(&self.doc.model, &self.selected);
+            if !hardware.is_empty() {
+                cost_group(ui, tr!("assembly.hardware"));
+            }
+            for (i, (name, n, price)) in hardware.into_iter().enumerate() {
+                let row = [
+                    name,
+                    n.to_string(),
+                    currency::format_value(currency, price),
+                    currency::format_value(currency, price * n as f64),
+                ];
+                table.row_filled(ui, ("hardware", i), Some(fills.row), |col, ui| {
+                    ui.text_label(&row[col]);
+                });
+            }
             if !requirements.is_empty() { cost_group(ui, tr!("time_estimates.wood_stock")); }
             for (required, price) in &requirements {
                 let values = [
@@ -1518,9 +1584,10 @@ impl BenchUpApp {
                         })
                         .unwrap_or_else(|| "—".into()),
                 ];
-                table.row(
+                table.row_filled(
                     ui,
                     ("material_cost", &required.material.name),
+                    Some(fills.row),
                     |column, ui| {
                         if column == 0 {
                             let mut lines = vec![RichText::new(&required.material.name).semibold()];
@@ -1548,7 +1615,7 @@ impl BenchUpApp {
                     },
                 );
             }
-            finishing_cost_rows(ui, &mut table, &finish_costs, currency);
+            finishing_cost_rows(ui, &mut table, &finish_costs, currency, fills.row);
             if let Some(message) = stock_issue {
                 ui.text_label(RichText::new(tr!("time_estimates.no_stock_estimate_yet")).small().color(colors.muted))
                     .on_hover_text(message);
@@ -1618,7 +1685,11 @@ impl BenchUpApp {
             &self.time_estimates,
             &self.general_settings.stock.finishes,
         );
-        let finish_total: f64 = finish_costs.iter().filter_map(|cost| cost.amount).sum();
+        let finish_total = finish_costs
+            .iter()
+            .filter_map(|cost| cost.amount)
+            .sum::<f64>()
+            + self.doc.model.hardware_cost(&self.selected);
         let finish_partial = finish_costs.iter().any(|cost| cost.amount.is_none());
         let duration = &time.duration;
         let catalog = &self.general_settings.stock;

@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BenchUp prototype A · Assembly</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="shared/theme.js"></script>
+<link rel="stylesheet" href="shared/workshop.css">
+<style>
+@font-face { font-family:Inter;src:url("../../assets/fonts/Inter-UI.ttf") }
+.body {grid-template-columns:clamp(244px,20vw,310px) minmax(0,1fr) clamp(322px,24vw,376px)}
+header {grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);z-index:3}
+.mark {flex:none}.brand {gap:8px}.project {margin-right:8px}a {text-decoration:none;color:inherit}
+.stage,.stagex,.btn,header {white-space:nowrap}
+button:disabled {cursor:default;opacity:.42}
+button:not(:disabled):focus-visible,input:focus-visible {outline:2px solid var(--accent)}
+.left,.right {overflow:auto;scrollbar-width:thin}
+summary {list-style:none;cursor:pointer}
+summary::-webkit-details-marker {display:none}
+summary .ic {color:var(--muted)}
+details:not([open]) summary .ic {transform:rotate(-90deg)}
+details {border-bottom:1px solid var(--line)}
+details:last-child {border:0}
+.left details[open] {padding-bottom:12px}
+.aside-head {padding:16px}
+.aside-head h2 {font-size:13px}
+.search {margin-bottom:4px}
+#add {position:absolute;right:37px;top:9px;width:28px;height:28px}
+#assemblies {position:relative}
+@media(max-height:800px){#add {top:6px}}
+#summary .stat {font-size:12px}
+#right .field:first-child {margin-top:0}
+#mount {padding-top:7px}
+#mount .field {grid-template-columns:115px minmax(0,1fr)}
+#mount .product {grid-template-columns:56px 1fr auto}
+#mount .note {background:var(--bg);padding:10px;border-radius:8px}
+@media(max-width:460px){dialog .card {padding:12px}dialog td,dialog th {padding:7px 4px}#mount .field {grid-template-columns:86px minmax(0,1fr)}}
+.entries {padding:0 8px}
+.entries .row {grid-template-columns:24px 1fr auto;text-align:left;width:100%;padding:9px 8px;gap:8px}
+.row>.ic {color:var(--muted)}
+.row.sel>.ic {color:var(--accent)}
+small {font-size:11.5px;display:block;color:var(--muted);line-height:1.4;margin-top:2px}
+.row .nm {font-weight:500}
+.row small {font-weight:400}
+.badge {display:inline-grid;place-items:center;border-radius:50%;width:18px;height:18px;font-weight:700;font-size:12px;flex:none}
+.ok {color:var(--ok-ink); background:var(--ok-bg)}
+.warn {color:var(--warn-ink);background:var(--warn-bg)}
+.full {display:flex;justify-content:center;width:100%}
+#summary {padding:0 14px}
+#summary .btn {margin-top:8px}
+main {overflow:hidden;isolation:isolate}
+#scene,#guides,#floor,#drawing {position:absolute;inset:0;width:100%;height:100%}
+#scene {touch-action:none;cursor:grab}
+#scene:active {cursor:grabbing}
+#floor,#guides {pointer-events:none}
+#drawing {background:var(--vp-1);display:none}
+#drawing.open {display:block}
+.look {top:12px;left:12px;right:12px;justify-content:space-between}
+.toolstrip {max-width:100%;bottom:16px}
+.tools .tool {width:66px}
+.hint {font-size:11.5px}
+#toast {position:absolute;top:65px;left:50%;transform:translateX(-50%);display:none;box-shadow:var(--card-shadow);padding:10px 16px}
+#toast.show {display:block}
+.card {padding:15px 16px}
+.card:last-child {border-bottom:0}
+h2 {font-size:17px;margin:0;font-weight:600}
+b,strong {font-weight:600}
+.headrow,.flex {display:flex;align-items:center;gap:8px}
+.headrow {justify-content:space-between}
+.card h3 {color:var(--muted);align-items:center;font-weight:500}
+.sub {font-size:12px;margin-top:5px;line-height:1.45}
+.tiles {display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
+.tile {min-height:60px;padding:6px 0;border:1px solid var(--line-strong);display:grid;place-items:center;gap:3px;border-radius:9px;font-size:11.5px;color:var(--muted)}
+.tile:hover,.product:hover {background:var(--hover)}
+.tile.on,.product.on {border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.product {display:grid;grid-template-columns:58px 1fr auto;align-items:center;gap:9px;padding:8px;text-align:left;width:100%;border:1px solid var(--line-strong);border-radius:9px;margin-top:9px}
+.product b {font-size:12.5px}
+.product .ic {color:var(--muted)}
+select {width:100%;min-width:0;background:var(--panel);cursor:pointer}
+.field {grid-template-columns:92px minmax(0,1fr);margin-top:9px}
+.field>label {font-size:12px}
+.dims.two {grid-template-columns:1fr 1fr}
+.dim {min-width:0;display:block}
+.dim>small {font-size:11px;margin:0 0 3px}
+.dim input {min-width:0;outline:0!important}
+.note {display:flex;align-items:flex-start;gap:9px;font-size:12px;line-height:1.5;margin-top:10px}
+.note b {display:block;font-size:12.5px}
+.note .badge {margin-top:1px}
+.note .btn {font-size:12px;height:27px;margin-top:7px}
+.stack {display:flex;gap:8px;margin-top:14px}
+.stack .primary {flex:1;justify-content:center}
+.btn {justify-content:center;font-weight:500}
+.diagram {background:var(--bg);border:1px solid var(--line);border-radius:9px;width:100%;display:block}
+.check {display:flex;gap:6px;align-items:center;margin-top:12px;font-size:12px}
+input[type=checkbox],input[type=range] {accent-color:var(--accent);margin:0;cursor:pointer}
+td,th {font-size:12px;padding:9px 7px}
+th {font-size:10px}
+#playbar {display:flex;align-items:center;gap:9px;font-variant-numeric:tabular-nums;width:100%;margin:12px 0}
+#playbar input {flex:1;min-width:40px}
+#playbar output {min-width:45px;text-align:right;font-weight:600}
+#playbar button {padding:0;width:32px}
+dialog {background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;box-shadow:var(--pop-shadow);width:min(520px,94vw);padding:0}
+dialog::backdrop {background:#18171455}
+dialog .card {padding:20px}
+dialog footer {display:flex;gap:8px;justify-content:flex-end;padding:14px 20px}
+dialog .product {grid-template-columns:76px 1fr auto;padding:12px}
+dialog table {margin:16px 0 8px}
+dialog .stat {padding:10px 0}
+.hide {display:none!important}
+@media(max-width:1360px){
+ .brand {gap:4px}.project {margin:0 5px}
+ .stage,.stagex {padding:0 9px 0 6px;gap:6px}
+ .outputs .stage,.outputs .stagex {padding:0 7px}
+ header {display:flex;justify-content:space-between;padding:0 10px}
+}
+@media(max-width:1200px){
+ .body {grid-template-columns:226px minmax(0,1fr) 310px}
+ header {display:flex;justify-content:space-between}
+ .hdr-actions {gap:2px}.project span {max-width:120px;text-overflow:ellipsis;overflow:hidden}
+ .project span {font-size:10px}
+ .brand .iconbtn {width:25px}
+ .outputs .stage svg,.outputs .stagex svg,.hdr-actions .btn {display:none}
+ .tools .tool {width:57px}
+ .seg button {padding:0 7px}
+}
+@media(max-width:1000px){
+ .body {grid-template-columns:190px minmax(0,1fr) 282px}
+ .project span,.outputs,.brand .iconbtn {display:none!important}
+ .entries .row {grid-template-columns:1fr auto}.row>.ic {display:none}
+ .card {padding:12px}.toolstrip {transform:translateX(-50%) scale(.87);transform-origin:bottom}
+ .look {flex-wrap:wrap}
+ .tools .tool {width:50px;font-size:10px}
+ .hint {white-space:normal;text-align:center}
+}
+@media(max-width:850px){
+ .body {grid-template-columns:minmax(0,1fr) 292px;position:relative}
+ .left {position:absolute;inset:0 auto 0 0;width:238px;z-index:2;box-shadow:var(--card-shadow);display:none}
+ .left.show {display:block}
+ #menu {display:grid!important}.brand .mark,.brand .project {display:none}
+ .look {gap:3px}
+}
+@media(max-width:680px){
+ .stage .n,.stagex .n,.stage:not(.active),.stage-menu {display:none}
+ .body {display:flex;flex-direction:column}
+ main {flex:none;height:46%}.right {flex:auto}
+ .tools .tool {height:44px;width:56px}.toolstrip {bottom:4px}
+ .toolstrip .hint {display:none}
+ .look {top:4px;left:6px;right:6px}.seg button {padding:0 5px;height:23px;font-size:11px}
+}
+@media(max-height:800px){
+ .card {padding-top:11px;padding-bottom:11px}
+ .card h3 {margin-bottom:8px}.toolstrip {bottom:10px}
+ .entries .row {padding-top:6px;padding-bottom:6px}
+ .aside-head {padding-top:12px;padding-bottom:12px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <button class="hide iconbtn" id="menu" data-action="menu" title="Assemblies"><i data-icon="list"></i></button>
+      <a class="mark" href="a-start.html" title="All projects">B</a>
+      <div class="project"><b>Oak sideboard</b><span id="status">Saved locally</span></div>
+      <button class="iconbtn" title="Undo" data-action="undo"><i data-icon="undo"></i></button>
+      <button class="iconbtn" title="Redo" data-action="redo"><i data-icon="redo"></i></button>
+    </div>
+    <nav class="stages">
+      <a class="stage done" href="a-workshop-flow.html"><span class="n">1</span>Design</a>
+      <a class="stage done" href="a-joinery.html"><span class="n">2</span>Joinery</a>
+      <a class="stage done" href="a-shaping.html"><span class="n">3</span>Shaping</a>
+      <a class="stage active" href="a-assembly.html"><span class="n">4</span>Assembly</a>
+      <a class="stage" href="a-workshop-flow.html#cutlist">Cut list</a>
+      <a class="stage" href="a-estimate.html">Estimate</a>
+      <a class="stage" href="a-planning.html">Planning</a>
+    </nav>
+    <script src="shared/stages.js"></script>
+    <div class="hdr-actions">
+      <button class="iconbtn" data-action="search" title="Find an assembly"><i data-icon="search"></i></button>
+      <button class="iconbtn" data-theme-toggle></button>
+      <button class="btn" data-action="reset" title="Restore the sample project"><i data-icon="rotate" data-size="15"></i>Reset demo</button>
+    </div>
+  </header>
+  <div class="body">
+    <aside class="left">
+      <details open id="assemblies">
+        <summary class="aside-head"><h2>Assemblies <span class="count">5</span></h2><i data-icon="chevronDown" data-size="15"></i></summary>
+        <button id="add" class="iconbtn" data-action="add" title="Fit hardware to a part"><i data-icon="plus"></i></button>
+        <div class="search"><i data-icon="search" data-size="15"></i><input type="search" id="search" placeholder="Find a part or fitting" aria-label="Find a part or fitting"></div>
+        <div class="entries" id="parts"></div>
+      </details>
+      <details open id="hardware">
+        <summary class="aside-head"><h2>Hardware <span class="count" id="qty"></span></h2><i data-icon="chevronDown" data-size="15"></i></summary>
+        <div class="entries" id="items"></div>
+        <div id="summary"></div>
+      </details>
+    </aside>
+    <main>
+      <svg id="floor"></svg>
+      <canvas id="scene" aria-label="Oak sideboard. Drag the door or a drawer to move it. Drag the background to orbit."></canvas>
+      <svg id="guides"></svg>
+      <svg id="drawing"></svg>
+      <div class="overlay look" id="look"></div>
+      <div class="toolstrip">
+        <div class="hint" id="hint"></div>
+        <div class="tools" id="tools"></div>
+      </div>
+      <div class="hint" id="toast" role="status"></div>
+    </main>
+    <aside class="right" id="right"></aside>
+  </div>
+</div>
+<dialog id="modal"></dialog>
+<script src="shared/icons.js"></script>
+<script src="shared/assembly-view.js"></script>
+<script src="shared/assembly.js"></script>
+</body>
+</html>

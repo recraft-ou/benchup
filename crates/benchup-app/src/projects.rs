@@ -58,6 +58,8 @@ pub(super) struct Project {
     pub import_format: String,
     pub export_stl: bool,
     pub export_scale_open: bool,
+    pub face_svg_separate: bool,
+    pub face_svg_dialog: Option<Vec<face_svg::Outline>>,
     pub modified: bool,
     // Only the desktop poll reads these; the web build never has a project path.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -96,6 +98,8 @@ impl Default for Project {
             import_format: "skp".into(),
             export_stl: false,
             export_scale_open: false,
+            face_svg_separate: false,
+            face_svg_dialog: None,
             modified: false,
             disk_stamp: None,
             disk_hash: None,
@@ -164,6 +168,7 @@ impl Project {
             || self.confirm.is_some()
             || self.error.is_some()
             || self.workshop_labels_selection.is_some()
+            || self.face_svg_dialog.is_some()
             || self.external_change
     }
 }
@@ -251,7 +256,9 @@ impl BenchUpApp {
             self.main_section = MainSection::Design;
         }
         self.project.start_open = false;
+        self.cnc_cache = None;
         self.reset_image_project();
+        self.assembly.reset_project();
         self.router_editor = Default::default();
         self.fasteners.open=false;
         self.fastener_dialog=Default::default();
@@ -266,6 +273,9 @@ impl BenchUpApp {
         doc.display.grain_direction = self.design_view_defaults()
             .map_or(self.doc.display.grain_direction, |view| view.grain_direction);
         doc.display.design_exploded = self.doc.display.design_exploded;
+        doc.display.check_markers = self.doc.display.check_markers;
+        doc.display.check_x_ray = self.doc.display.check_x_ray;
+        self.checks.reset_project();
         doc.display.router_preview = self.doc.display.router_preview;
         doc.display.environment_horizon = self.doc.display.environment_horizon;
         doc.display.ground_shadow = self.doc.display.ground_shadow;

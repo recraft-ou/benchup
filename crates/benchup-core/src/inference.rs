@@ -292,10 +292,15 @@ impl MoveSnapCache {
 
     /// Omit geometry being edited from both targets and occlusion queries.
     pub fn excluding(model: &Model, excluded: &std::collections::BTreeSet<u64>) -> Self {
+        Self::from_geometry(Self::visible_geometry(model, excluded))
+    }
+
+    pub(crate) fn visible_geometry(model: &Model, excluded: &std::collections::BTreeSet<u64>) -> Model {
         // Snapping needs world geometry and scoped occluders, not the full
         // hierarchy. Resolve inherited visibility/membership once per gesture.
         let mut geometry = Model {
             vertices: model.vertices.clone(),
+            next_id: model.next_id,
             edges: model
                 .edges
                 .iter()
@@ -327,6 +332,10 @@ impl MoveSnapCache {
                 .collect();
             geometry.objects.insert(context, scope);
         }
+        geometry
+    }
+
+    pub(crate) fn from_geometry(geometry: Model) -> Self {
         let faces = MoveFaces::new(&geometry);
         Self {
             geometry,
@@ -334,6 +343,11 @@ impl MoveSnapCache {
             guides: None,
         }
     }
+    /// Grid snapping must use the same posed targets as geometric inference.
+    pub fn geometry(&self) -> &Model {
+        &self.geometry
+    }
+
     pub fn with_measurement_visibility(mut self, dimensions: bool) -> Self {
         let allowed = |id: &u64| dimensions || !self.geometry.dimensions.contains_key(id);
         self.faces.2.points.retain(|(id, _)| allowed(id));

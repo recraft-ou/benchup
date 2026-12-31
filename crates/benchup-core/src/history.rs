@@ -116,11 +116,15 @@ pub(crate) struct ModelChange {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     plan_progress: Changes<crate::document::PlanStep, bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    design_reviews: Changes<String, crate::design_checks::Review>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     connections: Changes<u64, crate::connections::Connection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     routes: Changes<u64, crate::router::Settings>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     drill_patterns: Changes<u64, crate::drill::Pattern>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fittings: Changes<u64, crate::assembly::Fitting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     vertices: Changes<u64, crate::Vertex>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -165,9 +169,11 @@ impl ModelChange {
             constraints: difference(&before.constraints, &after.constraints),
             relations: difference(&before.relations, &after.relations),
             plan_progress: difference(&before.plan_progress, &after.plan_progress),
+            design_reviews: difference(&before.design_reviews, &after.design_reviews),
             connections: difference(&before.connections, &after.connections),
             routes: difference(&before.routes, &after.routes),
             drill_patterns: difference(&before.drill_patterns, &after.drill_patterns),
+            fittings: difference(&before.fittings, &after.fittings),
             vertices: difference(&before.vertices, &after.vertices),
             edges: difference(&before.edges, &after.edges),
             faces: difference(&before.faces, &after.faces),
@@ -195,8 +201,10 @@ impl ModelChange {
             && self.constraints.is_empty()
             && self.relations.is_empty()
             && self.plan_progress.is_empty()
+            && self.design_reviews.is_empty()
             && self.routes.is_empty()
             && self.drill_patterns.is_empty()
+            && self.fittings.is_empty()
             && self.vertices.is_empty()
             && self.edges.is_empty()
             && self.faces.is_empty()
@@ -265,8 +273,10 @@ impl ModelChange {
             && matches(&self.constraints, &model.constraints, forward)
             && matches(&self.relations, &model.relations, forward)
             && matches(&self.plan_progress, &model.plan_progress, forward)
+            && matches(&self.design_reviews, &model.design_reviews, forward)
             && matches(&self.routes, &model.routes, forward)
             && matches(&self.drill_patterns, &model.drill_patterns, forward)
+            && matches(&self.fittings, &model.fittings, forward)
             && matches(&self.vertices, &model.vertices, forward)
             && matches(&self.edges, &model.edges, forward)
             && matches(&self.faces, &model.faces, forward)
@@ -294,8 +304,10 @@ impl ModelChange {
         apply(&self.constraints, &mut model.constraints, forward);
         apply(&self.relations, &mut model.relations, forward);
         apply(&self.plan_progress, &mut model.plan_progress, forward);
+        apply(&self.design_reviews, &mut model.design_reviews, forward);
         apply(&self.routes, &mut model.routes, forward);
         apply(&self.drill_patterns, &mut model.drill_patterns, forward);
+        apply(&self.fittings, &mut model.fittings, forward);
         apply(&self.vertices, &mut model.vertices, forward);
         apply(&self.edges, &mut model.edges, forward);
         apply(&self.faces, &mut model.faces, forward);
@@ -766,6 +778,16 @@ impl History {
         *model = candidate;
         true
     }
+    /// Revert is deliberately narrower than Undo. A later edit, even another
+    /// fix, must never be rolled back by a stale inspection card.
+    pub fn can_revert_check(&self, key: &str) -> bool {
+        self.undo_label() == Some(tr!("checks.apply")) && self.undo.last().is_some_and(|entry| {
+            entry.change.design_reviews.iter().any(|(id, _, after)| {
+                id == key && after.as_ref().is_some_and(|r| r.resolved && !r.kind.manual())
+            })
+        })
+    }
+
     pub fn undo_label(&self) -> Option<&str> {
         self.undo.last().map(|entry| crate::i18n::history_label(&entry.label))
     }

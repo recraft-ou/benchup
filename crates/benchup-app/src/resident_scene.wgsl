@@ -39,8 +39,16 @@ fn interaction_state(pair: vec2<u32>) -> u32 {
     let own=slot_state(pair.y);
     var state=owner|own;
     if camera.interaction.x != 0u && camera.interaction.x == pair.y {state|=2u;}
-    if (state&8u)!=0u && (camera.interaction.w&16u)==0u {state|=2u;}
+    if (state&8u)!=0u && !checking_design() && !focusing_constraint() {state|=2u;}
     return state;
+}
+// In Checks the outliner bit means an open issue. Only an explicit
+// inspection sets the selection bit. Neither changes the retained geometry.
+fn checking_design() -> bool {
+    return (camera.interaction.w & 16u) != 0u;
+}
+fn focusing_constraint() -> bool {
+    return (camera.interaction.w & 32u) != 0u;
 }
 fn solid_sidebar_hover(state: u32) -> bool {
     return (camera.interaction.w & 8u) != 0u && (state & 8u) != 0u;
@@ -92,7 +100,7 @@ struct Output {
     @location(1) lateral: f32,
     @location(2) center: vec3<f32>,
     @location(3) @interpolate(flat) faces: vec4<u32>,
-    @location(4) shadow: vec3<f32>,
+    @location(4) review_dash: vec2<f32>,
     @location(7) @interpolate(flat) stamp: f32,
     @location(8) clip: vec3<f32>,
 }
@@ -125,7 +133,14 @@ fn surface_vertex(position: vec3<f32>, normal: vec3<f32>, anchor: vec3<f32>, col
     var surface=finish;
     let role = joint_role_color(interaction.x);
     let tint = select(1.0, 0.22, any(finish != vec4<f32>(0.0)));
-    if (state&4u)==0u && (state&8u)==0u {
+    if checking_design() && (state&8u)!=0u {
+        if (state&1u)!=0u {
+            let amount = select(0.48, 0.66, (state&2u)!=0u);
+            material=vec4<f32>(mix(color.rgb, camera.face_selected.rgb, amount), color.a);
+        } else if (state&2u)!=0u {
+            material=vec4<f32>(mix(color.rgb, camera.edge_hovered.rgb, 0.32), color.a);
+        }
+    } else if (state&4u)==0u && (state&8u)==0u {
         material=camera.face_inactive;
         surface=vec4<f32>(0.0);
     } else if (state&32u)!=0u {
@@ -141,15 +156,14 @@ fn surface_vertex(position: vec3<f32>, normal: vec3<f32>, anchor: vec3<f32>, col
     } else if (state&2u)!=0u {
         material=mix(color, camera.face_hovered, tint);
     }
-    if (camera.interaction.w&16u)!=0u && (state&8u)==0u {
+    if focusing_constraint() && (state&8u)==0u {
         material = vec4<f32>(mix(material.rgb, camera.edge_muted.rgb, 0.6), material.a);
         surface = vec4<f32>(0.0);
     }
     if surface.w > 0.0 {
-        let half_dir = normalize(normalize(toward_eye) + camera.light.xyz);
-        surface.w *= 0.65 * pow(max(0.0, dot(n, half_dir)), 5.0 + 31.0 * surface.w);
+        surface.w = finish_highlight(surface.w, n, toward_eye, camera.light.xyz);
     }
-    let brightness = select(0.62 + 0.38 * max(dot(n, camera.light.xyz), 0.0), 1.0, camera.flags.z != 0.0);
+    let brightness = select(surface_brightness(n, camera.light.xyz), 1.0, camera.flags.z != 0.0);
     let shaded = vec4<f32>(floor(material.rgb * brightness * 255.0 + vec3<f32>(0.5)) / 255.0, material.a);
     var output: FaceOutput;
     output.position = camera.matrix * vec4<f32>(preview_point(position,state,interaction.x),1.0);
@@ -242,16 +256,7 @@ fn material_color(input: FaceOutput) -> @location(0) vec4<f32> {
     let rgb = mix(input.color.rgb,dark,amount);
     let finish = vec4<f32>(input.finish.xyz, input.finish.w * (1.0 - amount * camera.shadow_params.x));
     var surface = finish_color(rgb, input.color.a, input.grain, finish);
-    // Match the precision renderer's perspective-correct dash coordinates.
-    let packed = vec4<f32>(input.direction, 1.0) * input.position.w;
-    let dx = dpdx(packed);
-    let dy = dpdy(packed);
-    if abs(input.direction.z) > 0.5 {
-        let coverage = grain_direction_coverage(packed, dx, dy, 0.85 * camera.viewport.z);
-        let light = dot(input.color.rgb, vec3<f32>(0.3, 0.59, 0.11)) > 0.52;
-        let ink = select(vec3<f32>(231.0,197.0,255.0), vec3<f32>(67.0,27.0,143.0), light) / 255.0;
-        surface = mix(surface, ink, coverage);
-    }
+    surface = surface_grain_overlay(surface, input.color.rgb, input.direction, input.position.w, camera.viewport.z);
     let color = agent_color(vec4<f32>(surface, input.color.a), input.stamp, input.clip);
     return reference_overflow_tint(target_color(color), input.world, camera.volume_low, camera.volume_high, camera.flags.x != 0.0);
 }
@@ -285,12 +290,16 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     let state=interaction_state(interaction);
     let wireframe = width == -3.0;
     var output: Output;
-    let stroke_active=(state&35u)!=0u;
+    let stroke_active=(state&35u)!=0u || (checking_design() && (state&8u)!=0u);
     let solid_hover=solid_sidebar_hover(state);
     let outside=camera.interaction.y!=0u && (state&4u)==0u && !solid_hover;
     let role = joint_role_color(interaction.x);
+    let review=checking_design() && (state&8u)!=0u && !wireframe;
+    let focused=review && (state&1u)!=0u;
+    let pointed=review && (state&2u)!=0u;
     var edge_color=color;
-    if outside || ((camera.interaction.w&16u)!=0u && (state&8u)==0u) {edge_color=camera.edge_muted;}
+    if review {edge_color=select(camera.edge_hovered,camera.edge_selected,focused);}
+    else if outside || (focusing_constraint() && (state&8u)==0u) {edge_color=camera.edge_muted;}
     else if (state&4u)==0u && (state&8u)==0u {edge_color=camera.edge_inactive;}
     else if (state&32u)!=0u {edge_color=vec4<f32>(220.0/255.0,91.0/255.0,76.0/255.0,1.0);}
     else if solid_hover {edge_color=camera.edge_hovered;}
@@ -332,7 +341,8 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     let normal = normalize(vec2<f32>(-screen_delta.y,screen_delta.x));
     let fringe = (abs(normal.x) + abs(normal.y)) / camera.viewport.z;
     let normal_width = select(abs(width), 1.1, role.a > 0.0 && width >= 0.0);
-    let stroke_width=select(select(normal_width,max(3.0, normal_width + 1.0),stroke_active),1.0,outside && !wireframe);
+    let base_width=select(select(normal_width,max(3.0,normal_width + 1.0),stroke_active),1.0,outside && !wireframe);
+    let stroke_width=select(base_width,select(select(2.25,3.0,pointed),3.5,focused),review);
     let radius = (stroke_width + fringe) * 0.5;
     let offsets = array<vec2<f32>,12>(
         vec2<f32>(0.0,1.0),vec2<f32>(0.0,0.0),vec2<f32>(1.0,1.0),
@@ -356,6 +366,10 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     let depth = clamp(clip.z/clip.w + depth_offset,0.0,1.0);
     let biased = bitcast<f32>(bitcast<u32>(depth) - min(1u,bitcast<u32>(depth)));
     output.position = vec4<f32>(clip.xy + offset * clip.w,biased * clip.w,clip.w);
+    if review && !focused && !pointed {
+        // Center review dashes and cancel perspective interpolation in coverage.
+        output.review_dash = vec2<f32>((selector.x - 0.5) * length(screen_delta) * clip.w, 1.0);
+    }
     output.lateral = selector.y;
     output.clip = output.position.xyw;
     return output;
@@ -363,7 +377,12 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
 fn coverage(input: Output) -> f32 {
     let gradient = max(fwidth(input.lateral),0.0001);
     let peak = min(1.0,2.0/gradient-1.0);
-    return clamp((1.0-abs(input.lateral))/gradient,0.0,peak);
+    let amount = clamp((1.0-abs(input.lateral))/gradient,0.0,peak);
+    if input.review_dash.y > 0.0 {
+        let distance = abs(fract(input.review_dash.x * input.position.w / 14.0 + 0.5) - 0.5) * 14.0;
+        return amount * (1.0 - smoothstep(3.0, 4.0, distance));
+    }
+    return amount;
 }
 @fragment
 fn fragment_main(input: Output) -> @location(0) vec4<f32> {

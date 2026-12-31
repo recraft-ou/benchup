@@ -14,7 +14,7 @@ pub(in crate::app) struct ViewTransition {
 }
 
 impl ViewTransition {
-    pub(super) fn sample(&self, destination: &Camera, now: f64) -> Option<Camera> {
+    pub(in crate::app) fn sample(&self, destination: &Camera, now: f64) -> Option<Camera> {
         let progress = ((now - self.started) / VIEW_TRANSITION_DURATION).max(0.);
         if progress >= 1. || &self.to != destination {
             return None;
@@ -26,7 +26,7 @@ impl ViewTransition {
         Some(Self::interpolate(&self.from, &self.to, t))
     }
 
-    pub(super) fn interpolate(from: &Camera, to: &Camera, t: f64) -> Camera {
+    pub(in crate::app) fn interpolate(from: &Camera, to: &Camera, t: f64) -> Camera {
         let lerp = |from, to| from + (to - from) * t;
         let yaw_delta = to.yaw - from.yaw;
         let weight = |camera: &Camera| {
@@ -85,7 +85,7 @@ impl QuickView {
     }
 }
 
-fn cube_icon(color: Color32) -> egui::Atom<'static> {
+pub(in crate::app) fn cube_icon(color: Color32) -> egui::Atom<'static> {
     egui::Atom::paint(Vec2::splat(14.), move |ui, args| {
         let center = args.rect.center();
         let outline = [
@@ -166,7 +166,7 @@ impl BenchUpApp {
         }
     }
 
-    pub(super) fn quick_view_bar(&mut self, ui: &egui::Ui, rect: Rect) -> Rect {
+    pub(in crate::app) fn quick_view_bar(&mut self, ui: &egui::Ui, rect: Rect) -> Rect {
         let ctx = ui.ctx();
         let inset = rect.shrink(8.);
         if inset.width() < 30. || inset.height() < VIEW_CONTROL_HEIGHT + 2. {
@@ -191,19 +191,42 @@ impl BenchUpApp {
         ];
         let gap = 6.;
         let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let tabs = (self.main_section == MainSection::Design && !self.design_exploded())
+            .then(|| self.design_tabs(ui, inset));
+        let start = tabs.map_or(inset.min, |tabs| {
+            let width = view_strip_width(ui, views.map(|(_, label)| label)) + 18.;
+            after_strip(inset, tabs, width)
+        });
         let mut requested_view = None;
+        let assembly = self.main_section == MainSection::Assembly && self.assembly.can_switch_view();
+        let drilling = assembly && self.assembly.show_pattern();
+        let mut requested_drilling = None;
         let bar = egui::Area::new(egui::Id::unique("viewport-quick-views"))
             .order(egui::Order::Foreground)
-            .fixed_pos(inset.min)
-            .default_width(inset.width())
+            .fixed_pos(start)
+            .default_width(inset.right() - start.x)
             .movable(false)
             .constrain(false)
             .enabled(ui.is_enabled())
             .show(ctx, |ui| {
                 ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-                ui.set_max_width(inset.width());
-                ui.with_layout(layout, |ui| {
+                ui.set_max_width(inset.right() - start.x);
+                ui.with_layout(layout.with_main_wrap(assembly), |ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                    if assembly {
+                        view_strip(ui, |ui| {
+                            for (sheet, label) in [(false, tr!("assembly.hardware")), (true, tr!("assembly.drilling"))] {
+                                if view_button(ui, label, sheet == drilling, None).clicked() {
+                                    requested_drilling = Some(sheet);
+                                }
+                            }
+                        });
+                        if drilling { return; }
+                        let camera_width = view_strip_width(ui, views.map(|(_, label)| label)) + 20.;
+                        if ui.available_size_before_wrap().x < camera_width {
+                            ui.end_row();
+                        }
+                    }
                     view_strip(ui, |ui| {
                         for (view, label) in views {
                             if view_button(
@@ -220,6 +243,10 @@ impl BenchUpApp {
                     });
                 });
             });
+        if let Some(sheet) = requested_drilling {
+            self.assembly_drilling(sheet);
+            ctx.request_repaint();
+        }
         if let Some(view) = requested_view {
             let mut camera = self.doc.camera.clone();
             view.apply(&mut camera);
@@ -228,7 +255,7 @@ impl BenchUpApp {
             }
             self.transition_to_view(camera, ctx);
         }
-        bar.response.rect
+        tabs.map_or(bar.response.rect, |tabs| tabs.union(bar.response.rect))
     }
 
     pub(in crate::app) fn viewport_options_bar(
@@ -240,6 +267,7 @@ impl BenchUpApp {
         // A selected joint owns its orbit pivot.
         let joinery = self.main_section == MainSection::Joinery;
         let design = self.main_section == MainSection::Design;
+        let assembly = self.main_section == MainSection::Assembly;
         let show_navigation = !self.design_exploded()
             && (!joinery || (self.tool == Tool::Orbit && self.selected.is_empty()));
         if !show_navigation {
@@ -255,7 +283,9 @@ impl BenchUpApp {
         let show_navigation = show_navigation && navigation_fits;
         let modes = [tr!("design.wood"), tr!("sidebar.x_ray")];
         let joinery_modes = [tr!("joinery.see_inside"), tr!("joinery.solid")];
-        let explode = if design && self.doc.display.design_exploded {
+        let explode = if assembly {
+            tr!("assembly.pathshort")
+        } else if design && self.doc.display.design_exploded {
             tr!("design.reassemble")
         } else if design {
             tr!("design.exploded_view")
@@ -264,7 +294,7 @@ impl BenchUpApp {
         };
         let gap = 6.;
         let icon_width = 16. + 4.;
-        let explode_width = if joinery || design {
+        let explode_width = if joinery || design || assembly {
             view_strip_width(ui, [explode]) + icon_width
         } else {
             0.
@@ -272,8 +302,14 @@ impl BenchUpApp {
         let surface_width = if joinery {
             view_strip_width(ui, joinery_modes) + icon_width + gap + explode_width
         } else {
-            view_strip_width(ui, modes) + if design { gap + explode_width } else { 0. }
+            view_strip_width(ui, modes)
+                + if design || assembly { gap + explode_width } else { 0. }
         };
+        let poses = [tr!("assembly.closed"), tr!("assembly.open")];
+        let pose_width = view_strip_width(ui, poses) + gap;
+        let lid = assembly && self.assembly.can_move_lid()
+            && inset.width() >= surface_width + pose_width;
+        let surface_width = surface_width + if lid { pose_width } else { 0. };
         let contextual_width = if show_navigation {
             match self.tool {
                 Tool::Orbit => {
@@ -327,6 +363,25 @@ impl BenchUpApp {
                             }
                         }
                     });
+                    if lid {
+                        view_strip(ui, |ui| {
+                            for (i,label) in poses.into_iter().enumerate() {
+                                if view_button(ui,label,self.assembly.at_endpoint(i==1),None).clicked() {
+                                    self.assembly.set_endpoint(i==1);
+                                }
+                            }
+                        });
+                    }
+                    if assembly {
+                        view_strip(ui, |ui| {
+                            let path = &mut self.assembly.options.path;
+                            if view_button(ui, explode, *path, Some(assembly_stage::path_icon))
+                                .on_hover_text(tr!("assembly.path")).clicked()
+                            {
+                                *path = !*path;
+                            }
+                        });
+                    }
                     if design {
                         if ui.available_size_before_wrap().x < explode_width {
                             ui.end_row();
@@ -353,6 +408,15 @@ impl BenchUpApp {
             ui.ctx().request_discard("Realign resized viewport options");
         }
         Some(response.response.rect)
+    }
+}
+
+/// Keep each control group together when a narrow viewport needs a second row.
+pub(in crate::app) fn after_strip(inset: Rect, previous: Rect, width: f32) -> Pos2 {
+    if previous.right() + 6. + width <= inset.right() {
+        previous.right_top() + egui::vec2(6., 0.)
+    } else {
+        egui::pos2(inset.left(), previous.bottom() + 6.)
     }
 }
 
@@ -391,6 +455,16 @@ pub(in crate::app) fn view_button(
     selected: bool,
     icon: Option<fn(Color32) -> egui::Atom<'static>>,
 ) -> egui::Response {
+    view_button_sized(ui, label, selected, icon, 0.)
+}
+
+pub(in crate::app) fn view_button_sized(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    icon: Option<fn(Color32) -> egui::Atom<'static>>,
+    strip_width: f32,
+) -> egui::Response {
     let colors = crate::theme::ControlPalette::for_ui(ui);
     // The active view is a solid fill, legible over any model behind the strip.
     let ink = if selected { colors.surface } else { colors.muted };
@@ -405,6 +479,9 @@ pub(in crate::app) fn view_button(
     };
     if selected {
         button = button.fill(colors.ink);
+    }
+    if strip_width > VIEW_STRIP_PADDING {
+        button = button.min_size(egui::vec2(strip_width - VIEW_STRIP_PADDING, 0.));
     }
     ui.add(button.selected(selected))
 }

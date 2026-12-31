@@ -33,11 +33,33 @@ struct FaceVertex {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
-struct SurfaceVertex {
+pub(super) struct SurfaceVertex {
     grain: [f32; 3],
     finish: [u8; 4],
     direction: [f32; 3],
 }
+impl SurfaceVertex {
+    pub(super) fn at(p: DVec3, surface: Option<FaceMaterial>, direction: Option<(DVec3,DVec3,DVec3,bool)>) -> Self {
+        Self {
+            grain: surface.map_or([0.; 3], |material| material.coordinates(p)),
+            finish: surface.map_or([0; 4], |material| material.params),
+            direction: direction.map_or([0.; 3], |(anchor, along, across, end)| {
+                let delta = (p - anchor) * 10.;
+                [delta.dot(along) as f32, delta.dot(across) as f32, if end { 1. } else { -1. }]
+            }),
+        }
+    }
+}
+
+impl CachedFace {
+    pub(super) fn grain_direction(&self, model: &Model, entities: &EntityCache, face: u64) -> Option<(DVec3,DVec3,DVec3,bool)> {
+        if model.routing_appearance.faces.contains(&face) {return None;}
+        std::iter::successors(entities.parent(face), |id| entities.parent(*id))
+            .find_map(|id| model.objects.get(&id)?.world_grain_axis())
+            .and_then(|axis| self.grain_frame(axis))
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct EdgeInstance {
@@ -188,7 +210,7 @@ fn geometry_key(key: &SceneKey) -> SceneKey {
         pixels_per_point: 1., display: key.display.clone(), surface_catalog: key.surface_catalog.clone(), appearance: key.appearance.for_model(),
         tool: benchup_core::Tool::Orbit, selected: Default::default(), hover: None,
         hidden_wireframes: Default::default(),
-        outliner_hover: Default::default(), constraint_focus: None, solid_sidebar_hover: false, erasing: Default::default(), reference_bounds: None,
+        outliner_hover: Default::default(), constraint_focus: None, solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
     };
     key.display.group_emphasis = false;
     // Reference overlays are submitted separately from the retained geometry.
@@ -692,8 +714,7 @@ impl SceneCache {
         self.image_depth = None;
         let eye = key.camera.eye();
         let toward_eye = (eye - key.camera.target).normalize();
-        let light =
-            (toward_eye * 0.8 - key.camera.right() * 0.45 + key.camera.up() * 0.65).normalize();
+        let light = crate::app::display_scene::FaceLighting::key_direction(&key.camera);
         let appearance = self.resident.hierarchy.as_ref().unwrap().update_with_effects(
             &mut self.resident.appearance,
             key,
@@ -771,13 +792,16 @@ impl SceneCache {
                     u32::from(key.tool == benchup_core::Tool::Erase)
                         | (u32::from(!self.resident.removed.is_empty()) << 1)
                         | (u32::from(key.solid_sidebar_hover) << 3)
-                        | (u32::from(key.constraint_focus.is_some()) << 4),
+                        | (u32::from(key.design_checks) << 4)
+                        | (u32::from(key.constraint_focus.is_some()) << 5),
                 ],
-                face_selected: rgba(face_palette.selected),
+                face_selected: rgba(if key.design_checks { crate::theme::CHECK_TINT } else { face_palette.selected }),
                 face_hovered: rgba(face_palette.hovered),
                 face_inactive: rgba(face_palette.inactive),
-                edge_selected: rgba(crate::theme::ACCENT),
-                edge_hovered: rgba(if matches!(key.tool, benchup_core::Tool::Router | benchup_core::Tool::Clean) && !key.solid_sidebar_hover {
+                edge_selected: rgba(if key.design_checks { crate::theme::CHECK_FOCUS } else { crate::theme::ACCENT }),
+                edge_hovered: rgba(if key.design_checks {
+                    crate::theme::ACCENT
+                } else if matches!(key.tool, benchup_core::Tool::Router | benchup_core::Tool::Clean) && !key.solid_sidebar_hover {
                     palette.accent
                 } else {
                     palette.green
@@ -915,13 +939,9 @@ impl Geometry {
                 (cached.triangles.as_slice(), &[][..], None),
                 |glue| (glue.bare.as_slice(), glue.coated.as_slice(), Some(glue.material)),
             );
-            let direction = if key.display.grain_direction && !model.routing_appearance.faces.contains(&face.id) {
-                std::iter::successors(entities.parent(face.id), |id| entities.parent(*id))
-                    .find_map(|id| model.objects.get(&id)?.world_grain_axis())
-                    .and_then(|axis| cached.grain_frame(axis))
-            } else {
-                None
-            };
+            let direction = if key.display.grain_direction {
+                cached.grain_direction(model, entities, face.id)
+            } else { None };
             for (triangle, finish) in bare.iter().map(|triangle| (triangle, finish))
                 .chain(coated.iter().map(|triangle| (triangle, glue)))
             {
@@ -929,14 +949,7 @@ impl Geometry {
                     let surface = finish.filter(|_| !paper);
                     if surface.is_some() || direction.is_some() {
                         material_vertices.resize(vertices.len(), SurfaceVertex::default());
-                        material_vertices.push(SurfaceVertex {
-                            grain: surface.map_or([0.; 3], |material| material.coordinates(p)),
-                            finish: surface.map_or([0; 4], |material| material.params),
-                            direction: direction.map_or([0.; 3], |(anchor, along, across, end)| {
-                                let delta = (p - anchor) * 10.;
-                                [delta.dot(along) as f32, delta.dot(across) as f32, if end { 1. } else { -1. }]
-                            }),
-                        });
+                        material_vertices.push(SurfaceVertex::at(p, surface, direction));
                     }
                     vertices.push(FaceVertex {
                         position: point(p),
@@ -1678,7 +1691,7 @@ mod tests {
             ..Default::default()
         };
         let shared = include_str!("surface_appearance.wgsl");
-        for shader in [include_str!("resident_scene.wgsl"), include_str!("edges.wgsl"), include_str!("agent_robot.wgsl")] {
+        for shader in [include_str!("resident_scene.wgsl"), include_str!("edges.wgsl"), include_str!("agent_robot.wgsl"), include_str!("cnc_view.wgsl")] {
             let effects = include_str!("agent_effects.wgsl");
             let source = format!("{shared}\n{effects}\n{shader}");
             let module = wgsl::parse_str(&source).unwrap();
@@ -1767,7 +1780,7 @@ mod tests {
             hover: None,
             outliner_hover: Default::default(),
             constraint_focus: None,
-            solid_sidebar_hover: false,
+            solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(),
             erasing: Default::default(),
             reference_bounds: None,
         }
@@ -2337,6 +2350,19 @@ mod tests {
         let values = hierarchy.update(&mut cache, &key, &Default::default());
         assert_eq!(flags(&values, face) & (SELECTED | HOVERED | OUTLINER), 0);
         assert_ne!(flags(&values, loose) & ACTIVE, 0);
+        // Checks targets a nested part without entering its parent's edit scope.
+        key.review_hover.insert(child);
+        key.outliner_hover.insert(child);
+        key.design_checks = true;
+        let values = hierarchy.update(&mut cache, &key, &Default::default());
+        assert_eq!(flags(&values, face) & (SELECTED | HOVERED | OUTLINER), HOVERED | OUTLINER);
+        assert_eq!(flags(&values, loose) & HOVERED, 0);
+        key.design_checks = false;
+        key.review_hover.clear();
+        let values = hierarchy.update(&mut cache, &key, &Default::default());
+        assert_eq!(flags(&values, face) & HOVERED, 0);
+        key.hover = None;
+        key.outliner_hover.clear();
         key.erasing.insert(root);
         let values = hierarchy.update(&mut cache, &key, &Default::default());
         assert_ne!(flags(&values, face) & ERASING, 0);

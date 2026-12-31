@@ -505,7 +505,7 @@ impl Model {
                 // the definition edges that survive a stock edit.
                 contents.routes = instance.definition_entities.iter().filter_map(|(key, source_edge)| {
                     let old_edge = peer_instance.definition_entities.get(key)?;
-                    Some((*source_edge, *self.routes.get(old_edge)?))
+                    Some((*source_edge, self.routes.get(old_edge)?.clone()))
                 }).collect();
                 for (key, source_id) in &instance.definition_entities {
                     let Some(old_id) = peer_instance.definition_entities.get(key) else {
@@ -722,7 +722,7 @@ impl Model {
             // instance of the same definition. Keep the copied instance's cuts.
             contents.routes = reference.definition_entities.iter().filter_map(|(key, source_edge)| {
                 let copied_edge = instance.definition_entities.get(key)?;
-                Some((*source_edge, *copy.routes.get(copied_edge)?))
+                Some((*source_edge, copy.routes.get(copied_edge)?.clone()))
             }).collect();
             let mut copied_to_source = BTreeMap::new();
             for (key, source_id) in &reference.definition_entities {

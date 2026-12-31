@@ -199,3 +199,24 @@ fn grain_direction_coverage(packed: vec4<f32>, dx: vec4<f32>, dy: vec4<f32>, wid
     }
     return coverage;
 }
+
+// Shared by the resident scene and by rigidly posed Assembly boards.
+fn surface_brightness(n: vec3<f32>, light: vec3<f32>) -> f32 {
+    return 0.62 + 0.38 * max(dot(n, light), 0.0);
+}
+
+fn finish_highlight(sheen: f32, n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> f32 {
+    let half_dir = normalize(normalize(eye) + light);
+    return sheen * 0.65 * pow(max(0.0, dot(n, half_dir)), 5.0 + 31.0 * sheen);
+}
+
+fn surface_grain_overlay(surface: vec3<f32>, color: vec3<f32>, direction: vec3<f32>, reciprocal_w: f32, pixel_scale: f32) -> vec3<f32> {
+    let packed = vec4<f32>(direction, 1.0) * reciprocal_w;
+    let dx = dpdx(packed);
+    let dy = dpdy(packed);
+    if abs(direction.z) <= 0.5 { return surface; }
+    let coverage = grain_direction_coverage(packed, dx, dy, 0.85 * pixel_scale);
+    let light = dot(color, vec3<f32>(0.3, 0.59, 0.11)) > 0.52;
+    let ink = select(vec3<f32>(231.0,197.0,255.0), vec3<f32>(67.0,27.0,143.0), light) / 255.0;
+    return mix(surface, ink, coverage);
+}

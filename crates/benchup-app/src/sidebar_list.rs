@@ -75,6 +75,7 @@ impl<H: ?Sized> SidebarList<H> {
             count: self.total,
             note: None,
             compact: false,
+            heading_size: None,
             divider: false,
             flush: true,
         };

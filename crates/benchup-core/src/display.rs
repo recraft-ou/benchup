@@ -32,7 +32,14 @@ impl FaceStyle {
 #[serde(default)]
 pub struct DisplaySettings {
     pub design_exploded: bool,
+    pub check_markers: bool,
+    pub check_x_ray: bool,
     pub joinery_exploded: bool,
+    pub cnc_exploded: bool,
+    pub cnc_labels: bool,
+    pub cnc_dimensions: bool,
+    pub cnc_operations: bool,
+    pub cnc_grain: bool,
     /// Legacy saved preference; Router profiles now apply only on activation.
     pub router_preview: bool,
     /// Show clickable markers at saved wood joints.
@@ -111,7 +118,14 @@ impl Default for DisplaySettings {
     fn default() -> Self {
         Self {
             design_exploded: false,
+            check_markers: true,
+            check_x_ray: false,
             joinery_exploded: false,
+            cnc_exploded: false,
+            cnc_labels: true,
+            cnc_dimensions: true,
+            cnc_operations: true,
+            cnc_grain: true,
             router_preview: true,
             wood_joinery: false,
             fasteners: true,
@@ -133,7 +147,7 @@ impl Default for DisplaySettings {
             dimensions: true,
             drawing_part_indicators: true,
             show_relationships: true,
-            selected_dimensions: false,
+            selected_dimensions: true,
             dimension_input_overlay: true,
             hidden_geometry: false,
             hidden_objects: false,
