@@ -579,7 +579,7 @@ pub struct BenchUpApp {
     selected: BTreeSet<u64>,
     selection_click: Option<selection_click::Click>,
     constraint_point: Option<(u64, u64)>,
-    picked_part_edge: Option<(u64, u64)>,
+    picked_part_primitive: Option<(u64, u64)>,
     pending_relation: Option<parametric::RelationPick>,
     hover: Option<u64>,
     outliner_hover: BTreeSet<u64>,
@@ -657,6 +657,11 @@ pub struct BenchUpApp {
     units_menu_open: bool,
     grid_menu_open: bool,
     variables_menu_open: bool,
+    constraint_variables_tab: bool,
+    constraint_source_mode: parametric::PickMode,
+    constraint_reference_mode: parametric::PickMode,
+    constraint_geometry_reference_mode: Option<parametric::PickMode>,
+    constraint_sheet_position: Option<[f32; 2]>,
     tags_menu_open: bool,
     component_library_open: bool,
     inspector: bool,
@@ -856,7 +861,7 @@ impl BenchUpApp {
             selected,
             selection_click: None,
             constraint_point: None,
-            picked_part_edge: None,
+            picked_part_primitive: None,
             pending_relation: None,
             hover: None,
             outliner_hover: BTreeSet::new(),
@@ -928,6 +933,11 @@ impl BenchUpApp {
             units_menu_open: false,
             grid_menu_open: false,
             variables_menu_open: false,
+            constraint_variables_tab: false,
+            constraint_source_mode: Default::default(),
+            constraint_reference_mode: Default::default(),
+            constraint_geometry_reference_mode: None,
+            constraint_sheet_position: None,
             tags_menu_open: false,
             component_library_open: false,
             inspector: true,
@@ -1089,6 +1099,7 @@ impl BenchUpApp {
     }
     fn set_tool(&mut self, tool: Tool) {
         if tool != Tool::Select && self.relationships.take().is_some() {
+            self.variables_menu_open = false;
             self.constraint_badges = Default::default();
         }
         self.pending_relation = None;
@@ -6119,8 +6130,10 @@ impl BenchUpApp {
         (!self.protected_machining_hit(hit)).then_some(hit.target)
     }
 
-    fn remember_part_edge(&mut self, pos: Pos2, hit: Option<crate::picking::PickHit>) {
-        self.picked_part_edge = None;
+    // The context menu can explicitly address geometry under a right-click.
+    // A normal selection uses the owner's ID, even near an edge or corner.
+    fn remember_context_primitive(&mut self, pos: Pos2, hit: Option<crate::picking::PickHit>) {
+        self.picked_part_primitive = None;
         let Some(hit) = hit.filter(|h| self.main_section == MainSection::Design
             && self.doc.model.objects.contains_key(&h.target)) else {
             return;
@@ -6150,7 +6163,10 @@ impl BenchUpApp {
         } else {
             self.doc.model.edges.contains_key(&hit.primitive).then_some(hit.primitive)
         };
-        self.picked_part_edge = edge.map(|id| (hit.target, id));
+        let face = self.doc.model.faces.contains_key(&hit.primitive)
+            && self.entity_cache.get(hit.primitive).context == Some(hit.target);
+        self.picked_part_primitive = edge.or_else(|| face.then_some(hit.primitive))
+            .map(|id| (hit.target, id));
     }
 
     fn protected_machining_hit(&self, hit: crate::picking::PickHit) -> bool {
@@ -6988,7 +7004,7 @@ impl BenchUpApp {
                             dv(self.viewport.size()),
                             true,
                         ).filter(|&hit| !self.protected_machining_hit(hit));
-                        self.remember_part_edge(pos, hit);
+                        self.remember_context_primitive(pos, hit);
                         self.constraint_point = None;
                         let hit = hit.map(|h| h.target);
                         if self.main_section != MainSection::Joinery
@@ -7177,7 +7193,8 @@ impl BenchUpApp {
                                     }
                                     return false;
                                 }
-                                self.picked_part_edge = None;
+                                self.picked_part_primitive = None;
+                                self.constraint_point = None;
                                 let mut hits = if dragged {
                                     let revision = self.document_revision(ctx);
                                     self.entity_cache
@@ -7205,7 +7222,6 @@ impl BenchUpApp {
                                         self.selection_click = None;
                                         continue;
                                     }
-                                    self.remember_part_edge(pos, hit);
                                     hit.into_iter().map(|hit| hit.target).collect()
                                 };
                                 if dragged && self.main_section == MainSection::Design {
@@ -7487,7 +7503,11 @@ impl BenchUpApp {
             }
         };
         if tool == Tool::Select {
-            ctx.set_cursor_icon(egui::CursorIcon::Default);
+            ctx.set_cursor_icon(if self.pending_relation.is_some() {
+                egui::CursorIcon::Crosshair
+            } else {
+                egui::CursorIcon::Default
+            });
             return;
         }
         let size = 28.;
@@ -7831,8 +7851,21 @@ impl BenchUpApp {
         };
         let empty_selection = BTreeSet::new();
         let inspecting = background && self.relationships.is_some();
-        let focus = self.relationships.as_ref().filter(|_| background && self.doc.display.show_relationships);
-        let source_selection = if inspecting || self.history_preview.is_some() || solid_detail || self.pending_relation.is_some() {
+        let focus = self.relationships.as_ref().filter(|view| background && self.doc.display.show_relationships && view.focuses_parts());
+        // Reuse retained selection/hover rendering for solid references.
+        let solid_target = |id:&u64| model.faces.contains_key(id) || model.objects.contains_key(id);
+        // Keep the active source highlighted while the user chooses a rule
+        // or reference. It may have been chosen in the sheet instead of the scene.
+        let sheet = self.relationships.as_ref().filter(|_| background);
+        let constraint_source = self.pending_relation.and_then(|p| p.source).filter(solid_target)
+            .or_else(|| sheet.and_then(|view| view.selection_target())
+                .filter(|id| solid_target(id) || model.edges.contains_key(id)))
+            .map(|id| BTreeSet::from([id]));
+        let source_selection = if let Some(source) = &constraint_source {
+            source
+        } else if sheet.is_some_and(|view| !view.keeps_selection())
+            || self.history_preview.is_some() || solid_detail || self.pending_relation.is_some()
+        {
             &empty_selection
         } else {
             &self.selected
@@ -7850,6 +7883,14 @@ impl BenchUpApp {
         let mut rendered_hover = model
             .routing_appearance
             .render_entities(&self.outliner_hover);
+        // Normal hover resolves to the closed group in the editing context.
+        // The inherited outliner mask can also highlight a nested part exactly.
+        if self.pending_relation.is_some()
+            && let Some(id) = self.hover
+            && model.objects.contains_key(&id)
+        {
+            rendered_hover.insert(id);
+        }
         if self.history_preview.is_none()
             && !matches!(self.tool, Tool::Router | Tool::Clean)
             && let Some(hover) = self.hover
@@ -7858,7 +7899,9 @@ impl BenchUpApp {
         {
             rendered_hover.extend(derived);
         }
-        let hover = if inspecting || self.history_preview.is_some() || self.pending_relation.is_some() {
+        let hover = if self.pending_relation.is_some() {
+            self.hover.filter(solid_target)
+        } else if inspecting || self.history_preview.is_some() {
             None
         } else {
             self.hover
@@ -7868,7 +7911,7 @@ impl BenchUpApp {
             .unwrap_or(model_revision);
         self.entity_cache.update_for_revision(model, cache_revision);
         let entities = &self.entity_cache;
-        let constraint_focus = focus.map(|view| view.highlighted_parts(entities));
+        let constraint_focus = focus.map(|view| view.highlighted_parts(model, entities));
         let hidden_wireframes: BTreeSet<_> = if background && !self.doc.display.hidden_objects {
             source_selection
                 .intersection(&model.hidden)
@@ -8669,7 +8712,14 @@ impl BenchUpApp {
         if let Some(pick) = self.pending_relation
             && self.history_preview.is_none()
         {
-            let segments = [pick.source, self.hover].map(|id| {
+            let hovered = self.hover;
+            for (id,reference) in [(pick.source,false),(hovered,true)] {
+                if let Some(v)=id.and_then(|id|self.doc.model.vertices.get(&id))
+                    && let Some(pixel)=camera.project(v.position,dv(rect.size())) {
+                    parametric::point_marker(&p,rect.min+pv(pixel),reference,&Palette::for_ui(ui));
+                }
+            }
+            let segments = [pick.source, hovered].map(|id| {
                 let edge = self.doc.model.edges.get(&id?)?;
                 let (a, b) = self.doc.model.points(edge);
                 display.section_segment(a, b)
@@ -9937,12 +9987,12 @@ impl BenchUpApp {
     fn sync_selection(&mut self) -> bool {
         if self.main_section != MainSection::Design
             || self.pending_relation.and_then(|pick| pick.source)
-                .is_some_and(|id| !self.doc.model.edges.contains_key(&id))
+                .is_some_and(|id| self.doc.model.relation_entity(id).is_none())
         {
             self.pending_relation = None;
         }
-        if self.picked_part_edge.is_some_and(|(owner,_)|self.selected.len()!=1 || !self.selected.contains(&owner)) {
-            self.picked_part_edge = None;
+        if self.picked_part_primitive.is_some_and(|(owner,_)|self.selected.len()!=1 || !self.selected.contains(&owner)) {
+            self.picked_part_primitive = None;
         }
         if self.constraint_point.is_some_and(|(owner, _)| self.selected.len() != 1 || !self.selected.contains(&owner)) {
             self.constraint_point = None;

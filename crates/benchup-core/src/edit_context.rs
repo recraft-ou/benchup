@@ -601,9 +601,7 @@ impl Model {
                     }
                     for (id, mut link) in std::mem::take(&mut self.relations) {
                         let source = replacements.get(&id).copied().unwrap_or(id);
-                        if let Some(&new) = replacements.get(&link.reference) {
-                            link.reference = new;
-                        }
+                        link.remap_targets(&replacements);
                         self.relations.insert(source, link);
                     }
                 }

@@ -6,7 +6,7 @@ use super::*;
 const SIDE: f32 = 24.;
 const OFFSET: f32 = 21.;
 // Bound interactive UI work independently of the size of the scene. Dense
-// overlapping constraints remain available from the sidebar and on zoom.
+// overlapping constraints remain available from the project sheet and on zoom.
 const MAX_BADGES: usize = 128;
 
 #[derive(Clone, Copy)]
@@ -104,6 +104,9 @@ struct LayoutKey {
 pub(in crate::app) struct Badges {
     key: Option<LayoutKey>,
     items: Vec<Badge>,
+    // Computing the center of an assembly traverses its children. Cache it
+    // along with point hosts and face centers across camera-only changes.
+    positions: std::collections::BTreeMap<u64, (u64, DVec3)>,
     bounds: Vec<Rect>,
     // Relationship endpoints use the same section cuts, occluders and
     // exposed-span search as ordinary badges, without creating more buttons.
@@ -174,6 +177,13 @@ impl Badges {
     }
 
     fn layout(&mut self, app: &BenchUpApp, key: LayoutKey) {
+        if self.key.as_ref().is_none_or(|old| {
+            old.revision != key.revision
+                || old.face_revision != key.face_revision
+                || old.context != key.context
+        }) {
+            self.positions.clear();
+        }
         self.bounds.clear();
         self.items.clear();
         self.anchors.clear();
@@ -194,12 +204,24 @@ impl Badges {
                 if symbol.is_none() && self.anchors.contains_key(&edge) {
                     return None;
                 }
-                let e = model.edges.get(&edge)?;
-                let state = app.entity_cache.get(edge);
+                let (entity, (a, b)) = if let Some(e) = model.edges.get(&edge) {
+                    (edge, model.points(e))
+                } else {
+                    let (host, point) = if let Some(&cached) = self.positions.get(&edge) {
+                        cached
+                    } else {
+                        let host = model.relation_entity(edge)?;
+                        let point = model.relation_position(edge)?;
+                        self.positions.insert(edge, (host, point));
+                        (host, point)
+                    };
+                    (host, (point, point))
+                };
+                let state = app.entity_cache.get(entity);
                 if (state.context.is_none() && symbol.is_some()) || !state.displayed(display) {
                     return None;
                 }
-                let (a, b) = model.points(e);
+                let object = model.objects.contains_key(&edge);
                 let (a, b) = display.section_segment(a, b)?;
                 let (start, end) = view.segment(a, b)?;
                 let delta = end - start;
@@ -238,7 +260,10 @@ impl Badges {
                     };
                     picking
                         .nearest_unscoped(faces, entities, ray)
-                        .is_none_or(|(_, t, _)| t + 1e-5 >= point.distance(ray.origin))
+                        .is_none_or(|(hit, t, _)| {
+                            t + 1e-5 >= point.distance(ray.origin)
+                                || object && entities.selected(model, hit, &[edge].into())
+                        })
                 };
                 let anchor = [0.5, 0.25, 0.75, 0.125, 0.875, 0.0625, 0.9375]
                     .into_iter()
@@ -287,11 +312,11 @@ impl Badges {
             };
         let mut rays_left = MAX_BADGES * 8;
         if let Some(view) = &app.relationships {
-            if model.constraints.contains_key(&view.root) || app.has_relation(view.root) {
+            if view.show_badge() && app.has_constraint(view.root) {
                 add(view.root, None, Some(Symbol::Variable), &mut rays_left);
             }
             if display.show_relationships {
-                for id in view.endpoints() {
+                for id in view.endpoints(model) {
                     if rays_left == 0 {
                         break;
                     }
@@ -303,7 +328,10 @@ impl Badges {
         }
         let linked = model.relations.iter().flat_map(|(&source, r)| {
             let pair = Some((source, r.reference));
-            [source, r.reference].map(|id| (id, pair, Symbol::Link(r.kind)))
+            [source, r.reference]
+                .into_iter()
+                .chain(r.members())
+                .map(move |id| (id, pair, Symbol::Link(r.kind)))
         });
         let local = model.constraints.iter().map(|(&edge, c)| {
             let symbol = if c.variable().is_some() {
@@ -381,7 +409,9 @@ impl BenchUpApp {
             || self.paste_preview.is_some()
             || self.screenshot.open
             || !self.doc.display.edges
-            || (model.relations.is_empty() && model.constraints.is_empty())
+            || (self.relationships.is_none()
+                && model.relations.is_empty()
+                && model.constraints.is_empty())
         {
             self.constraint_badges = Badges::default();
             return;

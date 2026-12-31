@@ -279,6 +279,20 @@ impl BenchUpApp {
             self.inspection_viewport(ui, &response);
             return;
         }
+        // The isolated example owns the viewport, including pointer input.
+        // Skip rendering and navigating the actual assembly underneath it.
+        if self.relationships.as_ref().is_some_and(|v| v.trying()) {
+            self.sync_relationships(&ctx);
+            if self.relationships.is_some() {
+                self.show_constraint_badges(ui, rect, false);
+                self.paint_compass(ui, &response);
+                self.tool_rail(ui, rect);
+                if self.relationships.is_some(){
+                    self.relationship_card(ui, rect.shrink2(egui::vec2(10., 44.)));
+                }
+                return;
+            }
+        }
         let views = self.quick_view_bar(ui, rect);
         let (view_bar, rail) = if self.main_section == MainSection::Joinery {
             let overlays = self.stage_view_controls(ui, rect, views);

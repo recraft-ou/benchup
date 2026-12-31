@@ -1439,6 +1439,7 @@ impl MovePreview {
             vertices.iter()
                 .chain(&edges)
                 .chain(faces.iter().map(|(id, _)| id))
+                .chain(model.constraints.keys().filter(|id| model.objects.contains_key(id)))
                 .filter(|id| model.constraints.contains_key(id))
                 .copied()
                 .collect()

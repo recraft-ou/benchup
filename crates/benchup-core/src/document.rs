@@ -484,9 +484,9 @@ impl Model {
         for id in vertices.difference(&used) {
             self.vertices.remove(id);
         }
-        self.prune_constraints();
         self.sync_dimensions();
         self.objects.retain(|id, _| !ids.contains(id));
+        self.prune_constraints();
         let removed: BTreeSet<_> = ids.union(&removed_faces).copied().collect();
         for id in &removed {
             self.entity_tags.remove(id);

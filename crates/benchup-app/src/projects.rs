@@ -288,7 +288,7 @@ impl BenchUpApp {
         self.drawings.reset_document();
         self.constraint_point = None;
         self.pending_relation = None;
-        self.picked_part_edge = None;
+        self.picked_part_primitive = None;
         self.relationships = None;
         self.doc = doc;
         self.doc_epoch += 1;

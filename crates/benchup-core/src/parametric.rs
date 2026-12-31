@@ -185,8 +185,12 @@ impl Model {
     }
 
     pub(crate) fn prune_constraints(&mut self) {
+        let present = |id: &u64| self.edges.contains_key(id) || self.faces.contains_key(id)
+            || self.vertices.contains_key(id) || self.objects.contains_key(id);
         self.relations.retain(|id, link| {
-            self.edges.contains_key(id) && self.edges.contains_key(&link.reference)
+            present(id) && present(&link.reference)
+                && link.scopes.iter().flatten().all(|s| self.objects.contains_key(s))
+                && link.members().all(|member| self.objects.contains_key(&member))
         });
         self.constraints.retain(|id, constraint| {
             match constraint {
@@ -205,9 +209,7 @@ impl Model {
                 }
                 _ => {}
             }
-            self.edges.contains_key(id)
-                || self.faces.contains_key(id)
-                || self.vertices.contains_key(id)
+            present(id)
         });
     }
 
@@ -222,6 +224,12 @@ impl Model {
                 .collect()
         } else if self.vertices.contains_key(&id) {
             vec![id]
+        } else if self.objects.contains_key(&id) {
+            let vertices = self.selection_vertices(&[id].into());
+            if vertices.is_empty() {
+                return None;
+            }
+            vertices.into_iter().collect()
         } else {
             return None;
         };

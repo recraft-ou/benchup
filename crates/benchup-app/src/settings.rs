@@ -693,7 +693,6 @@ impl BenchUpApp {
                             ui.text_strong(label);
                         }
                         1 => {
-                            let colors = Palette::for_ui(ui);
                             let value = &mut *self.general_settings.navigation_speeds_mut()[i];
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 28.;
@@ -701,22 +700,8 @@ impl BenchUpApp {
                                     ui.spacing_mut().slider_width =
                                         (ui.available_width() - 155.).max(60.).min(300.);
                                     ui.spacing_mut().interact_size.y = 18.;
-                                    ui.spacing_mut().slider_rail_height = 4.;
-                                    let visuals = ui.visuals_mut();
-                                    visuals.selection.bg_fill = colors.accent;
-                                    visuals.widgets.inactive.bg_fill = colors.border;
-                                    // egui shares the idle fill between the rail and thumb.
-                                    // Draw the thumb with a thick accent outline.
-                                    visuals.widgets.inactive.fg_stroke =
-                                        Stroke::new(7., colors.accent);
-                                    visuals.widgets.inactive.expansion = -3.5;
-                                    visuals.widgets.hovered.bg_fill = colors.accent;
-                                    visuals.widgets.active.bg_fill = colors.accent;
-                                    ui.add(
-                                        egui::Slider::new(value, 0.1..=4.)
-                                            .handle_shape(egui::style::HandleShape::Circle)
-                                            .trailing_fill(true)
-                                            .show_value(false),
+                                    ui.control_slider(
+                                        egui::Slider::new(value, 0.1..=4.).show_value(false),
                                     );
                                 });
                                 ui.add_sized(

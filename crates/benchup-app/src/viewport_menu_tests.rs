@@ -11,7 +11,6 @@ fn hover_switches_all_menus_in_both_directions_and_leaves_plain_buttons_alone() 
     let mut h = Harness::new();
     let menus = [
         (tr!("sidebar.tags"), tr!("tag_menu.add_tag")),
-        (tr!("pv.title"), tr!("pv.add")),
         (tr!("sidebar.display"), tr!("sidebar.reset_display")),
         (tr!("sidebar.units"), tr!("units_menu.precision")),
         (tr!("sidebar.grid"), tr!("settings.show_grid")),
@@ -132,7 +131,7 @@ fn grid_menu_fits_both_length_fields_and_fade_in_a_short_window() {
 fn tags_paint_and_snapping_menus_are_disabled_in_joinery_and_shaping_select() {
     for (label, item) in [
         (tr!("sidebar.tags"), tr!("tag_menu.add_tag")),
-        (tr!("pv.title"), tr!("pv.add")),
+        (tr!("pv.title"), tr!("sheet.project")),
         (tr!("view_controls.color"), tr!("view_controls.paint_by")),
         (tr!("app.snapping"), tr!("app.snap_to_edge")),
     ] {
@@ -345,15 +344,18 @@ fn parametric_menu_binds_selection_and_card_unlinks_with_undo() {
     let trigger = accessible_control_position(&mut h, tr!("pv.title"));
     assert!(trigger.x < accessible_control_position(&mut h, tr!("sidebar.tags")).x);
     h.click(trigger);
-    let output = h.frame(vec![], Modifiers::NONE);
-    h.click(menu_text_position(&output, tr!("pv.use")));
+    sheet_click(&mut h, tr!("sheet.local"));
+    sheet_click(&mut h, tr!("pv.local"));
+    sheet_click(&mut h, "Rail");
+    assert!(h.app.doc.model.constraints.is_empty());
+    sheet_click(&mut h, tr!("common.create"));
     assert_eq!(h.app.doc.model.constraints[&edge], benchup_core::Constraint::Variable("Rail".into()));
     assert_eq!(h.app.doc.model.edge_length(&h.app.doc.model.edges[&edge]), 1.5);
-    h.click(trigger);
-    h.frame(vec![Event::PointerGone], Modifiers::NONE);
-    assert!(!h.app.variables_menu_open);
-    let remove = accessible_control_position(&mut h, tr!("pv.unlink"));
-    h.click(remove);
+    let row = format!("{} · {} · #{edge}", tr!("app.length"), tr!("outliner.edge"));
+    sheet_click(&mut h, &row);
+    sheet_click(&mut h, tr!("pv.unlink"));
+    assert!(!h.app.doc.model.constraints.is_empty());
+    sheet_click(&mut h, tr!("pv.unlink"));
     assert!(h.app.doc.model.constraints.is_empty());
     h.app.undo(&h.ctx, false);
     assert_eq!(h.app.doc.model.constraints[&edge], benchup_core::Constraint::Variable("Rail".into()));
@@ -378,39 +380,36 @@ fn relational_pick_closed_parts_reverse_unlink_and_undo() {
     h.frame(vec![], Modifiers::NONE);
     let a = h.at(DVec3::X * 2.);
     let b = h.at(DVec3::X * 2. + DVec3::Y * 3.);
+    // Explicit two-reference picking can still reach a closed part's edge.
+    start_relation(&mut h);
     h.click(a);
-    assert_eq!(h.app.picked_part_edge, Some(parts[0]));
-    let trigger = accessible_control_position(&mut h, tr!("pv.title"));
-    h.click(trigger);
-    let button = accessible_control_position(&mut h, tr!("rel.coincident"));
-    h.click(button);
-    let pick = h.app.pending_relation.unwrap();
-    assert_eq!(pick.source, Some(parts[0].1));
-    assert_eq!(pick.kind, benchup_core::RelationKind::Coincident);
-    h.frame(vec![Event::PointerGone], Modifiers::NONE);
-    assert!(!h.app.variables_menu_open);
+    assert_eq!(h.app.pending_relation.unwrap().source, Some(parts[0].1));
     h.key(Key::Escape);
-    assert!(h.app.pending_relation.is_none());
-    assert_eq!(h.app.picked_part_edge, Some(parts[0]));
-    h.click(trigger);
-    let button = accessible_control_position(&mut h, tr!("rel.coincident"));
-    h.click(button);
-    h.frame(vec![Event::PointerGone], Modifiers::NONE);
+    // Returning to the first element immediately re-arms the chosen filter.
+    assert_eq!(h.app.pending_relation.unwrap().source, None);
+    assert!(h.app.selected.is_empty());
+    assert_eq!(h.app.relation_edge_at(a, false), Some(parts[0].1));
+    h.click(a);
     h.click(a);
     assert!(h.app.pending_relation.is_some());
     assert!(h.app.doc.model.relations.is_empty());
     h.click(b);
     assert!(h.app.pending_relation.is_none());
+    assert!(h.app.doc.model.relations.is_empty());
+    finish_relation(&mut h, tr!("sheet.same"));
     let source = parts[0].1;
     assert_eq!(h.app.doc.model.relations[&source].reference, parts[1].1);
     assert_eq!(h.app.doc.model.edit_context, None);
-    let reverse = accessible_control_position(&mut h, tr!("rel.reverse"));
-    h.click(reverse);
+    let row = format!("{} · Rail · #{}", tr!("rel.coincident"),parts[1].1);
+    sheet_click(&mut h,&row);
+    sheet_click(&mut h,tr!("rel.reverse"));
+    sheet_click(&mut h,tr!("common.apply"));
     let m = &h.app.doc.model;
     let (start,end) = m.points(&m.edges[&source]);
     assert!(start.x > end.x);
-    let remove = accessible_control_position(&mut h, tr!("pv.unlink"));
-    h.click(remove);
+    sheet_click(&mut h,&row);
+    sheet_click(&mut h,tr!("pv.unlink"));
+    sheet_click(&mut h,tr!("pv.unlink"));
     assert!(h.app.doc.model.relations.is_empty());
     h.app.undo(&h.ctx, false);
     assert_eq!(h.app.doc.model.relations[&source].reference, parts[1].1);
@@ -448,13 +447,98 @@ fn relation_rails(rows: &[f64]) -> (Harness, u64, Vec<u64>) {
     (h, assembly, edges)
 }
 
-fn start_relation(h: &mut Harness, label: &str) {
-    let trigger = accessible_control_position(h, tr!("pv.title"));
-    h.click(trigger);
-    let option = accessible_control_position(h, label);
-    h.click(option);
+pub(super) fn sheet_click(h: &mut Harness, label: &str) {
     h.frame(vec![Event::PointerGone], Modifiers::NONE);
-    assert!(!h.app.variables_menu_open);
+    let pos=accessible_control_position(h,label);
+    h.click(pos);
+}
+
+fn start_relation(h: &mut Harness) {
+    if !h.app.variables_menu_open {
+        sheet_click(h, tr!("pv.title"));
+    }
+    if h.app.constraint_target().is_some() {
+        sheet_click(h, tr!("sheet.relate"));
+    } else {
+        sheet_click(h, tr!("sheet.add"));
+        sheet_click(h, tr!("outliner.edge"));
+        sheet_click(h, tr!("rel.link"));
+    }
+    h.frame(vec![Event::PointerGone], Modifiers::NONE);
+}
+
+fn finish_relation(h:&mut Harness, action:&str) {
+    let before=h.app.doc.model.clone();
+    let pos=h.app.doc.history.position();
+    sheet_click(h,action);
+    sheet_click(h,tr!("sheet.move"));
+    h.time+=1.;
+    h.frame(vec![],Modifiers::NONE);
+    assert_eq!(h.app.doc.model,before);
+    assert_eq!(h.app.doc.history.position(),pos);
+    sheet_click(h,tr!("sheet.return"));
+    sheet_click(h,tr!("common.create"));
+    assert_eq!(h.app.doc.history.position(),pos+1);
+}
+
+#[test]
+fn constraint_add_clicks_a_closed_group_or_an_edge_without_opening_it() {
+    let (mut h, assembly, edges) = relation_rails(&[0., 3.]);
+    let a = h.at(DVec3::X * 2.);
+    let b = h.at(DVec3::X * 2. + DVec3::Y * 3.);
+    let original = h.app.doc.model.clone();
+    let history = h.app.doc.history.position();
+    sheet_click(&mut h, tr!("pv.title"));
+    sheet_click(&mut h, tr!("sheet.add"));
+    hover(&mut h, a);
+    assert_eq!(h.app.hover, Some(assembly));
+    assert!(h.app.relation_prompt().unwrap().contains(tr!("sheet.source_object")));
+    h.click(a);
+    assert!(h.app.pending_relation.is_none());
+    assert_eq!(h.app.constraint_target(), Some(assembly));
+    assert_eq!(h.app.relationships.as_ref().unwrap().selection_target(), Some(assembly));
+    sheet_click(&mut h, tr!("sheet.another"));
+    sheet_click(&mut h, tr!("outliner.edge"));
+    hover(&mut h, b);
+    assert_eq!(h.app.hover, Some(edges[1]));
+    assert!(h.app.relation_prompt().unwrap().contains(tr!("sheet.source_edge")));
+    h.click(b);
+    assert!(h.app.pending_relation.is_none());
+    assert_eq!(h.app.selected, [assembly].into());
+    assert_eq!(h.app.constraint_target(), Some(edges[1]));
+    assert_eq!(h.app.relationships.as_ref().unwrap().selection_target(), Some(edges[1]));
+    sheet_click(&mut h, tr!("sheet.local"));
+    h.key(Key::Escape);
+    h.key(Key::Escape);
+    assert_eq!(h.app.relation_edge_at(a, true), Some(edges[0]));
+    sheet_click(&mut h, tr!("sheet.reference_object"));
+    assert_eq!(h.app.relation_edge_at(a, false), Some(assembly));
+    h.key(Key::Escape);
+    assert!(h.app.pending_relation.is_none());
+    assert_eq!(h.app.doc.model, original);
+    assert_eq!(h.app.doc.history.position(), history);
+}
+
+#[test]
+fn constraint_add_filters_hidden_and_locked_sources() {
+    let (mut h, _, edges) = relation_rails(&[0., 1., 2., 3.]);
+    let locked = h.app.doc.model.parent(edges[1]).unwrap();
+    let hidden = h.app.doc.model.parent(edges[2]).unwrap();
+    h.app.doc.model.locked.insert(locked);
+    h.app.doc.model.hidden.insert(hidden);
+    h.app.changed(&h.ctx);
+    sheet_click(&mut h, tr!("pv.title"));
+    sheet_click(&mut h, tr!("sheet.add"));
+    sheet_click(&mut h, tr!("outliner.edge"));
+    for y in [1., 2.] {
+        let pos = h.at(DVec3::new(2., y, 0.));
+        assert_eq!(h.app.relation_edge_at(pos, false), None);
+        h.click(pos);
+        assert_eq!(h.app.pending_relation.unwrap().source, None);
+    }
+    assert!(h.app.selected.is_empty());
+    h.key(Key::Escape);
+    assert!(h.app.pending_relation.is_none());
 }
 
 #[test]
@@ -464,7 +548,7 @@ fn relational_pick_from_fx_targets_sibling_parts_inside_a_closed_assembly() {
     let b = h.at(DVec3::X * 2. + DVec3::Y * 3.);
     hover(&mut h, a);
     assert_eq!(h.app.hover, Some(assembly));
-    start_relation(&mut h, tr!("rel.coincident"));
+    start_relation(&mut h);
     assert_eq!(h.app.pending_relation.unwrap().source, None);
     let near = a + egui::vec2(0., 10.);
     hover(&mut h, near);
@@ -477,8 +561,9 @@ fn relational_pick_from_fx_targets_sibling_parts_inside_a_closed_assembly() {
     hover(&mut h, b);
     assert_eq!(h.app.hover, Some(edges[1]));
     h.click(b);
+    finish_relation(&mut h,tr!("sheet.same"));
     assert_eq!(h.app.doc.model.relations[&edges[0]].reference, edges[1]);
-    assert_eq!(h.app.picked_part_edge, Some((assembly, edges[0])));
+    assert_eq!(h.app.picked_part_primitive, Some((assembly, edges[0])));
     assert_eq!(h.app.doc.model.edit_context, None);
     h.app.undo(&h.ctx, false);
     assert!(h.app.doc.model.relations.is_empty());
@@ -502,7 +587,7 @@ fn relational_pick_crosses_an_open_group_and_cancels_without_losing_context() {
     let b = h.at(DVec3::X * 2. + DVec3::Y * 3.);
     h.click(a);
     assert_eq!(h.app.selected, [edges[0]].into());
-    start_relation(&mut h, tr!("rel.rigid"));
+    start_relation(&mut h);
     hover(&mut h, b);
     assert_eq!(h.app.hover, Some(edges[1]));
     h.key(Key::Escape);
@@ -510,8 +595,9 @@ fn relational_pick_crosses_an_open_group_and_cancels_without_losing_context() {
     assert_eq!(h.app.doc.model.edit_context, Some(group));
     assert_eq!(h.app.selected, [edges[0]].into());
     assert!(h.app.doc.model.relations.is_empty());
-    start_relation(&mut h, tr!("rel.rigid"));
+    start_relation(&mut h);
     h.click(b);
+    finish_relation(&mut h,tr!("sheet.rigid"));
     assert_eq!(h.app.doc.model.edit_context, Some(group));
     assert_eq!(h.app.doc.model.relations[&edges[0]].reference, edges[1]);
 }
@@ -525,7 +611,7 @@ fn relational_pick_cycles_nearby_visible_edges_without_toggling_the_inspector() 
     let a = h.at(DVec3::X * 2.);
     let b = h.at(DVec3::X * 2. + DVec3::Y * 3.);
     let inspector = h.app.inspector;
-    start_relation(&mut h, tr!("rel.parallel"));
+    start_relation(&mut h);
     hover(&mut h, a);
     assert_eq!(h.app.hover, Some(edges[0]));
     h.key(Key::Tab);
@@ -534,6 +620,7 @@ fn relational_pick_cycles_nearby_visible_edges_without_toggling_the_inspector() 
     h.click(a);
     assert_eq!(h.app.pending_relation.unwrap().source, Some(edges[2]));
     h.click(b);
+    finish_relation(&mut h,tr!("sheet.parallel"));
     assert_eq!(h.app.doc.model.relations[&edges[2]].reference, edges[3]);
 }
 
@@ -544,7 +631,7 @@ fn relational_pick_from_viewport_context_menu_uses_the_exact_edge() {
     let b = h.at(DVec3::X * 2. + DVec3::Y * 3.);
     h.click(a);
     let menu = open_context_menu(&mut h, b);
-    assert_eq!(h.app.picked_part_edge, Some((assembly, edges[1])));
+    assert_eq!(h.app.picked_part_primitive, Some((assembly, edges[1])));
     let submenu = drawing_submenu(&mut h, &menu, tr!("rel.title"));
     h.click(menu_text_position(&submenu, tr!("rel.distance")));
     h.frame(vec![Event::PointerGone], Modifiers::NONE);
@@ -555,7 +642,7 @@ fn relational_pick_from_viewport_context_menu_uses_the_exact_edge() {
     assert!(find_text_position(&menu, tr!("context_menu.rename")).is_none());
     assert!(h.app.pending_relation.is_none());
     assert!(h.app.doc.model.relations.is_empty());
-    assert_eq!(h.app.picked_part_edge, Some((assembly, edges[1])));
+    assert_eq!(h.app.picked_part_primitive, Some((assembly, edges[1])));
 }
 
 #[test]
@@ -574,12 +661,13 @@ fn relational_pick_birdhouse_menu_keeps_stock_edge_on_machined_boards() {
         let pos = h.at((a + b) * 0.5);
         let menu = open_context_menu(&mut h, pos);
         assert_eq!(h.app.selected, [owner].into());
-        assert_eq!(h.app.picked_part_edge, Some((owner, id)));
+        assert_eq!(h.app.picked_part_primitive, Some((owner, id)));
         assert!(find_text_position(&menu, tr!("rel.title")).is_some());
         h.key(Key::Escape);
         h.frame(vec![], Modifiers::NONE);
         h.click(pos);
-        assert_eq!(h.app.picked_part_edge, Some((owner, id)));
+        assert_eq!(h.app.constraint_target(), Some(owner));
+        assert!(h.app.picked_part_primitive.is_none());
     }
 }
 
@@ -868,6 +956,113 @@ fn relationship_visibility_keeps_rows_editable_without_invisible_hit_targets() {
 }
 
 #[test]
+fn relationship_editor_keeps_visibility_by_the_title_and_actions_separate() {
+    let (mut h, b, _) = distance_relationship_workspace();
+    let row = format!("{} · Rail · #{b}", tr!("rel.distance"));
+    sheet_click(&mut h, &row);
+    let hide = accessible_control_rect(&mut h, tr!("rel.hide_on_model"));
+    let output = hover(&mut h, Pos2::ZERO);
+    let title = find_text_position(&output, tr!("sheet.edit_relation")).unwrap();
+    assert!(title.x < hide.left() && (title.y - hide.center().y).abs() < 2.);
+    assert!(hide.contains(find_text_position(&output, tr!("rel.hide_links")).unwrap()));
+    h.click(hide.center());
+    let show = accessible_control_rect(&mut h, tr!("rel.show_on_model"));
+    let output = hover(&mut h, Pos2::ZERO);
+    assert!(show.contains(find_text_position(&output, tr!("rel.show_links")).unwrap()));
+    assert_eq!(hide.right(), show.right());
+
+    let unlink = accessible_control_rect(&mut h, tr!("pv.unlink"));
+    let apply = accessible_control_rect(&mut h, tr!("common.apply"));
+    let cancel = accessible_control_rect(&mut h, tr!("common.cancel"));
+    assert!(unlink.right() + 24. < apply.left());
+    assert!(apply.right() < cancel.left());
+    assert_eq!(unlink.center().y, apply.center().y);
+    assert_eq!(apply.center().y, cancel.center().y);
+
+    // A fixed Button::fill silently disables hover feedback.
+    let preview = accessible_control_rect(&mut h, tr!("sheet.try"));
+    let fill = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.contains(preview.center())
+                        && (r.rect.width() - preview.width()).abs() < 3. =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .expect("trial button background")
+    };
+    let hovered = hover(&mut h, preview.center());
+    assert_ne!(fill(&output), fill(&hovered));
+}
+
+#[test]
+fn relationship_sheet_header_drag_preserves_camera_and_stays_in_viewport() {
+    let (mut h, b, _) = distance_relationship_workspace();
+    let panel = |h: &Harness| {
+        egui::AreaState::load(&h.ctx, selection_toolbar::layer_id().id)
+            .unwrap()
+            .rect()
+    };
+    let row = format!("{} · Rail · #{b}", tr!("rel.distance"));
+    let item = accessible_control_position(&mut h, &row);
+    let original = panel(&h);
+    let camera = h.app.doc.camera.clone();
+    let history = h.app.doc.history.position();
+    let header = original.min + egui::vec2(85., 32.);
+    assert_eq!(hover(&mut h, header).platform_output.cursor_icon, egui::CursorIcon::Default);
+    h.click(header);
+    assert_eq!(h.app.constraint_sheet_position, None);
+    let delta = egui::vec2(
+        if original.center().x > h.app.viewport.center().x {
+            -120.
+        } else {
+            120.
+        },
+        -40.,
+    );
+    h.pointer(header, PointerButton::Primary, true, false);
+    let moving = hover(&mut h, header + delta);
+    assert_eq!(
+        moving.platform_output.cursor_icon,
+        egui::CursorIcon::Grabbing
+    );
+    assert_eq!(panel(&h).min, original.min + delta);
+    assert_eq!(h.app.constraint_sheet_position, None);
+    h.pointer(header + delta, PointerButton::Primary, false, false);
+    assert!(h.app.constraint_sheet_position.is_some());
+    assert_eq!(accessible_control_position(&mut h, &row), item + delta);
+    h.click(item + delta);
+    let _ = accessible_control_position(&mut h, tr!("common.cancel"));
+    let back = panel(&h).min + egui::vec2(85., 32.);
+    assert_eq!(hover(&mut h, back).platform_output.cursor_icon, egui::CursorIcon::Default);
+    let grip = panel(&h).center_top() + egui::vec2(0., 8.);
+    h.pointer(grip, PointerButton::Primary, true, false);
+    for corner in [Pos2::ZERO, h.size.to_pos2()] {
+        hover(&mut h, corner);
+        assert!(h.app.viewport.contains_rect(panel(&h)));
+        assert!(panel(&h).center().distance(corner) < h.app.viewport.center().distance(corner));
+    }
+    h.pointer(h.size.to_pos2(), PointerButton::Primary, false, false);
+    let saved = h.app.constraint_sheet_position;
+    assert_eq!(h.app.doc.camera, camera);
+    h.size = egui::vec2(1120., 720.);
+    // Let the Area remeasure at the compact width before looking up the close button.
+    h.frame(vec![], Modifiers::NONE);
+    h.frame(vec![], Modifiers::NONE);
+    assert!(h.app.viewport.contains_rect(panel(&h)));
+    assert_eq!(h.app.constraint_sheet_position, saved);
+    // The native window also has a control named Close. Target the sheet's ×.
+    h.click(panel(&h).right_top() + egui::vec2(-32., 33.));
+    assert!(h.app.relationships.is_none());
+    assert_eq!(h.app.doc.history.position(), history);
+}
+
+#[test]
 fn relationship_scroll_keeps_header_legend_and_camera_fixed() {
     let (mut h, _, edges) = relation_rails(&[0., 2., 4., 6., 8., 10., 12.]);
     let root = edges[0];
@@ -916,4 +1111,174 @@ fn relationship_scroll_keeps_header_legend_and_camera_fixed() {
     let back = accessible_control_position(&mut h, tr!("common.cancel"));
     h.click(back);
     assert_eq!(end, accessible_control_position(&mut h, &row(edges[6])));
+}
+
+#[test]
+fn relational_pick_face_point_and_whole_group_from_the_same_viewport() {
+    let mut h = Harness::new();
+    let m = &mut h.app.doc.model;
+    let [a, b] = [0., 4.].map(|y| {
+        let p = DVec3::Y * y;
+        let e = m.add_edge(p, p + DVec3::X * 3.).unwrap();
+        let f = m.add_edge(p + DVec3::X * 3., p + DVec3::Y * 2.).unwrap();
+        let g = m.add_edge(p + DVec3::Y * 2., p).unwrap();
+        let face = *m.faces.keys().next_back().unwrap();
+        m.make_object(&[e, f, g, face].into(), false, "Panel").unwrap()
+    });
+    let [fa, fb] = [a, b].map(|id| *m.objects[&id].entities.iter().find(|id| m.faces.contains_key(id)).unwrap());
+    let corner = m.faces[&fb].vertices.iter().find(|v| m.vertices[v].position == DVec3::Y * 4.).copied().unwrap();
+    h.app.doc.camera.set_standard_view(benchup_core::StandardView::Top);
+    h.app.set_tool(Tool::Select);
+    h.app.changed(&h.ctx);
+    h.app.fit(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let face = h.at(DVec3::new(0.9, 4.5, 0.));
+    let point = h.at(DVec3::Y * 4.);
+    for (id, kind, pixel, expected) in [
+        (fa, benchup_core::RelationKind::Parallel, face, fb),
+        (fa, benchup_core::RelationKind::Distance, point, corner),
+        (a, benchup_core::RelationKind::Rigid, face, b),
+    ] {
+        h.app.begin_relation(Some(id), kind, &h.ctx);
+        assert_eq!(h.app.relation_edge_at(pixel, false), Some(expected));
+        h.app.cancel_relation(&h.ctx);
+    }
+    sheet_click(&mut h, tr!("pv.title"));
+    sheet_click(&mut h, tr!("sheet.add"));
+    sheet_click(&mut h, tr!("outliner.edge"));
+    assert_eq!(h.app.relation_edge_at(face, false), None);
+    sheet_click(&mut h, tr!("outliner.face"));
+    assert_eq!(h.app.relation_edge_at(face, false), Some(fb));
+    h.click(face);
+    assert_eq!(h.app.constraint_target(), Some(fb));
+    h.key(Key::Escape);
+    sheet_click(&mut h, tr!("pv.point"));
+    assert_eq!(h.app.relation_edge_at(face, false), None);
+    assert_eq!(h.app.relation_edge_at(point, true), Some(corner));
+    h.click(point);
+    assert_eq!(h.app.constraint_target(), Some(corner));
+    assert_eq!(h.app.doc.model.edit_context, None);
+    sheet_click(&mut h, tr!("pv.title"));
+    h.app.navigate_context(Some(a), &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    h.click(h.at(DVec3::new(0.9, 0.5, 0.)));
+    assert_eq!(h.app.constraint_target(), Some(fa));
+    start_relation(&mut h);
+    h.click(face);
+    sheet_click(&mut h, tr!("sheet.parallel"));
+    sheet_click(&mut h, tr!("common.create"));
+    assert_eq!(h.app.doc.model.relations[&fa].reference, fb);
+    h.app.undo(&h.ctx, false);
+    assert!(h.app.doc.model.relations.is_empty());
+}
+
+fn closed_group_reference_workspace() -> (Harness, u64, u64, u64, Pos2) {
+    let mut h = Harness::new();
+    let model = &mut h.app.doc.model;
+    let [(a, _), (b, edge)] = [0., 3.].map(|y| {
+        let start = DVec3::Y * y;
+        let id = model.add_edge(start, start + DVec3::X * 4.).unwrap();
+        let part = model.make_object(&[id].into(), false, "Rail").unwrap();
+        let group = model.make_object(&[part].into(), false, "Frame").unwrap();
+        let child = *model.objects[&group].entities.first().unwrap();
+        let edge = *model.objects[&child].entities.first().unwrap();
+        (group, edge)
+    });
+    h.app.doc.camera.set_standard_view(benchup_core::StandardView::Top);
+    h.app.set_tool(Tool::Select);
+    h.app.changed(&h.ctx);
+    h.app.fit(&h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let first = h.at(DVec3::X * 2.);
+    let second = h.at(DVec3::X * 2. + DVec3::Y * 3.);
+    h.click(first);
+    assert_eq!(h.app.constraint_target(), Some(a));
+    sheet_click(&mut h, tr!("pv.title"));
+    h.frame(vec![Event::PointerGone], Modifiers::NONE);
+    assert_eq!(h.app.selected, [a].into());
+    assert_eq!(h.app.scene_cache.key.as_ref().unwrap().selected, [a].into());
+    sheet_click(&mut h, tr!("sheet.rigid"));
+    assert_eq!(h.app.pending_relation.unwrap().source, Some(a));
+    assert_eq!(h.app.relation_edge_at(first, false), None);
+    assert_eq!(h.app.relation_edge_at(second, false), Some(b));
+    (h, a, b, edge, second)
+}
+
+#[test]
+fn constraint_toolbar_uses_closed_assemblies_for_both_sides() {
+    let (mut h, a, b, _, second) = closed_group_reference_workspace();
+    h.click(second);
+    sheet_click(&mut h, tr!("common.create"));
+    assert_eq!(h.app.doc.model.relations[&a].reference, b);
+    assert_eq!(h.app.doc.model.relations[&a].kind, benchup_core::RelationKind::Rigid);
+}
+
+#[test]
+fn constraint_reference_mode_limits_pointer_and_tab_to_nested_edges() {
+    let (mut h, a, b, edge, second) = closed_group_reference_workspace();
+    let before = h.app.doc.model.clone();
+    for _ in 0..4 {
+        let id = h.app.relation_edge_at(second, true).unwrap();
+        assert!(before.objects.contains_key(&id));
+    }
+    sheet_click(&mut h, tr!("outliner.edge"));
+    assert_eq!(h.app.selected, [a].into());
+    assert_eq!(h.app.doc.model.edit_context, None);
+    let source = h.at(DVec3::X * 2.);
+    let endpoint = h.at(DVec3::Y * 3.);
+    assert_eq!(h.app.relation_edge_at(source, false), None);
+    assert_eq!(h.app.relation_edge_at(endpoint, false), Some(edge));
+    assert_eq!(h.app.relation_edge_at(second, true), Some(edge));
+    let output = hover(&mut h, second);
+    assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::Crosshair);
+    assert_eq!(h.app.scene_cache.key.as_ref().unwrap().selected, [a].into());
+    assert_eq!(h.app.hover, Some(edge));
+    sheet_click(&mut h, tr!("sheet.reference_object"));
+    assert_eq!(h.app.hover, None);
+    assert_eq!(h.app.relation_edge_at(second, false), Some(b));
+    sheet_click(&mut h, tr!("outliner.edge"));
+    h.click(second);
+    sheet_click(&mut h, tr!("common.create"));
+    assert_eq!(h.app.doc.model.relations[&a].reference, edge);
+    assert_eq!(h.app.doc.model.relations[&a].kind, benchup_core::RelationKind::Rigid);
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
+}
+
+#[test]
+fn constraint_scope_button_picks_only_the_reference_part_or_its_parents() {
+    let (mut h, a, b, edge, second) = closed_group_reference_workspace();
+    let first = h.at(DVec3::X * 2.);
+    let rail = h.app.doc.model.parent(edge).unwrap();
+    let button = format!("{} · Rail · #{rail}", tr!("sheet.select_element"));
+    sheet_click(&mut h, tr!("outliner.edge"));
+    h.click(second);
+    let before = h.app.doc.model.clone();
+    sheet_click(&mut h, &button);
+    assert_eq!(h.app.relation_edge_at(first, false), None);
+    h.click(first);
+    assert!(h.app.pending_relation.is_some());
+    let output = hover(&mut h, second);
+    assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::Crosshair);
+    assert_eq!(h.app.hover, Some(rail));
+    assert_eq!(h.app.scene_cache.key.as_ref().unwrap().outliner_hover, [rail].into());
+    h.key(Key::Tab);
+    assert_eq!(h.app.hover, Some(b));
+    assert_eq!(h.app.scene_cache.key.as_ref().unwrap().outliner_hover, [b].into());
+    h.key(Key::Escape);
+    assert!(h.app.pending_relation.is_none());
+    assert_eq!(h.app.relationship_preview().unwrap().relations[&a].scopes, [None; 2]);
+    sheet_click(&mut h, &button);
+    hover(&mut h, second);
+    h.key(Key::Tab);
+    h.click(second);
+    assert!(h.app.pending_relation.is_none());
+    assert_eq!(h.app.doc.model, before);
+    let preview = h.app.relationship_preview().unwrap();
+    assert_eq!(preview.relations[&a].scopes, [None, Some(b)]);
+    assert_eq!(preview.relations[&a].reference, edge);
+    sheet_click(&mut h, tr!("common.create"));
+    assert_eq!(h.app.doc.model.relations[&a].scopes, [None, Some(b)]);
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
 }

@@ -58,10 +58,10 @@ impl Rule {
     fn length(self, model: &Model) -> Option<f64> {
         match self {
             Self::Mate(id) => {
-                let r = &model.relations[&id];
+                let r = model.relations.get(&id)?;
                 (r.kind == Distance).then(|| r.gap(model))
             }
-            Self::Local(id) => match &model.constraints[&id] {
+            Self::Local(id) => match model.constraints.get(&id)? {
                 Constraint::EqualSpacing(edges) => model.shelf_gap(edges),
                 Constraint::Length(n) => Some(*n),
                 c => c
@@ -72,6 +72,7 @@ impl Rule {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Row {
     rule: Rule,
     a: u64,
@@ -81,11 +82,15 @@ struct Row {
 
 fn rows(model: &Model, root: u64, entities: &renderer::EntityCache) -> Vec<Row> {
     let mut out = Vec::new();
-    let owner = |id| entities.parent(id).unwrap_or(id);
+    let owner = |id| part_id(model, entities, id);
     let part = owner(root);
     for (&a, link) in &model.relations {
         let b = link.reference;
-        if owner(a) == part || owner(b) == part {
+        if owner(a) == part
+            || owner(b) == part
+            || link.contains(part)
+            || link.scopes.contains(&Some(part))
+        {
             out.push(Row {
                 rule: Rule::Mate(a),
                 a,
@@ -195,6 +200,11 @@ struct Draft {
     text: String,
     reverse: bool,
     confirm: bool,
+    creating: bool,
+    reference: Option<u64>,
+    scopes: [Option<u64>; 2],
+    members: Vec<u64>,
+    new_name: Option<String>,
     error: Option<&'static str>,
     preview: Option<Arc<Model>>,
     ghost: Vec<(u64, (DVec3, DVec3))>,
@@ -202,6 +212,10 @@ struct Draft {
 
 impl Draft {
     fn new(index: usize, rule: Rule, m: &Model, unit: LengthUnit) -> Self {
+        let link = match rule {
+            Rule::Mate(id) => m.relations.get(&id),
+            Rule::Local(_) => None,
+        };
         Self {
             index,
             kind: rule.kind(m),
@@ -212,6 +226,11 @@ impl Draft {
                 .unwrap_or_default(),
             reverse: false,
             confirm: false,
+            creating: false,
+            reference: None,
+            scopes: link.map_or([None; 2], |r| r.scopes),
+            members: link.into_iter().flat_map(|r| r.members()).collect(),
+            new_name: None,
             error: None,
             preview: None,
             ghost: Vec::new(),
@@ -224,31 +243,52 @@ impl Draft {
         let mut next = m.clone();
         let id = rule.id();
         let value = || precision::positive_length(&self.text, unit);
+        let mut variable = self.variable.clone();
+        if self.kind.dimensional()
+            && let Some(name) = &self.new_name
+        {
+            next.define_length(None, name, value()?)?;
+            variable = Some(name.trim().to_owned());
+        }
         match self.kind {
             Type::Mate(kind) => {
-                if self.kind != rule.kind(m) {
-                    next.relate_edges(id, m.relations[&id].reference, kind)?;
+                if self.creating || self.kind != rule.kind(m) {
+                    let reference = self
+                        .reference
+                        .or_else(|| m.relations.get(&id).map(|r| r.reference))
+                        .ok_or(tr!("rel.pick"))?;
+                    if self.members.is_empty() {
+                        next.relate(id, reference, kind, self.scopes)?;
+                    } else {
+                        let mut objects = vec![id, reference];
+                        objects.extend(&self.members);
+                        next.move_as_one(&objects)?;
+                    }
+                } else if m.relations[&id].scopes != self.scopes {
+                    next.set_relation_scopes(id, self.scopes)?;
                 }
                 if self.reverse {
                     next.reverse_relation(id)?;
                 }
                 if kind == Distance {
                     let gap = value()?;
-                    if let Some(name) = &self.variable
+                    if let Some(name) = &variable
                         && next.length_variables[name] != gap
                     {
                         next.define_length(Some(name), name, gap)?;
                     }
-                    next.set_gap(id, gap, self.variable.clone())?;
+                    next.set_gap(id, gap, variable)?;
                 }
             }
             Type::Local(Kind::Length | Kind::Overall) => {
                 let length = value()?;
-                if let Some(key) = &self.variable {
+                if let Some(key) = &variable {
                     if next.length_variables[key] != length {
                         next.define_length(Some(key), key, length)?;
                     }
-                    if self.kind == Type::Local(Kind::Length) && rule.variable(m) != Some(key) {
+                    if self.kind == Type::Local(Kind::Length)
+                        && (self.creating || rule.variable(m) != Some(key))
+                    {
                         next.constrain(id, Constraint::Variable(key.clone()))?;
                     }
                 } else {
@@ -256,7 +296,7 @@ impl Draft {
                 }
             }
             Type::Local(kind) => {
-                if self.kind != rule.kind(m) {
+                if self.creating || self.kind != rule.kind(m) {
                     next.constrain(id, kind.capture(m, id).ok_or(tr!("pv.conflict"))?)?;
                 }
             }
@@ -293,6 +333,18 @@ impl Draft {
 
 pub(in crate::app) struct Relationships {
     pub(super) root: u64,
+    project: bool,
+    page: Page,
+    from: Vec<Page>,
+    variable: Option<VariableEdit>,
+    users: BTreeMap<String, BTreeSet<u64>>,
+    origin: u64,
+    source_mode: PickMode,
+    pick_root: u64,
+    trial: Option<trial::Trial>,
+    scope_choices: Vec<u64>,
+    reference_mode: PickMode,
+    scroll_to: Option<usize>,
     revision: u64,
     history_position: usize,
     context: Option<u64>,
@@ -305,181 +357,175 @@ pub(in crate::app) struct Relationships {
     links: Vec<Connector>,
     left: bool,
     panel: Rect,
+    drag_offset: Option<Vec2>,
     undo: Option<(&'static str, usize)>,
     overlay: RelationOverlay,
 }
 
 impl Relationships {
+    pub(in crate::app) fn trying(&self) -> bool {
+        self.trial.is_some()
+    }
+    pub(super) fn scope_choices(&self) -> Option<&[u64]> {
+        matches!(self.page, Page::Scope(_)).then_some(&self.scope_choices)
+    }
+
+    pub(super) fn pick_mode(&self) -> Option<PickMode> {
+        match self.page {
+            Page::Pick | Page::Link => Some(self.source_mode),
+            Page::Reference => Some(self.reference_mode),
+            Page::Scope(_) => Some(PickMode::Object),
+            _ => None,
+        }
+    }
+    pub(in crate::app) fn keeps_selection(&self) -> bool {
+        self.project && matches!(self.page, Page::Overview | Page::Variables | Page::Pick)
+    }
+    pub(in crate::app) fn selection_target(&self) -> Option<u64> {
+        if self.page == Page::Local {
+            Some(self.rows[self.draft.as_ref()?.index].rule.id())
+        } else if matches!(self.page, Page::Add | Page::Reference)
+            || (!self.project && self.page == Page::Overview)
+        {
+            Some(self.root)
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::app) fn variable_size(&mut self, id: u64) -> Option<sidebar::PartSize> {
+        let var = self.variable.as_mut()?;
+        let preview = var.preview.as_ref()?;
+        if !self.parts.contains(&id) {
+            return None;
+        }
+        *var.sizes
+            .entry(id)
+            .or_insert_with(|| sidebar::PartSize::measure(preview, id))
+    }
+
+    pub(in crate::app) fn variable_users(&self) -> Option<&BTreeSet<u64>> {
+        self.variable.as_ref().map(|_| &self.parts)
+    }
+    pub(in crate::app) fn focuses_parts(&self) -> bool {
+        !self.parts.is_empty()
+            && matches!(
+                self.page,
+                Page::Overview | Page::Variable | Page::Edit | Page::Local | Page::Choose
+            )
+    }
+    pub(super) fn show_badge(&self) -> bool {
+        self.page == Page::Overview && !self.project
+    }
     fn visible(&self) -> impl Iterator<Item = (usize, &Row)> {
-        let (start, count) = self.draft.as_ref().map_or((0, 16), |d| (d.index, 1));
+        let (start, count) = self
+            .draft
+            .as_ref()
+            .map_or((0, if self.page == Page::Overview { 16 } else { 0 }), |d| {
+                (d.index, 1)
+            });
         self.rows.iter().enumerate().skip(start).take(count)
     }
 
-    pub(super) fn endpoints(&self) -> impl Iterator<Item = u64> + '_ {
+    pub(super) fn endpoints<'a>(&'a self, m: &'a Model) -> impl Iterator<Item = u64> + 'a {
         self.visible()
-            .flat_map(|(_, r)| [Some(r.a), r.b].into_iter().flatten())
+            .flat_map(move |(_, r)| {
+                [Some(r.a), r.b].into_iter().flatten().chain(
+                    m.relations
+                        .get(&r.a)
+                        .into_iter()
+                        .flat_map(|link| link.members())
+                        .take(32),
+                )
+            })
+            .chain(
+                self.variable
+                    .iter()
+                    .flat_map(|v| v.edges.iter().copied().take(32)),
+            )
     }
 
-    pub(in crate::app) fn highlighted_parts(&self, entities: &renderer::EntityCache) -> [u64; 2] {
+    pub(in crate::app) fn highlighted_parts(
+        &self,
+        model: &Model,
+        entities: &renderer::EntityCache,
+    ) -> [u64; 2] {
         let active = self
             .draft
             .as_ref()
             .map(|d| d.index)
             .or(self.connector_hover)
-            .or(self.hover);
-        let owner = |id| entities.parent(id).unwrap_or(id);
+            .or(self.hover.filter(|_| self.page == Page::Overview));
+        let owner = |id| part_id(model, entities, id);
         if let Some(row) = active.and_then(|i| self.rows.get(i)) {
-            [owner(row.a), row.b.map_or(0, owner)]
+            let scopes = self
+                .draft
+                .as_ref()
+                .map(|d| d.scopes)
+                .or_else(|| model.relations.get(&row.a).map(|r| r.scopes))
+                .unwrap_or_default();
+            [
+                scopes[0].unwrap_or_else(|| owner(row.a)),
+                scopes[1].or_else(|| row.b.map(owner)).unwrap_or(0),
+            ]
         } else {
             [owner(self.root), 0]
         }
     }
 
-    fn focus(&mut self, entities: &renderer::EntityCache) {
+    fn focus(&mut self, m: &Model, entities: &renderer::EntityCache) {
         let rows = self.draft.as_ref().map_or(self.rows.as_slice(), |d| {
             std::slice::from_ref(&self.rows[d.index])
         });
         self.parts = rows
             .iter()
             .flat_map(|r| [Some(r.a), r.b].into_iter().flatten())
-            .map(|id| entities.parent(id).unwrap_or(id))
+            .map(|id| part_id(m, entities, id))
             .collect();
+        if let Some(d) = &self.draft {
+            self.parts.extend(d.scopes.iter().flatten());
+            self.parts.extend(&d.members);
+        } else {
+            for row in rows {
+                if let Rule::Mate(id) = row.rule
+                    && let Some(link) = m.relations.get(&id)
+                {
+                    self.parts.extend(link.scopes.iter().flatten());
+                    self.parts.extend(link.members());
+                }
+            }
+        }
+        if self.root != 0 {
+            self.parts.insert(part_id(m, entities, self.root));
+        }
         self.links.clear();
         self.hover = None;
         self.connector_hover = None;
         self.overlay = Default::default();
     }
 
-    fn back(&mut self, entities: &renderer::EntityCache) -> bool {
-        if let Some(d) = &mut self.draft {
-            if d.confirm {
-                d.confirm = false;
-                self.overlay = Default::default();
-            } else {
-                self.draft = None;
-                self.focus(entities);
-            }
-            true
-        } else {
-            false
-        }
-    }
-
     fn edit(&mut self, index: usize, m: &Model, entities: &renderer::EntityCache) {
-        if self.draft.is_some() {
+        if self.page != Page::Overview {
             return;
         }
-        self.draft = Some(Draft::new(index, self.rows[index].rule, m, self.unit));
-        self.focus(entities);
-    }
-}
-
-impl BenchUpApp {
-    pub(in crate::app) fn relationship_preview(&self) -> Option<&Arc<Model>> {
-        self.relationships
-            .as_ref()?
-            .draft
-            .as_ref()
-            .filter(|d| !d.confirm)?
-            .preview
-            .as_ref()
-    }
-
-    pub(super) fn open_relationships(&mut self, id: u64, ctx: &egui::Context) {
-        let Some(owner) = self.doc.model.entity_in_context(id) else {
-            return;
-        };
-        let revision = self.document_revision(ctx);
-        let root_pos = self.constraint_badges.anchors.get(&id).copied();
-        let m = &self.doc.model;
-        self.entity_cache.update_for_revision(m, revision);
-        let mut view = Box::new(Relationships {
-            root: id,
-            context: m.edit_context,
-            revision,
-            history_position: self.doc.history.position(),
-            unit: self.doc.display.units.length,
-            rows: rows(m, id, &self.entity_cache),
-            parts: Default::default(),
-            draft: None,
-            hover: None,
-            connector_hover: None,
-            links: Vec::new(),
-            panel: Rect::NOTHING,
-            left: root_pos
-                .is_some_and(|p| p.x > self.viewport.center().x + self.viewport.width() * 0.13),
-            undo: None,
-            overlay: Default::default(),
+        let rule = self.rows[index].rule;
+        self.draft = Some(Draft::new(index, rule, m, self.unit));
+        self.push(if matches!(rule, Rule::Mate(_)) {
+            Page::Edit
+        } else {
+            Page::Local
         });
-        if view.rows.is_empty() {
-            return;
-        }
-        view.focus(&self.entity_cache);
-        self.selection_click = None;
-        self.constraint_point = None;
-        self.selected = [owner].into();
-        self.picked_part_edge = (id != owner).then_some((owner, id));
-        self.relationships = Some(view);
-        self.constraint_badges = Default::default();
-        ctx.request_repaint();
-    }
-
-    fn close_relationships(&mut self) {
-        self.relationships = None;
-        self.constraint_badges = Default::default();
-        self.selected.clear();
-        self.picked_part_edge = None;
-    }
-
-    pub(in crate::app) fn back_from_relationship(&mut self, ctx: &egui::Context) {
-        if !self
-            .relationships
-            .as_mut()
-            .is_some_and(|v| v.back(&self.entity_cache))
-        {
-            self.close_relationships();
-        }
-        self.constraint_badges = Default::default();
-        ctx.request_repaint();
-    }
-
-    pub(in crate::app) fn sync_relationships(&mut self, ctx: &egui::Context) {
-        if self.relationships.is_none() {
-            return;
-        }
-        let revision = self.document_revision(ctx);
-        let view = self.relationships.as_ref().unwrap();
-        if self.main_section != MainSection::Design
-            || self.tool != Tool::Select
-            || self.history_preview.is_some()
-            || self.modeling.is_some()
-            || self.paste_preview.is_some()
-            || self.pending_relation.is_some()
-            || self.screenshot.open
-            || !self.doc.display.edges
-            || self.project.blocked()
-            || self.doc.model.edit_context != view.context
-            || view.revision != revision
-            || view.history_position != self.doc.history.position()
-            || view.unit != self.doc.display.units.length
-            || self.selected_relation_edge() != Some(view.root)
-        {
-            self.relationships = None;
-            self.constraint_badges = Default::default();
-        }
+        self.focus(m, entities);
     }
 }
 
-enum Action {
-    ToggleVisibility,
-    Close,
-    Back,
-    Edit(usize),
-    Apply,
-    Remove,
-    Undo,
-    Refresh,
-}
+#[path = "constraint_flow.rs"]
+mod flow;
+#[path = "constraint_sheet.rs"]
+mod sheet;
+#[path = "constraint_trial.rs"]
+mod trial;
+use flow::{Action, Page, VariableEdit};
 
 fn link_blue(ui: &egui::Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -489,7 +535,7 @@ fn link_blue(ui: &egui::Ui) -> Color32 {
     }
 }
 
-fn marker(p: &egui::Painter, pos: Pos2, reference: bool, colors: &Palette) {
+pub(in crate::app) fn marker(p: &egui::Painter, pos: Pos2, reference: bool, colors: &Palette) {
     let ink = if reference {
         Color32::from_rgb(245, 194, 125)
     } else if p.ctx().theme() == egui::Theme::Dark {
@@ -506,26 +552,30 @@ fn marker(p: &egui::Painter, pos: Pos2, reference: bool, colors: &Palette) {
     );
 }
 
-fn part_name<'a>(m: &'a Model, entities: &renderer::EntityCache, id: u64) -> &'a str {
-    entities
-        .parent(id)
-        .and_then(|p| m.objects.get(&p))
-        .map_or(tr!("outliner.edge"), |o| o.name.as_str())
-}
-
-fn row_title(rule: Rule, m: &Model) -> String {
-    match (rule.kind(m), rule.variable(m)) {
-        (Type::Local(_), Some(key)) => key.to_owned(),
-        (k, _) => k.label().to_owned(),
+fn part_id(m: &Model, entities: &renderer::EntityCache, id: u64) -> u64 {
+    if m.objects.contains_key(&id) {
+        return id;
     }
+    m.relation_entity(id)
+        .and_then(|e| entities.parent(e))
+        .unwrap_or(id)
 }
 
-fn target_name_edge(id: u64) -> String {
-    format!("{} #{id}", tr!("outliner.edge"))
+fn part_name<'a>(m: &'a Model, entities: &renderer::EntityCache, id: u64) -> &'a str {
+    m.objects.get(&part_id(m, entities, id)).map_or_else(
+        || {
+            if m.faces.contains_key(&id) {
+                tr!("outliner.face")
+            } else if m.vertices.contains_key(&id) {
+                tr!("pv.point")
+            } else {
+                tr!("outliner.edge")
+            }
+        },
+        |o| o.name.as_str(),
+    )
 }
 
-// The design uses a 414 pt card. Scale the layout together only when
-// both inspectors leave a narrow canvas. Keep small type readable.
 #[derive(Clone, Copy)]
 struct Card {
     origin: Pos2,
@@ -538,8 +588,6 @@ struct Card {
     border: Color32,
     row: Color32,
     rule: Color32,
-    field: Color32,
-    stroke: Color32,
     danger: Color32,
 }
 
@@ -570,8 +618,6 @@ impl Card {
             border: shade([98, 94, 85], ControlPalette::for_ui(ui).border),
             row: shade([54, 53, 48], p.surface),
             rule: shade([73, 71, 64], p.border),
-            field: shade([36, 35, 32], p.canvas),
-            stroke: shade([85, 82, 75], ControlPalette::for_ui(ui).hover_border),
             danger: if dark {
                 Color32::from_rgb(240, 185, 165)
             } else {
@@ -582,44 +628,8 @@ impl Card {
     fn at(self, x: f32, y: f32) -> Pos2 {
         self.origin + egui::vec2(x, y) * self.scale
     }
-    fn rect(self, x: f32, y: f32, w: f32, h: f32) -> Rect {
-        Rect::from_min_size(self.at(x, y), egui::vec2(w, h) * self.scale)
-    }
     fn size(self, n: f32) -> f32 {
         (n * self.scale).max(11.5)
-    }
-    fn text(self, p: &egui::Painter, x: f32, y: f32, t: &str, z: f32, color: Color32) {
-        p.text(
-            self.at(x, y),
-            Align2::LEFT_CENTER,
-            t,
-            if color == self.secondary {
-                FontId::proportional(self.size(z))
-            } else {
-                medium(self.size(z))
-            },
-            color,
-        );
-    }
-    fn right(self, p: &egui::Painter, x: f32, y: f32, t: &str, z: f32, color: Color32) -> f32 {
-        p.text(
-            self.at(x, y),
-            Align2::RIGHT_CENTER,
-            t,
-            if color == self.secondary {
-                FontId::proportional(self.size(z))
-            } else {
-                medium(self.size(z))
-            },
-            color,
-        )
-        .left()
-    }
-    fn line(self, p: &egui::Painter, y: f32) {
-        p.line_segment(
-            [self.at(22., y), self.at(392., y)],
-            Stroke::new(1., self.rule),
-        );
     }
     fn number(self, p: &egui::Painter, x: f32, y: f32, index: usize, r: f32) {
         let center = self.at(x, y);
@@ -631,203 +641,6 @@ impl Card {
             semibold(self.size(if index >= 99 { 10. } else { r + 2. })),
             self.paper,
         );
-    }
-    fn visibility(self, ui: &egui::Ui, shown: bool, heading_end: Option<f32>) -> bool {
-        let label = if shown {
-            tr!("rel.hide_on_model")
-        } else {
-            tr!("rel.show_on_model")
-        };
-        let icon = if shown { "eye" } else { "eye_closed" };
-        let p = ui.painter();
-        let ink = if shown { self.blue } else { self.secondary };
-        let text = p.layout_no_wrap(tr!("rel.on_model").to_owned(), medium(self.size(14.)), ink);
-        let right = if heading_end.is_some() {
-            self.at(392., 114.)
-        } else {
-            self.at(358., 30.)
-        };
-        let height = (32. * self.scale).max(24.);
-        let width = text.size().x + height * 1.45;
-        let with_text = heading_end.is_some_and(|x| right.x - width > x + 6.);
-        let bounds = Rect::from_min_max(
-            right - egui::vec2(if with_text { width } else { height }, height * 0.5),
-            right + egui::vec2(0., height * 0.5),
-        );
-        let res = ui
-            .interact(
-                bounds,
-                ui.scope_id().with("relationship_visibility"),
-                Sense::click(),
-            )
-            .accessible_name(label)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(label);
-        let hot = res.hovered() || res.has_focus();
-        let fill = if shown {
-            self.paper.lerp_to_gamma(self.blue, 0.13)
-        } else {
-            self.row
-        };
-        let border = if hot {
-            self.blue
-        } else if shown {
-            self.paper.lerp_to_gamma(self.blue, 0.42)
-        } else {
-            self.stroke
-        };
-        p.rect(
-            bounds,
-            7,
-            fill,
-            Stroke::new(1., border),
-            egui::StrokeKind::Inside,
-        );
-        let center = bounds.left_center() + egui::vec2(height * 0.5, 0.);
-        icons::sized_line_icon(p, center, icon, ink, height * 0.62);
-        if with_text {
-            p.galley(
-                center + egui::vec2(height * 0.59, -text.size().y * 0.5),
-                text,
-                ink,
-            );
-        }
-        res.clicked()
-    }
-
-    fn close(self, ui: &egui::Ui) -> bool {
-        let bounds = self.rect(363., 9., 42., 42.);
-        let button = ui
-            .interact(bounds, ui.scope_id().with("close"), Sense::click())
-            .accessible_name(tr!("common.close"))
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if button.hovered() {
-            ui.painter().circle_filled(bounds.center(), 14., self.row);
-        }
-        let center = bounds.center();
-        for sign in [-1., 1.] {
-            let offset = egui::vec2(5., 5. * sign) * self.scale;
-            ui.painter().line_segment(
-                [center - offset, center + offset],
-                Stroke::new(1.6, self.secondary),
-            );
-        }
-        button.clicked()
-    }
-    fn part(self, ui: &egui::Ui, y: f32, name: &str, id: u64, role: &str, reference: bool) {
-        let p = ui.painter();
-        marker(p, self.at(34., y), reference, &Palette::for_ui(ui));
-        let right = self.right(
-            p,
-            390.,
-            y,
-            role,
-            14.,
-            if reference { self.amber } else { self.blue },
-        );
-        let p = p.with_clip_rect(p.clip_rect().intersect(Rect::from_min_max(
-            self.at(60., y - 26.),
-            egui::pos2(right - 5., self.at(0., y + 26.).y),
-        )));
-        self.text(&p, 60., y - 9., name, 16., self.ink);
-        self.text(&p, 60., y + 13., &target_name_edge(id), 14., self.secondary);
-    }
-    fn button(
-        self,
-        ui: &egui::Ui,
-        bounds: Rect,
-        label: &str,
-        fill: Color32,
-        fg: Color32,
-        enabled: bool,
-    ) -> egui::Response {
-        let r = ui
-            .interact(
-                bounds,
-                ui.scope_id().with(label),
-                if enabled {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                },
-            )
-            .accessible_name(label);
-        let hot = enabled && (r.hovered() || r.has_focus());
-        let p = ui.painter();
-        if fill != Color32::TRANSPARENT || hot {
-            let stroke = if fill == self.row {
-                Stroke::new(1., self.stroke)
-            } else {
-                Stroke::NONE
-            };
-            let normal = if fill == Color32::TRANSPARENT {
-                self.paper
-            } else {
-                fill
-            };
-            let color = if !enabled {
-                normal.lerp_to_gamma(self.paper, 0.48)
-            } else if hot {
-                normal.lerp_to_gamma(self.ink, 0.1)
-            } else {
-                normal
-            };
-            p.rect(bounds, 7, color, stroke, egui::StrokeKind::Inside);
-        }
-        p.text(
-            bounds.center(),
-            Align2::CENTER_CENTER,
-            label,
-            medium(self.size(15.)),
-            fg,
-        );
-        if enabled {
-            r.on_hover_cursor(egui::CursorIcon::PointingHand)
-        } else {
-            r
-        }
-    }
-    fn dropdown(
-        self,
-        ui: &egui::Ui,
-        y: f32,
-        label: &str,
-        symbol: badges::Symbol,
-        id: &str,
-    ) -> egui::Response {
-        let bounds = self.rect(22., y, 370., 43.);
-        let r = ui
-            .interact(bounds, ui.scope_id().with(id), Sense::click())
-            .accessible_name(label)
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let p = ui.painter();
-        p.rect(
-            bounds,
-            7,
-            self.field,
-            Stroke::new(
-                1.,
-                if r.hovered() || r.has_focus() {
-                    self.blue
-                } else {
-                    self.stroke
-                },
-            ),
-            egui::StrokeKind::Inside,
-        );
-        let center = self.at(369., y + 21.);
-        let delta = egui::vec2(4., -2.) * self.scale;
-        let low = center - egui::vec2(0., delta.y);
-        for s in [-1., 1.] {
-            p.line_segment(
-                [low, center + egui::vec2(delta.x * s, delta.y)],
-                Stroke::new(1.6, self.secondary),
-            );
-        }
-        paint_symbol(p, self.at(45., y + 21.), symbol, self.blue);
-        let p = p.with_clip_rect(p.clip_rect().intersect(self.rect(67., y, 285., 43.)));
-        self.text(&p, 67., y + 21., label, 16., self.ink);
-        r
     }
 }
 
@@ -862,890 +675,14 @@ fn paint_symbol(p: &egui::Painter, center: Pos2, symbol: badges::Symbol, ink: Co
     }
 }
 
-const VISIBLE_ROWS: usize = 3;
-
-impl Relationships {
-    fn overview(
-        &mut self,
-        ui: &mut egui::Ui,
-        m: &Model,
-        entities: &renderer::EntityCache,
-        display: &benchup_core::DisplaySettings,
-        card: Card,
-        height: f32,
-    ) -> Option<Action> {
-        let mut action = None;
-        let mut c = card;
-        c.origin = ui.next_widget_position();
-        let p = ui.painter().clone();
-        let count = self.rows.len();
-        // Only the list can scroll. Reserve room for the title, visibility
-        // control and legend even when the undo banner takes up space.
-        let available = height / c.scale;
-        let compact = available < 280.;
-        let top = if compact { 55. } else { 139. };
-        let footer = if count == 0 || available < 144. {
-            10.
-        } else if compact {
-            44.
-        } else {
-            79.
-        };
-        let list_height = (count.min(VISIBLE_ROWS) as f32 * 78. - 8.)
-            .min(available - top - footer)
-            .max(0.);
-        let end = top + list_height;
-        ui.allocate_space(egui::vec2(414., end + footer) * c.scale);
-        if !compact {
-            let tile = c.rect(22., 20., 44., 44.);
-            p.rect(
-                tile,
-                10,
-                if ui.visuals().dark_mode {
-                    Color32::from_rgb(38, 57, 69)
-                } else {
-                    c.paper.lerp_to_gamma(c.blue, 0.12)
-                },
-                Stroke::new(1., c.border.lerp_to_gamma(c.blue, 0.25)),
-                egui::StrokeKind::Inside,
-            );
-            let pt = |x, y| tile.center() + egui::vec2(x, y) * c.scale;
-            let stroke = Stroke::new(1.6, c.blue);
-            p.line(
-                vec![
-                    pt(0., -11.),
-                    pt(10., -5.),
-                    pt(10., 6.),
-                    pt(0., 11.),
-                    pt(-10., 6.),
-                    pt(-10., -5.),
-                    pt(0., -11.),
-                ],
-                stroke,
-            );
-            p.line(vec![pt(-10., -5.), pt(0., 0.), pt(10., -5.)], stroke);
-            p.line_segment([pt(0., 0.), pt(0., 11.)], stroke);
-            let name = part_name(m, entities, self.root);
-            p.with_clip_rect(p.clip_rect().intersect(c.rect(80., 10., 280., 42.)))
-                .text(
-                    c.at(80., 30.),
-                    Align2::LEFT_CENTER,
-                    name,
-                    semibold(c.size(21.)),
-                    c.ink,
-                );
-            c.text(&p, 80., 54., &target_name_edge(self.root), 15., c.secondary);
-            c.line(&p, 84.);
-        }
-        if c.close(ui) {
-            action = Some(Action::Close);
-        }
-        let heading = if compact {
-            Card {
-                origin: c.at(0., -84.),
-                ..c
-            }
-        } else {
-            c
-        };
-        let title = p.text(
-            heading.at(22., 114.),
-            Align2::LEFT_CENTER,
-            tr!("rel.relationships"),
-            semibold(c.size(16.)),
-            c.ink,
-        );
-        let pill = Rect::from_min_size(
-            title.right_center() + egui::vec2(10., -11.) * c.scale,
-            egui::vec2(
-                if count > 99 {
-                    39.
-                } else if count > 9 {
-                    31.
-                } else {
-                    25.
-                },
-                22.,
-            ) * c.scale,
-        );
-        p.rect_filled(pill, 8, c.row.lerp_to_gamma(c.ink, 0.10));
-        p.text(
-            pill.center(),
-            Align2::CENTER_CENTER,
-            count.to_string(),
-            medium(c.size(13.)),
-            c.ink,
-        );
-        if c.visibility(
-            ui,
-            display.show_relationships,
-            (!compact).then_some(pill.right()),
-        ) {
-            action = Some(Action::ToggleVisibility);
-        }
-
-        let old = self.hover.take();
-        if list_height > 0. {
-            let bounds = c.rect(0., top, 408., list_height);
-            let mut list = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("relationship_rows")
-                    .max_rect(bounds),
-            );
-            list.set_clip_rect(bounds.intersect(ui.clip_rect()));
-            list.spacing_mut().item_spacing.y = 8. * c.scale;
-            let scroll = &mut list.spacing_mut().scroll;
-            scroll.content_margin = egui::Margin::ZERO;
-            scroll.floating = true;
-            scroll.bar_width = (8. * c.scale).max(6.);
-            scroll.floating_width = (5. * c.scale).max(4.);
-            scroll.dormant_handle_opacity = 0.70;
-            scroll.dormant_background_opacity = 0.14;
-            let area = egui::ScrollArea::vertical()
-                .id_salt("relationships")
-                .max_height(bounds.height())
-                .min_scrolled_height(0.)
-                .auto_shrink([false, false]);
-            area.show_rows(&mut list, 70. * c.scale, count, |ui, visible| {
-                let c = Card {
-                    origin: ui.next_widget_position(),
-                    ..c
-                };
-                let p = ui.painter().clone();
-                for (slot, i) in visible.enumerate() {
-                    let row = &self.rows[i];
-                    let title = row_title(row.rule, m);
-                    let name = part_name(m, entities, row.other);
-                    let detail = format!("{} · #{}", name, row.other);
-                    let label = format!("{title} · {detail}");
-                    let y = slot as f32 * 78.;
-                    let r = c.rect(19., y, 376., 70.);
-                    let res = ui
-                        .interact(
-                            r,
-                            ui.scope_id().with(("relationship_row", i)),
-                            Sense::click(),
-                        )
-                        .accessible_name(&label)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if res.clicked() {
-                        action = Some(Action::Edit(i));
-                    }
-                    if res.hovered() {
-                        self.hover = Some(i);
-                    }
-                    let active =
-                        res.hovered() || res.has_focus() || self.connector_hover == Some(i);
-                    let fill = if active {
-                        c.paper.lerp_to_gamma(c.blue, 0.12)
-                    } else {
-                        c.row
-                    };
-                    p.rect(
-                        r,
-                        9,
-                        fill,
-                        Stroke::new(1., if active { c.blue } else { c.rule }),
-                        egui::StrokeKind::Inside,
-                    );
-                    c.number(&p, 44., y + 35., i, 12.);
-                    let center = c.at(374., y + 35.);
-                    for sign in [-1., 1.] {
-                        p.line_segment(
-                            [
-                                center + egui::vec2(-2., sign * 4.5),
-                                center + egui::vec2(2.5, 0.),
-                            ],
-                            Stroke::new(1.4, c.secondary),
-                        );
-                    }
-                    let limit = if let Some(n) = row.rule.length(m) {
-                        c.right(
-                            &p,
-                            353.,
-                            y + 35.,
-                            &display.units.format_length(n),
-                            16.,
-                            c.blue,
-                        )
-                    } else {
-                        paint_symbol(&p, c.at(342., y + 35.), row.rule.kind(m).symbol(), c.blue);
-                        c.at(330., y).x
-                    };
-                    let p = p.with_clip_rect(p.clip_rect().intersect(Rect::from_min_max(
-                        r.min,
-                        egui::pos2(limit - 6., r.bottom()),
-                    )));
-                    c.text(&p, 70., y + 23., &title, 16., c.ink);
-                    c.text(&p, 70., y + 46., name, 15., c.secondary);
-                    res.on_hover_text(label);
-                }
-            });
-        }
-        if old != self.hover {
-            ui.ctx().request_repaint();
-        }
-        if footer > 10. {
-            let legend_y = end + if compact { 22. } else { 41. };
-            let colors = Palette::for_ui(ui);
-            let mate = self.rows.iter().any(|r| matches!(r.rule, Rule::Mate(_)));
-            for (x, reference, label) in [
-                (29., false, tr!("rel.constrained_edge")),
-                (
-                    233.,
-                    true,
-                    if mate {
-                        tr!("rel.reference_edge")
-                    } else {
-                        tr!("rel.driver")
-                    },
-                ),
-            ] {
-                marker(&p, c.at(x, legend_y), reference, &colors);
-                c.text(&p, x + 17., legend_y, label, 14., c.secondary);
-            }
-        }
-        action
-    }
-
-    fn undo_banner(ui: &mut egui::Ui, width: f32, message: &str) -> bool {
-        let mut c = Card::new(ui, width);
-        let (r, _) = ui.allocate_exact_size(egui::vec2(width, 54. * c.scale), Sense::hover());
-        c.origin = r.min;
-        let p = ui.painter();
-        let (fill, border, check) = if ui.visuals().dark_mode {
-            (
-                Color32::from_rgb(41, 57, 51),
-                Color32::from_rgb(79, 114, 102),
-                Color32::from_rgb(149, 225, 186),
-            )
-        } else {
-            let green = Color32::from_rgb(28, 116, 76);
-            (
-                c.paper.lerp_to_gamma(green, 0.06),
-                c.paper.lerp_to_gamma(green, 0.42),
-                green,
-            )
-        };
-        p.rect(
-            r,
-            9,
-            fill,
-            Stroke::new(1., border),
-            egui::StrokeKind::Inside,
-        );
-        p.line(
-            vec![c.at(22., 27.), c.at(27., 32.), c.at(36., 22.)],
-            Stroke::new(2., check),
-        );
-        c.text(
-            &p.with_clip_rect(p.clip_rect().intersect(c.rect(48., 0., 256., 54.))),
-            49.,
-            27.,
-            message,
-            15.,
-            c.ink,
-        );
-        c.button(
-            ui,
-            c.rect(307., 6., 98., 42.),
-            tr!("common.undo"),
-            Color32::TRANSPARENT,
-            c.blue,
-            true,
-        )
-        .clicked()
-    }
-
-    fn editor(
-        &mut self,
-        ui: &mut egui::Ui,
-        m: &Model,
-        entities: &renderer::EntityCache,
-        display: &benchup_core::DisplaySettings,
-        allowed: bool,
-        mut c: Card,
-    ) -> Option<Action> {
-        let units = display.units;
-        c.origin = ui.next_widget_position();
-        let p = ui.painter().clone();
-        let d = self.draft.as_mut()?;
-        let row = &self.rows[d.index];
-        let rule = row.rule;
-        let mut action = None;
-        if c.close(ui) {
-            action = Some(Action::Close);
-        }
-        if c.visibility(ui, display.show_relationships, None) {
-            action = Some(Action::ToggleVisibility);
-        }
-        let back = ui
-            .interact(
-                c.rect(12., 9., 250., 43.),
-                ui.scope_id().with("back"),
-                Sense::click(),
-            )
-            .accessible_name(tr!("rel.relationships"))
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if back.clicked() {
-            action = Some(Action::Back);
-        }
-        p.line(
-            vec![c.at(30., 25.), c.at(25., 30.), c.at(30., 35.)],
-            Stroke::new(1.6, c.blue),
-        );
-        c.text(&p, 42., 30., tr!("rel.relationships"), 15., c.blue);
-        c.number(&p, 35., 80., d.index, 13.);
-        p.text(
-            c.at(61., 80.),
-            Align2::LEFT_CENTER,
-            if d.confirm {
-                d.kind.label()
-            } else {
-                tr!("rel.edit")
-            },
-            semibold(c.size(23.)),
-            c.ink,
-        );
-        if row.b.is_some() {
-            for i in 0..7 {
-                let y = 142. + 7. * i as f32;
-                p.line_segment(
-                    [c.at(34., y), c.at(34., y + 3.)],
-                    Stroke::new(1.5, c.secondary.gamma_multiply(0.65)),
-                );
-            }
-        }
-        c.part(
-            ui,
-            133.,
-            part_name(m, entities, row.a),
-            row.a,
-            tr!("rel.constrained"),
-            false,
-        );
-        if let Some(b) = row.b {
-            let role = match rule {
-                Rule::Mate(_) => tr!("rel.anchor"),
-                Rule::Local(_) => tr!("rel.driver"),
-            };
-            c.part(ui, 197., part_name(m, entities, b), b, role, true);
-        }
-        let mut shift = if row.b.is_some() { 0. } else { -64. };
-        c.line(&p, 235. + shift);
-        let mut changed = false;
-        let mut enter = false;
-        if d.confirm {
-            p.text(
-                c.at(22., 275. + shift),
-                Align2::LEFT_CENTER,
-                tr!("rel.confirm"),
-                semibold(c.size(21.)),
-                c.ink,
-            );
-            let hint = if matches!(rule, Rule::Local(_))
-                && self.rows.iter().filter(|r| r.rule == rule).count() > 1
-            {
-                tr!("rel.remove_shared")
-            } else {
-                tr!("rel.remove_hint")
-            };
-            p.galley(
-                c.at(22., 309. + shift),
-                p.layout(
-                    hint.into(),
-                    FontId::proportional(c.size(16.)),
-                    c.secondary,
-                    370. * c.scale,
-                ),
-                c.secondary,
-            );
-        } else {
-            let old = d.kind;
-            let fixed = matches!(old, Type::Local(Kind::Overall | Kind::EqualSpacing));
-            c.text(&p, 22., 264. + shift, tr!("rel.type"), 14., c.secondary);
-            if fixed {
-                paint_symbol(&p, c.at(35., 300. + shift), old.symbol(), c.blue);
-                c.text(&p, 56., 300. + shift, old.label(), 16., c.ink);
-            } else {
-                let r = c.dropdown(ui, 280. + shift, old.label(), old.symbol(), "type");
-                crate::menu::popup(&r).width(r.rect.width()).show(|ui| {
-                    ui.add_enabled_ui(allowed, |ui| {
-                        match rule {
-                            Rule::Mate(_) => {
-                                for k in RELATIONS {
-                                    if ui
-                                        .selectable_value(
-                                            &mut d.kind,
-                                            Type::Mate(k),
-                                            relation_label(k),
-                                        )
-                                        .on_hover_text(relation_hint(k))
-                                        .clicked()
-                                    {
-                                        ui.close();
-                                    }
-                                }
-                            }
-                            Rule::Local(id) => {
-                                for &k in Kind::choices(m, id) {
-                                    if ui
-                                        .selectable_value(&mut d.kind, Type::Local(k), k.label())
-                                        .on_hover_text(k.hint())
-                                        .clicked()
-                                    {
-                                        ui.close();
-                                    }
-                                }
-                            }
-                        }
-                        if matches!(old, Type::Mate(Coincident | Parallel | Distance)) {
-                            ui.separator();
-                            if ui.selectable_label(d.reverse, tr!("rel.reverse")).clicked() {
-                                d.reverse = !d.reverse;
-                                changed = true;
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-            }
-            if old != d.kind {
-                changed = true;
-                d.reverse = false;
-                d.variable = rule.variable(m).map(str::to_owned);
-                let mut n = m.edge_length(&m.edges[&rule.id()]);
-                if d.kind == rule.kind(m) {
-                    n = rule.length(m).unwrap_or(n);
-                } else if d.kind == Type::Mate(Distance) {
-                    let center = |id| {
-                        let (a, b) = m.points(&m.edges[&id]);
-                        (a + b) * 0.5
-                    };
-                    let reference = m.relations[&rule.id()].reference;
-                    let (a, b) = m.points(&m.edges[&reference]);
-                    n = (center(rule.id()) - center(reference))
-                        .cross((a - b).normalize())
-                        .length();
-                    if n < 1e-7 {
-                        n = 0.01;
-                    }
-                }
-                d.text = length_text(n / self.unit.factor());
-            }
-            if d.kind.dimensional() {
-                if !fixed && !m.length_variables.is_empty() {
-                    let old = d.variable.clone();
-                    let r = c.dropdown(
-                        ui,
-                        337. + shift,
-                        d.variable.as_deref().unwrap_or(tr!("pv.local")),
-                        badges::Symbol::Variable,
-                        "variable",
-                    );
-                    crate::menu::popup(&r).width(r.rect.width()).show(|ui| {
-                        ui.add_enabled_ui(allowed, |ui| {
-                            if ui
-                                .selectable_value(&mut d.variable, None, tr!("pv.local"))
-                                .clicked()
-                            {
-                                ui.close();
-                            }
-                            for name in m.length_variables.keys() {
-                                if ui
-                                    .selectable_value(&mut d.variable, Some(name.clone()), name)
-                                    .clicked()
-                                {
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
-                    shift += 57.;
-                    if old != d.variable {
-                        changed = true;
-                        if let Some(name) = &d.variable {
-                            d.text = length_text(m.length_variables[name] / self.unit.factor());
-                        }
-                    }
-                }
-                let label = d.variable.as_deref().unwrap_or(d.kind.label());
-                let field = c.rect(22., 369. + shift, 370., 45.);
-                p.rect_filled(field, 7, c.field);
-                let input = c.rect(37., 369. + shift, 294., 45.);
-                let r = ui
-                    .place(
-                        input,
-                        egui::TextEdit::singleline(&mut d.text)
-                            .interactive(allowed)
-                            .font(medium(c.size(18.)))
-                            .text_color(c.ink)
-                            .align(Align2::LEFT_CENTER)
-                            .frame(egui::Frame::NONE)
-                            .margin(0)
-                            .min_size(input.size())
-                            .desired_width(input.width()),
-                    )
-                    .accessible_name(format!("{label} ({})", self.unit.symbol()));
-                changed |= r.changed();
-                enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if allowed
-                    && ui
-                        .interact(
-                            c.rect(331., 369. + shift, 61., 45.),
-                            ui.scope_id().with("unit"),
-                            Sense::click(),
-                        )
-                        .clicked()
-                {
-                    r.request_focus();
-                }
-                p.rect_stroke(
-                    field,
-                    7,
-                    if r.has_focus() {
-                        Stroke::new(1.7, c.blue)
-                    } else {
-                        Stroke::new(1.1, c.stroke.lerp_to_gamma(c.ink, 0.18))
-                    },
-                    egui::StrokeKind::Inside,
-                );
-                c.right(&p, 375., 391. + shift, self.unit.symbol(), 15., c.secondary);
-                let mut limit = field.right();
-                if let Some(before) = rule.length(m)
-                    && let Ok(n) = precision::positive_length(&d.text, self.unit)
-                {
-                    let diff = n - before;
-                    if diff.abs() > 1e-8 {
-                        limit = c.right(
-                            &p,
-                            392.,
-                            352. + shift,
-                            &format!(
-                                "{}   {}{}",
-                                tr!("rel.preview"),
-                                if diff < 0. { "−" } else { "+" },
-                                units.format_length(diff.abs())
-                            ),
-                            14.,
-                            c.blue,
-                        ) - 6.;
-                    }
-                }
-                let title = c.rect(22., 337. + shift, 370., 30.);
-                let mut clip = title;
-                clip.max.x = limit;
-                c.text(
-                    &p.with_clip_rect(p.clip_rect().intersect(clip)),
-                    22.,
-                    352. + shift,
-                    label,
-                    14.,
-                    c.secondary,
-                );
-                if d.variable.is_some() {
-                    let hint = if fixed {
-                        tr!("pv.overall_hint")
-                    } else {
-                        tr!("pv.shared_hint")
-                    };
-                    let g = p.layout(
-                        hint.into(),
-                        FontId::proportional(c.size(14.)),
-                        c.secondary,
-                        370. * c.scale,
-                    );
-                    let h = g.size().y;
-                    p.galley(c.at(22., 427. + shift), g, c.secondary);
-                    shift += 13. + h / c.scale;
-                }
-            } else {
-                let hint = match d.kind {
-                    Type::Local(k) => k.hint(),
-                    Type::Mate(k) => relation_hint(k),
-                };
-                let g = p.layout(
-                    hint.into(),
-                    FontId::proportional(c.size(15.)),
-                    c.secondary,
-                    370. * c.scale,
-                );
-                let h = g.size().y;
-                p.galley(c.at(22., 349. + shift), g, c.secondary);
-                shift += (h / c.scale - 72.).max(0.);
-            }
-            if changed {
-                d.refresh(rule, m, self.unit);
-                action = Some(Action::Refresh);
-            }
-            if let Some(message) = d.error {
-                let g = p.layout(
-                    message.into(),
-                    FontId::proportional(c.size(14.)),
-                    c.danger,
-                    370. * c.scale,
-                );
-                let h = g.size().y;
-                p.galley(c.at(22., 427. + shift), g, c.danger);
-                shift += 13. + h / c.scale;
-            }
-        }
-        let mut y = 455. + shift;
-        c.line(&p, 438. + shift);
-        let width = |t: &str| {
-            (p.layout_no_wrap(t.to_owned(), medium(c.size(15.)), c.ink)
-                .size()
-                .x
-                / c.scale
-                + 24.)
-                .max(91.)
-        };
-        let confirm = d.confirm;
-        let cancel = tr!("common.cancel");
-        let apply = if d.confirm {
-            tr!("rel.unlink")
-        } else {
-            tr!("common.apply")
-        };
-        let right = 392. - width(cancel);
-        let left = right - 10. - width(apply);
-        if !d.confirm {
-            let unlink = tr!("rel.unlink");
-            if c.button(
-                ui,
-                c.rect(12., y, width(unlink), 40.),
-                unlink,
-                Color32::TRANSPARENT,
-                c.danger,
-                allowed,
-            )
-            .accessible_name(tr!("pv.unlink"))
-            .clicked()
-                && allowed
-            {
-                d.confirm = true;
-                action = Some(Action::Refresh);
-            }
-            if left < width(unlink) + 18. {
-                y += 46.;
-                shift += 46.;
-            }
-        }
-        let enabled = allowed && (d.preview.is_some() || d.confirm);
-
-        let button = c.button(
-            ui,
-            c.rect(left, y, width(apply), 40.),
-            apply,
-            if confirm { c.danger } else { c.blue },
-            c.paper,
-            enabled,
-        );
-        let button = if confirm {
-            button.accessible_name(tr!("pv.unlink"))
-        } else {
-            button
-        };
-        if (button.clicked() || enter) && enabled {
-            action = Some(if confirm {
-                Action::Remove
-            } else {
-                Action::Apply
-            });
-        }
-        if c.button(
-            ui,
-            c.rect(right, y, width(cancel), 40.),
-            cancel,
-            c.row,
-            c.ink,
-            true,
-        )
-        .clicked()
-        {
-            action = Some(Action::Back);
-        }
-        ui.allocate_space(egui::vec2(414., 512. + shift) * c.scale);
-        action
-    }
-}
-impl BenchUpApp {
-    pub(in crate::app) fn relationship_card(&mut self, ui: &egui::Ui, mut area: Rect) {
-        let ctx = ui.ctx();
-        if area.width() < 190. || area.height() < 90. || self.viewport_menu_open(ctx) {
-            return;
-        }
-        let allowed = self.shared_edit_allowed(ctx);
-        let compass = self.compass_center();
-        let view = self.relationships.as_mut().unwrap();
-        let width = area.width().min((area.width() * 0.36).clamp(275., 414.));
-        let card = Card::new(ui, width);
-        let side_gap = ((area.width() - 1100.) * 0.22).clamp(0., 56.);
-        if !view.left
-            && let Some(c) = compass
-        {
-            area.max.y = area.max.y.min(c.y - COMPASS_RADIUS - 5.);
-        }
-        let layer = selection_toolbar::layer_id();
-        let x = if view.left {
-            area.left() + side_gap
-        } else {
-            area.right() - width - side_gap
-        };
-        let estimated = if view.draft.is_some() {
-            512.
-        } else {
-            210. + 78. * (view.rows.len().min(VISIBLE_ROWS) as f32)
-        };
-        let y = area.top() + ((area.height() - estimated * card.scale) * 0.5).max(0.);
-        let mut action = None;
-        let result = egui::Area::new(layer.id)
-            .order(layer.order)
-            .fixed_pos(egui::pos2(x, y))
-            .constrain_to(area)
-            .default_width(width)
-            .movable(false)
-            .fade_in(false)
-            .show(ctx, |ui| {
-                let banner = view.undo.filter(|_| view.draft.is_none());
-                let height = (area.height()
-                    - 3.
-                    - if banner.is_some() {
-                        72. * card.scale
-                    } else {
-                        0.
-                    })
-                .max(60.);
-                ui.spacing_mut().item_spacing.y = 18. * card.scale;
-                egui::Frame::popup(ui.style())
-                    .corner_radius((15. * card.scale) as u8)
-                    .fill(card.paper)
-                    .stroke(Stroke::new(1.2, card.border))
-                    .inner_margin(0)
-                    .show(ui, |ui| {
-                        ui.set_width(width - 2.4);
-                        let card = Card::new(ui, width - 2.4);
-                        // Area remembers the shorter overview. Let the editor grow to
-                        // the viewport before resorting to a scrollbar.
-                        ui.set_max_height(height);
-                        controls::controls(ui);
-                        ui.push_id((view.root, view.draft.as_ref().map(|d| d.index)), |ui| {
-                            action = if view.draft.is_some() {
-                                // A short window can still need scrolling in the separate editor.
-                                egui::ScrollArea::vertical()
-                                    .id_salt("relationship_editor")
-                                    .max_height(height)
-                                    .auto_shrink([false, true])
-                                    .show(ui, |ui| {
-                                        view.editor(
-                                            ui,
-                                            &self.doc.model,
-                                            &self.entity_cache,
-                                            &self.doc.display,
-                                            allowed,
-                                            card,
-                                        )
-                                    })
-                                    .inner
-                            } else {
-                                view.overview(
-                                    ui,
-                                    &self.doc.model,
-                                    &self.entity_cache,
-                                    &self.doc.display,
-                                    card,
-                                    height,
-                                )
-                            };
-                        });
-                    });
-                if let Some((msg, _)) = banner
-                    && Relationships::undo_banner(ui, width, msg)
-                {
-                    action = Some(Action::Undo);
-                }
-            });
-        if view.panel != result.response.rect {
-            view.panel = result.response.rect;
-            ctx.request_repaint();
-        }
-        let Some(action) = action else { return };
-        let root = view.root;
-        match action {
-            Action::ToggleVisibility => {
-                self.doc.display.show_relationships = !self.doc.display.show_relationships;
-                view.links.clear();
-                view.connector_hover = None;
-                view.overlay = Default::default();
-            }
-            Action::Close => self.close_relationships(),
-            Action::Back => self.back_from_relationship(ctx),
-            Action::Edit(i) => view.edit(i, &self.doc.model, &self.entity_cache),
-            Action::Refresh => {
-                view.overlay = Default::default();
-            }
-            Action::Undo => {
-                if view
-                    .undo
-                    .is_some_and(|(_, pos)| pos == self.doc.history.position())
-                {
-                    self.undo(ctx, false);
-                    self.open_relationships(root, ctx);
-                }
-            }
-            Action::Apply | Action::Remove => {
-                let draft = view.draft.as_mut().unwrap();
-                let row = &view.rows[draft.index];
-                let rule = row.rule;
-                let (label, message) = if matches!(action, Action::Apply) {
-                    (tr!("pv.assign"), tr!("rel.updated"))
-                } else {
-                    (tr!("pv.unlink"), tr!("rel.removed"))
-                };
-                let candidate = if matches!(action, Action::Apply) {
-                    Arc::unwrap_or_clone(draft.preview.take().unwrap())
-                } else {
-                    let mut next = self.doc.model.clone();
-                    match rule {
-                        Rule::Mate(id) => {
-                            next.relations.remove(&id);
-                        }
-                        Rule::Local(id) => {
-                            next.constraints.remove(&id);
-                        }
-                    }
-                    next
-                };
-                let before = std::mem::replace(&mut self.doc.model, candidate);
-                if self.commit_changed_edit(label, before, ctx) {
-                    let revision = self.document_revision(ctx);
-                    self.entity_cache
-                        .update_for_revision(&self.doc.model, revision);
-                    let view = self.relationships.as_mut().unwrap();
-                    view.draft = None;
-                    view.revision = revision;
-                    view.history_position = self.doc.history.position();
-                    view.rows = rows(&self.doc.model, root, &self.entity_cache);
-                    view.undo = Some((message, self.doc.history.position()));
-                    view.focus(&self.entity_cache);
-                    if view.rows.is_empty() {
-                        view.parts
-                            .insert(self.entity_cache.parent(root).unwrap_or(root));
-                    }
-                }
-            }
-        }
-        self.constraint_badges = Default::default();
-        ctx.request_repaint();
-    }
-}
-
 // A bounded set of screen-space labels needs CPU layout and exact pointer
 // targets. Long lists and fully occluded endpoints remain in the popover.
 struct Connector {
     index: usize,
     a: Pos2,
     b: Option<Pos2>,
+    // Other visible members of one rigid set share the same label and hit target.
+    members: Vec<Pos2>,
     rect: Rect,
     elbow: Option<Pos2>,
     title: String,
@@ -1758,6 +695,7 @@ impl Connector {
         [Some(self.a), self.b]
             .into_iter()
             .flatten()
+            .chain(self.members.iter().copied())
             .map(move |end| (end, joint))
     }
 
@@ -1803,23 +741,57 @@ impl Relationships {
     ) -> Vec<Connector> {
         let mut links: Vec<Connector> = Vec::new();
         for (i, row) in self.visible() {
-            let Some(mut a) = badges.anchors.get(&row.a).copied() else {
+            let mut members: Vec<_> = match row.rule {
+                Rule::Mate(id) => m
+                    .relations
+                    .get(&id)
+                    .into_iter()
+                    .flat_map(|link| link.members())
+                    .take(32)
+                    .filter_map(|id| badges.anchors.get(&id).copied())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let Some(mut a) = badges
+                .anchors
+                .get(&row.a)
+                .copied()
+                .or_else(|| members.pop())
+            else {
                 continue;
             };
-            let mut b = row.b.and_then(|id| badges.anchors.get(&id).copied());
+            let mut b = row
+                .b
+                .and_then(|id| badges.anchors.get(&id).copied().or_else(|| members.pop()));
             if row.b.is_some() && b.is_none() {
                 continue;
             }
-            let kind = row.rule.kind(m);
-            let title = row
-                .rule
-                .length(m)
-                .map_or_else(|| kind.label().to_owned(), |n| units.format_length(n));
+            let kind = self
+                .draft
+                .as_ref()
+                .map_or_else(|| row.rule.kind(m), |d| d.kind);
+            if self
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.creating && d.preview.is_none())
+            {
+                continue;
+            }
+            let title = row.rule.length(m).map_or_else(
+                || {
+                    if kind == Type::Mate(Perpendicular) {
+                        "90°".to_owned()
+                    } else {
+                        kind.label().to_owned()
+                    }
+                },
+                |n| units.format_length(n),
+            );
             let width = p
-                .layout_no_wrap(title.clone(), medium(15.), Color32::WHITE)
+                .layout_no_wrap(title.clone(), medium(12.), Color32::WHITE)
                 .size()
                 .x
-                + 80.;
+                + 65.;
             // Separate shared dimensions along the same run. Use a square
             // leader for an upright and shelf when their projections allow it.
             let mut elbow = None;
@@ -1868,7 +840,7 @@ impl Relationships {
             // for coincident edges and congested runs of shared dimensions.
             for y in [0., -32., 32., -72., 72., -112., 112.] {
                 for x in [0., width * 0.75, -width * 0.75] {
-                    let size = egui::vec2(width, 38.);
+                    let size = egui::vec2(width, 30.);
                     let limits = area.shrink2(size * 0.5);
                     if limits.is_negative() {
                         continue;
@@ -1877,6 +849,7 @@ impl Relationships {
                     let padded = r.expand(7.);
                     if padded.contains(a)
                         || b.is_some_and(|b| padded.contains(b))
+                        || members.iter().any(|&pos| padded.contains(pos))
                         || padded.intersects(self.panel)
                         || badges
                             .obstacles()
@@ -1899,6 +872,7 @@ impl Relationships {
                     index: i,
                     a,
                     b,
+                    members,
                     rect,
                     elbow: elbow.filter(|_| rect.contains(center)),
                     title,
@@ -1986,6 +960,18 @@ impl Relationships {
                 mesh.overlay_line(a, b, 3.8, color, false);
             }
         }
+        if let Some(var) = &self.variable {
+            for id in var.edges.iter().take(32) {
+                if badges.anchors.contains_key(id)
+                    && let Some(e) = m.edges.get(id)
+                {
+                    let (a, b) = m.points(e);
+                    if let Some((a, b)) = display.section_segment(a, b) {
+                        mesh.overlay_line(a, b, 4., ink[0], false);
+                    }
+                }
+            }
+        }
         mesh.paint_cached(p, rect, &mut overlay.cache);
         overlay.key = Some(key);
     }
@@ -1993,6 +979,17 @@ impl Relationships {
 
 impl BenchUpApp {
     pub(super) fn paint_relationships(&mut self, ui: &egui::Ui, rect: Rect, moving: bool) {
+        if let Some(v) = self.relationships.as_mut()
+            && let Some(trial) = &mut v.trial
+            && let Some(d) = &v.draft
+            && let Type::Mate(kind) = d.kind
+        {
+            let value = precision::positive_length(&d.text, v.unit)
+                .ok()
+                .map(|n| self.doc.display.units.format_length(n));
+            trial.show(ui, rect, v.left, kind, value.as_deref());
+            return;
+        }
         let interactive =
             !moving && !self.navigating() && self.gesture.is_none() && ui.is_enabled();
         let compass = self.compass_center();
@@ -2027,7 +1024,7 @@ impl BenchUpApp {
             .as_ref()
             .map(|d| d.index)
             .or(hit)
-            .or(view.hover)
+            .or(view.hover.filter(|_| view.page == Page::Overview))
             .filter(|_| self.doc.display.show_relationships);
         view.paint_edges(
             &p,
@@ -2040,6 +1037,82 @@ impl BenchUpApp {
             active,
             dark,
         );
+        if let Some(d) = &view.draft
+            && let Some(row) = view.rows.get(d.index)
+            && matches!(d.kind, Type::Mate(_))
+            && self.doc.display.show_relationships
+            && d.members.is_empty()
+        {
+            for (id, role, color) in [(Some(row.a), "A", blue), (row.b, "B", card.amber)] {
+                if let Some(pos) = id.and_then(|id| badges.anchors.get(&id)) {
+                    for offset in [-Vec2::Y, Vec2::Y, -Vec2::X, Vec2::X] {
+                        let center = *pos + offset * 23.;
+                        let label = Rect::from_center_size(center, Vec2::splat(23.));
+                        if !area.contains_rect(label)
+                            || view.panel.intersects(label)
+                            || view
+                                .links
+                                .iter()
+                                .any(|l| l.rect.intersects(label) || l.distance(center) < 13.)
+                        {
+                            continue;
+                        }
+                        p.circle(center, 11., card.paper, Stroke::new(1.3, color));
+                        p.text(center, Align2::CENTER_CENTER, role, semibold(13.), color);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(vertex) = view
+            .selection_target()
+            .filter(|id| badges.anchors.contains_key(id))
+            .and_then(|id| m.vertices.get(&id))
+            && let Some(pt) = self
+                .doc
+                .camera
+                .view(dv(rect.size()))
+                .project(vertex.position)
+        {
+            let anchor = rect.min + pv(pt);
+            if area.contains(anchor) && !view.panel.contains(anchor) {
+                marker(&p, anchor, false, &colors);
+            }
+        }
+        if let Some(var) = &view.variable
+            && self.doc.display.show_relationships
+            && let Ok(value) = precision::positive_length(&var.text, view.unit)
+            && let Some(anchor) = var
+                .edges
+                .iter()
+                .filter_map(|id| badges.anchors.get(id))
+                .filter(|pos| !view.panel.contains(**pos))
+                .max_by(|a, b| a.y.total_cmp(&b.y))
+        {
+            let label = format!("ƒx  {}", self.doc.display.units.format_length(value));
+            let text = p.layout_no_wrap(label, semibold(12.), card.ink);
+            let center = *anchor
+                + egui::vec2(
+                    0.,
+                    if anchor.y + 56. < area.bottom() {
+                        36.
+                    } else {
+                        -36.
+                    },
+                );
+            let bounds = Rect::from_center_size(center, text.size() + egui::vec2(18., 12.));
+            if area.contains_rect(bounds) && !view.panel.intersects(bounds) {
+                p.line_segment([*anchor, center], Stroke::new(1.4, blue));
+                p.rect(
+                    bounds,
+                    8,
+                    card.paper,
+                    Stroke::new(1., blue),
+                    egui::StrokeKind::Inside,
+                );
+                p.galley(center - text.size() * 0.5, text, card.ink);
+            }
+        }
         let mut click = None;
         for l in &view.links {
             let width = if active == Some(l.index) { 2. } else { 1.8 };
@@ -2072,6 +1145,9 @@ impl BenchUpApp {
         }
         // Paint shared endpoints last so one branch never hides another.
         for l in &view.links {
+            for &member in &l.members {
+                marker(&p, member, false, &colors);
+            }
             if let Some(b) = l.b {
                 marker(&p, b, true, &colors);
             }
@@ -2125,13 +1201,13 @@ impl BenchUpApp {
                 origin: left,
                 ..card
             }
-            .number(&p, 18., 0., l.index, 11.);
-            paint_symbol(&p, left + egui::vec2(45., 0.), l.kind.symbol(), blue);
+            .number(&p, 15., 0., l.index, 10.);
+            paint_symbol(&p, left + egui::vec2(37., 0.), l.kind.symbol(), blue);
             p.text(
-                left + egui::vec2(62., 0.),
+                left + egui::vec2(52., 0.),
                 Align2::LEFT_CENTER,
                 &l.title,
-                medium(15.),
+                medium(12.),
                 card.ink,
             );
             if interactive && view.draft.is_none() {
@@ -2165,6 +1241,7 @@ impl BenchUpApp {
         // between the ghost and the preview when there is room on screen.
         if let Some(d) = &view.draft
             && !d.confirm
+            && !d.creating
             && d.kind == Type::Mate(Distance)
             && let Some(preview) = d.preview.as_deref()
             && let row = &view.rows[d.index]
@@ -2175,7 +1252,12 @@ impl BenchUpApp {
         {
             let cam = self.doc.camera.view(dv(rect.size()));
             let project = |model: &Model| {
-                let (a, b) = model.points(&model.edges[&row.a]);
+                let (a, b) = if let Some(edge) = model.edges.get(&row.a) {
+                    model.points(edge)
+                } else {
+                    let point = model.relation_position(row.a)?;
+                    (point, point)
+                };
                 let (a, b) = self.doc.display.section_segment(a, b)?;
                 let (a, b) = cam.segment(a, b)?;
                 let (left, right) = if a.x < b.x { (a, b) } else { (b, a) };
@@ -2226,7 +1308,9 @@ impl BenchUpApp {
             }
         }
         let mut back = false;
-        if let (Some(&bounds), Some(anchor)) = (badges.obstacles().first(), badges.active_anchor())
+        if view.page == Page::Overview
+            && let (Some(&bounds), Some(anchor)) =
+                (badges.obstacles().first(), badges.active_anchor())
         {
             p.line_segment([anchor, bounds.center()], Stroke::new(1.4, blue));
             p.rect_filled(
@@ -2274,6 +1358,7 @@ mod tests {
             index: 0,
             a: egui::pos2(160., 0.),
             b: Some(egui::pos2(0., 120.)),
+            members: vec![egui::pos2(320., 120.)],
             rect: Rect::from_center_size(egui::pos2(160., 60.), egui::vec2(130., 38.)),
             elbow: Some(egui::pos2(160., 120.)),
             title: String::new(),
@@ -2281,6 +1366,7 @@ mod tests {
         };
         assert!(link.distance(egui::pos2(161., 25.)) < 2.);
         assert!(link.distance(egui::pos2(45., 119.)) < 2.);
+        assert!(link.distance(egui::pos2(260., 120.)) < 2.);
         assert!(link.distance(egui::pos2(80., 60.)) > 7.);
     }
 
