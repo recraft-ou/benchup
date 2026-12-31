@@ -2482,6 +2482,23 @@ mod preference_tests {
         restored.general_settings.stock.wood.clear();
         restored.persist_inspector_changes(&ctx, Some(&mut storage), false);
         assert!(load(&storage).1.general_settings.stock.wood.is_empty());
+
+        restored.general_settings.stock.add_default_wood_stock();
+        storage.flushed = false;
+        restored.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(storage.flushed);
+        assert!(!restored.project.modified);
+        let (ctx, mut reopened) = load(&storage);
+        assert_eq!(reopened.general_settings.stock.wood.len(), 10);
+        assert_eq!(
+            reopened.general_settings.stock.wood,
+            restored.general_settings.stock.wood
+        );
+        reopened.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        storage.flushed = false;
+        reopened.general_settings.stock.add_default_wood_stock();
+        reopened.persist_inspector_changes(&ctx, Some(&mut storage), false);
+        assert!(!storage.flushed);
     }
 
     #[test]

@@ -2475,6 +2475,29 @@
   "stock_settings.black_walnut": "黑胡桃木",
   "stock_settings.western_red_cedar": "西部红柏木",
   "stock_settings.add_wood_stock": "+ 添加木料",
+  "stock_settings.default_wood": "默认木材",
+  "stock_settings.missing_count": "可添加 {count} 种",
+  "stock_settings.default_wood_title": {
+    "one": "将 {count} 种木材添加到目录？",
+    "other": "将 {count} 种木材添加到目录？"
+  },
+  "stock_settings.default_wood_confirmation": "现有木材及其设置将保持不变。",
+  "stock_settings.default_wood_complete": "所有默认木材均已在目录中。",
+  "stock_settings.confirm_add": {
+    "one": "添加 {count} 种木材",
+    "other": "添加 {count} 种木材"
+  },
+  "stock_settings.added_to_catalog": {
+    "one": "已将 {count} 种木材添加到目录",
+    "other": "已将 {count} 种木材添加到目录"
+  },
+  "stock_settings.to_add": "待添加的木材",
+  "stock_settings.dimensions": "尺寸（{unit}）",
+  "stock_settings.search_wood": "搜索木材",
+  "stock_settings.active_project": "当前项目",
+  "stock_settings.add_to_project": "添加到项目",
+  "stock_settings.in_project": "已在项目中",
+  "stock_settings.add_default_wood_stock": "添加默认木材",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} 个已指定对象",
     "other": "{project}{current} · {count} 个已指定对象"

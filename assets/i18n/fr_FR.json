@@ -2475,6 +2475,29 @@
   "stock_settings.black_walnut": "Noyer noir",
   "stock_settings.western_red_cedar": "Cèdre rouge de l’Ouest",
   "stock_settings.add_wood_stock": "+ Ajouter du bois",
+  "stock_settings.default_wood": "Bois par défaut",
+  "stock_settings.missing_count": "{count} à ajouter",
+  "stock_settings.default_wood_title": {
+    "one": "Ajouter {count} bois au catalogue ?",
+    "other": "Ajouter {count} bois au catalogue ?"
+  },
+  "stock_settings.default_wood_confirmation": "Vos bois existants et leurs réglages resteront inchangés.",
+  "stock_settings.default_wood_complete": "Tous les bois par défaut sont présents.",
+  "stock_settings.confirm_add": {
+    "one": "Ajouter {count} bois",
+    "other": "Ajouter les {count} bois"
+  },
+  "stock_settings.added_to_catalog": {
+    "one": "{count} bois ajouté au catalogue",
+    "other": "{count} bois ajoutés au catalogue"
+  },
+  "stock_settings.to_add": "Bois à ajouter",
+  "stock_settings.dimensions": "Dimensions ({unit})",
+  "stock_settings.search_wood": "Rechercher un bois",
+  "stock_settings.active_project": "Projet actif",
+  "stock_settings.add_to_project": "Ajouter au projet",
+  "stock_settings.in_project": "Dans le projet",
+  "stock_settings.add_default_wood_stock": "Ajouter les bois par défaut",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} objet attribué",
     "other": "{project}{current} · {count} objets attribués"

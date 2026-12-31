@@ -217,9 +217,42 @@ fn dropdown(h: &mut Harness, label: &str) -> egui::FullOutput {
 
 type Scene = (&'static str, &'static str, Vec2, fn(&mut Harness));
 
+fn wood_catalog(h: &mut Harness) {
+    h.app.open_material_settings(&h.ctx);
+    let stock = &mut h.app.general_settings.stock;
+    stock.initialize_wood_stock();
+    for index in [9, 7, 4, 1] {
+        stock.wood.remove(index);
+    }
+    h.app.general_settings.catalog.selected[0] = Some(stock.wood[4].id);
+    h.frame(vec![], egui::Modifiers::NONE);
+}
+
 fn scenes() -> Vec<Scene> {
     const SIZE: Vec2 = egui::vec2(1440., 900.);
     vec![
+        (
+            "wood-catalog",
+            "fr_FR",
+            egui::vec2(1260., 836.),
+            wood_catalog,
+        ),
+        (
+            "wood-catalog-compact",
+            "fr_FR",
+            egui::vec2(900., 800.),
+            wood_catalog,
+        ),
+        (
+            "wood-catalog-confirm",
+            "fr_FR",
+            egui::vec2(1260., 836.),
+            |h| {
+                wood_catalog(h);
+                let output = h.frame(vec![], egui::Modifiers::NONE);
+                h.click(text_position(&output, tr!("stock_settings.default_wood")));
+            },
+        ),
         ("sketch-stock", "en_US", SIZE, |h| {
             h.app.general_settings.stock.wood = [
                 "White oak", "Black walnut", "Birch plywood", "Hard maple", "Red cedar", "Pine", "Ash",

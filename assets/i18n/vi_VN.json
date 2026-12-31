@@ -2470,6 +2470,29 @@
   "stock_settings.black_walnut": "Gỗ óc chó đen",
   "stock_settings.western_red_cedar": "Gỗ tuyết tùng đỏ phương Tây",
   "stock_settings.add_wood_stock": "+ Thêm kho gỗ",
+  "stock_settings.default_wood": "Gỗ mặc định",
+  "stock_settings.missing_count": "Cần thêm {count}",
+  "stock_settings.default_wood_title": {
+    "one": "Thêm {count} loại gỗ vào danh mục?",
+    "other": "Thêm {count} loại gỗ vào danh mục?"
+  },
+  "stock_settings.default_wood_confirmation": "Các loại gỗ hiện có và thiết lập của chúng sẽ được giữ nguyên.",
+  "stock_settings.default_wood_complete": "Đã có đủ các loại gỗ mặc định.",
+  "stock_settings.confirm_add": {
+    "one": "Thêm {count} loại gỗ",
+    "other": "Thêm {count} loại gỗ"
+  },
+  "stock_settings.added_to_catalog": {
+    "one": "Đã thêm {count} loại gỗ vào danh mục",
+    "other": "Đã thêm {count} loại gỗ vào danh mục"
+  },
+  "stock_settings.to_add": "Gỗ cần thêm",
+  "stock_settings.dimensions": "Kích thước ({unit})",
+  "stock_settings.search_wood": "Tìm gỗ",
+  "stock_settings.active_project": "Dự án hiện tại",
+  "stock_settings.add_to_project": "Thêm vào dự án",
+  "stock_settings.in_project": "Đã có trong dự án",
+  "stock_settings.add_default_wood_stock": "Thêm gỗ mặc định",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} đối tượng được giao",
     "other": "{project}{current} · {count} đối tượng được giao"

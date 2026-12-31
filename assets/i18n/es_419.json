@@ -2470,6 +2470,29 @@
   "stock_settings.black_walnut": "Nogal negro",
   "stock_settings.western_red_cedar": "Cedro rojo occidental",
   "stock_settings.add_wood_stock": "+ Agregar stock de madera",
+  "stock_settings.default_wood": "Maderas predeterminadas",
+  "stock_settings.missing_count": "{count} por agregar",
+  "stock_settings.default_wood_title": {
+    "one": "¿Agregar {count} madera al catálogo?",
+    "other": "¿Agregar {count} maderas al catálogo?"
+  },
+  "stock_settings.default_wood_confirmation": "Las maderas existentes y sus ajustes no cambiarán.",
+  "stock_settings.default_wood_complete": "Ya tienes todas las maderas predeterminadas.",
+  "stock_settings.confirm_add": {
+    "one": "Agregar {count} madera",
+    "other": "Agregar {count} maderas"
+  },
+  "stock_settings.added_to_catalog": {
+    "one": "Se agregó {count} madera al catálogo",
+    "other": "Se agregaron {count} maderas al catálogo"
+  },
+  "stock_settings.to_add": "Maderas por agregar",
+  "stock_settings.dimensions": "Dimensiones ({unit})",
+  "stock_settings.search_wood": "Buscar madera",
+  "stock_settings.active_project": "Proyecto activo",
+  "stock_settings.add_to_project": "Agregar al proyecto",
+  "stock_settings.in_project": "En el proyecto",
+  "stock_settings.add_default_wood_stock": "Agregar maderas predeterminadas",
   "stock_settings.assigned_objects": {
     "one": "{project}{current} · {count} objeto asignado",
     "other": "{project}{current} · {count} objetos asignados"

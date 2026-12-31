@@ -708,7 +708,7 @@ pub struct BenchUpApp {
     tag_rename: Option<(u64, String)>,
     help: bool,
     settings_open: bool,
-    material_removal: Option<benchup_core::MaterialId>,
+    material_confirmation: Option<stock_settings::MaterialConfirmation>,
     general_settings: settings::GeneralSettings,
     about: bool,
     release_notes: crate::release_notes::ReleaseNotes,
@@ -973,7 +973,7 @@ impl BenchUpApp {
             tag_rename: None,
             help: false,
             settings_open: false,
-            material_removal: None,
+            material_confirmation: None,
             general_settings: Default::default(),
             about: false,
             release_notes: crate::release_notes::ReleaseNotes::default(),
@@ -10117,7 +10117,7 @@ impl eframe::App for BenchUpApp {
         self.agent_refresh_window(&ctx);
         // Opened from Settings in any section; show it after Settings so the
         // confirmation is the topmost modal and receives input.
-        self.material_removal_window(&ctx);
+        self.material_confirmation_window(&ctx);
         if self.about {
             self.about_window(&ctx);
         }

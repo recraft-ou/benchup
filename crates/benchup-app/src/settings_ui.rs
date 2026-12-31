@@ -212,6 +212,16 @@ fn switch(
 }
 
 pub(super) fn tab<T: Copy + PartialEq>(ui: &mut egui::Ui, active: &mut T, choice: T, label: &str) {
+    tab_with_count(ui, active, choice, label, None);
+}
+
+pub(super) fn tab_with_count<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    active: &mut T,
+    choice: T,
+    label: &str,
+    count: Option<usize>,
+) {
     let colors = Palette::for_ui(ui);
     let selected = *active == choice;
     let text = RichText::new(label)
@@ -222,7 +232,7 @@ pub(super) fn tab<T: Copy + PartialEq>(ui: &mut egui::Ui, active: &mut T, choice
         } else {
             colors.muted
         });
-    let width = ui
+    let mut width = ui
         .painter()
         .layout_no_wrap(
             label.to_owned(),
@@ -232,8 +242,31 @@ pub(super) fn tab<T: Copy + PartialEq>(ui: &mut egui::Ui, active: &mut T, choice
         .size()
         .x
         + 38.;
+    let mut atoms = egui::Atoms::new(text);
+    if let Some(count) = count {
+        let ink = if selected {
+            colors.accent
+        } else {
+            colors.muted
+        };
+        let badge = format!("  {count}  ");
+        width += ui
+            .painter()
+            .layout_no_wrap(badge.clone(), crate::theme::semibold(12.), ink)
+            .size()
+            .x
+            + 6.;
+        atoms.push_right(
+            RichText::new(badge)
+                .size(12.)
+                .semibold()
+                .color(ink)
+                .background_color(colors.surface.lerp_to_gamma(ink, 0.10)),
+        );
+    }
     let response = ui.add(
-        egui::Button::new(text)
+        egui::Button::new(atoms)
+            .gap(6.)
             .frame(false)
             .min_size(egui::vec2(width, 44.)),
     );
