@@ -4,6 +4,7 @@ use benchup_core::{Camera, DVec2, DVec3, DisplaySettings, Model, Projection};
 use eframe::{egui, egui_wgpu, wgpu};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    ops::Range,
     sync::{Arc, OnceLock},
 };
 use wgpu::util::DeviceExt;
@@ -23,6 +24,7 @@ struct Footprint {
     // Lowest visible point of the stationary and scaling parts, respectively.
     bottom: [f64; 2],
     parts: Vec<Part>,
+    group_ranges: HashMap<u64, Range<u32>>,
     buffer: OnceLock<wgpu::Buffer>,
 }
 
@@ -56,6 +58,7 @@ struct Pane {
     size: [u32; 2],
     uniform: Uniform,
     footprint: std::sync::Weak<Footprint>,
+    instances: Range<u32>,
     prepared: Arc<OnceLock<()>>,
 }
 
@@ -69,6 +72,7 @@ struct Callback {
     uniform: Uniform,
     gpu: Arc<OnceLock<Gpu>>,
     footprint: Arc<Footprint>,
+    instances: Range<u32>,
 }
 
 fn root(links: &mut [usize], mut face: usize) -> usize {
@@ -208,7 +212,21 @@ impl Footprint {
                 .or_default()
                 .push(point);
         }
-        let mut parts = Vec::new();
+        // Sort by the full ownership path so each group and its descendants
+        // occupy one contiguous slice of the retained instance buffer.
+        let mut by_path = BTreeMap::<Vec<u64>, Vec<Part>>::new();
+        let mut add_part = |id, points: &[DVec3], scaled| {
+            if let Some(part) = fit_part(points, scaled) {
+                let mut path = Vec::new();
+                let mut parent = entities.parent(id);
+                while let Some(object) = parent {
+                    path.push(object);
+                    parent = entities.parent(object);
+                }
+                path.reverse();
+                by_path.entry(path).or_default().push(part);
+            }
+        };
         let mut flat_groups = BTreeSet::new();
         for (index, points) in groups {
             if points
@@ -217,7 +235,7 @@ impl Footprint {
             {
                 flat_groups.insert(index);
             } else {
-                parts.extend(fit_part(&points, faces[index].1));
+                add_part(faces[index].0.id, &points, faces[index].1);
             }
         }
         if !flat_groups.is_empty() {
@@ -232,17 +250,28 @@ impl Footprint {
                             .iter()
                             .map(|id| model.vertices[id].position - origin),
                     );
-                    parts.extend(fit_part(&points, scaled));
+                    add_part(face.id, &points, scaled);
                 }
             }
         }
 
+        let mut parts = Vec::new();
+        let mut group_ranges = HashMap::new();
+        for (path, batch) in by_path {
+            let start = parts.len() as u32;
+            parts.extend(batch);
+            let end = parts.len() as u32;
+            for group in path {
+                group_ranges.entry(group).or_insert(start..end).end = end;
+            }
+        }
         Self {
             revision,
             selection: selection.cloned(),
             origin,
             bottom,
             parts,
+            group_ranges,
             buffer: OnceLock::new(),
         }
     }
@@ -276,7 +305,17 @@ impl Cache {
             )));
         }
         let footprint = self.footprint.as_ref().unwrap();
-        if footprint.parts.is_empty() {
+        // Wireframe neighbors still set the floor, even when only the active
+        // group casts a shadow. Changing scope only invalidates the pane mask.
+        let instances = match crate::app::display_scene::emphasized_group(display, model) {
+            Some(group) => footprint
+                .group_ranges
+                .get(&group)
+                .cloned()
+                .unwrap_or_default(),
+            None => 0..footprint.parts.len() as u32,
+        };
+        if instances.is_empty() {
             return;
         }
         let (pivot, factors) = scale_preview.map_or((DVec3::ZERO, DVec3::ONE), |(scale, _)| {
@@ -320,17 +359,23 @@ impl Cache {
             size,
             uniform,
             footprint: Arc::downgrade(footprint),
+            instances: instances.clone(),
             prepared: Default::default(),
         });
         pane.last_frame = frame;
         let source = Arc::downgrade(footprint);
-        if pane.size != size || pane.uniform != uniform || !pane.footprint.ptr_eq(&source) {
+        if pane.size != size
+            || pane.uniform != uniform
+            || pane.instances != instances
+            || !pane.footprint.ptr_eq(&source)
+        {
             if pane.size != size {
                 pane.gpu = Default::default();
             }
             pane.size = size;
             pane.uniform = uniform;
             pane.footprint = source;
+            pane.instances = instances.clone();
             pane.prepared = Default::default();
         }
         painter.add(egui_wgpu::Callback::new_paint_callback(
@@ -341,6 +386,7 @@ impl Cache {
                 prepared: pane.prepared.clone(),
                 gpu: pane.gpu.clone(),
                 footprint: Arc::clone(footprint),
+                instances,
             },
         ));
     }
@@ -510,8 +556,10 @@ impl egui_wgpu::CallbackTrait for Callback {
             });
             pass.set_pipeline(&pipeline.coverage);
             pass.set_bind_group(0, &gpu.bind, &[]);
-            pass.set_vertex_buffer(0, parts.slice(..));
-            pass.draw(0..6, 0..self.footprint.parts.len() as u32);
+            // Offset the buffer instead of using a nonzero first instance on WebGL.
+            let offset = u64::from(self.instances.start) * std::mem::size_of::<Part>() as u64;
+            pass.set_vertex_buffer(0, parts.slice(offset..));
+            pass.draw(0..6, 0..self.instances.len() as u32);
             self.prepared.get_or_init(|| ());
         }
         vec![]
@@ -534,6 +582,7 @@ impl egui_wgpu::CallbackTrait for Callback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ui::ContextExt;
 
     fn rectangle(model: &mut Model, corners: [DVec3; 4]) -> u64 {
         let [a, b, c, d] = corners;
@@ -546,6 +595,81 @@ mod tests {
         let corners = [(-1., -0.1), (1., -0.1), (1., 0.1), (-1., 0.1)]
             .map(|(x, y)| (center + axis * x + axis.perp() * y).extend(0.));
         rectangle(model, corners)
+    }
+
+    #[test]
+    fn group_edits_change_only_the_shadow_mask_and_keep_the_scene_floor() {
+        let mut model = Model::default();
+        board(&mut model, DVec2::ZERO, 0.);
+        model
+            .make_object(&model.selectable_entities(), false, "Child")
+            .unwrap();
+        board(&mut model, DVec2::Y * 3., 0.);
+        let outer = model
+            .make_object(&model.selectable_entities(), false, "Outer")
+            .unwrap();
+        let child = *model.objects[&outer]
+            .entities
+            .iter()
+            .find(|id| model.objects.contains_key(id))
+            .unwrap();
+        model
+            .move_selection(&BTreeSet::from([outer]), DVec3::Z)
+            .unwrap();
+        board(&mut model, DVec2::Y * 6., 0.);
+
+        let mut cache = Cache::default();
+        let mut entities = EntityCache::default();
+        let ctx = egui::Context::default();
+        let mut paint = |context, group_emphasis| {
+            model.edit_context = context;
+            entities.update_for_revision(&model, 1);
+            let display = DisplaySettings {
+                group_emphasis,
+                ..Default::default()
+            };
+            let _ = ctx.run_test_ui(Default::default(), |ui| {
+                cache.paint(
+                    ui.painter(),
+                    ui.max_rect(),
+                    &Camera::default(),
+                    &model,
+                    &entities,
+                    1,
+                    None,
+                    &display,
+                    false,
+                );
+            });
+            let footprint = cache.footprint.as_ref().unwrap();
+            let pane = cache.panes.values().next().unwrap();
+            let floor = footprint.origin.z + f64::from(pane.uniform.pivot_and_floor[3]);
+            assert!(floor.abs() < 1e-6);
+            let mut centers: Vec<_> = pane
+                .instances
+                .clone()
+                .map(|i| {
+                    let part = footprint.parts[i as usize];
+                    (footprint.origin.y + f64::from(part.center_and_scale[1])).round() as i32
+                })
+                .collect();
+            centers.sort();
+            (centers, footprint.clone(), pane.prepared.clone())
+        };
+        let (all, original, full_mask) = paint(None, true);
+        assert_eq!(all, [0, 3, 6]);
+        let (parent, _, parent_mask) = paint(Some(outer), true);
+        assert_eq!(parent, [0, 3]);
+        assert!(!Arc::ptr_eq(&full_mask, &parent_mask));
+        let (nested, _, nested_mask) = paint(Some(child), true);
+        assert_eq!(nested, [0]);
+        assert!(!Arc::ptr_eq(&parent_mask, &nested_mask));
+        assert!(Arc::ptr_eq(&nested_mask, &paint(Some(child), true).2));
+        assert_eq!(paint(Some(child), false).0, all);
+        assert_eq!(paint(Some(child), true).0, nested);
+        let (restored, retained, _) = paint(None, true);
+        assert_eq!(restored, all);
+        assert!(Arc::ptr_eq(&original, &retained));
     }
 
     #[test]
