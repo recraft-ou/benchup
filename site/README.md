@@ -4,6 +4,10 @@ The landing page serves woodworking use cases and application facts as static HT
 
 The Pages workflow stages `index.html`, `styles.css`, `sitemap.xml`, `robots.txt`, and `llms.txt` using `scripts/stage_site.py`. All public URLs remain under `https://zerobuck3d.github.io/benchup/`; staging does not rewrite links for forks or custom domains. The sitemap lists the informational landing page; the interactive WebAssembly editor is linked from that page.
 
+The landing page plays the approved English demo from `media/benchup-demo.mp4`. Update the poster, captions, duration and download size when replacing the video. Staging copies `site/media/` to `dist/site/media/`. Keep render intermediates in the ignored `scripts/video/output/` directory.
+
+The repository README plays a smaller copy of the same demo inline. When replacing the demo, upload the MP4 as a GitHub attachment and put its bare `https://github.com/user-attachments/assets/…` URL in its own paragraph so GitHub renders the video player.
+
 Typography uses the self-hosted Manrope variable font in `fonts/`, distributed under the included SIL Open Font License. Staging copies this directory alongside the stylesheet; the page preloads the font and uses `font-display: swap` with system fallbacks.
 
 Crawlers only consult robots.txt at the origin root. On the project site at https://zerobuck3d.github.io/benchup/, the staged /benchup/robots.txt is informational; effective crawl rules must be maintained at https://zerobuck3d.github.io/robots.txt in the organization Pages repository. Do not block search crawlers there. No special AI directive is required: the wildcard rule permits all crawlers without distinguishing search from training crawlers.

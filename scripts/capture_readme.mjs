@@ -10,7 +10,7 @@ import { tmpdir, homedir } from 'node:os';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
-  console.log('Usage: node scripts/capture_readme.mjs [--dist PATH] [--browser PATH]\nUses assets/examples/Example.bup with an existing Web build; creates assets/screenshots/benchup.jpg and updates README.md.\nRequires Node.js >= 22 and Chromium/Chrome (or CHROME_BIN). No build is started.');
+  console.log('Usage: node scripts/capture_readme.mjs [--dist PATH] [--browser PATH]\nUses assets/examples/Example.bup with an existing Web build; creates assets/screenshots/benchup.jpg.\nRequires Node.js >= 22 and Chromium/Chrome (or CHROME_BIN). No build is started.');
   process.exit(0);
 }
 function option(name) {
@@ -112,17 +112,9 @@ try {
     return stable && data;
   }, 'a stable rendered frame');
   const image = join(root, 'assets/screenshots/benchup.jpg');
-  const readme = join(root, 'README.md');
-  const text = await readFile(readme, 'utf8');
-  const link = '![BenchUp editor screenshot](assets/screenshots/benchup.jpg)';
-  const updated = /!\[BenchUp editor screenshot\]\([^)]*\)/.test(text)
-    ? text.replace(/!\[BenchUp editor screenshot\]\([^)]*\)/, link)
-    : text.replace(/^(# BenchUp[^\n]*\n)/m, `$1\n${link}\n`);
-  if (!updated.includes(link)) throw Error('README title not found; nothing changed.');
   await writeFile(image + '.tmp', Buffer.from(shot, 'base64'));
   await rename(image + '.tmp', image);
-  if (updated !== text) await writeFile(readme, updated);
-  console.log(`Captured loaded BenchUp at 1920 × 1080: ${image}\nREADME image link is up to date.`);
+  console.log(`Captured loaded BenchUp at 1920 × 1080: ${image}`);
 } finally {
   socket?.close();
   browser.kill();

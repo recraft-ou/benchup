@@ -24,7 +24,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 a { color: inherit; text-underline-offset: 4px; }
-img { display: block; max-width: 100%; height: auto; }
+img, video { display: block; max-width: 100%; height: auto; }
 p { line-height: 1.75; }
 h1, h2, h3, p, figure { margin: 0; }
 h1, h2 { font-weight: 600; letter-spacing: -.045em; line-height: 1.1; }
@@ -54,7 +54,9 @@ h1 em { font-style: normal; color: var(--red); }
 .hero-copy > p:first-child { color: var(--muted); font-size: 1.15rem; max-width: 380px; margin-bottom: 24px; }
 .hero-note { color: var(--muted); font-size: .78rem; margin-top: 15px; }
 .workspace-preview { padding: 10px 10px 0; background: #e9ebdf; border: 1px solid #d3d8ca; border-radius: 10px; }
-.workspace-preview > img { width: 100%; border: 1px solid #d3d8ca; border-radius: 4px; }
+.demo-player { position: relative; }
+.demo-player button { position: absolute; inset: 0; width: 100%; border: 0; background: transparent; cursor: pointer; }
+.workspace-preview > img, .demo-player video { width: 100%; border: 1px solid #d3d8ca; border-radius: 4px; }
 .workspace-preview-link { display: block; border-radius: 10px; }
 figcaption { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; padding: 13px 8px 15px; color: var(--muted); font-size: .75rem; }
 

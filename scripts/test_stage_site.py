@@ -34,6 +34,25 @@ class StageSiteTests(unittest.TestCase):
             self.assertTrue((target / 'assets/screenshots/benchup.jpg').is_file())
             self.assertEqual((target / 'play/index.html').read_text(), 'existing editor')
 
+    def test_demo_player_uses_staged_media(self):
+        source = Path(__file__).resolve().parents[1] / 'site'
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            stage(source, target)
+            page = (target / 'index.html').read_text()
+            hero = page.split('<section class="hero wrap"', 1)[1].split('</section>', 1)[0]
+            self.assertNotIn('screenshots/benchup.jpg', hero)
+            self.assertIn('<video controls playsinline', hero)
+            for suffix in ('jpg', 'mp4', 'en.vtt'):
+                path = f'media/benchup-demo.{suffix}'
+                self.assertIn(f'"{path}"', hero)
+                self.assertEqual((target / path).read_bytes(), (source / path).read_bytes())
+
+    def test_readme_embeds_the_demo_as_a_standalone_github_attachment(self):
+        readme = (Path(__file__).resolve().parents[1] / 'README.md').read_text()
+        self.assertRegex(readme, r'\n\nhttps://github\.com/user-attachments/assets/[0-9a-f-]{36}\n\n')
+        self.assertNotIn('![BenchUp editor screenshot]', readme)
+
 
 if __name__ == '__main__':
     unittest.main()

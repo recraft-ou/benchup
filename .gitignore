@@ -4,3 +4,10 @@
 
 /.env
 scripts/__pycache__/*
+
+# Local video tool dependencies, downloaded voices and all render artifacts
+/scripts/video/.venv/
+/scripts/video/models/
+/scripts/video/output/
+/scripts/video/**/__pycache__/
+/scripts/video/**/*.py[cod]

@@ -21,17 +21,21 @@
     <meta property="og:url" content="https://zerobuck3d.github.io/benchup/" />
     <meta property="og:site_name" content="BenchUp" />
     <meta property="og:locale" content="en_US" />
-    <meta property="og:image" content="https://zerobuck3d.github.io/benchup/assets/screenshots/benchup.jpg?v=2026-12-21" />
-    <meta property="og:image:secure_url" content="https://zerobuck3d.github.io/benchup/assets/screenshots/benchup.jpg?v=2026-12-21" />
+    <meta property="og:image" content="https://zerobuck3d.github.io/benchup/media/benchup-demo.jpg" />
+    <meta property="og:image:secure_url" content="https://zerobuck3d.github.io/benchup/media/benchup-demo.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
-    <meta property="og:image:width" content="1440" />
-    <meta property="og:image:height" content="900" />
-    <meta property="og:image:alt" content="BenchUp’s Design stage showing a wooden armchair with a back slat selected." />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="720" />
+    <meta property="og:image:alt" content="A wooden armchair coming together in the 30-second BenchUp demo." />
+    <meta property="og:video" content="https://zerobuck3d.github.io/benchup/media/benchup-demo.mp4" />
+    <meta property="og:video:type" content="video/mp4" />
+    <meta property="og:video:width" content="1280" />
+    <meta property="og:video:height" content="720" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="BenchUp — Free 3D Woodworking &amp; Furniture Design App" />
     <meta name="twitter:description" content="Free, open-source 3D woodworking and furniture design with procedural wood materials, dynamic joinery, and router tools. On desktop or in your browser." />
-    <meta name="twitter:image" content="https://zerobuck3d.github.io/benchup/assets/screenshots/benchup.jpg?v=2026-12-21" />
-    <meta name="twitter:image:alt" content="BenchUp’s Design stage showing a wooden armchair with a back slat selected." />
+    <meta name="twitter:image" content="https://zerobuck3d.github.io/benchup/media/benchup-demo.jpg" />
+    <meta name="twitter:image:alt" content="A wooden armchair coming together in the 30-second BenchUp demo." />
     <title>BenchUp — Free 3D Woodworking &amp; Furniture Design App</title>
     <link rel="icon" type="image/svg+xml" href="assets/branding/logo.svg" />
     <link rel="apple-touch-icon" href="assets/branding/apple-touch-icon.png" />
@@ -146,11 +150,21 @@
             <p>BenchUp is a free, open-source 3D modeling app for woodworking and furniture design. Plan a shelf, table, cabinet, or workbench with exact measurements, wood joinery, and grain orientation before you build. Use it on Windows, macOS, Linux, or right in your desktop browser.</p>
           </div>
         </div>
-        <figure class="workspace-preview">
-          <img src="assets/screenshots/benchup.jpg?v=2026-12-21" alt="BenchUp’s Design stage showing a wooden armchair with a back slat selected." width="1440" height="900" fetchpriority="high" />
-          <figcaption><span>Design</span><span>Armchair model with wood materials and part dimensions</span></figcaption>
+        <figure class="workspace-preview" id="demo">
+          <div class="demo-player">
+            <video controls playsinline preload="none" width="1280" height="720"
+                   aria-label="BenchUp in 30 seconds" poster="media/benchup-demo.jpg">
+              <source src="media/benchup-demo.mp4" type="video/mp4" />
+              <track kind="captions" src="media/benchup-demo.en.vtt" srclang="en" label="English" />
+            </video>
+            <button type="button" hidden aria-label="Play the 30-second BenchUp demo"></button>
+          </div>
+          <figcaption>
+            <span>BenchUp in 30 seconds</span>
+            <a href="media/benchup-demo.mp4" download>Download video (MP4, 12 MB)</a>
+          </figcaption>
         </figure>
-      <div class="downloads" id="downloads" role="group" aria-label="Download the latest desktop release">
+        <div class="downloads" id="downloads" role="group" aria-label="Download the latest desktop release">
           <div class="download-links">
             <a href="https://github.com/zerobuck3d/benchup/releases/latest/download/io.github.BenchUp3D.BenchUp-win-x64-Setup.exe">
               <svg class="os-icon" viewBox="0 0 24 24" width="32" height="32" aria-hidden="true" focusable="false" fill="currentColor"><path d="M2 3h9v8H2zm11 0h9v8h-9zM2 13h9v8H2zm11 0h9v8h-9z" /></svg>
@@ -373,6 +387,21 @@
         </div>
       </aside>
     </footer>
+    <script>
+      (() => {
+        const video = document.querySelector(".demo-player video");
+        const play = document.querySelector(".demo-player button");
+        // Keep native controls as the fallback and make the whole poster tappable.
+        video.controls = false;
+        play.hidden = false;
+        play.addEventListener("click", () => {
+          play.hidden = true;
+          video.controls = true;
+          video.focus({ preventScroll: true });
+          video.play().catch(() => { /* Native controls allow a retry. */ });
+        }, { once: true });
+      })();
+    </script>
     <script>
       (() => {
         const key = "benchup.site.analytics";
