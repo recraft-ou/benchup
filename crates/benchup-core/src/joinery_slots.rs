@@ -453,8 +453,8 @@ pub(super) fn cut(
         }
         // Straight screws only pass through the first board; their pilots in
         // the second open onto the seam like any other rounded pocket.
-        let rounded = matches!(settings.kind, JointKind::Biscuit | JointKind::Domino | JointKind::Dowel)
-            || (settings.kind == JointKind::Screw && i == 1);
+        let insert = matches!(settings.kind, JointKind::Biscuit | JointKind::Domino | JointKind::Dowel);
+        let rounded = insert || (settings.kind == JointKind::Screw && i == 1);
         let count = if rounded { settings.pocket_count } else { 1 };
         let tools = if settings.kind == JointKind::PocketScrew {
             let mode = if i == 0 { ScrewGeometry::Entry } else { ScrewGeometry::Pilot };
@@ -469,7 +469,9 @@ pub(super) fn cut(
             *solid = result;
             continue;
         }
-        if rounded && settings.kind != JointKind::Screw
+        // The angled pilot also opens only on the receiver's seam. Rebuild
+        // that face once so later screws don't split earlier pilot walls.
+        if (insert || (settings.kind == JointKind::PocketScrew && i == 1))
             && let Some(result) = cut_flush(stock, settings, solid, i, &tools, lower)
         {
             *solid = result;
@@ -602,12 +604,52 @@ mod tests {
     }
 
     #[test]
+    fn pocket_screws_follow_a_rail_copied_straight_down_a_slightly_tilted_cabinet() {
+        use super::super::tests::board_at;
+
+        let mut stock = Model::default();
+        let left = board_at(&mut stock, DVec3::ZERO, DVec3::new(0.018, 0.6, 0.75), false);
+        let right = board_at(&mut stock, DVec3::new(1., 0., 0.), DVec3::new(1.018, 0.6, 0.75), false);
+        let top = board_at(&mut stock, DVec3::new(0.018, 0., 0.63), DVec3::new(1., 0.018, 0.75), false);
+        // Copying along project Z leaves the parallel faces about 1.4 microns
+        // apart at one end and overlapping by the same amount at the other.
+        stock.rotate_selection(&BTreeSet::from([left, right, top]), DVec3::ZERO, DVec3::Y, 0.00013).unwrap();
+        let rail = stock.copy_entities(&BTreeSet::from([top]));
+        let bottom = *stock.paste_entities(&rail, -DVec3::Z * 0.62).first().unwrap();
+        let settings = JointSettings {
+            kind: JointKind::PocketScrew, width_axis: 2, pocket_count: 2, ..Default::default()
+        };
+        for rail in [top, bottom] {
+            for side in [left, right] {
+                let members = [rail, side];
+                let options = stock.prepare_joinery(members).unwrap();
+                assert!(options.has_face_contact());
+                assert_eq!(options.supported_axes(&settings), vec![(0, 2)]);
+                assert!(stock.prepare_joinery([side, rail]).unwrap().requires_swapped_boards(settings.kind));
+                stock.add_connection(Connection {
+                    members, entry_face: None, operation: ConnectionOperation::Joinery(settings.clone()),
+                }).unwrap();
+            }
+        }
+        let cut = stock.evaluate_joinery();
+        assert!(cut.errors.is_empty(), "{:?}", cut.errors);
+        for side in [left, right] {
+            let openings: usize = cut.model.objects[&side].entities.iter()
+                .filter_map(|id| cut.model.faces.get(id)).map(|face| face.holes.len()).sum();
+            assert_eq!(openings, 4);
+            let members = [bottom, side];
+            let overlap = stock.prepare_joinery(members).unwrap().overlap();
+            assert!(cut.model.joint_defects(&stock, members, overlap, &settings).unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn flush_pocket_screws_reject_gaps_edge_contact_and_invalid_drilling() {
         let (mut stock, members) = super::super::tests::pair();
         let second = BTreeSet::from([members[1]]);
         stock.move_selection(&second, DVec3::X * 0.05).unwrap();
         let settings = JointSettings { kind: JointKind::PocketScrew, ..Default::default() };
-        for offset in [DVec3::X * 0.001, DVec3::Y * 0.1] {
+        for offset in [DVec3::X * 0.0000007, DVec3::X * 0.001, DVec3::Y * 0.1] {
             let mut moved = stock.clone();
             moved.move_selection(&second, offset).unwrap();
             assert!(moved.joinery_options(members, &settings).0.is_none());

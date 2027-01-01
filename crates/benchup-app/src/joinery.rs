@@ -48,6 +48,8 @@ impl Preferences {
 pub(super) struct Dialog {
     contacts: Option<contacts::ContactList>,
     initial_creation: Option<(JointSettings, bool)>,
+    // Base order before applying the user's Swap checkbox, local to this pair.
+    pocket_order: Option<[u64; 2]>,
     peer_count: usize,
     saved_edit: Option<SavedEdit>,
     matching: Vec<Peer>,
@@ -1291,12 +1293,21 @@ impl BenchUpApp {
         self.main_section == MainSection::Joinery && self.joinery_dialog.members.is_some()
     }
 
+    fn set_joinery_board_order(&mut self, [first, second]: [u64; 2]) {
+        self.joinery.reverse = first > second;
+        // The board pickers and ordered contacts already chose the roles.
+        self.joinery_dialog.pocket_order = self.joinery_dialog.members;
+    }
+
     pub(super) fn joinery_edit_members(&self) -> Option<[u64; 2]> {
         if !self.joint_editor_active() || self.history_preview.is_some() { return None; }
         if let Some(edit) = &self.joinery_dialog.saved_edit {
             return Some(edit.members);
         }
         let mut members = self.joinery_dialog.members?;
+        if self.joinery.settings.kind == JointKind::PocketScrew {
+            members = self.joinery_dialog.pocket_order.unwrap_or(members);
+        }
         if self.joinery.reverse { members.swap(0, 1); }
         Some(members)
     }
@@ -1723,10 +1734,18 @@ impl BenchUpApp {
         let revision = self.document_revision(&ctx);
         ui.add_enabled_ui(eligible, |ui| {
             ui.control_checkbox(&mut self.joinery.reverse, tr!("joinery.swap_first_and_second_boards"));
-            let mut ordered = members;
-            if self.joinery.reverse { ordered.swap(0, 1); }
             palette::group_heading(ui, tr!("joinery.type_heading"), None);
             palette::selector(ui, &mut self.joinery.settings.kind);
+            // Selection is sorted by object ID. A copied rail will sort after
+            // its side, even when only the rail can take the stepped drill.
+            if self.joinery.settings.kind == JointKind::PocketScrew && self.joinery_dialog.pocket_order.is_none() {
+                let orientations = &mut self.joinery_dialog.orientations;
+                orientations.supported(&self.doc.model, revision, members, &self.joinery.settings);
+                let swap = orientations.entries[&members].stock
+                    .is_some_and(|stock| stock.requires_swapped_boards(JointKind::PocketScrew));
+                self.joinery_dialog.pocket_order = Some(if swap { [members[1], members[0]] } else { members });
+            }
+            let ordered = self.joinery_edit_members().unwrap_or(members);
             self.joinery_dialog.orientations.supported(&self.doc.model, revision, ordered, &self.joinery.settings);
             let extension = self.joinery_dialog.orientations.entries[&ordered]
                 .extension_for(self.joinery.settings.kind);
@@ -2400,6 +2419,46 @@ mod tests {
         assert_eq!(rendered_triangles(&mut app, &ctx), preview);
         assert!(app.doc.history.undo(&mut app.doc.model));
         assert_eq!(app.doc.model, original);
+    }
+
+    #[test]
+    fn copied_rail_defaults_to_pocket_entry_unless_the_order_is_explicit() {
+        let (mut app, ctx, [rail, side]) = fixture();
+        let model = &mut app.doc.model;
+        let panel = BTreeSet::from([side]);
+        model.rotate_selection(&panel, DVec3::new(0.25, 0., 0.), DVec3::Y, -90.).unwrap();
+        model.move_selection(&panel, DVec3::X * 0.09).unwrap();
+        model.move_selection(&BTreeSet::from([rail]), DVec3::Z * 0.25).unwrap();
+        let source = model.copy_entities(&BTreeSet::from([rail]));
+        let copy = *model.paste_entities(&source, -DVec3::Z * 0.25).first().unwrap();
+        app.main_section = MainSection::Joinery;
+        app.selected = BTreeSet::from([copy, side]);
+        app.connection_sidebar_selection(&ctx);
+        assert_eq!(app.joinery_dialog.members, Some([side, copy]));
+        let render = |app: &mut BenchUpApp| {
+            let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| app.wood_joinery_contents(ui));
+        };
+        render(&mut app);
+        app.joinery.settings.kind = JointKind::PocketScrew;
+        render(&mut app);
+        let preview = app.active_joint_preview().unwrap();
+        assert_eq!(preview.members, [copy, side]);
+        assert!(preview.result.is_ok());
+        assert!(!app.joinery.reverse);
+
+        app.joinery.reverse = true;
+        render(&mut app);
+        assert_eq!(app.joinery_edit_members(), Some([side, copy]));
+        assert_eq!(app.defect_message(), tr!("joinery.swap_first_and_second_boards"));
+
+        app.set_joinery_board_order([side, copy]);
+        render(&mut app);
+        assert_eq!(app.joinery_edit_members(), Some([side, copy]));
+        assert!(!app.apply_joint_preview(&ctx));
+        app.set_joinery_board_order([copy, side]);
+        render(&mut app);
+        assert!(app.apply_joint_preview(&ctx));
+        assert_eq!(app.doc.model.connections.values().next().unwrap().members, [copy, side]);
     }
 
     #[test]
