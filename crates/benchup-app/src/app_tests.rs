@@ -9865,9 +9865,80 @@ fn intersect_accepts_a_preselected_face_and_group_or_a_face_as_the_first_click()
     }
 }
 
+fn open_selection_toolbar_menu(h: &mut Harness, label: &str) -> egui::FullOutput {
+    h.frame(vec![], egui::Modifiers::NONE);
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    let toolbar = h.ctx.memory(|m| m.area_rect(selection_toolbar::layer_id().id)).unwrap();
+    h.click(text_position_in(&output, label, toolbar));
+    h.frame(vec![], egui::Modifiers::NONE)
+}
+
 #[test]
-fn quick_flip_buttons_mirror_rotated_groups_on_model_axes_and_undo() {
-    for (index, label) in ["Flip X", "Flip Y", "Flip Z"].into_iter().enumerate() {
+fn selection_toolbar_assigns_and_clears_a_material_on_a_mixed_selection() {
+    let mut h = Harness::new();
+    let (first, second) = ui_solid_pair(&mut h);
+    let oak = benchup_core::MaterialId::new_v4();
+    h.app.doc.model.stock_materials.insert(
+        oak,
+        benchup_core::StockMaterial {
+            name: "White oak".into(),
+            dimensions: [190, 900, 12000],
+        },
+    );
+    h.app.doc.model.objects.get_mut(&first).unwrap().stock_material_id = Some(oak);
+    let before = h.app.doc.model.clone();
+    let selected = BTreeSet::from([first, second]);
+    h.app.selected = selected.clone();
+    let menu = open_selection_toolbar_menu(&mut h, tr!("app.mixed"));
+    h.click(menu_text_position(&menu, "White oak"));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.app.selected, selected);
+    assert_eq!(h.app.doc.model.objects[&second].stock_material_id, Some(oak));
+    let assigned = h.app.doc.model.clone();
+    let menu = open_selection_toolbar_menu(&mut h, "White oak");
+    h.click(menu_text_position(&menu, tr!("stock_settings.unassigned")));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    for id in selected {
+        assert!(h.app.doc.model.objects[&id].stock_material_id.is_none());
+    }
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, assigned);
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
+}
+
+#[test]
+fn selection_toolbar_reuses_flip_preview_and_escape_preserves_selection() {
+    let mut h = Harness::new();
+    h.app.doc.model = crate::picking::tests::triangle_grid(2048);
+    let part = ui_solid_box(&mut h.app.doc.model, DVec3::Z, DVec3::new(0.3, 0.1, 1.04));
+    h.app.doc.camera.target = DVec3::new(0.15, 0.05, 1.04);
+    h.app.doc.camera.distance = 0.65;
+    h.app.selected.insert(part);
+    let menu = open_selection_toolbar_menu(&mut h, "Flip");
+    let builds = h.app.scene_cache.resident_builds();
+    assert!(builds > 0);
+    for (index, name) in ["X axis", "Y axis"].into_iter().enumerate() {
+        let pos = menu_text_position(&menu, name);
+        h.frame(vec![egui::Event::PointerMoved(pos)], egui::Modifiers::NONE);
+        for _ in 0..3 {
+            h.frame(vec![], egui::Modifiers::NONE);
+        }
+        assert_eq!(h.app.selection_toolbar.flip_preview_builds(), index + 1);
+        assert_eq!(h.app.scene_cache.resident_builds(), builds);
+    }
+    h.key(Key::Escape);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.app.selected, BTreeSet::from([part]));
+    assert!(h.app.doc.history.is_empty());
+}
+
+#[test]
+fn quick_flip_toolbar_mirrors_rotated_groups_on_model_axes_and_undo() {
+    for (index, (label, axis)) in [("Flip X", "X axis"), ("Flip Y", "Y axis"), ("Flip Z", "Z axis")]
+        .into_iter()
+        .enumerate()
+    {
         let mut h = Harness::new();
         let model = &mut h.app.doc.model;
         let part = ui_solid_box(model, DVec3::ZERO, DVec3::new(4., 2., 1.));
@@ -9882,9 +9953,14 @@ fn quick_flip_buttons_mirror_rotated_groups_on_model_axes_and_undo() {
         let before = model.clone();
         let center = before.selection_center(&selected).unwrap();
         h.app.selected = selected.clone();
+        let menu = open_selection_toolbar_menu(&mut h, "Flip");
+        let row = menu_text_position(&menu, axis);
+        h.frame(vec![egui::Event::PointerMoved(row)], egui::Modifiers::NONE);
         h.frame(vec![], egui::Modifiers::NONE);
-        let output = h.frame(vec![], egui::Modifiers::NONE);
-        h.click(text_position(&output, label));
+        assert_eq!(h.app.doc.model, before);
+        assert!(h.app.doc.history.is_empty());
+        h.click(row);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
 
         assert_eq!(h.app.tool, Tool::Select);
         assert_eq!(h.app.selected, selected);

@@ -3,13 +3,13 @@ use super::*;
 use benchup_core::{CameraView, DisplaySettings, MaterialId, StockMaterial, tr};
 use glam::DMat3;
 
-const WIDTH: f32 = 300.;
-const HEIGHT: f32 = 128.;
+const WIDTH: f32 = 324.;
+const HEIGHT: f32 = 156.;
 const INSET: f32 = 11.;
 const GAP: f32 = 6.;
 const ANCHOR_GAP: f32 = 9.;
 const POINTER_SIZE: f32 = 6.;
-const BUTTON_SIZE: f32 = 24.;
+const BUTTON_SIZE: f32 = 33.;
 const DIMENSION_DRAFT: &str = "selection-toolbar-dimension-draft";
 const MIN_EXTENT: f64 = 1e-7;
 
@@ -27,6 +27,7 @@ pub(super) struct SelectionToolbar {
     language: Option<benchup_core::i18n::Language>,
     selected: BTreeSet<u64>,
     summary: Option<Summary>,
+    flip_preview: Option<Box<FlipPreview>>,
     materials: Vec<MaterialId>,
     part_bounds: Vec<(u64, Bounds)>,
     bounds_key: Option<(u64, bool, bool)>,
@@ -35,15 +36,22 @@ pub(super) struct SelectionToolbar {
 
 type Bounds = (DVec3, DVec3);
 
+// Owned by the selection summary's revision and editing context. Only build
+// the wireframe when the user actually points at a flip direction.
+#[derive(Default)]
+struct FlipPreview {
+    cache: renderer::SceneCache,
+    key: Option<(Axis, Camera, DVec2, f32, DisplaySettings, Color32)>,
+}
+
 struct Summary {
     name: String,
-    details: String,
+    stock: Option<StockMaterial>,
     bounds: (DVec3, DVec3),
     basis: DMat3,
     axes: [usize; 3],
     material: Option<MaterialId>,
     unassigned: bool,
-    has_parts: bool,
     hidden: bool,
     protected: bool,
     locked: bool,
@@ -109,13 +117,12 @@ fn entity_name(model: &Model, id: u64) -> &str {
     }
 }
 
-fn material_name(model: &Model, id: u64) -> Option<&str> {
+fn part_stock(model: &Model, id: u64) -> Option<&StockMaterial> {
     let object = model.objects.get(&id)?;
     object
         .stock_material_id
         .and_then(|id| model.stock_materials.get(&id))
         .or(object.stock_material.as_ref())
-        .map(|material| material.name.as_str())
 }
 
 impl Summary {
@@ -160,17 +167,14 @@ impl Summary {
         } else {
             tr!("selection_toolbar.selection")
         };
-        let material = material_name(model, first).filter(|material| {
-            selected
-                .iter()
-                .all(|&id| material_name(model, id) == Some(*material))
-        });
-        let details = match (selected.len(), material) {
-            (1, material) => material.unwrap_or_default().to_owned(),
-            (count, Some(material)) => format!("×{count} · {material}"),
-            (count, None) => format!("×{count}"),
+        let name = if selected.len() > 1 {
+            format!("{name} ×{}", selected.len())
+        } else {
+            name.to_owned()
         };
-
+        let stock = part_stock(model, first)
+            .filter(|stock| selected.iter().all(|&id| part_stock(model, id) == Some(*stock)))
+            .cloned();
         let mut parts = selected.iter().filter_map(|id| model.objects.get(id));
         let first_part = parts.next();
         let material = first_part
@@ -182,14 +186,13 @@ impl Summary {
                 .all(|part| part.stock_material_id.is_none() && part.stock_material.is_none())
         });
         Some(Self {
-            name: name.to_owned(),
-            details,
+            name,
+            stock,
             bounds,
             basis,
             axes,
             material,
             unassigned,
-            has_parts: first_part.is_some(),
             hidden: selected.iter().any(|id| model.hidden.contains(id)),
             protected: model.selection_protected(selected),
             locked: model.selection_locked(selected),
@@ -457,12 +460,20 @@ impl BenchUpApp {
             || toolbar.language != language
             || toolbar.selected != self.selected
         {
+            self.entity_cache.update_for_revision(model, revision);
             toolbar.summary = Summary::new(model, &self.selected, revision);
+            if let Some(summary) = &mut toolbar.summary {
+                summary.protected |= self.selected.iter().any(|&id| {
+                    let state = self.entity_cache.get(id);
+                    state.hidden || state.context != Some(id)
+                });
+            }
             toolbar.revision = Some(revision);
             toolbar.context = model.edit_context;
             toolbar.language = language;
             toolbar.selected.clone_from(&self.selected);
             toolbar.placement = None;
+            toolbar.flip_preview = None;
         }
         let summary = toolbar.summary.as_ref()?;
         let bounds_key = (revision, display.hidden_objects, display.hidden_geometry);
@@ -470,6 +481,7 @@ impl BenchUpApp {
             toolbar.part_bounds = visible_part_bounds(model, &self.entity_cache, display);
             toolbar.bounds_key = Some(bounds_key);
             toolbar.placement = None;
+            toolbar.flip_preview = None;
         }
         let frame = PlacementFrame {
             camera: self.doc.camera.clone(),
@@ -507,13 +519,14 @@ impl BenchUpApp {
         }
         let placement = toolbar.placement.as_ref()?.1?;
         let summary = self.selection_toolbar.summary.as_ref()?;
-        let writable = self.shared_edit_allowed(ctx);
+        let writable = self.shared_edit_allowed(ctx) && !self.design_exploded();
         let units = self.doc.display.units;
         let colors = Palette::for_ui(ui);
         let dark = ui.visuals().dark_mode;
 
         let layer = layer_id();
-        egui::Area::new(layer.id)
+        let mut preview = None;
+        let action = egui::Area::new(layer.id)
             .order(layer.order)
             .fixed_pos(placement.position)
             .default_size(egui::vec2(width, HEIGHT))
@@ -525,8 +538,7 @@ impl BenchUpApp {
                 let (card, _) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), Sense::hover());
                 paint_card(ui, card, placement, colors, dark);
                 let content = card.shrink(INSET);
-                header(ui, content, summary, colors);
-                let mut action = None;
+                let mut action = header(ui, content, summary, self, writable, colors);
                 let cell_width = (content.width() - 2. * GAP) / 3.;
                 for (index, (short, label)) in [
                     (
@@ -548,8 +560,8 @@ impl BenchUpApp {
                     let axis = summary.axes[index];
                     let extent = (summary.bounds.1 - summary.bounds.0)[axis];
                     let cell = Rect::from_min_size(
-                        content.min + egui::vec2(index as f32 * (cell_width + GAP), 24.),
-                        egui::vec2(cell_width, 44.),
+                        content.min + egui::vec2(index as f32 * (cell_width + GAP), 39.),
+                        egui::vec2(cell_width, 51.),
                     );
                     let editable =
                         writable && !summary.protected && !summary.hidden && extent > MIN_EXTENT;
@@ -562,7 +574,7 @@ impl BenchUpApp {
                         ui,
                         cell,
                         summary.input_id.with(index),
-                        short,
+                        &format!("{short} · {}", units.length.symbol()),
                         &format!(
                             "{label} · {}\n{}",
                             units.length.symbol(),
@@ -574,9 +586,78 @@ impl BenchUpApp {
                         action = Some(Action::Resize { axis, value });
                     }
                 }
-                footer(ui, content, summary, self, writable, colors).or(action)
+                footer(ui, content, summary, self, writable, colors, &mut preview).or(action)
             })
-            .inner
+            .inner;
+        if let Some(axis) = preview.filter(|_| action.is_none()) {
+            self.paint_flip_preview(ui, viewport, axis);
+        }
+        action
+    }
+
+    fn paint_flip_preview(&mut self, ui: &egui::Ui, rect: Rect, axis: Axis) {
+        let camera = &self.doc.camera;
+        let model = &self.doc.model;
+        let display = &self.doc.display;
+        let color = self.axis_color(axis);
+        let ink = Palette::for_model(ui).ink;
+        let painter = ui.painter().with_clip_rect(rect);
+        let scale = ui.ctx().pixels_per_point();
+        let size = dv(rect.size());
+        let preview = self.selection_toolbar.flip_preview.get_or_insert_default();
+        let key = (axis, camera.clone(), size, scale, display.clone(), ink);
+        if preview.key.as_ref() == Some(&key)
+            && preview.cache.repaint_overlay(&painter, rect, camera)
+        {
+            return;
+        }
+
+        // Dimension fields use the part basis. Flip uses the combined model
+        // bounds, including for a single rotated component.
+        let Some((lo, hi)) = model.selection_bounds(&self.selected) else {
+            return;
+        };
+        let center = (lo + hi) * 0.5;
+        let half = (hi - lo) * 0.5;
+        let margin = (half.max_element() * 0.15).max(camera.distance * 0.008);
+        let (u, v) = match axis {
+            Axis::X => (DVec3::Y, DVec3::Z),
+            Axis::Y => (DVec3::X, DVec3::Z),
+            Axis::Z => (DVec3::X, DVec3::Y),
+        };
+        let u = u * (half.dot(u) + margin);
+        let v = v * (half.dot(v) + margin);
+        let plane = [
+            center - u - v,
+            center + u - v,
+            center + u + v,
+            center - u + v,
+        ];
+        let mut mesh = renderer::Mesh::cached(camera, size, &mut preview.cache);
+        mesh.set_display(display);
+        mesh.set_pixels_per_point(scale);
+        for i in 1..3 {
+            mesh.world_triangle(
+                camera,
+                [plane[0], plane[i], plane[i + 1]],
+                color.gamma_multiply(0.16),
+            );
+        }
+        for i in 0..4 {
+            mesh.overlay_line(plane[i], plane[(i + 1) % 4], 1.6, color, false);
+        }
+        let normal = axis.vector();
+        let mirror = |p: DVec3| p - 2. * normal * (p - center).dot(normal);
+        for id in model.expand_entities(&self.selected) {
+            if let Some(edge) = model.edges.get(&id)
+                && self.entity_cache.get(id).displayed(display)
+            {
+                let (a, b) = model.points(edge);
+                mesh.overlay_line(mirror(a), mirror(b), 1.4, ink.gamma_multiply(0.8), true);
+            }
+        }
+        mesh.paint_cached(&painter, rect, &mut preview.cache);
+        preview.key = Some(key);
     }
 
     pub(super) fn apply_selection_toolbar_action(&mut self, ctx: &egui::Context, action: Action) {
@@ -730,44 +811,181 @@ fn paint_card(ui: &egui::Ui, card: Rect, placement: Placement, colors: Palette, 
     painter.add(egui::Shape::closed_line(outline, border));
 }
 
-fn header(ui: &mut egui::Ui, content: Rect, summary: &Summary, colors: Palette) {
-    let height = 18.;
-    let details_width = if summary.details.is_empty() {
-        0.
+impl SelectionToolbar {
+    #[cfg(test)]
+    pub(super) fn flip_preview_builds(&self) -> usize {
+        self.flip_preview
+            .as_ref()
+            .map_or(0, |preview| preview.cache.mesh_builds)
+    }
+
+    pub(super) fn menu_open(&self, ctx: &egui::Context) -> bool {
+        self.summary.as_ref().is_some_and(|summary| {
+            ["materials", "flip"]
+                .into_iter()
+                .any(|key| egui::Popup::is_id_open(ctx, summary.input_id.with(key)))
+        })
+    }
+}
+
+fn dropdown(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    icon: egui::Atom<'static>,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    let chevron = egui::Atom::paint(egui::vec2(12., 14.), move |ui, args| {
+        let center = args.rect.center();
+        let sign = if open { -1. } else { 1. };
+        ui.painter().add(egui::Shape::line(
+            vec![
+                center + egui::vec2(-4., -1.8 * sign),
+                center + egui::vec2(0., 2.2 * sign),
+                center + egui::vec2(4., -1.8 * sign),
+            ],
+            Stroke::new(1.5, Palette::for_ui(ui).muted),
+        ));
+    });
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
+    child.spacing_mut().button_padding = egui::vec2(8., 3.);
+    let button = egui::Button::new((icon, RichText::new(label).semibold()))
+        .right_text(chevron)
+        .gap(6.)
+        .corner_radius(8)
+        .min_size(rect.size())
+        .truncate();
+    let button = if open {
+        button.stroke(Stroke::new(1., Palette::for_ui(&child).muted))
     } else {
-        content.width() * 0.46
+        button
     };
-    let name = Rect::from_min_size(
-        content.min,
-        egui::vec2(content.width() - details_width, height),
+    child.add_enabled(enabled, button)
+}
+
+fn material_swatch(color: Option<Color32>) -> egui::Atom<'static> {
+    if let Some(color) = color {
+        return stock_settings::wood_swatch(color);
+    }
+    egui::Atom::paint(Vec2::splat(14.), |ui, args| {
+        let stroke = Stroke::new(1.2, Palette::for_ui(ui).muted);
+        ui.painter()
+            .rect_stroke(args.rect, 4, stroke, egui::StrokeKind::Inside);
+        let inner = args.rect.shrink(1.5);
+        ui.painter()
+            .line_segment([inner.left_bottom(), inner.right_top()], stroke);
+    })
+}
+
+fn header(
+    ui: &mut egui::Ui,
+    content: Rect,
+    summary: &Summary,
+    app: &BenchUpApp,
+    writable: bool,
+    colors: Palette,
+) -> Option<Action> {
+    let catalog = &app.general_settings.stock;
+    let stock = summary.stock.as_ref();
+    let label = match stock {
+        Some(stock) => &stock.name,
+        None if summary.unassigned => tr!("stock_settings.unassigned"),
+        None => tr!("app.mixed"),
+    };
+    let color = stock.map(|s| catalog.wood_color(summary.material, s));
+    let width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), semibold(text_size::BODY), colors.ink)
+        .size()
+        .x
+        + 64.;
+    let width = width.min(content.width() * 0.65);
+    let rect = Rect::from_min_size(
+        content.right_top() - egui::vec2(width, 0.),
+        egui::vec2(width, 30.),
     );
-    ui.put(
-        name,
+    let name = Rect::from_min_size(content.min, egui::vec2(content.width() - width - GAP, 30.));
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(name)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    )
+    .add(
         egui::Label::new(
             RichText::new(&summary.name)
-                .size(text_size::BODY)
-                .semibold()
+                .size(14.)
+                .variation(b"wght", 700.)
                 .color(colors.ink),
         )
-        .truncate()
-        .halign(egui::Align::Min),
+        .truncate(),
     )
     .on_hover_text(&summary.name);
-    if details_width > 0. {
-        let details =
-            Rect::from_min_max(name.right_top(), egui::pos2(content.right(), name.bottom()));
-        ui.put(
-            details,
-            egui::Label::new(
-                RichText::new(&summary.details)
-                    .size(text_size::SECONDARY)
-                    .color(colors.muted),
-            )
-            .truncate()
-            .halign(egui::Align::Max),
-        )
-        .on_hover_text(&summary.details);
+    let enabled = writable && !summary.protected && !summary.hidden;
+    let id = summary.input_id.with("materials");
+    let title = tr!("design.project_materials");
+    let response = dropdown(ui, rect, id, material_swatch(color), label, enabled)
+        .accessible_name(title)
+        .on_hover_text(format!("{title} · {label}"));
+    let mut action = None;
+    if enabled {
+        let materials = &app.selection_toolbar.materials;
+        crate::menu::popup(&response)
+            .id(id)
+            .accessible_name(title)
+            .align(egui::RectAlign::BOTTOM_END)
+            .show(|ui| {
+                ui.set_width(206.);
+                ui.spacing_mut().interact_size.y = 32.;
+                ui.label(
+                    RichText::new(title)
+                        .color(colors.muted)
+                        .semibold()
+                        .size(text_size::SECONDARY),
+                );
+                let max_height = (ui.ctx().content_rect().height() * 0.4).min(240.);
+                egui::ScrollArea::vertical()
+                    .max_height(max_height)
+                    .show(ui, |ui| {
+                        for &id in materials {
+                            let material = &app.doc.model.stock_materials[&id];
+                            let swatch =
+                                material_swatch(Some(catalog.wood_color(Some(id), material)));
+                            let selected = summary.material == Some(id);
+                            let row = egui::Button::new((swatch, material.name.as_str()))
+                                .selected(selected)
+                                .truncate();
+                            let row = if selected { row.right_text("✓") } else { row };
+                            if ui
+                                .add(row)
+                                .on_hover_text(material_label(material, app.doc.display.units))
+                                .clicked()
+                                && !selected
+                            {
+                                action = Some(Action::AssignMaterial(Some(id)));
+                            }
+                        }
+                        if !materials.is_empty() {
+                            ui.separator();
+                        }
+                        let row = egui::Button::new((
+                            material_swatch(None),
+                            tr!("stock_settings.unassigned"),
+                        ))
+                        .selected(summary.unassigned);
+                        let row = if summary.unassigned {
+                            row.right_text("✓")
+                        } else {
+                            row
+                        };
+                        if ui.add(row).clicked() && !summary.unassigned {
+                            action = Some(Action::AssignMaterial(None));
+                        }
+                    });
+            });
     }
+    action
 }
 
 fn dimension_input(
@@ -795,7 +1013,7 @@ fn dimension_input(
         colors.muted,
     );
     let field = Rect::from_min_max(
-        cell.min + egui::vec2(7., 15.),
+        cell.min + egui::vec2(7., 19.),
         cell.max - egui::vec2(7., 4.),
     );
     dimension_field(ui, id, display, editable, |ui, field_edit| {
@@ -803,7 +1021,7 @@ fn dimension_input(
             .put(
                 field,
                 field_edit
-                    .font(FontId::proportional(text_size::SUBTITLE))
+                    .font(FontId::proportional(text_size::VALUE))
                     .text_color(if editable { colors.ink } else { colors.muted })
                     .desired_width(field.width())
                     .frame(egui::Frame::NONE)
@@ -878,6 +1096,24 @@ pub(super) fn dimension_field(
     .then_some(value)
 }
 
+fn axis_icon(axis: Axis, color: Color32) -> egui::Atom<'static> {
+    egui::Atom::paint(Vec2::splat(21.), move |ui, args| {
+        let origin = args.rect.min + egui::vec2(4., 13.);
+        for (direction, end) in [
+            (Axis::X, egui::vec2(14., 5.)),
+            (Axis::Y, egui::vec2(12., -7.5)),
+            (Axis::Z, egui::vec2(0., -11.)),
+        ] {
+            let stroke = if direction == axis {
+                Stroke::new(2.4, color)
+            } else {
+                Stroke::new(1.3, Palette::for_ui(ui).muted.gamma_multiply(0.72))
+            };
+            ui.painter().line_segment([origin, origin + end], stroke);
+        }
+    })
+}
+
 fn footer(
     ui: &mut egui::Ui,
     content: Rect,
@@ -885,134 +1121,62 @@ fn footer(
     app: &BenchUpApp,
     writable: bool,
     colors: Palette,
+    preview: &mut Option<Axis>,
 ) -> Option<Action> {
-    let button_gap = 3.;
-    let step = BUTTON_SIZE + button_gap;
-    let button_rect = |x| {
-        Rect::from_min_size(
-            egui::pos2(x, content.bottom() - BUTTON_SIZE),
-            Vec2::splat(BUTTON_SIZE),
-        )
-    };
     let mut action = None;
     let editable = writable && !summary.protected && !summary.hidden;
-    let right = content.right() - 4. * step + button_gap;
-    let materials = &app.selection_toolbar.materials;
-    let model = &app.doc.model;
-    let catalog = &app.general_settings.stock;
-    let material_editable = editable && summary.has_parts;
-    let choice_count = materials.len() + usize::from(summary.has_parts);
-    let capacity = ((right - content.left()) / step).floor() as usize;
-    let inline_count = if choice_count > capacity {
-        capacity.saturating_sub(1)
-    } else {
-        choice_count
-    };
-    let choices = materials
-        .iter()
-        .copied()
-        .map(Some)
-        .chain(summary.has_parts.then_some(None));
-    for (index, id) in choices.take(inline_count).enumerate() {
-        let rect = button_rect(content.left() + index as f32 * step);
-        let (label, color, selected) = if let Some(id) = id {
-            let material = &model.stock_materials[&id];
-            (
-                format!(
-                    "{} · {}",
-                    tr!("app.assign_stock_material"),
-                    material_label(material, app.doc.display.units)
-                ),
-                Some(catalog.wood_color(Some(id), material)),
-                summary.material == Some(id),
-            )
-        } else {
-            (
-                tr!("stock_settings.unassigned").to_owned(),
-                None,
-                summary.unassigned,
-            )
-        };
-        let response = compact_button(ui, rect, ("material", id), &label, material_editable);
-        if let Some(color) = color {
-            ui.painter().rect(
-                rect.shrink(2.),
-                6,
-                color,
-                Stroke::new(1., Color32::from_white_alpha(32)),
-                egui::StrokeKind::Inside,
-            );
-        } else {
-            let swatch = rect.shrink(4.);
-            let stroke = Stroke::new(1.25, colors.muted);
-            ui.painter()
-                .rect_stroke(swatch, 4, stroke, egui::StrokeKind::Inside);
-            ui.painter()
-                .line_segment([swatch.left_bottom(), swatch.right_top()], stroke);
-        }
-        if response.hovered() || response.has_focus() || selected {
-            ui.painter().rect_stroke(
-                rect,
-                8,
-                Stroke::new(1.5, colors.ink),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if response.clicked() && !selected {
-            action = Some(Action::AssignMaterial(id));
-        }
+    let step = ((content.width() - 94.) / 4.).clamp(24., 38.);
+    let right = content.right() - 4. * step;
+    let label = Tool::Flip.label();
+    let width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), semibold(text_size::BODY), colors.ink)
+        .size()
+        .x
+        + 68.;
+    let rect = Rect::from_min_size(
+        content.left_bottom() - egui::vec2(0., BUTTON_SIZE),
+        egui::vec2(width.min(right - content.left() - GAP), BUTTON_SIZE),
+    );
+    let id = summary.input_id.with("flip");
+    let icon = egui::Atom::paint(Vec2::splat(21.), |ui, args| {
+        icons::line_icon(
+            ui.painter(),
+            args.rect.center(),
+            "flip",
+            args.fallback_text_color,
+        );
+    });
+    let response = dropdown(ui, rect, id, icon, label, editable)
+        .on_hover_text(tr!("solid_tools.flip_model_axis_hint"));
+    if editable {
+        crate::menu::popup(&response)
+            .id(id)
+            .accessible_name(label)
+            .gap(6.)
+            .show(|ui| {
+                ui.set_min_width(120.);
+                ui.spacing_mut().interact_size.y = 35.;
+                for (axis, name) in [
+                    (Axis::X, tr!("settings.x_axis")),
+                    (Axis::Y, tr!("settings.y_axis")),
+                    (Axis::Z, tr!("settings.z_axis")),
+                ] {
+                    let color = app.axis_color(axis);
+                    ui.visuals_mut().widgets.hovered.weak_bg_fill = color.gamma_multiply(0.12);
+                    let icon = axis_icon(axis, color);
+                    let row =
+                        ui.add(egui::Button::new((icon, RichText::new(name).size(14.))).gap(12.));
+                    if row.hovered() || row.has_focus() {
+                        *preview = Some(axis);
+                    }
+                    if row.clicked() {
+                        action = Some(Action::Command(ContextAction::Flip(axis)));
+                        ui.close();
+                    }
+                }
+            });
     }
-    if choice_count > inline_count {
-        let rect = button_rect(content.left() + inline_count as f32 * step);
-        let label = tr!("design.project_materials");
-        let response = compact_button(ui, rect, "more_materials", label, material_editable);
-        for x in [-5., 0., 5.] {
-            ui.painter()
-                .circle_filled(rect.center() + egui::vec2(x, 0.), 1.5, colors.muted);
-        }
-        if material_editable {
-            crate::menu::popup(&response)
-                .accessible_name(label)
-                .gap(5.)
-                .show(|ui| {
-                    let max_height = (ui.ctx().content_rect().height() * 0.4).min(240.);
-                    ui.set_width(content.width());
-                    egui::ScrollArea::vertical()
-                        .max_height(max_height)
-                        .show(ui, |ui| {
-                            for &id in materials {
-                                let material = &model.stock_materials[&id];
-                                let swatch = stock_settings::wood_swatch(
-                                    catalog.wood_color(Some(id), material),
-                                );
-                                let selected = summary.material == Some(id);
-                                if ui
-                                    .add(
-                                        egui::Button::new((swatch, material_label(material, app.doc.display.units)))
-                                            .selected(selected)
-                                            .wrap(),
-                                    )
-                                    .clicked()
-                                    && !selected
-                                {
-                                    action = Some(Action::AssignMaterial(Some(id)));
-                                }
-                            }
-                            if ui
-                                .selectable_label(
-                                    summary.unassigned,
-                                    tr!("stock_settings.unassigned"),
-                                )
-                                .clicked()
-                                && !summary.unassigned
-                            {
-                                action = Some(Action::AssignMaterial(None));
-                            }
-                        });
-                });
-        }
-    }
-
     let visibility = if summary.hidden {
         (ContextAction::Unhide, "eye", tr!("outliner.show"), writable)
     } else {
@@ -1052,7 +1216,10 @@ fn footer(
     .into_iter()
     .enumerate()
     {
-        let rect = button_rect(right + index as f32 * step);
+        let rect = Rect::from_min_size(
+            egui::pos2(right + index as f32 * step, content.bottom() - BUTTON_SIZE),
+            egui::vec2(step, BUTTON_SIZE),
+        );
         let response = compact_button(ui, rect, ("action", index), label, enabled);
         let color = if response.hovered() || response.has_focus() {
             colors.ink
@@ -1239,7 +1406,7 @@ mod tests {
 
     #[test]
     fn selection_toolbar_places_the_card_above_or_below_within_the_viewport() {
-        let available = Rect::from_min_max(egui::pos2(8., 45.), egui::pos2(318., 435.));
+        let available = Rect::from_min_max(egui::pos2(8., 45.), egui::pos2(8. + WIDTH, 435.));
         let bottom_right = Rect::from_min_size(egui::pos2(286., 300.), egui::vec2(30., 50.));
         let above = card_position(bottom_right, available, egui::vec2(WIDTH, HEIGHT), None, &[]).unwrap();
         assert_eq!(above.position.x + WIDTH, available.right());
@@ -1300,7 +1467,7 @@ mod tests {
         let selection = Rect::from_min_max(egui::pos2(280., 320.), egui::pos2(370., 410.));
         let obstacles = [
             Rect::from_min_max(egui::pos2(150., 170.), egui::pos2(205., 310.)),
-            Rect::from_min_max(egui::pos2(300., 140.), egui::pos2(380., 180.)),
+            Rect::from_min_max(egui::pos2(300., HEIGHT + 12.), egui::pos2(380., HEIGHT + 52.)),
         ];
         let placement = card_position(selection, available, egui::vec2(WIDTH, HEIGHT), None, &obstacles).unwrap();
         let card = Rect::from_min_size(placement.position, egui::vec2(WIDTH, HEIGHT));

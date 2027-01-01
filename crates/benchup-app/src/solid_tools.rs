@@ -151,29 +151,6 @@ impl BenchUpApp {
         })
     }
 
-    pub(super) fn quick_flip_buttons(&mut self, ui: &mut egui::Ui) -> Option<Axis> {
-        use crate::inspector_table::{Column, InspectorTable};
-
-        if self.tool != Tool::Select || !self.quick_flip_visible() {
-            return None;
-        }
-        let enabled = self.quick_flip_enabled(ui.ctx());
-        let mut clicked = None;
-        let mut table = InspectorTable::new(ui.available_width(), [Column::flex(1.); 3]);
-        table.row(ui, "flip_model_axis", |column, ui| {
-            let axis = [Axis::X, Axis::Y, Axis::Z][column];
-            let label = RichText::new(flip_label(axis)).color(self.axis_color(axis));
-            if ui
-                .add_enabled(enabled, egui::Button::new(label).wrap())
-                .on_hover_text(tr!("solid_tools.flip_model_axis_hint"))
-                .clicked()
-            {
-                clicked = Some(axis);
-            }
-        });
-        clicked
-    }
-
     pub(super) fn start_solid_tool(&mut self, tool: Tool, ctx: &egui::Context) {
         self.set_tool(tool);
         self.notice = None;

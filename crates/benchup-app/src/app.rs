@@ -3409,7 +3409,9 @@ impl BenchUpApp {
             return;
         }
         // Let the menu or its child picker handle Escape before cancelling a drawing.
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && self.viewport_menu_open(ctx) {
+        if ctx.input(|i| i.key_pressed(Key::Escape))
+            && (self.viewport_menu_open(ctx) || self.selection_toolbar.menu_open(ctx))
+        {
             return;
         }
         if self.component_library_open
@@ -5505,7 +5507,6 @@ impl BenchUpApp {
                 }
             });
         }
-        let flip = self.quick_flip_buttons(ui);
         self.cut_allowance_field(ui);
         self.solid_inspector(ui);
         self.measurement_inspector(ui);
@@ -5518,9 +5519,7 @@ impl BenchUpApp {
         {
             self.material_selection(ui);
         }
-        if let Some(axis) = flip {
-            self.context_action(ui.ctx(), ContextAction::Flip(axis));
-        } else if let Some((size, axis, value)) = resize {
+        if let Some((size, axis, value)) = resize {
             self.resize_selection_dimension(ui.ctx(), size.bounds, size.basis, axis, &value);
         }
     }
