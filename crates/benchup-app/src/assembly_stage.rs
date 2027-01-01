@@ -313,7 +313,6 @@ pub(super) struct State {
     position_release: Option<Pos2>,
     placement_drag: Option<viewport::PlacementDrag>,
     pivot: Option<DVec3>,
-    pub(super) frame_model: bool,
     contacts: BTreeSet<u64>,
     dialog: Option<Dialog>,
     catalog_edit: Option<controls::catalog::Edit>,

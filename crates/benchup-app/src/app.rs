@@ -9962,9 +9962,6 @@ impl BenchUpApp {
         if !self.main_section.has_viewport() {
             return;
         }
-        if self.main_section == MainSection::Assembly {
-            self.assembly.frame_model = self.saved_section_view(MainSection::Assembly).is_none();
-        }
         // A project can open directly in Joinery. Keep its original framing
         // as the starting point for unvisited stages before focusing a joint.
         if self.main_section != MainSection::Design

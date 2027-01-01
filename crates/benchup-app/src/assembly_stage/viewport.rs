@@ -510,14 +510,6 @@ impl BenchUpApp {
             return;
         }
         let ctx = ui.ctx().clone();
-        if std::mem::take(&mut self.assembly.frame_model)
-            && let Some(bounds) = self.assembly.scene.as_ref().and_then(|s| s.travel_bounds)
-        {
-            // Keep the projection, field of view and orientation restored by
-            // SectionView. Only fit the space needed for the first playback.
-            self.fit_viewport_bounds(Some(bounds));
-            self.view_transition = None;
-        }
         let views = self.quick_view_bar(ui, r);
         if self.assembly.show_pattern() {
             let a = &self.assembly;
