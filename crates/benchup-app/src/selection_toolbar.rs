@@ -1102,7 +1102,7 @@ fn axis_name(axis: Axis) -> &'static str {
 fn flip_heading(direction: FlipDirection) -> &'static str {
     match direction {
         FlipDirection::Object(_) => tr!("solid_tools.object_axes"),
-        FlipDirection::Model(_) => tr!("solid_tools.model_axes"),
+        FlipDirection::Model(_) | FlipDirection::Selection(_) => tr!("solid_tools.model_axes"),
     }
 }
 
@@ -1112,7 +1112,7 @@ fn flip_heading(direction: FlipDirection) -> &'static str {
 fn projected_axes(app: &BenchUpApp, direction: FlipDirection) -> [Vec2; 3] {
     let camera = &app.doc.camera;
     let basis = match direction {
-        FlipDirection::Model(_) => DMat3::IDENTITY,
+        FlipDirection::Model(_) | FlipDirection::Selection(_) => DMat3::IDENTITY,
         FlipDirection::Object(_) => app
             .selected
             .first()
@@ -1173,12 +1173,24 @@ fn paint_flip_reference(
 ) {
     let colors = Palette::for_ui(ui);
     let axis = direction.axis();
-    let label = format!("{} · {}", flip_heading(direction), axis_name(axis));
+    let reference = match direction {
+        FlipDirection::Model(axis) => {
+            let coordinate = match axis {
+                Axis::X => "X",
+                Axis::Y => "Y",
+                Axis::Z => "Z",
+            };
+            tr!("solid_tools.world_plane", axis = coordinate)
+        }
+        _ => axis_name(axis).to_owned(),
+    };
+    let label = format!("{} · {reference}", flip_heading(direction));
     let painter = ui.painter();
     let text = painter.layout_no_wrap(label, semibold(text_size::BODY), colors.ink);
     let size = egui::vec2(text.size().x + 48., 34.);
     let mut rect = Rect::from_min_size(available.left_bottom() - Vec2::Y * size.y, size);
-    if ui.memory(|memory| memory.area_rect(layer_id().id))
+    if ui
+        .memory(|memory| memory.area_rect(layer_id().id))
         .is_some_and(|card| rect.intersects(card.expand(GAP)))
     {
         rect = Rect::from_min_size(available.left_top(), size);
@@ -1225,7 +1237,9 @@ pub(super) fn flip_menu(ui: &mut egui::Ui, app: &BenchUpApp, enabled: bool) -> F
             let heading = flip_heading(reference);
             let hint = match reference {
                 FlipDirection::Object(_) => tr!("solid_tools.flip_object_axis_hint"),
-                FlipDirection::Model(_) => tr!("solid_tools.flip_model_axis_hint"),
+                FlipDirection::Model(_) | FlipDirection::Selection(_) => {
+                    tr!("solid_tools.flip_model_axis_hint")
+                }
             };
             let ends = projected_axes(app, reference);
             ui.horizontal(|ui| {

@@ -201,7 +201,7 @@ impl BenchUpApp {
         }
     }
     pub(super) fn apply_flip(&mut self, axis: Axis, ctx: &egui::Context) {
-        self.apply_flip_direction(FlipDirection::Model(axis), ctx);
+        self.apply_flip_direction(FlipDirection::Selection(axis), ctx);
     }
 
     pub(super) fn apply_flip_direction(&mut self, direction: FlipDirection, ctx: &egui::Context) {
@@ -209,7 +209,9 @@ impl BenchUpApp {
         let label = flip_label(direction.axis());
         match self.doc.model.flip_in_direction(&self.selected, direction) {
             Ok(()) => match direction {
-                FlipDirection::Model(_) => self.finish_edit(label, before, ctx),
+                FlipDirection::Model(_) | FlipDirection::Selection(_) => {
+                    self.finish_edit(label, before, ctx)
+                }
                 FlipDirection::Object(_) => self.finish_edit(
                     &format!("{label} · {}", tr!("solid_tools.object_axes")),
                     before,

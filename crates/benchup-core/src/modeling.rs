@@ -4,14 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlipDirection {
+    /// Fixed world plane at X, Y or Z = 0.
     Model(crate::Axis),
+    /// The centered, interactive planes of the standalone Flip tool.
+    Selection(crate::Axis),
     Object(crate::Axis),
 }
 
 impl FlipDirection {
     pub fn axis(self) -> crate::Axis {
         match self {
-            Self::Object(axis) | Self::Model(axis) => axis,
+            Self::Object(axis) | Self::Model(axis) | Self::Selection(axis) => axis,
         }
     }
 }
@@ -313,11 +316,11 @@ impl Model {
         selected: &BTreeSet<u64>,
         axis: crate::Axis,
     ) -> Result<(), &'static str> {
-        self.flip_in_direction(selected, FlipDirection::Model(axis))
+        self.flip_in_direction(selected, FlipDirection::Selection(axis))
     }
 
     /// Object axes follow each selected instance. A group and its descendants
-    /// share one plane. Model axes always use one plane for the whole selection.
+    /// share one plane. World planes stay fixed at the model origin.
     pub fn flip_targets(
         &self,
         selected: &BTreeSet<u64>,
@@ -335,7 +338,15 @@ impl Model {
             })
         };
         match direction {
-            FlipDirection::Model(_) => Some(vec![target(selected.clone(), glam::DMat3::IDENTITY)?]),
+            FlipDirection::Model(axis) | FlipDirection::Selection(axis) => {
+                let mut plane = target(selected.clone(), glam::DMat3::IDENTITY)?;
+                if matches!(direction, FlipDirection::Model(_)) {
+                    // Center the visible patch opposite the selection, but keep
+                    // the reflecting plane itself at the world origin.
+                    plane.center *= DVec3::ONE - axis.vector();
+                }
+                Some(vec![plane])
+            }
             FlipDirection::Object(_) if selected.is_empty() => None,
             FlipDirection::Object(_) => selected
                 .iter()
@@ -377,6 +388,11 @@ impl Model {
                     frame
                 },
             )?;
+        }
+        if let FlipDirection::Model(axis) = direction
+            && !next.constraints.is_empty()
+        {
+            next.reflect_partial_dimensions(&self.selection_vertices(selected), axis);
         }
         self.commit_transform(next)
     }

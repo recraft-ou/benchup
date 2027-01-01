@@ -1434,3 +1434,44 @@ fn flip_object_axes_uses_local_bounds_for_an_asymmetric_nested_selection() {
     }
     assert_eq!(model.edit_context, Some(group));
 }
+
+#[test]
+fn flip_world_axes_rejects_a_changed_span_and_keeps_fixed_geometry() {
+    use crate::{Constraint, modeling::FlipDirection};
+    let mut model = Model::default();
+    let stationary = model.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
+    let moving = model
+        .add_edge(DVec3::X * 3., DVec3::X * 3. + DVec3::Y)
+        .unwrap();
+    let limits = [model.edges[&stationary].a, model.edges[&moving].a];
+    let selected = BTreeSet::from([moving]);
+    model.define_length(None, "Span", 2.).unwrap();
+    model
+        .constrain(
+            stationary,
+            Constraint::Overall {
+                axis: 0,
+                variable: "Span".into(),
+                frame: glam::DMat3::IDENTITY,
+                limits,
+                minimum: 0.1,
+                moves: vec![(DVec3::X, vec![limits[1]])],
+            },
+        )
+        .unwrap();
+    let direction = FlipDirection::Model(Axis::X);
+    let before = model.clone();
+    assert!(model.flip_in_direction(&selected, direction).is_err());
+    assert_eq!(model, before);
+
+    let both = BTreeSet::from([stationary, moving]);
+    model.flip_in_direction(&both, direction).unwrap();
+    assert_eq!(model.vertices[&limits[0]].position, -DVec3::X);
+    assert_eq!(model.vertices[&limits[1]].position, -3. * DVec3::X);
+    model
+        .constrain(moving, model.fixed_constraint(moving).unwrap())
+        .unwrap();
+    let fixed = model.clone();
+    assert!(model.flip_in_direction(&both, direction).is_err());
+    assert_eq!(model, fixed);
+}

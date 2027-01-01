@@ -42,11 +42,11 @@ fn quick_flip_menu_mirrors_selected_parts_together_and_respects_locks() {
     h.app.selected = selected.clone();
     let before = h.app.doc.model.clone();
     let menu = part_submenu(&mut h, "Group", "Flip");
-    h.click(flip_row(&menu, "Model axes", "Y axis"));
+    h.click(flip_row(&menu, "World axes", "Y axis"));
     assert_eq!(h.app.selected, selected);
     assert_eq!(h.app.doc.history.undo_label(), Some("Flip Y"));
     assert_eq!(h.app.doc.model.objects[&b].kind, before.objects[&b].kind);
-    for (part, y) in [(a, 3.), (b, 0.), (other, 8.)] {
+    for (part, y) in [(a, 0.), (b, -3.), (other, 8.)] {
         let center = h.app.doc.model.selection_center(&BTreeSet::from([part])).unwrap();
         assert_eq!(center, DVec3::new(1., y, 0.));
     }
