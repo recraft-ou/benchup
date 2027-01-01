@@ -476,7 +476,7 @@ impl Sections<'_> {
     fn view(&mut self, ui: &mut egui::Ui) {
         if self.assembly.is_empty() {
             ui.text_weak(if self.job.parts.is_empty() {
-                tr!("cnc.empty")
+                tr!("empty.cnc_preview")
             } else {
                 tr!("screenshot_dialog.preview_unavailable")
             });
@@ -738,18 +738,20 @@ impl SectionContents<Section> for Sections<'_> {
                         }
                     });
                 }
-                if !visible {
-                    ui.text_weak(if parts.is_empty() {
-                        tr!("cnc.empty")
-                    } else {
-                        tr!("outliner.no_matching_objects")
-                    });
+                if parts.is_empty() {
+                    crate::empty_state::EmptyState::new(tr!("empty.parts"), tr!("cnc.select_hint"))
+                        .fit_content().show(ui);
+                } else if !visible {
+                    ui.text_weak(tr!("outliner.no_matching_objects"));
                 }
             }
             Section::Batch => self.properties(ui),
             Section::Check => {} // Legacy saved layouts. The check now lives in the footer.
             Section::Operations => {
-                let Some(p) = current else { return };
+                let Some(p) = current else {
+                    ui.text_weak(tr!("empty.cnc_operations"));
+                    return;
+                };
                 if self.ws.selected.len() > 1 {
                     ui.text_weak(tr!("design.selected_parts", self.ws.selected.len()));
                     return;

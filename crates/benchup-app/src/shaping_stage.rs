@@ -205,6 +205,11 @@ impl SectionContents<ShapingSection> for BenchUpApp {
         self.inspector
     }
 
+    fn pane_placeholder(&self, section: ShapingSection) -> Option<crate::empty_state::EmptyState<'static>> {
+        (section == ShapingSection::Editor && !self.model_has_list_geometry() && !self.shaping_tool_active())
+            .then(|| crate::empty_state::EmptyState::new(tr!("empty.edges"), tr!("empty.edges_hint")))
+    }
+
     fn footer_list(&self, side: InspectorSide) -> Option<ShapingSection> {
         (side == InspectorSide::Left).then_some(ShapingSection::SharpEdges)
     }
@@ -258,7 +263,13 @@ impl SectionContents<ShapingSection> for BenchUpApp {
         match section {
             ShapingSection::Routes => self.shaping_routes(ui),
             ShapingSection::Outliner => self.outliner_rows(ui, fill_pane, None),
-            ShapingSection::Editor => self.router_contents(ui),
+            ShapingSection::Editor => {
+                if let Some(placeholder) = self.pane_placeholder(section) {
+                    placeholder.show(ui);
+                } else {
+                    self.router_contents(ui);
+                }
+            }
             ShapingSection::History => self.history_contents(ui),
             ShapingSection::CrossSection => self.section_controls(ui),
             ShapingSection::SharpEdges => self.shaping_sharp_edges(ui),

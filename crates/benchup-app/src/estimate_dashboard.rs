@@ -1545,15 +1545,13 @@ impl BenchUpApp {
         reveal: Option<BreakdownCategory>,
     ) {
         if self.breakdown_is_empty() {
-            let empty = p.card(Margin::same(16)).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                crate::empty_state::EmptyState::new(
-                    tr!("time_estimates.no_estimates_yet"),
-                    tr!("time_estimates.draw_or_import_parts_to_estimate_time_and"),
-                )
-                .show(ui);
-            });
-            BreakdownCategory::Materials.reveal(ui, reveal, empty.response.rect);
+            use crate::empty_state::{EmptyState, Illustration};
+            let open = EmptyState::new(tr!("empty.estimate"), tr!("empty.estimate_hint"))
+                .illustrated(Illustration::Estimate)
+                .show_action(ui, tr!("empty.design_action"));
+            if open {
+                self.start_in_parts(ui.ctx());
+            }
             return;
         }
         kpis(ui, p, self.breakdown_kpis(d, curr, totals));
@@ -1561,6 +1559,14 @@ impl BenchUpApp {
         stage_panel(ui, p, d, curr);
         ui.add_space(3.);
         let width = ui.available_width().max(600.);
+        if d.stocks.iter().any(|row| row.price.is_none()) {
+            p.card(Margin::same(12)).show(ui, |ui| {
+                ui.text_label(tr!("empty.price_hint"));
+                if ui.button(tr!("empty.material_action")).clicked() {
+                    self.open_material_settings(ui.ctx());
+                }
+            });
+        }
         material_table(ui, self.doc.display.units, p, d, &mut self.general_settings.stock, reveal, width);
         operations(ui, p, self, d, reveal, width);
         ui.add_space(10.);

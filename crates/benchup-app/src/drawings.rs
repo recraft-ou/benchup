@@ -586,24 +586,9 @@ struct Sections<'a> {
     page: Option<&'a page::Page>,
     review: &'a [String],
 }
-impl SectionContents<Section> for Sections<'_> {
-    fn sidebar_list(&self, section: Section) -> Option<sidebar::SidebarList<Self>> {
-        (section == Section::Sheets).then(|| sidebar::SidebarList::new(
-            section, self.doc.drawings.sheets.len(), |host: &mut Self| sidebar::ListSearch::new(
-                SEARCH_ID, tr!("drawings.search"), &mut host.prefs.sheet_filter,
-            ),
-        ))
-    }
-
-    fn section_header_action(&mut self, ui: &mut egui::Ui, section: Section, rect: Rect) {
-        if section != Section::Sheets {
-            return;
-        }
+impl Sections<'_> {
+    fn sheet_picker(&mut self, ui: &mut egui::Ui, button: egui::Response) {
         let label = tr!("drawings.add");
-        let button = sidebar::header_add_button(ui, rect, "drawings/add", label, false);
-        if !button.enabled() {
-            return;
-        }
         let model = &self.doc.model;
         let set = &mut self.doc.drawings;
         let first_new = set.sheets.len();
@@ -752,6 +737,28 @@ impl SectionContents<Section> for Sections<'_> {
             });
         self.prefs.initialize_sheets(&mut set.sheets[first_new..]);
     }
+}
+
+impl SectionContents<Section> for Sections<'_> {
+    fn sidebar_list(&self, section: Section) -> Option<sidebar::SidebarList<Self>> {
+        (section == Section::Sheets).then(|| sidebar::SidebarList::new(
+            section, self.doc.drawings.sheets.len(), |host: &mut Self| sidebar::ListSearch::new(
+                SEARCH_ID, tr!("drawings.search"), &mut host.prefs.sheet_filter,
+            ),
+        ))
+    }
+
+    fn section_header_action(&mut self, ui: &mut egui::Ui, section: Section, rect: Rect) {
+        if section != Section::Sheets {
+            return;
+        }
+        let label = tr!("drawings.add");
+        let button = sidebar::header_add_button(ui, rect, "drawings/add", label, false);
+        if !button.enabled() {
+            return;
+        }
+        self.sheet_picker(ui, button);
+    }
 
     fn has_footer(&self, side: InspectorSide) -> bool {
         side == InspectorSide::Right
@@ -801,6 +808,11 @@ impl SectionContents<Section> for Sections<'_> {
         let set = &mut self.doc.drawings;
         match section {
             Section::Sheets => {
+                if set.sheets.is_empty() {
+                    crate::empty_state::EmptyState::new(tr!("empty.sheets"), tr!("empty.sheets_hint"))
+                        .show(ui);
+                    return;
+                }
                 let mut remove = None;
                 let query = self.prefs.sheet_filter.trim().to_lowercase();
                 for (i, sheet) in set.sheets.iter_mut().enumerate() {
@@ -2261,18 +2273,24 @@ impl BenchUpApp {
         };
         self.drawings_sidebar
             .show_stage_sidebars(ui, &mut widths, 340., &mut sections);
-        let visible = sections.visible;
-        let export = sections.export;
         [self.left_inspector_width, self.inspector_width] = widths;
-        if self.doc.drawings.sheets.is_empty() {
+        if sections.doc.drawings.sheets.is_empty() {
+            use crate::empty_state::{EmptyState, Illustration};
+            egui::CentralPanel::default().show(ui, |ui| {
+                EmptyState::new(tr!("empty.drawings"), tr!("empty.drawings_hint"))
+                    .illustrated(Illustration::Drawings)
+                    .show_with_actions(ui, 1, |ui| {
+                        let button = crate::modal::primary_button(ui, tr!("drawings.add"), true);
+                        sections.sheet_picker(ui, button);
+                    });
+            });
             self.finish_sheet_edit(&ctx,before,before_index);
             self.drawings.clear_preview();
             self.drawings.thumbnails = SheetThumbnails::default();
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.centered_and_justified(|ui| ui.weak(tr!("drawings.no_sheets")));
-            });
             return;
         }
+        let visible = sections.visible;
+        let export = sections.export;
         if ui.is_enabled() && !ui.ctx().egui_wants_keyboard_input() && !self.project.blocked() {
             let index = &mut self.drawings.preferences.current;
             ctx.input(|i| {
@@ -2349,6 +2367,9 @@ impl BenchUpApp {
         let desk = Surfaces::for_ui(ui).desk;
         let rail_height = if self.doc.display.tool_tooltips || sheet.exploded { 122_f32 } else { 92. };
         let mut added_annotation = None;
+        let mut open_design = false;
+        let needs_model = !self.model_has_list_geometry() && !sheet.blank
+            && sheet.blocks.is_none() && sheet.annotations.is_empty();
         let footer = {
                 let sheets = &self.doc.drawings.sheets;
                 let footer = if sheet.included && sheet.exploded {
@@ -2411,6 +2432,22 @@ impl BenchUpApp {
                     let body = screenshot_dialog::drawing_body_rect(paper, &settings, &page.header_title, page.size);
                     let delta = self.drawings.canvas.show(ui, &response, canvas_keys, body, page,
                         &mut self.doc.drawings.sheets[index], prefs, units, &mut self.drawings.editor);
+                    if tool == DrawingTool::Select && (needs_model || page.blocks.is_empty()) {
+                        use crate::empty_state::{EmptyState, Illustration};
+                        let area = body.intersect(canvas);
+                        if area.width() >= 210. && area.height() >= 175. {
+                            let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                            panel.set_clip_rect(ui.clip_rect().intersect(area));
+                            if needs_model {
+                                open_design = EmptyState::new(tr!("empty.drawings_model"), tr!("drawings.no_parts"))
+                                    .illustrated(Illustration::Drawings)
+                                    .show_action(&mut panel, tr!("empty.design_action"));
+                            } else {
+                                self.drawings.canvas.blank_sheet(&mut panel, page,
+                                    &mut self.doc.drawings.sheets[index], prefs);
+                            }
+                        }
+                    }
                     if (tool == DrawingTool::Angle || (editing && !matches!(tool, DrawingTool::Select | DrawingTool::PartIndicator))) && let Some(source) = &self.drawings.source {
                         if response.secondary_clicked() {
                             self.drawings.editor.cancel();
@@ -2441,6 +2478,9 @@ impl BenchUpApp {
             }
         }
         self.finish_sheet_edit(&ctx,before,before_index);
+        if open_design {
+            self.start_in_parts(&ctx);
+        }
     }
 
     fn finish_sheet_edit(&mut self,ctx:&egui::Context,before:DrawingSet,index:usize) {
@@ -2595,6 +2635,14 @@ impl BenchUpApp {
     }
 }
 
+#[cfg(test)]
+pub(super) fn assembly_set() -> DrawingSet {
+    DrawingSet {
+        sheets: vec![DrawingSheet::default()],
+        ..Default::default()
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
@@ -2634,7 +2682,7 @@ mod tests {
                 "missing {expected}, found {:?}", bores.values().map(|b| b.settings.diameter).collect::<Vec<_>>());
         }
         let scene = Scene::new("Pocket screws".into(), Default::default(), model);
-        let mut set = DrawingSet::default();
+        let mut set = assembly_set();
         set.sheets[0].blocks = Some(vec![DrawingBlock {
             id: 1, frame: [0., 0., 1., 1.],
             content: DrawingContent::View { orientation: 1, scale: None, back_edges: None,
@@ -3076,7 +3124,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         let mut doc = Document::default();
-        doc.drawings.sheets.push(Default::default());
+        doc.drawings.sheets = vec![DrawingSheet::default(); 2];
         let mut prefs = Preferences { zoom: 125., ..Default::default() };
         let mut heights = Vec::new();
         for _ in 0..3 {
@@ -3179,7 +3227,7 @@ mod tests {
         let checkpoint = serde_json::to_value(doc.checkpoint(&doc.model, &doc.history)).unwrap();
         assert_eq!(checkpoint["metadata"]["drawings"]["designer"], "Léa");
         assert_eq!(
-            checkpoint["metadata"]["drawings"]["sheets"][1],
+            checkpoint["metadata"]["drawings"]["sheets"][0],
             serde_json::to_value(&sheet).unwrap()
         );
         let legacy = {
@@ -3192,7 +3240,7 @@ mod tests {
             DrawingSet::default()
         );
         let scene = Scene::new(doc.name.clone(), doc.display.clone(), doc.model.clone());
-        let (isolated, _) = scene.capture_sheet(&doc.drawings, 1, doc.display.units).unwrap();
+        let (isolated, _) = scene.capture_sheet(&doc.drawings, 0, doc.display.units).unwrap();
         assert_eq!(isolated.model.edges.len(), 1);
         assert!(isolated.model.dimensions.is_empty());
         assert!(doc.model.dimensions.is_empty());

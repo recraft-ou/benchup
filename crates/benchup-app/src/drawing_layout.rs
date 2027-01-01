@@ -1731,7 +1731,7 @@ mod tests {
             length: benchup_core::LengthUnit::Millimeters,
             ..Default::default()
         };
-        doc.drawings = DrawingSet::default();
+        doc.drawings = assembly_set();
         doc.drawings.sheets[0].blocks = Some(vec![DrawingBlock {
             id: 13,
             frame: [0., 0., 1., 1.],

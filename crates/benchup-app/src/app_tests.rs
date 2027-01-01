@@ -595,6 +595,12 @@ impl Harness {
         Self::with_textures(None)
     }
 
+    fn with_assembly_sheet() -> Self {
+        let mut h = Self::new();
+        h.app.doc.drawings = drawings::assembly_set();
+        h
+    }
+
     fn with_textures(textures: Option<egui::TexturesDelta>) -> Self {
         let ctx = egui::Context::default();
         // egui reports the host platform by default, which makes Ctrl/Option
@@ -1033,7 +1039,76 @@ fn choosing_a_theme_in_settings_recolors_only_its_mode_from_the_next_frame() {
 }
 
 #[test]
-fn planning_tabs_require_a_part_in_both_full_and_compact_layouts() {
+fn illustrated_empty_workspace_actions_preserve_the_project() {
+    for (section, heading) in [
+        (MainSection::Design, tr!("empty.design")),
+        (MainSection::Joinery, tr!("empty.joinery")),
+        (MainSection::Shaping, tr!("empty.shaping")),
+        (MainSection::Assembly, tr!("empty.hardware")),
+        (MainSection::Estimate, tr!("empty.estimate")),
+        (MainSection::Drawings, tr!("empty.drawings_model")),
+        (MainSection::Cnc, tr!("cnc.empty")),
+    ] {
+        let mut h = Harness::new();
+        if section == MainSection::Drawings {
+            h.app.doc.drawings.sheets.push(Default::default());
+        }
+        h.app.switch_main_section(section, &h.ctx);
+        h.frame(vec![], egui::Modifiers::NONE);
+        let frame = h.frame(vec![], egui::Modifiers::NONE);
+        let draw = section == MainSection::Design;
+        let label = if draw { tr!("app.draw_rectangle") } else { tr!("empty.design_action") };
+        if section == MainSection::Shaping {
+            assert!(text_position(&frame, tr!("empty.edges")).x > h.app.viewport.right());
+        }
+        let button = text_position(&frame, label);
+        assert!(text_position(&frame, heading).y < button.y, "{section:?}");
+        h.click(button);
+        assert_eq!(h.app.main_section, MainSection::Design, "{section:?}");
+        if draw {
+            assert_eq!(h.app.tool, Tool::Rectangle);
+            let after = h.frame(vec![], egui::Modifiers::NONE);
+            assert!(find_text_position(&after, heading).is_none());
+        }
+        assert!(!h.app.project.modified, "{section:?}");
+    }
+}
+
+#[test]
+fn illustrated_empty_drawings_wait_for_the_first_sheet() {
+    let mut h = Harness::new();
+    h.app.switch_main_section(MainSection::Drawings, &h.ctx);
+    h.frame(vec![], egui::Modifiers::NONE);
+    let frame = h.frame(vec![], egui::Modifiers::NONE);
+    text_position(&frame, tr!("empty.drawings"));
+    text_position(&frame, tr!("drawings.add"));
+    assert!(h.app.doc.drawings.sheets.is_empty());
+    assert!(!h.app.project.modified);
+}
+
+#[test]
+fn illustrated_empty_sheet_and_first_view_use_drawing_history() {
+    let mut h = Harness::new();
+    ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::ONE);
+    h.app.switch_main_section(MainSection::Drawings, &h.ctx);
+    for label in [tr!("drawings.add"), tr!("drawings.blank"), tr!("empty.add_view"), crate::screenshots::view_labels()[1]] {
+        h.frame(vec![], egui::Modifiers::NONE);
+        let frame = h.frame(vec![], egui::Modifiers::NONE);
+        if label == tr!("drawings.add") {
+            text_position(&frame, tr!("empty.sheets"));
+        }
+        h.click(text_position(&frame, label));
+    }
+    assert_eq!(h.app.doc.drawings.sheets.len(), 1);
+    assert_eq!(h.app.doc.drawings.sheets[0].blocks.as_ref().unwrap().len(), 1);
+    h.app.undo_drawing(&h.ctx, false);
+    assert!(h.app.doc.drawings.sheets[0].blocks.as_ref().unwrap().is_empty());
+    h.app.undo_drawing(&h.ctx, false);
+    assert!(h.app.doc.drawings.sheets.is_empty());
+}
+
+#[test]
+fn illustrated_empty_tabs_open_in_full_and_compact_layouts() {
     for width in [1440., 800.] {
         let mut h = Harness::new();
         h.size.x = width;
@@ -1049,20 +1124,12 @@ fn planning_tabs_require_a_part_in_both_full_and_compact_layouts() {
             let (_, node) = nodes.iter().find(|(_, node)| {
                 node.label() == Some(section.label()) && node.bounds().is_some_and(|r| r.y1 <= 64.)
             }).unwrap_or_else(|| panic!("Missing {section:?} at {width}"));
-            let planning = MainSection::PLANNING.contains(&section);
-            assert_eq!(node.is_disabled(), planning, "{section:?} at {width}");
+            assert!(!node.is_disabled(), "{section:?} at {width}");
             let bounds = node.bounds().unwrap();
             assert!(bounds.x0 >= previous_right, "{section:?} out of order at {width}");
             previous_right = bounds.x1;
             h.click(egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, 32.));
-            assert_eq!(
-                h.app.main_section,
-                if planning {
-                    MainSection::Assembly
-                } else {
-                    section
-                }
-            );
+            assert_eq!(h.app.main_section, section);
         }
         crate::test_ui::add_part(&mut h.app.doc.model);
         let frame = h.frame(vec![], egui::Modifiers::NONE);
@@ -1075,28 +1142,25 @@ fn planning_tabs_require_a_part_in_both_full_and_compact_layouts() {
 }
 
 #[test]
-fn planning_tabs_ignore_loose_geometry_and_use_all_project_parts() {
+fn illustrated_empty_planning_keeps_geometry_and_local_history() {
     let mut h = Harness::new();
-    let model = &mut h.app.doc.model;
-    model.add_guide(DVec3::ZERO, Some(DVec3::Y)).unwrap();
+    h.app.doc.model.add_guide(DVec3::ZERO, Some(DVec3::Y)).unwrap();
     h.app.prepare_cut_report(CutReport::CuttingPlan, &h.ctx);
-    assert_eq!(h.app.main_section, MainSection::Design);
+    assert_eq!(h.app.main_section, MainSection::CutList);
+    h.app.switch_main_section(MainSection::Design, &h.ctx);
     properties_outline(&mut h.app.doc.model, &[DVec3::ZERO, DVec3::X, DVec3::Y]);
-    assert!(!h.app.doc.model.faces.is_empty());
-    h.app.selected.insert(*h.app.doc.model.faces.keys().next().unwrap());
+    let face = *h.app.doc.model.faces.keys().next().unwrap();
+    h.app.selected.insert(face);
     for section in MainSection::PLANNING {
-        assert!(!h.app.switch_section_selection(section, true, &h.ctx));
         h.app.switch_main_section(section, &h.ctx);
-        assert_eq!(h.app.main_section, MainSection::Design);
+        assert_eq!(h.app.main_section, section);
     }
-    assert_eq!(h.app.selected.len(), 1);
+    h.app.switch_main_section(MainSection::Design, &h.ctx);
+    assert!(h.app.selected.contains(&face));
     let part = crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.outliner_filter = "no matches".into();
     h.app.parts_grouping = PartsGrouping::Tags;
     h.app.selected.clear();
-    h.app.doc.model.edit_context = Some(part);
-    assert!(h.app.section_available(MainSection::Drawings));
-    h.app.doc.model.edit_context = None;
     h.app.doc.model.hidden.insert(part);
     for section in MainSection::PLANNING {
         h.app.switch_main_section(section, &h.ctx);
@@ -1106,11 +1170,11 @@ fn planning_tabs_ignore_loose_geometry_and_use_all_project_parts() {
     h.app.selected.insert(part);
     h.app.erase_selected(&h.ctx);
     assert!(h.app.doc.model.objects.is_empty());
-    assert_eq!(h.app.main_section, MainSection::Design);
-    assert!(!h.app.section_available(MainSection::Drawings));
+    assert_eq!(h.app.main_section, MainSection::Cnc);
     // Both workspaces have local undo stacks. Only explicit model history
-    // navigation should replay the deletion and return the user to Design.
+    // navigation should replay the deletion while keeping the current stage.
     for section in [MainSection::Drawings, MainSection::Cnc] {
+        h.app.switch_main_section(MainSection::Design, &h.ctx);
         h.app.undo(&h.ctx, false);
         assert_eq!(h.app.main_section, MainSection::Design);
         h.app.switch_main_section(section, &h.ctx);
@@ -1121,7 +1185,7 @@ fn planning_tabs_ignore_loose_geometry_and_use_all_project_parts() {
         assert!(h.app.doc.model.objects.contains_key(&part));
         h.app.navigate_history(&h.ctx, position + 1);
         assert!(h.app.doc.model.objects.is_empty());
-        assert_eq!(h.app.main_section, MainSection::Design);
+        assert_eq!(h.app.main_section, section);
     }
 }
 
@@ -1229,7 +1293,7 @@ fn app_bar_separates_numbered_workspaces_from_report_buttons() {
                 h.key(Key::L);
                 assert_eq!(h.app.tool, tool);
                 let content = h.frame(vec![], egui::Modifiers::NONE);
-                text_position(&content, tr!("cutting_view.lead"));
+                text_position(&content, tr!("cutting_view.empty_title"));
                 text_position(&content, tr!("common.export_pdf"));
                 let rotation = h.app.project.cutting_plan_layout.allow_rotation;
                 h.click(text_position(&content, tr!("projects.allow_rotating_pieces_90_degrees")));
@@ -1254,7 +1318,7 @@ fn app_bar_separates_numbered_workspaces_from_report_buttons() {
 
 #[test]
 fn drawings_preview_bar_navigates_and_zooms_without_editing_sheets() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     h.app.doc.name = "Desk".into();
@@ -1318,7 +1382,7 @@ fn drawing_submenu(h: &mut Harness, menu: &egui::FullOutput, title: &str) -> egu
 
 #[test]
 fn drawings_general_tolerance_sidebar_edits_the_drawing_set_and_supports_undo() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     h.size = egui::vec2(1540., 1350.);
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
@@ -1344,7 +1408,7 @@ fn drawings_general_tolerance_sidebar_edits_the_drawing_set_and_supports_undo() 
 
 #[test]
 fn drawings_annotation_tools_are_directly_available_without_sheet_edits() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     let original = h.app.doc.drawings.clone();
@@ -1363,7 +1427,7 @@ fn drawings_annotation_tools_are_directly_available_without_sheet_edits() {
     assert_eq!(original, h.app.doc.drawings);
     assert!(!h.app.project.modified);
 
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
     h.app.main_section = MainSection::Drawings;
     let original = h.app.doc.drawings.clone();
@@ -1389,7 +1453,7 @@ fn drawings_annotation_tools_are_directly_available_without_sheet_edits() {
 
 #[test]
 fn drawings_wheel_pans_and_ctrl_zooms_only_the_sheet() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     let original = h.app.doc.drawings.clone();
@@ -1428,7 +1492,7 @@ fn drawings_wheel_pans_and_ctrl_zooms_only_the_sheet() {
 #[test]
 fn drawings_blank_sheet_inserts_views_and_sections_from_submenus() {
     use benchup_core::document::DrawingContent;
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     h.app.doc.drawings.sheets[0].blank = true;
@@ -1479,7 +1543,7 @@ fn drawings_blank_sheet_inserts_views_and_sections_from_submenus() {
 #[test]
 fn drawings_view_scale_menu_edits_only_the_target_view() {
     use benchup_core::document::DrawingContent;
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     h.app.doc.drawings.sheets[0].scale = Some(20);
@@ -1546,7 +1610,7 @@ fn open_add_sheet_menu(h: &mut Harness) -> egui::FullOutput {
 
 #[test]
 fn drawings_add_configure_and_remove_a_part_sheet() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     let edge = h.app.doc.model.add_edge(DVec3::ZERO,DVec3::X).unwrap();
     h.app.doc.model.make_object(&BTreeSet::from([edge]), false, "Walnut stile").unwrap();
     h.app.main_section = MainSection::Drawings;
@@ -1581,7 +1645,7 @@ fn drawings_add_configure_and_remove_a_part_sheet() {
 
 #[test]
 fn drawings_add_menu_preserves_the_selected_cut_list_mark_in_the_sheet_title() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     let model = &mut h.app.doc.model;
     let rail = ui_solid_box(model, DVec3::ZERO, DVec3::new(0.5, 0.1, 0.04));
     let leg = ui_solid_box(model, DVec3::Y, DVec3::new(0.7, 1.1, 0.04));
@@ -1623,7 +1687,7 @@ fn drawings_add_menu_preserves_the_selected_cut_list_mark_in_the_sheet_title() {
 
 #[test]
 fn drawings_add_menu_disables_existing_sheet_sources() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     h.size.y = 1100.;
     let part = crate::test_ui::add_part(&mut h.app.doc.model);
     let edge = h.app.doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
@@ -2594,7 +2658,7 @@ fn shaping_route_hover_highlights_only_its_profile_without_replacing_the_active_
 
 #[test]
 fn drawings_sheet_title_inclusion_and_trash_are_independent() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     for title in ["Rear assembly", "Side assembly"] {
@@ -2624,7 +2688,7 @@ fn drawings_sheet_title_inclusion_and_trash_are_independent() {
 
 #[test]
 fn drawings_sheet_context_menu_edits_the_clicked_card_and_supports_undo() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     h.size.y = 1050.;
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
@@ -2676,7 +2740,7 @@ fn drawings_sheet_context_menu_edits_the_clicked_card_and_supports_undo() {
 
 #[test]
 fn drawings_export_menu_waits_for_a_choice_and_can_be_dismissed() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     h.app.doc.drawings.sheets[0].included = false;
@@ -2698,7 +2762,7 @@ fn drawings_export_menu_waits_for_a_choice_and_can_be_dismissed() {
 
 #[test]
 fn drawings_remove_assembly_save_empty_set_and_add_again() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.doc.drawings.sheets.push(benchup_core::DrawingSheet {
         title: "Rear assembly".into(),
@@ -4937,6 +5001,16 @@ fn gpu_renders_empty_and_modeled_workspace() {
 }
 
 #[test]
+#[ignore = "Requires a GPU adapter; writes target/qa/empty-*.png for visual inspection"]
+fn gpu_renders_illustrated_empty_stages() {
+    let state = gpu_test_state();
+    for stage in MainSection::NUMBERED.into_iter().chain(MainSection::PLANNING) {
+        let name = format!("empty-{stage:?}");
+        render_snapshots(state.clone(), false, Some(&name));
+    }
+}
+
+#[test]
 #[ignore = "Requires a GPU adapter; renders and compares every display setting independently"]
 fn gpu_renders_individual_display_options() {
     render_snapshots(gpu_test_state(), true, None);
@@ -5387,6 +5461,17 @@ fn render_snapshots(state: eframe::egui_wgpu::RenderState, audit: bool, only: Op
         let snapshot = snapshot.as_str();
         if audit {
             app = feature_audit::render_workspace(snapshot);
+        }
+        if let Some(section) = MainSection::NUMBERED.into_iter().chain(MainSection::PLANNING)
+            .find(|s| snapshot == format!("empty-{s:?}"))
+        {
+            if section == MainSection::Drawings {
+                app.doc.drawings.sheets.clear();
+            } else if section == MainSection::CutList {
+                properties_outline(&mut app.doc.model,
+                    &[DVec3::ZERO, DVec3::X, DVec3::X + DVec3::Y, DVec3::Y]);
+            }
+            app.switch_main_section(section, &ctx);
         }
         if snapshot.starts_with("edges-") {
             let mut doc = crate::project_files::decode(include_bytes!("../../../assets/start/side-table.bup")).unwrap();
@@ -13838,11 +13923,9 @@ fn cnc_from_cut_list_preserves_selection_and_refreshes_the_report() {
     h.app.cnc_selection = true;
     let _ = h.frame(vec![], egui::Modifiers::NONE);
     let output = h.frame(vec![], egui::Modifiers::NONE);
-    let button = output.shapes.iter().find_map(|shape| match &shape.shape {
-        egui::Shape::Text(t) if t.pos.y > 64. && t.galley.text() == tr!("cnc.title") =>
-            Some(t.pos + t.galley.size() * 0.5),
-        _ => None,
-    }).unwrap();
+    assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(t) if t.pos.y > 64. && t.galley.text() == tr!("cnc.title"))));
+    let button = accessible_control_position(&mut h, MainSection::Cnc.label());
     h.click(button);
     assert_eq!(h.app.main_section, MainSection::Cnc);
     assert_eq!(h.app.selected, BTreeSet::from([part]));
@@ -13862,7 +13945,11 @@ fn cnc_from_cut_list_preserves_selection_and_refreshes_the_report() {
     assert!(!missing_material(&assigned));
     h.app.selected.clear();
     let empty = h.frame(vec![], egui::Modifiers::NONE);
-    text_position(&empty, tr!("cnc.empty"));
+    text_position(&empty, tr!("empty.cnc_selection"));
+    h.click(text_position(&empty, tr!("cutting_view.show_project")));
+    assert!(!h.app.cnc_selection);
+    let all = h.frame(vec![], egui::Modifiers::NONE);
+    assert!(find_text_position(&all, tr!("empty.cnc_selection")).is_none());
 }
 
 #[test]

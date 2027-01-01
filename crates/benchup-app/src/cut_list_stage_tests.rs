@@ -394,7 +394,7 @@ fn fractional_kerf_and_cut_allowance_use_their_original_storage_units() {
 }
 
 #[test]
-fn empty_cut_list_warns_in_both_sections_for_the_current_scope() {
+fn empty_cut_list_explains_the_scope_without_warning_cards_or_exports() {
     for selection in [false, true] {
         let (mut app, bench) = app_with_bench();
         if selection {
@@ -407,19 +407,149 @@ fn empty_cut_list_warns_in_both_sections_for_the_current_scope() {
         }
         let mut stage = Stage::new(app);
         let output = stage.frame(vec![]);
-        let stock = find_text(&output, tr!("cutting_view.no_stock")).unwrap();
-        let summary = find_text(&output, if selection {
-            tr!("cutting_view.no_selection_summary")
+        for text in [
+            tr!("cutting_view.no_stock"), tr!("cutting_view.no_summary"),
+            tr!("cutting_view.no_selection_summary"), tr!("cutting_view.lead"),
+        ] {
+            assert!(find_text(&output, text).is_none(), "{text}");
+        }
+        assert!(texts(&output, tr!("cnc.title")).iter().all(|p| p.y < 64.));
+        let (stock, title) = if selection {
+            (tr!("cutting_view.awaiting_plan"), tr!("cutting_view.selection_title"))
         } else {
-            tr!("cutting_view.no_summary")
-        }).unwrap();
+            (tr!("cutting_view.material_needed"), tr!("cutting_view.material_title"))
+        };
+        assert!(find_text(&output, title).is_some());
+        let stock = find_text(&output, stock).unwrap();
+        let summary = find_text(&output, tr!("cutting_view.net_area")).unwrap();
         let header = |label: &str| find_text(&output, &label.to_uppercase()).unwrap().y;
         assert!(header(tr!("cutting_view.stock_to_buy")) < stock.y);
         assert!(stock.y < header(tr!("cutting_view.summary")));
         assert!(header(tr!("cutting_view.summary")) < summary.y);
         assert!(summary.y < header(tr!("cutting_view.layout_options")));
+        assert!(texts(&output, "—").len() >= 3);
+        for label in [tr!("common.labels"), tr!("common.export_pdf")] {
+            stage.click(find_text(&output, label).unwrap(), egui::Modifiers::NONE);
+            assert!(!stage.app.project.blocked());
+        }
+        if selection {
+            stage.click_label(tr!("cutting_view.show_project"));
+            assert_eq!(stage.app.project.cutting_plan_selection_preference, Some(false));
+            assert_eq!(stage.app.selected, BTreeSet::from([bench.top]));
+            stage.wait_for(tr!("cutting_view.lead"));
+        }
         assert!(!stage.app.project.modified);
     }
+}
+
+impl Stage {
+    fn wait_for(&mut self, label: &str) -> Pos2 {
+        for _ in 0..200 {
+            if let Some(pos) = find_text(&self.frame(vec![]), label) {
+                return pos;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("missing {label}");
+    }
+
+    fn click_label(&mut self, label: &str) {
+        let position = self.wait_for(label);
+        self.click(position, egui::Modifiers::NONE);
+    }
+}
+
+#[test]
+fn creating_and_assigning_stock_from_the_empty_report_is_undoable() {
+    let mut app = BenchUpApp::with_document(Document::default(), None, true);
+    let oak = benchup_core::MaterialId::new_v4();
+    app.doc.model.stock_materials.insert(oak, material());
+    let mut stage = Stage::new(app);
+    stage.click_label(tr!("cutting_view.create_part"));
+    stage.click_label(tr!("common.cancel"));
+    assert!(stage.app.doc.model.objects.is_empty());
+    assert!(!stage.app.project.modified);
+    stage.click_label(tr!("cutting_view.create_part"));
+    stage.click_label(tr!("common.create"));
+    assert_eq!(stage.app.doc.model.objects.len(), 1);
+    let id = *stage.app.selected.first().unwrap();
+    let label = selection_toolbar::material_label(&material(), stage.app.doc.display.units);
+    stage.click_label(tr!("cutting_view.choose_material"));
+    stage.click_label(&label);
+    stage.click_label(tr!("app.assign_stock_material"));
+    stage.wait_for(tr!("cutting_view.lead"));
+    assert_eq!(stage.app.doc.model.objects[&id].stock_material_id, Some(oak));
+    assert_eq!(stage.app.main_section, MainSection::CutList);
+    stage.app.undo(&stage.ctx, false);
+    assert!(stage.app.doc.model.objects[&id].stock_material_id.is_none());
+    stage.app.undo(&stage.ctx, false);
+    assert!(stage.app.doc.model.objects.is_empty());
+}
+
+#[test]
+fn set_thickness_extrudes_the_existing_loose_or_grouped_rectangle() {
+    for grouped in [false, true] {
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let model = &mut app.doc.model;
+        let corners = [DVec3::ZERO, DVec3::X, DVec3::X + DVec3::Y, DVec3::Y];
+        for i in 0..4 {
+            model.add_edge(corners[i], corners[(i + 1) % 4]).unwrap();
+        }
+        let selected = if grouped {
+            model.make_object(&model.root_entities(), false, "Panel").unwrap()
+        } else {
+            *model.faces.keys().next().unwrap()
+        };
+        app.selected.insert(selected);
+        let mut stage = Stage::new(app);
+        stage.click_label(tr!("cutting_view.set_thickness"));
+        stage.click_label(tr!("tools.push_pull"));
+        stage.wait_for(tr!("cutting_view.material_title"));
+        let model = &stage.app.doc.model;
+        assert_eq!(model.objects.len(), 1);
+        assert_eq!(model.faces.len(), 6);
+        let id = *model.objects.keys().next().unwrap();
+        if grouped { assert_eq!(id, selected); }
+        assert_eq!(stage.app.cut_scope(), &BTreeSet::from([id]));
+        stage.app.undo(&stage.ctx, false);
+        assert_eq!(stage.app.doc.model.faces.len(), 1);
+        assert!(stage.app.doc.model.contains_entity(&selected));
+    }
+}
+
+#[test]
+fn reveal_only_restores_the_hidden_parts_path_and_is_undoable() {
+    let mut app = BenchUpApp::with_document(Document::default(), None, true);
+    let model = &mut app.doc.model;
+    let board = add_board(model, DVec3::new(0.9, 0.35, 0.02), DVec3::ZERO, "Top");
+    let group = model.make_object(&BTreeSet::from([board]), false, "Frame").unwrap();
+    let top = *model.objects[&group].entities.first().unwrap();
+    let other = add_board(model, DVec3::new(0.7, 0.25, 0.02), DVec3::Z, "Shelf");
+    let tag = model.add_tag("Frame stock").unwrap();
+    model.assign_tag(&BTreeSet::from([group]), Some(tag)).unwrap();
+    model.tags.get_mut(&tag).unwrap().visible = false;
+    model.hidden.extend([top, other]);
+    let mut stage = Stage::new(app);
+    stage.click_label(tr!("cutting_view.show_part"));
+    stage.wait_for(tr!("cutting_view.lead"));
+    assert!(!stage.app.doc.model.is_hidden(top));
+    assert!(stage.app.doc.model.is_hidden(other));
+    stage.app.undo(&stage.ctx, false);
+    assert!(!stage.app.doc.model.tags[&tag].visible);
+    assert!(stage.app.doc.model.hidden.contains(&top));
+}
+
+#[test]
+fn failed_calculation_offers_retry_instead_of_a_model_edit() {
+    let (mut app, _) = app_with_bench();
+    app.project.cutting_plan_layout.sheet_width_mm = 0.;
+    let mut stage = Stage::new(app);
+    stage.wait_for(tr!("cutting_view.failed_title"));
+    stage.click_label(tr!("cutting_view.retry"));
+    assert!(!stage.app.project.modified);
+    stage.app.project.cutting_plan_layout = LayoutSettings::default();
+    stage.wait_for(tr!("cutting_view.lead"));
+    assert!(stage.app.doc.history.undo_label().is_none());
 }
 
 #[test]
@@ -894,13 +1024,17 @@ fn layout_options_use_the_shared_scope_control_and_one_value_column() {
     stage.click(whole, egui::Modifiers::NONE);
     assert!(!stage.app.cut_report_selection());
     assert_eq!(stage.app.project.cutting_plan_selection_preference, Some(false));
+    // Repacking changes the height of the sections above the scope control.
+    stage.wait_for(tr!("cutting_view.lead"));
     let output = stage.frame(vec![]);
     stage.click(in_right(&output, tr!("estimate_stage.scope_selection")), egui::Modifiers::NONE);
     assert_eq!(stage.app.project.cutting_plan_selection_preference, Some(true));
     assert!(!stage.app.project.modified);
 
-    // Labels share one column and values another, as in Design's sections.
+    // Compare positions from the same completed layout.
+    stage.wait_for(tr!("cutting_view.lead"));
     let output = stage.frame(vec![]);
+    let whole = in_right(&output, tr!("estimate_stage.scope_whole"));
     let labels = [
         tr!("cutting_view.cut_allowance"),
         tr!("projects.saw_kerf_cut_width"),

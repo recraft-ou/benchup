@@ -641,7 +641,7 @@ mod tests {
             ..Default::default()
         };
         let mut set = DrawingSet::default();
-        set.sheets[0] = serde_json::from_value(serde_json::json!({"object": a})).unwrap();
+        set.sheets.push(serde_json::from_value(serde_json::json!({"object": a})).unwrap());
         assert!(set.sheets[0].machining.joinery && set.sheets[0].machining.shaping);
         for (joinery, shaping) in [(false, false), (true, false), (false, true), (true, true)] {
             set.sheets[0].machining = DrawingMachining { joinery, shaping };

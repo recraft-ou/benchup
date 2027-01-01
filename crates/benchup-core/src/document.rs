@@ -979,7 +979,7 @@ impl Default for DrawingMachining {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DrawingSet {
     pub sheets: Vec<DrawingSheet>,
@@ -988,17 +988,6 @@ pub struct DrawingSet {
     pub designer: String,
     pub client: String,
     pub revision: String,
-}
-impl Default for DrawingSet {
-    fn default() -> Self {
-        Self {
-            sheets: vec![DrawingSheet::default()],
-            tolerances: DrawingTolerances::default(),
-            designer: String::new(),
-            client: String::new(),
-            revision: String::new(),
-        }
-    }
 }
 
 /// The viewport controls that follow a modeling stage. Units, snapping and

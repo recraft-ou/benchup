@@ -161,6 +161,9 @@ fn sheets(plan: &Plan, show: Option<usize>, area: Rect) -> (Vec<(usize, Rect)>, 
 
 impl Sections<'_> {
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
+        if self.job.parts.is_empty() && self.ws.plan.sheets.is_empty() {
+            return;
+        }
         let units = self.app.doc.display.units;
         let prefs = &mut self.app.cnc_options;
         let w = &mut self.ws;
@@ -468,21 +471,20 @@ impl Sections<'_> {
         }
         let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
         if self.job.parts.is_empty() {
-            painter.text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                tr!("cnc.empty"),
-                semibold(16.),
-                pal.ink,
-            );
-            if self.selection {
-                painter.text(
-                    area.center() + vec2(0., 25.),
-                    Align2::CENTER_CENTER,
-                    tr!("cnc.select_hint"),
-                    medium(12.),
-                    pal.muted,
-                );
+            use crate::empty_state::{EmptyState, Illustration};
+            let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
+            if self.selection && !self.app.doc.model.objects.is_empty() {
+                if EmptyState::new(tr!("empty.cnc_selection"), tr!("cutting_view.selection_hint"))
+                    .illustrated(Illustration::Cnc)
+                    .show_action(&mut panel, tr!("cutting_view.show_project"))
+                {
+                    self.selection = false;
+                }
+            } else if EmptyState::new(tr!("cnc.empty"), tr!("empty.cnc_hint"))
+                .illustrated(Illustration::Cnc)
+                .show_action(&mut panel, tr!("empty.design_action"))
+            {
+                self.app.start_in_parts(ui.ctx());
             }
             return;
         }
@@ -500,13 +502,17 @@ impl Sections<'_> {
         let (mut boxes, scale, fit) =
             sheets(&self.ws.plan, self.ws.single.then_some(self.ws.sheet), area);
         if boxes.is_empty() {
-            painter.text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                tr!("cnc.no_sheet"),
-                medium(13.),
-                pal.muted,
-            );
+            use crate::empty_state::{EmptyState, Illustration};
+            let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(area));
+            if EmptyState::new(tr!("empty.cnc_sheet"), tr!("empty.cnc_sheet_hint"))
+                .illustrated(Illustration::Cnc)
+                .show_action(&mut panel, tr!("cnc.add"))
+                && let Some(part) = self.job.parts.get(self.active)
+            {
+                self.ws.dialog = Some(Dialog::Add(part.blank()));
+            }
+            self.tools(ui, viewport, compact);
+            return;
         }
         let response = ui.interact(
             area,

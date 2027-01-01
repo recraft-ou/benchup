@@ -772,6 +772,44 @@ impl Canvas {
         menu_group(ui, "view", content_label(&block.content));
     }
 
+    pub(super) fn blank_sheet(&mut self, ui: &mut egui::Ui, page: &Page,
+        sheet: &mut DrawingSheet, prefs: &mut Preferences) {
+        use crate::empty_state::{EmptyState, Illustration};
+        EmptyState::new(tr!("empty.blank"), tr!("empty.blank_hint"))
+            .illustrated(Illustration::Blank)
+            .show_with_actions(ui, 1, |ui| {
+                let button = crate::modal::primary_button(ui, tr!("empty.add_view"), true);
+                egui::Popup::menu(&button).show(|ui| {
+                    if let Some(orientation) = orientations(ui, None, sheet.exploded) {
+                        let content = DrawingContent::View {
+                            orientation, scale: None, back_edges: None, dimensions: Default::default(),
+                        };
+                        self.insert_content(sheet, page, prefs, (page.size * 0.5).to_pos2(), content);
+                    }
+                });
+            });
+    }
+
+    fn insert_content(&mut self, sheet: &mut DrawingSheet, page: &Page, prefs: &mut Preferences,
+        at: Pos2, content: DrawingContent) {
+        if matches!(content, DrawingContent::View { orientation: 8, .. }) {
+            sheet.section.get_or_insert_with(Default::default);
+        }
+        let rect = insertion_rect(&content, at, page.size, prefs.grid_step());
+        let blocks = sheet.blocks.get_or_insert_with(|| page.blocks.clone());
+        let id = (13..)
+            .find(|&id| blocks.iter().all(|b| b.id != id))
+            .unwrap();
+        blocks.push(DrawingBlock {
+            id,
+            frame: page::normalized(rect, page.size),
+            content,
+        });
+        self.selected = Some(id);
+        self.selected_label = None;
+        prefs.drawing_tool = DrawingTool::Select;
+    }
+
     fn sheet_menu(
         &mut self,
         ui: &mut egui::Ui,
@@ -919,22 +957,7 @@ impl Canvas {
             }
         }
         if let Some(content) = insert {
-            if matches!(content, DrawingContent::View { orientation: 8, .. }) {
-                sheet.section.get_or_insert_with(Default::default);
-            }
-            let rect = insertion_rect(&content, at, page.size, prefs.grid_step());
-            let blocks = sheet.blocks.get_or_insert_with(|| page.blocks.clone());
-            let id = (13..)
-                .find(|&id| blocks.iter().all(|b| b.id != id))
-                .unwrap();
-            blocks.push(DrawingBlock {
-                id,
-                frame: page::normalized(rect, page.size),
-                content,
-            });
-            self.selected = Some(id);
-            self.selected_label = None;
-            prefs.drawing_tool = DrawingTool::Select;
+            self.insert_content(sheet, page, prefs, at, content);
             ui.close();
         }
     }
@@ -1619,7 +1642,7 @@ mod tests {
 
     #[test]
     fn drawings_template_spacing_is_frozen_and_legacy_frames_are_unchanged() {
-        let mut set = DrawingSet::default();
+        let mut set = assembly_set();
         let mut prefs = Preferences {
             grid_mm: 7.,
             grid_snap: false,
@@ -1680,7 +1703,7 @@ mod tests {
             }
         }
         let mut history = History::default();
-        let mut set = DrawingSet::default();
+        let mut set = assembly_set();
         let mut index = 0;
         for value in ["drag", "release"] {
             let old = set.clone();
@@ -1688,7 +1711,7 @@ mod tests {
             history.record(old, 0, true, value == "drag");
         }
         assert!(history.restore(&mut set, &mut index, false));
-        assert_eq!(set, DrawingSet::default());
+        assert_eq!(set, assembly_set());
         assert!(!history.available(false));
         assert!(history.restore(&mut set, &mut index, true));
         assert_eq!(set.sheets[0].title, "release");
@@ -1711,6 +1734,7 @@ mod tests {
     fn drawings_empty_paper_pans_and_views_are_directly_editable() {
         use crate::test_ui::ContextExt as _;
         let mut doc = Document::default();
+        doc.drawings = assembly_set();
         let edge = doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
         doc.drawings.sheets[0].blocks = Some(vec![view(13, 0.02)]);
         let scene = Scene::new("Rail".into(), doc.display.clone(), doc.model.clone());
@@ -2545,6 +2569,7 @@ mod tests {
     #[test]
     fn drawings_duplicate_views_keep_true_edge_lengths_after_resize_and_reopen() {
         let mut doc = Document::default();
+        doc.drawings = assembly_set();
         let edge = doc
             .model
             .add_edge(DVec3::ZERO, DVec3::new(0.3, 0.4, 0.))
@@ -2690,7 +2715,7 @@ mod tests {
         let doc =
             project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup")).unwrap();
         let scene = Scene::new(doc.name, doc.display, doc.model);
-        let mut set = DrawingSet::default();
+        let mut set = assembly_set();
         let mut front = view(13, 0.02);
         front.content = DrawingContent::View {
             orientation: 2,

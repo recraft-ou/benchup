@@ -1541,7 +1541,7 @@ mod tests {
             &mut appendix,
         );
         assert!(appendix.is_empty());
-        let info = DrawingSheetInfo::for_sheet(&DrawingSet::default(), 0, &Model::default());
+        let info = DrawingSheetInfo::for_sheet(&assembly_set(), 0, &Model::default());
         let title = Rect::from_min_size(
             Pos2::ZERO,
             egui::vec2(8. * grid_step(10.), 2. * grid_step(10.)),
