@@ -1,7 +1,11 @@
 //! Read-only measurements between two parts: the volume they share and the
 //! smallest distance between them. Each part is a copy of one object's own
 //! faces and edges, so measuring never touches the document.
-use crate::{DVec3, Model, csg, solids};
+use crate::{DVec3, Model, csg, parallel::map_parallel, solids};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Shared wood thinner than this, in metres, is rounding: the parts touch.
+pub const TOUCHING: f64 = 0.00005;
 
 struct Triangle {
     points: [DVec3; 3],
@@ -117,6 +121,21 @@ impl PartSolid {
         }
         if best <= limit { best } else { f64::INFINITY }
     }
+}
+
+/// The wood each pair of parts shares; `None` when they only touch. Boxes
+/// around parts overlap at every notch, scarf and slanted brace, so this
+/// measures the solids. A pair fails when one of its parts is not closed.
+pub fn shared_wood<'a>(
+    geometry: impl Fn(u64) -> &'a Model + Sync,
+    pairs: &[[u64; 2]],
+) -> Vec<Result<Option<SharedRegion>, &'static str>> {
+    let ids: Vec<u64> = pairs.iter().flatten().copied().collect::<BTreeSet<_>>().into_iter().collect();
+    let solids: BTreeMap<u64, _> = ids.iter().copied().zip(map_parallel(&ids, |&id| PartSolid::new(geometry(id), id))).collect();
+    map_parallel(pairs, |[a, b]| {
+        let solid = |id| solids[id].as_ref().map_err(|reason| *reason);
+        Ok(solid(a)?.shared_with(solid(b)?)?.filter(|shared| shared.thickness > TOUCHING))
+    })
 }
 
 /// Distance between triangles that do not pass through each other: it lies at

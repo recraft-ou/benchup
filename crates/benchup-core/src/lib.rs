@@ -33,6 +33,7 @@ pub mod inference;
 pub mod measurements;
 pub mod modeling;
 pub mod objects;
+pub mod parallel;
 pub mod part_box;
 pub mod part_contact;
 pub mod part_groups;

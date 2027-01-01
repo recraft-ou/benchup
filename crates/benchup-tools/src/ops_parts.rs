@@ -1,6 +1,6 @@
 //! check_parts: overlaps, contact and gaps between chosen parts, without
 //! changing the model. set_hidden: hide and show objects like the app does.
-use crate::parallel::map_parallel;
+use benchup_core::parallel::map_parallel;
 use super::*;
 use benchup_core::part_contact::{PartSolid, box_distance};
 use crate::scene::{mm, point_mm};

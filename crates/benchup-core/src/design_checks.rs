@@ -5,6 +5,8 @@ use crate::{
     connections::{Connection, ConnectionOperation::Joinery},
     inference::AxisConstraint,
     joinery::{JointKind, JointSettings},
+    part_box::blank,
+    part_contact::shared_wood,
     router::Profile,
 };
 use serde::{Deserialize, Serialize};
@@ -350,10 +352,7 @@ pub fn scan_with_evaluation(
             continue;
         };
         let frame = m.joinery_frame(id).ok();
-        let mut dims = frame
-            .and_then(|fr| fr.bounds(m, id))
-            .map_or(hi - lo, |(l, h)| h - l)
-            .to_array();
+        let mut dims = blank(m, id).unwrap_or((hi - lo).to_array());
         dims.sort_by(f64::total_cmp);
         r.boards.insert(
             id,
@@ -533,6 +532,7 @@ pub fn scan_with_evaluation(
     let mut ids: Vec<_> = r.boards.keys().copied().collect();
     ids.sort_by(|a, b| r.boards[a].lo.x.total_cmp(&r.boards[b].lo.x));
     let mut pairs = 0;
+    let mut near = Vec::new();
     'sweep: for (i, &a) in ids.iter().enumerate() {
         let aa = &r.boards[&a];
         for &b in &ids[i + 1..] {
@@ -541,7 +541,7 @@ pub fn scan_with_evaluation(
                 break;
             }
             pairs += 1;
-            if pairs > 200_000 || r.findings.len() >= 1000 {
+            if pairs > 200_000 {
                 r.partial = true;
                 break 'sweep;
             }
@@ -552,9 +552,27 @@ pub fn scan_with_evaluation(
             let lo = aa.lo.max(bb.lo);
             let hi = aa.hi.min(bb.hi);
             if (hi - lo).min_element() > 1e-5 {
-                r.findings.push(detect_overlap(m, &r.boards, a, b, lo, hi));
+                near.push([a, b]);
             }
         }
+    }
+    let cut = |id: u64| evaluated.map(|e| &e.model).filter(|e| e.objects.contains_key(&id)).unwrap_or(m);
+    let shared = shared_wood(cut, &near);
+    for (&[a, b], shared) in near.iter().zip(shared) {
+        let (lo, hi) = match shared {
+            Ok(None) => continue,
+            Ok(Some(region)) => (region.lo, region.hi),
+            // Loose faces enclose no wood; say that this pair was not checked.
+            Err(_) => {
+                r.partial = true;
+                continue;
+            }
+        };
+        if r.findings.len() >= 1000 {
+            r.partial = true;
+            break;
+        }
+        r.findings.push(detect_overlap(m, &r.boards, a, b, lo, hi));
     }
     for (&id, board) in &r.boards {
         let current = stock(m, id);
@@ -845,6 +863,53 @@ pub fn hall_bench() -> Result<Model, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An L-shaped part and a bar lying in its corner, `deep` into the wood.
+    fn corner_and_bar(deep: f64) -> Model {
+        let mut m = Model::default();
+        for (name, outline, height) in [
+            ("Corner", vec![[0., 0.], [0.4, 0.], [0.4, 0.1], [0.1, 0.1], [0.1, 0.4], [0., 0.4]], 0.1),
+            ("Bar", vec![[0.1 - deep, 0.1], [0.4, 0.1], [0.4, 0.2], [0.1 - deep, 0.2]], 0.1),
+        ] {
+            let mut body = Model::default();
+            let p: Vec<DVec3> = outline.iter().map(|q| DVec3::new(q[0], q[1], 0.)).collect();
+            for k in 0..p.len() {
+                body.add_edge(p[k], p[(k + 1) % p.len()]).unwrap();
+            }
+            let face = *body.faces.keys().next().unwrap();
+            let normal = crate::faces::plane(&body, &body.faces[&face].vertices).unwrap().normal;
+            body.push_pull(face, height / normal.z).unwrap();
+            let ids = m.paste_entities(&body, DVec3::ZERO);
+            m.make_object(&ids, false, name).unwrap();
+        }
+        m
+    }
+    #[test]
+    fn parts_that_only_touch_inside_each_others_boxes_do_not_overlap() {
+        let overlaps = |m: &Model| -> Vec<Finding> {
+            scan(m, &BTreeMap::new()).findings.into_iter().filter(|f| f.kind == Overlap).collect()
+        };
+        assert!(overlaps(&corner_and_bar(0.)).is_empty(), "the bar lies against the corner");
+        let found = overlaps(&corner_and_bar(0.02));
+        assert_eq!(found.len(), 1);
+        assert!((found[0].measure - 0.02).abs() < 1e-6, "the depth of the shared wood: {}", found[0].measure);
+    }
+    #[test]
+    fn loose_faces_are_no_wood_and_a_slanted_part_keeps_its_own_thickness() {
+        let mut m = corner_and_bar(0.02);
+        let bar = m.objects.iter().find(|(_, o)| o.name == "Bar").map(|(&id, _)| id).unwrap();
+        // Without one face the bar encloses nothing.
+        let mut open = m.clone();
+        let face = open.objects[&bar].entities.iter().copied().find(|id| open.faces.contains_key(id)).unwrap();
+        open.faces.remove(&face);
+        open.objects.get_mut(&bar).unwrap().entities.remove(&face);
+        let report = scan(&open, &BTreeMap::new());
+        assert!(report.partial && report.findings.iter().all(|f| f.kind != Overlap));
+        m.rotate_selection(&BTreeSet::from([bar]), DVec3::ZERO, DVec3::Z, 30.).unwrap();
+        let sizes = scan(&m, &BTreeMap::new()).boards[&bar].dimensions;
+        for (size, expected) in sizes.into_iter().zip([0.1, 0.1, 0.32]) {
+            assert!((size - expected).abs() < 1e-6, "{sizes:?}");
+        }
+    }
     #[test]
     fn hall_bench_measures_real_cuts_and_resolves_every_finding() {
         let mut m = hall_bench().unwrap();

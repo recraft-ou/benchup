@@ -1,8 +1,8 @@
 //! Read-only reviews an agent cannot do by looking at the model: a cut list and
 //! a check for problems such as overlapping boards without a joint.
-use crate::parallel::map_parallel;
+use benchup_core::{parallel::map_parallel, part_contact::shared_wood};
 use crate::scene::{self, mm, point_mm};
-use benchup_core::{DVec3, Model, StockMaterial, part_box::{PartBox, projected_bounds, same_size}, part_groups::PartGroups, connections::ConnectionOperation, joinery::{JointKind, JointSettings}};
+use benchup_core::{DVec3, Model, StockMaterial, part_box::{blank, same_size}, part_groups::PartGroups, connections::ConnectionOperation, joinery::JointKind};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,32 +18,6 @@ fn boards(model: &Model) -> Vec<u64> {
         .collect()
 }
 
-/// A board's blank in its own axes: thickness, width and length (along the
-/// grain when it is set, otherwise the longest side), in metres.
-fn blank(model: &Model, id: u64) -> Option<[f64; 3]> {
-    let frame = model.joinery_frame(id).ok()?;
-    let mut axes: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z].map(|a| (frame.world(a) - frame.world(DVec3::ZERO)).normalize_or_zero());
-    let smallest = PartBox::smallest(model, &model.objects[&id].entities)?;
-    let (lo, hi) = projected_bounds(&smallest.points, axes);
-    let mut extent = hi - lo;
-    // The frame can follow the sawn end of an angled part, such as a brace,
-    // instead of its length. A round part keeps its frame: turning a dowel's
-    // facets saves a few percent, but the dowel is not thinner for it.
-    let tight = smallest.bounds.1 - smallest.bounds.0;
-    if tight.element_product() < 0.9 * extent.element_product() {
-        (axes, extent) = (smallest.axes, tight);
-    }
-    let mut order = [0, 1, 2];
-    order.sort_by(|a, b| extent[*a].total_cmp(&extent[*b]));
-    let thickness = order[0];
-    let (mut width, mut length) = (order[1], order[2]);
-    if let Some(grain) = model.objects[&id].world_grain_axis() {
-        if axes[width].dot(grain).abs() > axes[length].dot(grain).abs() {
-            std::mem::swap(&mut width, &mut length);
-        }
-    }
-    Some([extent[thickness], extent[width], extent[length]])
-}
 
 /// The board's stock material, or the nearest one set on a group around it.
 /// Found through the assignment, not the name: two materials may share one.
@@ -358,15 +332,13 @@ fn collect(model: &Model) -> Found {
         .then(|| model.evaluate_joinery().model);
     // Bounding boxes overlap; a notch around the other board means the solids do not.
     // Nor do they when a router profile (a rabbet, a groove) removed the shared wood.
-    let shares_wood = map_parallel(&near, |((a, ..), (b, ..), pair, _)| {
-        let meet = |model: &Model| model.joinery_options([*a, *b], &JointSettings::default()).0.is_some();
-        meet(model) && machined.as_ref()
-            .filter(|cut| pair.iter().any(|id| routed.contains(id)) && pair.iter().all(|id| cut.objects.contains_key(id)))
-            .is_none_or(meet)
-    });
-    for ((first, second, pair, size), shares_wood) in near.iter().zip(shares_wood) {
+    let geometry = |id: u64| machined.as_ref()
+        .filter(|cut| routed.contains(&id) && cut.objects.contains_key(&id)).unwrap_or(model);
+    let shared = shared_wood(geometry, &near.iter().map(|n| [n.0.0, n.1.0]).collect::<Vec<_>>());
+    for ((first, second, pair, size), shared) in near.iter().zip(shared) {
         let ((a, box_a, aligned_a), (b, box_b, aligned_b)) = (first, second);
-        if !shares_wood {
+        // An open solid cannot be measured; open_solid below reports it.
+        if !matches!(shared, Ok(Some(_))) {
             continue;
         }
         let (name_a, name_b) = (&model.objects[a].name, &model.objects[b].name);

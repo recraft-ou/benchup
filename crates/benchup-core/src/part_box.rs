@@ -85,6 +85,33 @@ impl PartBox {
     }
 }
 
+/// A board's blank in its own axes: thickness, width and length (along the
+/// grain when it is set, otherwise the longest side), in metres.
+pub fn blank(model: &Model, id: u64) -> Option<[f64; 3]> {
+    let frame = model.joinery_frame(id).ok()?;
+    let mut axes: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z].map(|a| (frame.world(a) - frame.world(DVec3::ZERO)).normalize_or_zero());
+    let smallest = PartBox::smallest(model, &model.objects[&id].entities)?;
+    let (lo, hi) = projected_bounds(&smallest.points, axes);
+    let mut extent = hi - lo;
+    // The frame can follow the sawn end of an angled part, such as a brace,
+    // instead of its length. A round part keeps its frame: turning a dowel's
+    // facets saves a few percent, but the dowel is not thinner for it.
+    let tight = smallest.bounds.1 - smallest.bounds.0;
+    if tight.element_product() < 0.9 * extent.element_product() {
+        (axes, extent) = (smallest.axes, tight);
+    }
+    let mut order = [0, 1, 2];
+    order.sort_by(|a, b| extent[*a].total_cmp(&extent[*b]));
+    let thickness = order[0];
+    let (mut width, mut length) = (order[1], order[2]);
+    if let Some(grain) = model.objects[&id].world_grain_axis() {
+        if axes[width].dot(grain).abs() > axes[length].dot(grain).abs() {
+            std::mem::swap(&mut width, &mut length);
+        }
+    }
+    Some([extent[thickness], extent[width], extent[length]])
+}
+
 pub fn entity_vertices(model: &Model, id: u64) -> BTreeSet<u64> {
     if let Some(edge) = model.edges.get(&id) {
         BTreeSet::from([edge.a, edge.b])

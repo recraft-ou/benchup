@@ -495,7 +495,7 @@ impl Projection {
             let targets: Vec<_> = parts.iter().flat_map(|part| part.faces.iter().copied())
                 .filter_map(|face| Some((face, entities.parent(face)?, project(centers.get(&face)?.1))))
                 .collect();
-            let covered = benchup_tools::parallel::map_parallel(&targets, |&(_, owner, point)| {
+            let covered = benchup_core::parallel::map_parallel(&targets, |&(_, owner, point)| {
                 let (mut behind, mut back_face) = (false, false);
                 index.query(&triangles, point, point, &mut |triangle, _| {
                     if triangle.owner == Some(owner) {
@@ -578,7 +578,7 @@ impl Projection {
         });
         // What hides a line does not depend on the other lines: work that out on several cores.
         let lines: Vec<_> = lines.chain(sections).collect();
-        let occlusions = benchup_tools::parallel::map_parallel(&lines, |&(id, a, b)| {
+        let occlusions = benchup_core::parallel::map_parallel(&lines, |&(id, a, b)| {
             let (a, b) = (project(a), project(b));
             let length = f64::from((pv(b.truncate()) - pv(a.truncate())).length());
             let (mut hidden, mut own) = (Vec::new(), Vec::new());

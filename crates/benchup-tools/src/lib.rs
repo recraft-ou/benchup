@@ -20,7 +20,6 @@ pub mod files;
 pub mod finish_sides;
 pub mod ops;
 pub mod pairing;
-pub mod parallel;
 pub mod render;
 pub mod review;
 pub mod scene;
