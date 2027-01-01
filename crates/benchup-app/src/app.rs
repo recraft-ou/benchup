@@ -14,6 +14,7 @@ use benchup_core::document::SectionView;
 #[cfg(test)]
 use benchup_core::infer_move_with_snapping;
 use benchup_core::inference::AxisConstraint;
+use benchup_core::modeling::FlipDirection;
 use benchup_core::tr;
 use benchup_core::{
     Axis, AxisGuide, Camera, DVec2, DVec3, Document, Inference, Model, ObjectKind, Snap, Tool,

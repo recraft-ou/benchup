@@ -42,7 +42,7 @@ fn quick_flip_menu_mirrors_selected_parts_together_and_respects_locks() {
     h.app.selected = selected.clone();
     let before = h.app.doc.model.clone();
     let menu = part_submenu(&mut h, "Group", "Flip");
-    h.click(menu_text_position(&menu, "Flip Y"));
+    h.click(flip_row(&menu, "Model axes", "Y axis"));
     assert_eq!(h.app.selected, selected);
     assert_eq!(h.app.doc.history.undo_label(), Some("Flip Y"));
     assert_eq!(h.app.doc.model.objects[&b].kind, before.objects[&b].kind);
@@ -57,7 +57,7 @@ fn quick_flip_menu_mirrors_selected_parts_together_and_respects_locks() {
     h.app.selected = selected;
     let locked = h.app.doc.model.clone();
     let menu = part_submenu(&mut h, "Group", "Flip");
-    h.click(menu_text_position(&menu, "Flip X"));
+    h.click(flip_row(&menu, "Object axes", "X axis"));
     assert_eq!(h.app.doc.model, locked);
     assert_eq!(h.app.doc.history.undo_label(), None);
 }

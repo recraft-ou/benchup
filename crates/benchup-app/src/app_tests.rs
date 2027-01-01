@@ -9907,6 +9907,12 @@ fn selection_toolbar_assigns_and_clears_a_material_on_a_mixed_selection() {
     assert_eq!(h.app.doc.model, before);
 }
 
+fn flip_row(menu: &egui::FullOutput, heading: &str, axis: &str) -> Pos2 {
+    let title = menu_text_position(menu, heading);
+    let area = Rect::from_min_size(title - egui::vec2(55., 0.), egui::vec2(110., 140.));
+    text_position_in(menu, axis, area)
+}
+
 #[test]
 fn selection_toolbar_reuses_flip_preview_and_escape_preserves_selection() {
     let mut h = Harness::new();
@@ -9918,11 +9924,19 @@ fn selection_toolbar_reuses_flip_preview_and_escape_preserves_selection() {
     let menu = open_selection_toolbar_menu(&mut h, "Flip");
     let builds = h.app.scene_cache.resident_builds();
     assert!(builds > 0);
-    for (index, name) in ["X axis", "Y axis"].into_iter().enumerate() {
-        let pos = menu_text_position(&menu, name);
+    for (index, (heading, name)) in [
+        ("Object axes", "X axis"),
+        ("Model axes", "X axis"),
+        ("Model axes", "Y axis"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pos = flip_row(&menu, heading, name);
         h.frame(vec![egui::Event::PointerMoved(pos)], egui::Modifiers::NONE);
         for _ in 0..3 {
-            h.frame(vec![], egui::Modifiers::NONE);
+            let output = h.frame(vec![], egui::Modifiers::NONE);
+            text_position_in(&output, &format!("{heading} · {name}"), h.app.viewport);
         }
         assert_eq!(h.app.selection_toolbar.flip_preview_builds(), index + 1);
         assert_eq!(h.app.scene_cache.resident_builds(), builds);
@@ -9934,49 +9948,98 @@ fn selection_toolbar_reuses_flip_preview_and_escape_preserves_selection() {
 }
 
 #[test]
-fn quick_flip_toolbar_mirrors_rotated_groups_on_model_axes_and_undo() {
-    for (index, (label, axis)) in [("Flip X", "X axis"), ("Flip Y", "Y axis"), ("Flip Z", "Z axis")]
+fn quick_flip_toolbar_flips_selected_objects_in_place_with_one_undo() {
+    let mut h = Harness::new();
+    let (a, b) = ui_solid_pair(&mut h);
+    h.app
+        .doc
+        .model
+        .rotate_selection(&BTreeSet::from([b]), DVec3::ZERO, DVec3::Z, 90.)
+        .unwrap();
+    h.app.selected = BTreeSet::from([a, b]);
+    let before = h.app.doc.model.clone();
+    let menu = open_selection_toolbar_menu(&mut h, "Flip");
+    h.click(flip_row(&menu, "Object axes", "X axis"));
+    assert_eq!(h.app.selected, BTreeSet::from([a, b]));
+    for (part, axis) in [(a, 0), (b, 1)] {
+        let ids = BTreeSet::from([part]);
+        let center = before.selection_center(&ids).unwrap();
+        for id in before.selection_vertices(&ids) {
+            let mut expected = before.vertices[&id].position;
+            expected[axis] = 2. * center[axis] - expected[axis];
+            assert!(
+                h.app.doc.model.vertices[&id]
+                    .position
+                    .abs_diff_eq(expected, 1e-9)
+            );
+        }
+    }
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
+}
+
+#[test]
+fn quick_flip_toolbar_mirrors_rotated_groups_on_model_and_object_axes_and_undo() {
+    for heading in ["Object axes", "Model axes"] {
+        for (index, (label, axis)) in [
+            ("Flip X", "X axis"),
+            ("Flip Y", "Y axis"),
+            ("Flip Z", "Z axis"),
+        ]
         .into_iter()
         .enumerate()
-    {
-        let mut h = Harness::new();
-        let model = &mut h.app.doc.model;
-        let part = ui_solid_box(model, DVec3::ZERO, DVec3::new(4., 2., 1.));
-        let group = model
-            .make_object(&BTreeSet::from([part]), false, "Assembly")
-            .unwrap();
-        let child = *model.objects[&group].entities.first().unwrap();
-        let selected = BTreeSet::from([group]);
-        model
-            .rotate_selection(&selected, DVec3::ONE, DVec3::new(1., 2., 3.), 37.)
-            .unwrap();
-        let before = model.clone();
-        let center = before.selection_center(&selected).unwrap();
-        h.app.selected = selected.clone();
-        let menu = open_selection_toolbar_menu(&mut h, "Flip");
-        let row = menu_text_position(&menu, axis);
-        h.frame(vec![egui::Event::PointerMoved(row)], egui::Modifiers::NONE);
-        h.frame(vec![], egui::Modifiers::NONE);
-        assert_eq!(h.app.doc.model, before);
-        assert!(h.app.doc.history.is_empty());
-        h.click(row);
-        assert!(!egui::Popup::is_any_open(&h.ctx));
+        {
+            let mut h = Harness::new();
+            let model = &mut h.app.doc.model;
+            let part = ui_solid_box(model, DVec3::ZERO, DVec3::new(4., 2., 1.));
+            let group = model
+                .make_object(&BTreeSet::from([part]), false, "Assembly")
+                .unwrap();
+            let child = *model.objects[&group].entities.first().unwrap();
+            let selected = BTreeSet::from([group]);
+            model
+                .rotate_selection(&selected, DVec3::ONE, DVec3::new(1., 2., 3.), 37.)
+                .unwrap();
+            let before = model.clone();
+            let center = before.selection_center(&selected).unwrap();
+            h.app.selected = selected.clone();
+            let menu = open_selection_toolbar_menu(&mut h, "Flip");
+            let row = flip_row(&menu, heading, axis);
+            h.frame(vec![egui::Event::PointerMoved(row)], egui::Modifiers::NONE);
+            h.frame(vec![], egui::Modifiers::NONE);
+            assert_eq!(h.app.doc.model, before);
+            assert!(h.app.doc.history.is_empty());
+            h.click(row);
+            assert!(!egui::Popup::is_any_open(&h.ctx));
 
-        assert_eq!(h.app.tool, Tool::Select);
-        assert_eq!(h.app.selected, selected);
-        assert_eq!(h.app.doc.history.undo_label(), Some(label));
-        assert_eq!(h.app.doc.model.parent(child), Some(group));
-        for id in before.selection_vertices(&selected) {
-            let mut expected = before.vertices[&id].position;
-            expected[index] = 2. * center[index] - expected[index];
-            assert!(h.app.doc.model.vertices[&id].position.abs_diff_eq(expected, 1e-9));
+            assert_eq!(h.app.tool, Tool::Select);
+            assert_eq!(h.app.selected, selected);
+            let (normal, undo_label) = if heading == "Object axes" {
+                (
+                    before.objects[&group].transform.unwrap().basis.col(index),
+                    format!("{label} · Object axes"),
+                )
+            } else {
+                ([DVec3::X, DVec3::Y, DVec3::Z][index], label.to_owned())
+            };
+            assert_eq!(h.app.doc.history.undo_label(), Some(undo_label.as_str()));
+            assert_eq!(h.app.doc.model.parent(child), Some(group));
+            for id in before.selection_vertices(&selected) {
+                let point = before.vertices[&id].position;
+                let expected = point - 2. * normal * (point - center).dot(normal);
+                assert!(
+                    h.app.doc.model.vertices[&id]
+                        .position
+                        .abs_diff_eq(expected, 1e-9)
+                );
+            }
+            h.app.doc.model.validate().unwrap();
+            let after = h.app.doc.model.clone();
+            h.app.undo(&h.ctx, false);
+            assert_eq!(h.app.doc.model, before);
+            h.app.undo(&h.ctx, true);
+            assert_eq!(h.app.doc.model, after);
         }
-        h.app.doc.model.validate().unwrap();
-        let after = h.app.doc.model.clone();
-        h.app.undo(&h.ctx, false);
-        assert_eq!(h.app.doc.model, before);
-        h.app.undo(&h.ctx, true);
-        assert_eq!(h.app.doc.model, after);
     }
 }
 

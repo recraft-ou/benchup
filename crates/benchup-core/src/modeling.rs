@@ -2,6 +2,58 @@
 use crate::{DVec2, DVec3, Face, Model, Vertex, document::EPS, faces};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlipDirection {
+    Model(crate::Axis),
+    Object(crate::Axis),
+}
+
+impl FlipDirection {
+    pub fn axis(self) -> crate::Axis {
+        match self {
+            Self::Object(axis) | Self::Model(axis) => axis,
+        }
+    }
+}
+
+/// One reflection in world coordinates, shared by the preview and the edit.
+pub struct FlipTarget {
+    pub entities: BTreeSet<u64>,
+    pub center: DVec3,
+    half: DVec3,
+    basis: glam::DMat3,
+    axis: crate::Axis,
+    normal: DVec3,
+}
+
+impl FlipTarget {
+    pub fn mirror(&self, point: DVec3) -> DVec3 {
+        point - self.normal * 2. * (point - self.center).dot(self.normal)
+    }
+
+    /// Span the two in-plane axes. After nonuniform scaling the instance
+    /// may be skewed, so project them onto the actual reflection plane.
+    pub fn corners(&self, min_margin: f64) -> [DVec3; 4] {
+        let (u, v) = match self.axis {
+            crate::Axis::X => (DVec3::Y, DVec3::Z),
+            crate::Axis::Y => (DVec3::X, DVec3::Z),
+            crate::Axis::Z => (DVec3::X, DVec3::Y),
+        };
+        let margin = (self.half.max_element() * 0.15).max(min_margin);
+        let span = |axis| {
+            let delta: DVec3 = self.basis * axis * (self.half.dot(axis) + margin);
+            delta - self.normal * delta.dot(self.normal)
+        };
+        let (u, v) = (span(u), span(v));
+        let c = self.center;
+        [c - u - v, c + u - v, c + u + v, c - u + v]
+    }
+
+    fn reflect_vector(&self, v: DVec3) -> DVec3 {
+        v - self.normal * 2. * v.dot(self.normal)
+    }
+}
+
 impl Model {
     pub fn selection_vertices(&self, selected: &BTreeSet<u64>) -> BTreeSet<u64> {
         let mut vertices = BTreeSet::new();
@@ -78,6 +130,10 @@ impl Model {
     ) -> Result<(), &'static str> {
         let mut next = self.clone();
         next.apply_selection_transform(selected, f, update)?;
+        self.commit_transform(next)
+    }
+
+    fn commit_transform(&mut self, mut next: Self) -> Result<(), &'static str> {
         next.resolve_relations(self)?;
         next.validate_constraints()?;
         next.validate().map_err(
@@ -117,15 +173,17 @@ impl Model {
         if vertices.is_empty() && dimensions.is_empty() && texts.is_empty() && guides.is_empty() {
             return Err(tr!("core.modeling.select_geometry_a_dimension_text_or_a_guide"));
         }
-        let protected: BTreeSet<_> = self
-            .edges
-            .keys()
-            .chain(self.faces.keys())
-            .copied()
-            .filter(|id| self.is_locked(*id))
-            .collect();
-        if !vertices.is_disjoint(&self.selection_vertices(&protected)) {
-            return Err(tr!("core.modeling.unlock_the_connected_geometry_before_editing_it"));
+        if !self.locked.is_empty() {
+            let protected: BTreeSet<_> = self
+                .edges
+                .keys()
+                .chain(self.faces.keys())
+                .copied()
+                .filter(|id| self.is_locked(*id))
+                .collect();
+            if !vertices.is_disjoint(&self.selection_vertices(&protected)) {
+                return Err(tr!("core.modeling.unlock_the_connected_geometry_before_editing_it"));
+            }
         }
         for id in guides {
             let source = &self.guides[&id];
@@ -255,23 +313,72 @@ impl Model {
         selected: &BTreeSet<u64>,
         axis: crate::Axis,
     ) -> Result<(), &'static str> {
-        if self.edit_context.is_some() {
-            return self.edit_in_context(|model| model.flip_selection(selected, axis));
+        self.flip_in_direction(selected, FlipDirection::Model(axis))
+    }
+
+    /// Object axes follow each selected instance. A group and its descendants
+    /// share one plane. Model axes always use one plane for the whole selection.
+    pub fn flip_targets(
+        &self,
+        selected: &BTreeSet<u64>,
+        direction: FlipDirection,
+    ) -> Option<Vec<FlipTarget>> {
+        let target = |entities: BTreeSet<u64>, basis: glam::DMat3| {
+            let (lo, hi) = self.selection_bounds_in_basis(&entities, basis)?;
+            Some(FlipTarget {
+                entities,
+                center: basis * ((lo + hi) * 0.5),
+                half: (hi - lo) * 0.5,
+                basis,
+                axis: direction.axis(),
+                normal: (basis * direction.axis().vector()).try_normalize()?,
+            })
+        };
+        match direction {
+            FlipDirection::Model(_) => Some(vec![target(selected.clone(), glam::DMat3::IDENTITY)?]),
+            FlipDirection::Object(_) if selected.is_empty() => None,
+            FlipDirection::Object(_) => selected
+                .iter()
+                .map(|&id| {
+                    let frame = self.objects.get(&id)?.transform.unwrap_or_default();
+                    target(BTreeSet::from([id]), frame.basis)
+                })
+                .collect(),
         }
-        let center = self
-            .selection_center(selected)
+    }
+
+    pub fn flip_in_direction(
+        &mut self,
+        selected: &BTreeSet<u64>,
+        direction: FlipDirection,
+    ) -> Result<(), &'static str> {
+        if self.edit_context.is_some() {
+            return self.edit_in_context(|model| model.flip_in_direction(selected, direction));
+        }
+        let targets = self
+            .flip_targets(selected, direction)
             .ok_or(tr!("core.modeling.select_geometry_to_flip_first"))?;
-        let normal = axis.vector();
-        let mirror = |p: DVec3| p - normal * 2. * (p - center).dot(normal);
-        let signs = DVec3::ONE - normal * 2.;
-        self.transform_selection(selected, mirror, |mut frame| {
-            frame.translation = mirror(frame.translation);
-            frame.basis = glam::DMat3::from_diagonal(signs)
-                * frame.basis
-                * glam::DMat3::from_diagonal(signs);
-            frame.axes *= signs;
-            frame
-        })
+        let signs = DVec3::ONE - direction.axis().vector() * 2.;
+        let mut next = self.clone();
+        for target in targets {
+            next.apply_selection_transform(
+                &target.entities,
+                |p| target.mirror(p),
+                |mut frame| {
+                    frame.translation = target.mirror(frame.translation);
+                    // Store the reflection sign once in the signed scale, including
+                    // for nested components with a different local orientation.
+                    frame.basis = glam::DMat3::from_cols(
+                        target.reflect_vector(frame.basis.x_axis) * signs.x,
+                        target.reflect_vector(frame.basis.y_axis) * signs.y,
+                        target.reflect_vector(frame.basis.z_axis) * signs.z,
+                    );
+                    frame.axes *= signs;
+                    frame
+                },
+            )?;
+        }
+        self.commit_transform(next)
     }
 
     // The seam of the first wall runs from the entry to the bottom.

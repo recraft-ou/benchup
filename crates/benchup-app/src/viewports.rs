@@ -393,6 +393,8 @@ impl BenchUpApp {
             .chain(shaping_bar)
             .reduce(Rect::union);
         if self.doc.display.tool_tooltips
+            && !self.selection_toolbar.menu_open(&ctx)
+            && self.selection_toolbar.context_preview.is_none()
             && (tool_options.is_none() || self.modeling.is_none())
             && let Some(overlay) = bottom_overlays
         {

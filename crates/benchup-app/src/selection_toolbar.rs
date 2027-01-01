@@ -28,6 +28,7 @@ pub(super) struct SelectionToolbar {
     selected: BTreeSet<u64>,
     summary: Option<Summary>,
     flip_preview: Option<Box<FlipPreview>>,
+    pub(super) context_preview: Option<FlipDirection>,
     materials: Vec<MaterialId>,
     part_bounds: Vec<(u64, Bounds)>,
     bounds_key: Option<(u64, bool, bool)>,
@@ -41,7 +42,7 @@ type Bounds = (DVec3, DVec3);
 #[derive(Default)]
 struct FlipPreview {
     cache: renderer::SceneCache,
-    key: Option<(Axis, Camera, DVec2, f32, DisplaySettings, Color32)>,
+    key: Option<(FlipDirection, Camera, DVec2, f32, DisplaySettings, Color32)>,
 }
 
 struct Summary {
@@ -392,6 +393,7 @@ impl BenchUpApp {
         view_bar: Rect,
         rail: Option<Rect>,
     ) -> Option<Action> {
+        let mut preview = self.selection_toolbar.context_preview.take();
         if self.tool != Tool::Select
             || (self.relationships.is_none() && (self.pending_relation.is_some() || self.selected.is_empty()))
             || self.gesture.is_some()
@@ -525,7 +527,6 @@ impl BenchUpApp {
         let dark = ui.visuals().dark_mode;
 
         let layer = layer_id();
-        let mut preview = None;
         let action = egui::Area::new(layer.id)
             .order(layer.order)
             .fixed_pos(placement.position)
@@ -589,71 +590,63 @@ impl BenchUpApp {
                 footer(ui, content, summary, self, writable, colors, &mut preview).or(action)
             })
             .inner;
-        if let Some(axis) = preview.filter(|_| action.is_none()) {
-            self.paint_flip_preview(ui, viewport, axis);
+        if let Some(direction) = preview
+            .filter(|_| action.is_none() && writable && !summary.protected && !summary.hidden)
+        {
+            self.paint_flip_preview(ui, viewport, direction);
+            paint_flip_reference(ui, available, self, direction);
         }
         action
     }
 
-    fn paint_flip_preview(&mut self, ui: &egui::Ui, rect: Rect, axis: Axis) {
+    fn paint_flip_preview(&mut self, ui: &egui::Ui, rect: Rect, direction: FlipDirection) {
         let camera = &self.doc.camera;
         let model = &self.doc.model;
         let display = &self.doc.display;
-        let color = self.axis_color(axis);
+        let color = self.axis_color(direction.axis());
         let ink = Palette::for_model(ui).ink;
         let painter = ui.painter().with_clip_rect(rect);
         let scale = ui.ctx().pixels_per_point();
         let size = dv(rect.size());
         let preview = self.selection_toolbar.flip_preview.get_or_insert_default();
-        let key = (axis, camera.clone(), size, scale, display.clone(), ink);
+        let key = (direction, camera.clone(), size, scale, display.clone(), ink);
         if preview.key.as_ref() == Some(&key)
             && preview.cache.repaint_overlay(&painter, rect, camera)
         {
             return;
         }
 
-        // Dimension fields use the part basis. Flip uses the combined model
-        // bounds, including for a single rotated component.
-        let Some((lo, hi)) = model.selection_bounds(&self.selected) else {
+        let Some(targets) = model.flip_targets(&self.selected, direction) else {
             return;
         };
-        let center = (lo + hi) * 0.5;
-        let half = (hi - lo) * 0.5;
-        let margin = (half.max_element() * 0.15).max(camera.distance * 0.008);
-        let (u, v) = match axis {
-            Axis::X => (DVec3::Y, DVec3::Z),
-            Axis::Y => (DVec3::X, DVec3::Z),
-            Axis::Z => (DVec3::X, DVec3::Y),
-        };
-        let u = u * (half.dot(u) + margin);
-        let v = v * (half.dot(v) + margin);
-        let plane = [
-            center - u - v,
-            center + u - v,
-            center + u + v,
-            center - u + v,
-        ];
         let mut mesh = renderer::Mesh::cached(camera, size, &mut preview.cache);
         mesh.set_display(display);
         mesh.set_pixels_per_point(scale);
-        for i in 1..3 {
-            mesh.world_triangle(
-                camera,
-                [plane[0], plane[i], plane[i + 1]],
-                color.gamma_multiply(0.16),
-            );
-        }
-        for i in 0..4 {
-            mesh.overlay_line(plane[i], plane[(i + 1) % 4], 1.6, color, false);
-        }
-        let normal = axis.vector();
-        let mirror = |p: DVec3| p - 2. * normal * (p - center).dot(normal);
-        for id in model.expand_entities(&self.selected) {
-            if let Some(edge) = model.edges.get(&id)
-                && self.entity_cache.get(id).displayed(display)
-            {
-                let (a, b) = model.points(edge);
-                mesh.overlay_line(mirror(a), mirror(b), 1.4, ink.gamma_multiply(0.8), true);
+        for target in targets {
+            let plane = target.corners(camera.distance * 0.008);
+            for i in 1..3 {
+                mesh.world_triangle(
+                    camera,
+                    [plane[0], plane[i], plane[i + 1]],
+                    color.gamma_multiply(0.16),
+                );
+            }
+            for i in 0..4 {
+                mesh.overlay_line(plane[i], plane[(i + 1) % 4], 1.6, color, false);
+            }
+            for id in model.expand_entities(&target.entities) {
+                if let Some(edge) = model.edges.get(&id)
+                    && self.entity_cache.get(id).displayed(display)
+                {
+                    let (a, b) = model.points(edge);
+                    mesh.overlay_line(
+                        target.mirror(a),
+                        target.mirror(b),
+                        1.4,
+                        ink.gamma_multiply(0.8),
+                        true,
+                    );
+                }
             }
         }
         mesh.paint_cached(&painter, rect, &mut preview.cache);
@@ -1096,22 +1089,179 @@ pub(super) fn dimension_field(
     .then_some(value)
 }
 
-fn axis_icon(axis: Axis, color: Color32) -> egui::Atom<'static> {
-    egui::Atom::paint(Vec2::splat(21.), move |ui, args| {
-        let origin = args.rect.min + egui::vec2(4., 13.);
-        for (direction, end) in [
-            (Axis::X, egui::vec2(14., 5.)),
-            (Axis::Y, egui::vec2(12., -7.5)),
-            (Axis::Z, egui::vec2(0., -11.)),
-        ] {
-            let stroke = if direction == axis {
-                Stroke::new(2.4, color)
+const FLIP_AXES: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
+
+fn axis_name(axis: Axis) -> &'static str {
+    match axis {
+        Axis::X => tr!("settings.x_axis"),
+        Axis::Y => tr!("settings.y_axis"),
+        Axis::Z => tr!("settings.z_axis"),
+    }
+}
+
+fn flip_heading(direction: FlipDirection) -> &'static str {
+    match direction {
+        FlipDirection::Object(_) => tr!("solid_tools.object_axes"),
+        FlipDirection::Model(_) => tr!("solid_tools.model_axes"),
+    }
+}
+
+// Match the viewport compass, including signed directions on mirrored instances.
+// For differently oriented parts the icon shows the first part, while the
+// preview shows each individual plane.
+fn projected_axes(app: &BenchUpApp, direction: FlipDirection) -> [Vec2; 3] {
+    let camera = &app.doc.camera;
+    let basis = match direction {
+        FlipDirection::Model(_) => DMat3::IDENTITY,
+        FlipDirection::Object(_) => app
+            .selected
+            .first()
+            .and_then(|id| app.doc.model.objects.get(id))
+            .and_then(|part| part.transform)
+            .unwrap_or_default()
+            .linear(),
+    };
+    let mut bounds = Rect::from_min_max(Pos2::ZERO, Pos2::ZERO);
+    let axes = FLIP_AXES.map(|axis| {
+        let v = (basis * axis.vector()).normalize_or_zero();
+        let xy = egui::vec2(v.dot(camera.right()) as f32, -v.dot(camera.up()) as f32);
+        let end = xy / xy.length().max(0.45);
+        bounds.extend_with(end.to_pos2());
+        end
+    });
+    let scale = 16. / bounds.width().max(bounds.height()).max(1.);
+    axes.map(|v| v * scale)
+}
+
+fn draw_axes(ui: &egui::Ui, rect: Rect, ends: [Vec2; 3], active: Axis, colors: [Color32; 3]) {
+    let mut bounds = Rect::from_min_max(Pos2::ZERO, Pos2::ZERO);
+    for end in ends {
+        bounds.extend_with(end.to_pos2());
+    }
+    let origin = rect.center() - bounds.center().to_vec2();
+    // Draw the highlighted axis last so it stays visible in an aligned view.
+    for highlighted in [false, true] {
+        for (i, axis) in FLIP_AXES.into_iter().enumerate() {
+            if (axis == active) != highlighted {
+                continue;
+            }
+            let end = ends[i];
+            if end.length() < 1. {
+                ui.painter()
+                    .circle_filled(origin, if highlighted { 2.4 } else { 1.5 }, colors[i]);
             } else {
-                Stroke::new(1.3, Palette::for_ui(ui).muted.gamma_multiply(0.72))
-            };
-            ui.painter().line_segment([origin, origin + end], stroke);
+                let stroke = Stroke::new(if highlighted { 2.4 } else { 1.3 }, colors[i]);
+                ui.painter().line_segment([origin, origin + end], stroke);
+            }
         }
+    }
+}
+
+fn axis_icon(ends: [Vec2; 3], active: Axis, color: Color32) -> egui::Atom<'static> {
+    egui::Atom::paint(Vec2::splat(21.), move |ui, args| {
+        let muted = Palette::for_ui(ui).muted.gamma_multiply(0.72);
+        let colors = FLIP_AXES.map(|axis| if active == axis { color } else { muted });
+        draw_axes(ui, args.rect, ends, active, colors);
     })
+}
+
+fn paint_flip_reference(
+    ui: &egui::Ui,
+    available: Rect,
+    app: &BenchUpApp,
+    direction: FlipDirection,
+) {
+    let colors = Palette::for_ui(ui);
+    let axis = direction.axis();
+    let label = format!("{} · {}", flip_heading(direction), axis_name(axis));
+    let painter = ui.painter();
+    let text = painter.layout_no_wrap(label, semibold(text_size::BODY), colors.ink);
+    let size = egui::vec2(text.size().x + 48., 34.);
+    let mut rect = Rect::from_min_size(available.left_bottom() - Vec2::Y * size.y, size);
+    if ui.memory(|memory| memory.area_rect(layer_id().id))
+        .is_some_and(|card| rect.intersects(card.expand(GAP)))
+    {
+        rect = Rect::from_min_size(available.left_top(), size);
+    }
+    painter.rect(
+        rect,
+        9,
+        colors.surface,
+        Stroke::new(1., colors.border),
+        egui::StrokeKind::Inside,
+    );
+    let icon = Rect::from_center_size(rect.left_center() + Vec2::X * 17., Vec2::splat(24.));
+    draw_axes(
+        ui,
+        icon,
+        projected_axes(app, direction),
+        axis,
+        FLIP_AXES.map(|a| app.axis_color(a)),
+    );
+    painter.galley(
+        rect.left_center() + egui::vec2(36., -text.size().y * 0.5),
+        text,
+        colors.ink,
+    );
+}
+
+#[derive(Default)]
+pub(super) struct FlipMenu {
+    pub(super) hovered: Option<FlipDirection>,
+    pub(super) clicked: Option<FlipDirection>,
+}
+
+pub(super) fn flip_menu(ui: &mut egui::Ui, app: &BenchUpApp, enabled: bool) -> FlipMenu {
+    let mut menu = FlipMenu::default();
+    ui.set_width(258.);
+    ui.spacing_mut().item_spacing.x = 12.;
+    let top = ui.cursor().min;
+    ui.columns(2, |columns| {
+        for (ui, direction) in columns
+            .iter_mut()
+            .zip([FlipDirection::Object, FlipDirection::Model])
+        {
+            let reference = direction(Axis::X);
+            let heading = flip_heading(reference);
+            let hint = match reference {
+                FlipDirection::Object(_) => tr!("solid_tools.flip_object_axis_hint"),
+                FlipDirection::Model(_) => tr!("solid_tools.flip_model_axis_hint"),
+            };
+            let ends = projected_axes(app, reference);
+            ui.horizontal(|ui| {
+                ui.add_space(8.);
+                ui.label(RichText::new(heading).semibold())
+                    .on_hover_text(hint);
+            });
+            ui.add_space(3.);
+            ui.spacing_mut().interact_size.y = 35.;
+            for axis in FLIP_AXES {
+                let name = axis_name(axis);
+                let color = app.axis_color(axis);
+                ui.visuals_mut().widgets.hovered.weak_bg_fill = color.gamma_multiply(0.12);
+                let icon = axis_icon(ends, axis, color);
+                let row = ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new((icon, RichText::new(name).size(14.))).gap(12.),
+                    )
+                    .accessible_name(format!("{heading} · {name}"));
+                if enabled && (row.hovered() || row.has_focus()) {
+                    menu.hovered = Some(direction(axis));
+                }
+                if row.menu_activated() {
+                    menu.clicked = Some(direction(axis));
+                    ui.close();
+                }
+            }
+        }
+    });
+    ui.painter().vline(
+        top.x + 129.,
+        top.y..=ui.min_rect().bottom(),
+        Stroke::new(1., Palette::for_ui(ui).border),
+    );
+    menu
 }
 
 fn footer(
@@ -1121,7 +1271,7 @@ fn footer(
     app: &BenchUpApp,
     writable: bool,
     colors: Palette,
-    preview: &mut Option<Axis>,
+    preview: &mut Option<FlipDirection>,
 ) -> Option<Action> {
     let mut action = None;
     let editable = writable && !summary.protected && !summary.hidden;
@@ -1148,33 +1298,18 @@ fn footer(
         );
     });
     let response = dropdown(ui, rect, id, icon, label, editable)
-        .on_hover_text(tr!("solid_tools.flip_model_axis_hint"));
+        .on_hover_text(tr!("solid_tools.flip_axis_hint"));
     if editable {
         crate::menu::popup(&response)
             .id(id)
             .accessible_name(label)
             .gap(6.)
             .show(|ui| {
-                ui.set_min_width(120.);
-                ui.spacing_mut().interact_size.y = 35.;
-                for (axis, name) in [
-                    (Axis::X, tr!("settings.x_axis")),
-                    (Axis::Y, tr!("settings.y_axis")),
-                    (Axis::Z, tr!("settings.z_axis")),
-                ] {
-                    let color = app.axis_color(axis);
-                    ui.visuals_mut().widgets.hovered.weak_bg_fill = color.gamma_multiply(0.12);
-                    let icon = axis_icon(axis, color);
-                    let row =
-                        ui.add(egui::Button::new((icon, RichText::new(name).size(14.))).gap(12.));
-                    if row.hovered() || row.has_focus() {
-                        *preview = Some(axis);
-                    }
-                    if row.clicked() {
-                        action = Some(Action::Command(ContextAction::Flip(axis)));
-                        ui.close();
-                    }
-                }
+                let menu = flip_menu(ui, app, editable);
+                *preview = menu.hovered;
+                action = menu
+                    .clicked
+                    .map(|direction| Action::Command(ContextAction::Flip(direction)));
             });
     }
     let visibility = if summary.hidden {
