@@ -1464,7 +1464,7 @@ impl SectionContents<InspectorSection> for BenchUpApp {
             }));
         }
         (section == InspectorSection::Outliner).then(|| SidebarList::new(
-            section, self.doc.model.objects.len(), BenchUpApp::parts_search_input,
+            section, self.outliner_part_count(), BenchUpApp::parts_search_input,
         ))
     }
 
