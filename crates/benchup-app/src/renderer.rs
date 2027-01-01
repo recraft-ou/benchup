@@ -408,6 +408,11 @@ pub(crate) fn scale_preview_supported(camera: &Camera, display: &benchup_core::D
 }
 
 impl SceneCache {
+    #[cfg(test)]
+    pub(crate) fn retained_vertex_bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.retained.as_ref().expect("retained scene").vertices)
+    }
+
     /// Scope bounds depend on geometry and inherited visibility, not on orbit.
     pub(crate) fn context_bounds(&mut self, model: &Model, faces: &FaceCache,
         entities: &EntityCache, revision: u64) -> Option<(DVec3, DVec3)> {

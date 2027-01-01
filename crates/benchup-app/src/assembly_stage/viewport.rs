@@ -4,15 +4,6 @@ use super::*;
 use controls::{panel, txt};
 use egui::{pos2, vec2};
 
-fn assembly_display(doc: &Document, appearance: Appearance) -> benchup_core::DisplaySettings {
-    let mut display = display_scene::effective_display(&doc.display, &doc.model, appearance);
-    // With no footprint the whole faded patch can fit behind the intro card.
-    if doc.model.objects.is_empty() {
-        display.grid_fade_beyond_model = false;
-    }
-    display
-}
-
 fn tag(p: &egui::Painter, at: Pos2, text: &str, c: &Palette, alert: bool) {
     let label = p.layout_no_wrap(
         text.into(),
@@ -604,7 +595,7 @@ impl BenchUpApp {
         let camera = motion.as_ref().unwrap_or(&self.doc.camera);
         let size = dv(r.size());
         let appearance = Appearance::for_ui(ui);
-        let display = assembly_display(&self.doc, appearance);
+        let display = display_scene::effective_display(&self.doc.display, &self.doc.model, appearance);
         let painter = ui.painter_at(r);
         crate::environment::paint(
             &painter,
@@ -647,11 +638,6 @@ impl BenchUpApp {
         let boards = &mut a.boards;
         let model = boards.snapshot.shared();
         let revision = boards.snapshot.revision();
-        let grid_bounds = if display.hidden_geometry {
-            boards.snapshot.bounds()
-        } else {
-            boards.snapshot.visible_bounds()
-        };
         let cache = &mut boards.cache;
         if self.gpu_ready && display.ground_shadow
             && display.face_style != benchup_core::FaceStyle::Wireframe
@@ -702,7 +688,7 @@ impl BenchUpApp {
             cache.resident_reference_mesh(&key, &model)
         };
         references.set_display(&display);
-        grid::paint_references(&mut references, ui, camera, &display, size, grid_bounds);
+        grid::paint_references(&mut references, ui, camera, &display, size, &mut boards.snapshot);
         if self.general_settings.volume.visible {
             self.general_settings.volume.paint(&mut references);
         }
@@ -749,6 +735,11 @@ impl BenchUpApp {
                     camera,
                 }),
             );
+        }
+        if display.axes {
+            grid::paint_origin(&painter, r, &view, Palette::for_ui(ui).muted, |ray| {
+                a.hit(ray).map(|(_, point)| point.distance(ray.origin))
+            });
         }
         if let Some(p) = &mut a.picker {
             panel_targets(ui, r, &view, p);
@@ -1552,18 +1543,28 @@ mod tests {
     use benchup_core::Ray;
 
     #[test]
-    fn empty_grid_reaches_beyond_the_intro_and_respects_the_display_menu() {
-        let mut doc = Document::default();
-        let size = DVec2::new(900., 700.);
-        let display = assembly_display(&doc, false.into());
-        let lines = grid::visible_lines(&doc.camera, &display, size, None);
-        assert!(lines.iter().any(|line| line.points.iter().zip(line.opacity)
-            .any(|(p, alpha)| (p.x - size.x * 0.5).abs() > 256. && alpha > 0.5)));
-        doc.display.grid = false;
-        assert!(!assembly_display(&doc, false.into()).grid);
-        crate::test_ui::add_part(&mut doc.model);
-        doc.display.grid = true;
-        assert!(assembly_display(&doc, false.into()).grid_fade_beyond_model);
+    fn empty_assembly_matches_shaping_grid_and_axes() {
+        use crate::test_ui::ContextExt;
+
+        let ctx = egui::Context::default();
+        let mut app = BenchUpApp::with_document(Document::default(), None, true);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(900., 700.));
+        for (grid, fade) in [(true, true), (true, false), (false, true)] {
+            app.doc.display.grid = grid;
+            app.doc.display.grid_fade_beyond_model = fade;
+            app.switch_main_section(MainSection::Shaping, &ctx);
+            let _ = ctx.run_test_ui(Default::default(), |ui| app.paint_scene(ui, rect));
+            let expected = app.scene_cache.retained_vertex_bytes().to_vec();
+            assert!(!expected.is_empty());
+
+            app.switch_main_section(MainSection::Assembly, &ctx);
+            let _ = ctx.run_test_ui(Default::default(), |ui| {
+                let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                app.assembly_body(ui, &response);
+            });
+            let actual = app.assembly.boards.cache.retained_vertex_bytes();
+            assert!(actual == expected, "grid={grid}, fade={fade}");
+        }
     }
 
     #[test]

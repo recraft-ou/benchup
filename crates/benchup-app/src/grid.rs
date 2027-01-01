@@ -9,17 +9,43 @@ pub(super) fn paint_references(
     camera: &Camera,
     display: &benchup_core::DisplaySettings,
     size: DVec2,
-    bounds: Option<(DVec3, DVec3)>,
+    snapshot: &mut renderer::ModelSnapshot,
 ) {
     if display.grid {
         let colors = GridPalette::for_ui(ui);
-        let fade = bounds.filter(|_| display.grid_fade_beyond_model);
+        let fade = if !display.grid_fade_beyond_model {
+            None
+        } else if display.hidden_geometry {
+            snapshot.bounds()
+        } else {
+            snapshot.visible_bounds()
+        };
         for line in visible_lines(camera, display, size, fade) {
             let color = if line.major { colors.major } else { colors.minor };
             mesh.background_grid_line(line.points, line.opacity, line.major, color);
         }
     }
     mesh.world_axes(camera, display);
+}
+
+/// Paint the same origin marker over each scene, using its own surface picker
+/// so a moving board can hide the marker at its current position.
+pub(super) fn paint_origin(
+    painter: &egui::Painter,
+    rect: Rect,
+    view: &benchup_core::CameraView,
+    color: Color32,
+    nearest: impl FnOnce(benchup_core::Ray) -> Option<f64>,
+) {
+    let Some(pixel) = view.project(DVec3::ZERO) else { return };
+    let origin = rect.min + pv(pixel);
+    if !rect.expand(3.).contains(origin) {
+        return;
+    }
+    let ray = view.ray(pixel);
+    if nearest(ray).is_none_or(|distance| distance + 1e-5 >= ray.origin.length()) {
+        painter.circle_filled(origin, 2.5, color);
+    }
 }
 
 /// Minor spacing in metres and the number of intervals between major lines.

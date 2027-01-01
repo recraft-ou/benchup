@@ -8184,13 +8184,6 @@ impl BenchUpApp {
         } else {
             None
         };
-        let grid_bounds = if !display.grid || !display.grid_fade_beyond_model {
-            None
-        } else if display.hidden_geometry {
-            self.render_model.bounds()
-        } else {
-            self.render_model.visible_bounds()
-        };
         let routed = !model.routing_appearance.faces.is_empty();
         let surface_catalog = (matches!(
             display.face_style,
@@ -8328,7 +8321,7 @@ impl BenchUpApp {
             self.scene_cache
                 .prepare_resident(key, model, &self.face_cache, entities, ui);
             let mut references = self.scene_cache.resident_reference_mesh(key, model);
-            grid::paint_references(&mut references, ui, camera, display, size, grid_bounds);
+            grid::paint_references(&mut references, ui, camera, display, size, &mut self.render_model);
             if self.general_settings.volume.visible {
                 self.general_settings.volume.paint(&mut references);
             }
@@ -8410,7 +8403,7 @@ impl BenchUpApp {
             );
             #[cfg(not(target_arch = "wasm32"))]
             let grid_profile = viewport_benchmark::scope("grid");
-            grid::paint_references(&mut mesh, ui, camera, display, size, grid_bounds);
+            grid::paint_references(&mut mesh, ui, camera, display, size, &mut self.render_model);
             #[cfg(not(target_arch = "wasm32"))]
             drop(grid_profile);
             #[cfg(not(target_arch = "wasm32"))]
@@ -9038,17 +9031,11 @@ impl BenchUpApp {
             }
         }
         if display.axes {
-            // Reuse the rendered geometry, including a live modeling preview.
-            // A full membership/face scan here makes orbiting grouped imports
-            // dramatically slower whenever axes are enabled.
-            if let Some(origin) = screen(DVec3::ZERO) {
-                if self
-                    .picking_cache
-                    .visible(&self.face_cache, entities, camera, size, DVec3::ZERO)
-                {
-                    p.circle_filled(origin, 2.5, colors.muted);
-                }
-            }
+            grid::paint_origin(&p, rect, &view, colors.muted, |ray| {
+                self.picking_cache
+                    .nearest(&self.face_cache, entities, ray, false)
+                    .map(|(_, distance, _)| distance)
+            });
         }
         // Retained scenes draw endpoint handles directly from the GPU edge
         // buffer. Dense selections must not generate millions of egui vertices.
