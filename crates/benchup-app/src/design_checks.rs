@@ -520,10 +520,8 @@ impl BenchUpApp {
             self.scan_design(ui.ctx());
         }
         let [errors, warnings] = self.checks.alerts;
-        egui::Area::new(egui::Id::unique("design/viewport-tabs"))
-            .order(egui::Order::Foreground)
+        viewports::overlay("design/viewport-tabs")
             .fixed_pos(inset.min)
-            .movable(false)
             .constrain(false)
             .enabled(ui.is_enabled())
             .show(ui.ctx(), |ui| {

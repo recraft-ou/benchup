@@ -78,10 +78,8 @@ impl BenchUpApp {
             let top = options
                 .filter(|bar| bar.top() >= views.bottom())
                 .map_or(views.bottom(), |bar| bar.bottom());
-            let location = egui::Area::new(egui::Id::unique("joinery_stage_location"))
-                .order(egui::Order::Foreground)
+            let location = viewports::overlay("joinery_stage_location")
                 .fixed_pos(egui::pos2(views.left(), top + 16.))
-                .movable(false)
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style())
                         .corner_radius(12)
@@ -105,12 +103,10 @@ impl BenchUpApp {
             });
             let label = names.join(" → ");
             let top = options.map_or(views.bottom(), |bar| bar.bottom()) + 16.;
-            let caption = egui::Area::new(egui::Id::unique("joinery_pair_caption"))
-                .order(egui::Order::Foreground)
+            let caption = viewports::overlay("joinery_pair_caption")
                 .pivot(Align2::RIGHT_TOP)
                 .fixed_pos(egui::pos2(rect.right() - 16., top))
                 .interactable(false)
-                .movable(false)
                 .show(ctx, |ui| {
                     egui::Frame::new()
                         .fill(ui.visuals().panel_fill)
@@ -131,13 +127,11 @@ impl BenchUpApp {
                 status_space = rect.shrink(16.);
                 status_space.min.y = below + 8.;
             }
-            egui::Area::new(egui::Id::unique("joinery_recalculating"))
-                .order(egui::Order::Foreground)
+            viewports::overlay("joinery_recalculating")
                 .pivot(Align2::CENTER_TOP)
                 .fixed_pos(status_space.center_top())
                 .constrain_to(rect)
                 .interactable(false)
-                .movable(false)
                 .fade_in(false)
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style())

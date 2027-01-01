@@ -293,12 +293,10 @@ impl Sections<'_> {
             ),
             ("settings", tr!("cnc.options"), false, true),
         ];
-        egui::Area::new(egui::Id::unique("cnc/tool_rail"))
-            .order(egui::Order::Foreground)
+        viewports::overlay("cnc/tool_rail")
             .pivot(Align2::CENTER_BOTTOM)
             .fixed_pos(viewport.center_bottom() - Vec2::Y * 16.)
             .constrain_to(viewport)
-            .movable(false)
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 if !enabled {

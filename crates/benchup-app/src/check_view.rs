@@ -239,9 +239,7 @@ impl BenchUpApp {
             self.doc.camera = camera;
         }
         let area = |key: &'static str, align: Align2, pos: Pos2| {
-            egui::Area::new(egui::Id::unique(key))
-                .movable(false)
-                .order(egui::Order::Foreground)
+            viewports::overlay(key)
                 .pivot(align)
                 .fixed_pos(pos)
                 .constrain_to(rect)

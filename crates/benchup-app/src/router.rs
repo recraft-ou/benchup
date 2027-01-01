@@ -876,7 +876,7 @@ fn number_cell(
 }
 
 pub(super) fn shaping_options_layer_id() -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shaping/tool-options"))
+    viewports::overlay("shaping/tool-options").layer()
 }
 
 impl BenchUpApp {
@@ -1630,7 +1630,7 @@ impl BenchUpApp {
                 .route_board(edge)
                 .and_then(|id| self.doc.model.objects.get(&id))
                 .map_or_else(|| title.clone(), |part| format!("{title} · {}", part.name));
-            egui::Area::new(egui::Id::unique("shaping/current-feature"))
+            viewports::overlay("shaping/current-feature")
                 .anchor(
                     Align2::RIGHT_TOP,
                     egui::vec2(
@@ -1638,7 +1638,6 @@ impl BenchUpApp {
                         bar.top() - ui.ctx().content_rect().top(),
                     ),
                 )
-                .order(egui::Order::Foreground)
                 .interactable(false)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style())
@@ -1656,10 +1655,8 @@ impl BenchUpApp {
         let revision = self.document_revision(ui.ctx());
         let section = self.shaping_rim_section(revision, edge, settings.clone());
         let pos = egui::pos2(viewport.left() + 16., bar.bottom() + 12.);
-        egui::Area::new(egui::Id::unique("shaping/profile-section"))
+        viewports::overlay("shaping/profile-section")
             .fixed_pos(pos)
-            .order(egui::Order::Foreground)
-            .movable(false)
             .interactable(false)
             .show(ui.ctx(), |ui| {
                 let colors = Palette::for_ui(ui);

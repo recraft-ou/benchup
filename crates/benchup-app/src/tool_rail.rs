@@ -140,8 +140,7 @@ impl BenchUpApp {
         let overflow = rect.width() < self.tool_rail_width();
         let inspecting = self.design_exploded();
         let enabled = ui.is_enabled() && self.gesture.is_none() && self.section_drag.is_none();
-        let area = egui::Area::new(egui::Id::unique("floating_tool_rail"))
-            .order(egui::Order::Foreground)
+        let area = viewports::overlay("floating_tool_rail")
             .fixed_pos(rect.min)
             .default_size(rect.size())
             .constrain_to(viewport)
@@ -321,8 +320,7 @@ impl BenchUpApp {
         if corner.y < viewport.top() {
             return;
         }
-        egui::Area::new(egui::Id::unique("floating_tool_hint"))
-            .order(egui::Order::Foreground)
+        viewports::overlay("floating_tool_hint")
             .interactable(false)
             .fixed_pos(corner)
             .default_size(size)
@@ -883,8 +881,6 @@ impl BenchUpApp {
                 }
             });
         if let Some(popup) = popup {
-            // Tool panels share the foreground layer order and can overlap flyout rows.
-            ui.ctx().move_to_top(popup.response.layer_id);
             let hovering = ui
                 .input(|input| input.pointer.hover_pos())
                 .is_some_and(|pos| {
