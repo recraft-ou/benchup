@@ -6,7 +6,7 @@ The Pages workflow stages `index.html`, `styles.css`, `sitemap.xml`, `robots.txt
 
 The landing page plays the approved English demo from `media/benchup-demo.mp4`. Update the poster, captions, duration and download size when replacing the video. Staging copies `site/media/` to `dist/site/media/`. Keep render intermediates in the ignored `scripts/video/output/` directory.
 
-The repository README plays the demo inline on GitHub. When replacing the video, put the new GitHub attachment URL in its own paragraph. Verify playback by clicking the player on the public README while signed out. Opening the attachment URL directly can return 404 even when the player works.
+The repository README uses a GitHub video attachment as the `<video>` source. Keep the linked poster inside the element, with a blank line on either side so Markdown readers that skip HTML can show it. Link the poster to the published MP4. A bare GitHub attachment URL can return 404 in GitHub Mobile. When updating the demo, check inline playback on GitHub and open the poster link separately.
 
 Typography uses the self-hosted Manrope variable font in `fonts/`, distributed under the included SIL Open Font License. Staging copies this directory alongside the stylesheet; the page preloads the font and uses `font-display: swap` with system fallbacks.
 

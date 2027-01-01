@@ -1,6 +1,10 @@
 # BenchUp
 
-https://github.com/user-attachments/assets/35891bcd-8590-4d16-acb0-38cae9efc569
+<video controls src="https://github.com/user-attachments/assets/35891bcd-8590-4d16-acb0-38cae9efc569">
+
+[![Play the 30-second BenchUp demo](site/media/benchup-demo.jpg)](https://zerobuck3d.github.io/benchup/media/benchup-demo.mp4)
+
+</video>
 
 [![Try BenchUp in your browser](https://img.shields.io/badge/Try_BenchUp_in_your_browser-d63b32?style=for-the-badge)](https://zerobuck3d.github.io/benchup/play/)
 

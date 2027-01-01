@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -48,11 +49,18 @@ class StageSiteTests(unittest.TestCase):
                 self.assertIn(f'"{path}"', hero)
                 self.assertEqual((target / path).read_bytes(), (source / path).read_bytes())
 
-    def test_readme_embeds_the_demo_as_a_standalone_github_attachment(self):
+    def test_readme_embeds_the_demo_with_a_linked_poster_for_mobile(self):
         readme = (Path(__file__).resolve().parents[1] / 'README.md').read_text()
-        self.assertRegex(readme, r'\n\nhttps://github\.com/user-attachments/assets/[0-9a-f-]{36}\n\n')
-        self.assertNotIn('media/benchup-demo.mp4', readme)
-        self.assertNotIn('site/media/benchup-demo.jpg', readme)
+        demo = f'{DEFAULT_URL}media/benchup-demo.mp4'
+        # Blank lines keep the poster outside raw HTML blocks in Markdown readers.
+        self.assertRegex(
+            readme,
+            r'<video controls src="https://github\.com/user-attachments/assets/[0-9a-f-]{36}">\n\n'
+            r'\[!\[[^\]]+\]\(site/media/benchup-demo\.jpg\)\]'
+            rf'\({re.escape(demo)}\)\n\n</video>',
+        )
+        self.assertNotRegex(readme, r'(?m)^https://github\.com/user-attachments/')
+        self.assertEqual(readme.count(demo), 1)
         self.assertNotIn('![BenchUp editor screenshot]', readme)
 
 
