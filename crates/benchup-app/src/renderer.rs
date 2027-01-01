@@ -331,11 +331,27 @@ impl JointPose {
     }
 }
 
+/// A rigid motion of one assembly subtree in document coordinates.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct AssemblyPose {
+    pub part: u64,
+    pub transform: glam::DMat4,
+    pub hidden: bool,
+    pub travel_bounds: Option<(DVec3, DVec3)>,
+}
+
+impl AssemblyPose {
+    fn relative_to(self, origin: DVec3) -> glam::DMat4 {
+        glam::DMat4::from_translation(-origin) * self.transform * glam::DMat4::from_translation(origin)
+    }
+}
+
 /// Per-owner translations and the remaining motion relative to the fully exploded model.
 pub(crate) type Explosion = (Arc<BTreeMap<u64, DVec3>>, f32);
 
 #[derive(Default)]
 pub struct SceneCache {
+    pub(crate) assembly_pose: Option<AssemblyPose>,
     pub(crate) explosion: Option<Explosion>,
     pub(crate) joint_pose: Option<JointPose>,
     pub(crate) detail_pose: Option<(benchup_core::joinery::JoineryOptions, JointPose)>,

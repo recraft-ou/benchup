@@ -1,8 +1,17 @@
-//! Assembly shares CNC's retained geometry. The view tools and the dimensioned
-//! drilling sheet stay anchored to the available space between the two docks.
+//! Design draws the finished boards and their edges. Hardware and travel
+//! ribbons share the same camera, clip planes and depth buffer.
 use super::*;
 use controls::{panel, txt};
 use egui::{pos2, vec2};
+
+fn assembly_display(doc: &Document, appearance: Appearance) -> benchup_core::DisplaySettings {
+    let mut display = display_scene::effective_display(&doc.display, &doc.model, appearance);
+    // With no footprint the whole faded patch can fit behind the intro card.
+    if doc.model.objects.is_empty() {
+        display.grid_fade_beyond_model = false;
+    }
+    display
+}
 
 fn tag(p: &egui::Painter, at: Pos2, text: &str, c: &Palette, alert: bool) {
     let label = p.layout_no_wrap(
@@ -510,10 +519,12 @@ impl BenchUpApp {
             return;
         }
         let ctx = ui.ctx().clone();
-        if std::mem::take(&mut self.assembly.frame_model) {
+        if std::mem::take(&mut self.assembly.frame_model)
+            && let Some(bounds) = self.assembly.scene.as_ref().and_then(|s| s.travel_bounds)
+        {
             // Keep the projection, field of view and orientation restored by
             // SectionView. Only fit the space needed for the first playback.
-            self.fit_viewport_bounds(self.assembly.scene.as_ref().and_then(|s| s.travel_bounds));
+            self.fit_viewport_bounds(Some(bounds));
             self.view_transition = None;
         }
         let views = self.quick_view_bar(ui, r);
@@ -592,18 +603,15 @@ impl BenchUpApp {
         }
         let camera = motion.as_ref().unwrap_or(&self.doc.camera);
         let size = dv(r.size());
-        let display = display_scene::effective_display(
-            &self.doc.display,
-            &self.doc.model,
-            Appearance::for_ui(ui),
-        );
+        let appearance = Appearance::for_ui(ui);
+        let display = assembly_display(&self.doc, appearance);
         let painter = ui.painter_at(r);
         crate::environment::paint(
             &painter,
             r,
             camera,
             &display,
-            Appearance::for_ui(ui),
+            appearance,
             self.doc.display.shadows,
         );
         self.assembly.interact_hover = self.interactive_body(res, camera);
@@ -616,38 +624,85 @@ impl BenchUpApp {
         let a = &mut self.assembly;
         let sc = a.scene.as_ref().unwrap();
         let pose = a.pose();
-        if self.gpu_ready
-            && display.ground_shadow
+        let conflict = a
+            .contact()
+            .filter(|(n, _)| a.position >= *n - 0.01)
+            .and_then(|(_, id)| sc.ids.iter().position(|i| *i == id));
+        let selected = sc
+            .ids
+            .iter()
+            .position(|i| *i == a.draft.part)
+            .unwrap_or(usize::MAX);
+        let choosing = a.picker.is_some();
+        let highlight = if let Some(p) = &a.picker {
+            p.hover.or(p.selected)
+        } else if !a.lid_saved && a.draft.lid && a.options.lid_step == 0 {
+            a.draft.support
+        } else {
+            None
+        };
+        let tint = highlight.and_then(|id| sc.ids.iter().position(|i| *i == id));
+        let preview = sc.preview && !choosing && !a.positioning();
+        let focus = if choosing { tint } else { conflict.or(tint) };
+        let boards = &mut a.boards;
+        let model = boards.snapshot.shared();
+        let revision = boards.snapshot.revision();
+        let grid_bounds = if display.hidden_geometry {
+            boards.snapshot.bounds()
+        } else {
+            boards.snapshot.visible_bounds()
+        };
+        let cache = &mut boards.cache;
+        if self.gpu_ready && display.ground_shadow
             && display.face_style != benchup_core::FaceStyle::Wireframe
         {
-            let revision = a.revision.unwrap_or_default();
-            self.entity_cache
-                .update_for_revision(&self.doc.model, revision);
-            a.references.ground_shadow.paint(
-                &painter,
-                r,
-                camera,
-                &self.doc.model,
-                &self.entity_cache,
-                revision,
-                None,
-                a.references.explosion.as_ref(),
-                &display,
-                ui.visuals().dark_mode,
+            cache.ground_shadow.paint(
+                &painter, r, camera, &model, &boards.entities, revision, None, None,
+                &display, ui.visuals().dark_mode,
             );
         }
-        let mut references = renderer::Mesh::cached(camera, size, &mut a.references);
-        references.set_scene_clip_planes(camera, sc.travel_bounds);
-        references.set_pixels_per_point(ctx.pixels_per_point());
-        references.set_display(&display);
-        grid::paint_references(
-            &mut references,
-            ui,
-            camera,
-            &display,
+        let key = renderer::SceneKey {
+            stage_joint: false,
+            joinery_members: None,
+            joint_preview: None,
+            model_revision: revision,
+            edit_context: None,
+            camera: camera.clone(),
             size,
-            sc.travel_bounds,
-        );
+            pixels_per_point: ctx.pixels_per_point(),
+            display: display.clone(),
+            surface_catalog: a.surfaces.clone(),
+            appearance,
+            tool: Tool::Select,
+            selected: preview.then_some(a.draft.part).into_iter().collect(),
+            hidden_wireframes: Default::default(),
+            hover: None,
+            outliner_hover: focus.or(a.interact_hover).map(|i| sc.ids[i]).into_iter().collect(),
+            solid_sidebar_hover: focus.is_some(),
+            constraint_focus: None,
+            design_checks: false,
+            review_hover: Default::default(),
+            erasing: Default::default(),
+            reference_bounds: self.general_settings.volume.visible
+                .then(|| self.general_settings.volume.bounds()),
+        };
+        cache.assembly_pose = Some(renderer::AssemblyPose {
+            part: a.draft.part,
+            transform: pose,
+            hidden: choosing,
+            travel_bounds: sc.travel_bounds,
+        });
+        let mut references = if model.vertices.is_empty() {
+            let mut mesh = renderer::Mesh::cached(camera, size, cache);
+            mesh.set_scene_clip_planes(camera, key.reference_bounds);
+            mesh.set_pixels_per_point(key.pixels_per_point);
+            mesh
+        } else {
+            cache.prepare_resident(&key, &model, &boards.faces, &boards.entities, ui);
+            cache.resident_reference_mesh(&key, &model)
+        };
+        references.set_display(&display);
+        grid::paint_references(&mut references, ui, camera, &display, size, grid_bounds);
         if self.general_settings.volume.visible {
             self.general_settings.volume.paint(&mut references);
         }
@@ -668,33 +723,18 @@ impl BenchUpApp {
             }
         }
         let view = references.camera_view().clone();
-        references.paint_cached(&painter, r, &mut a.references);
-        let conflict = a
-            .contact()
-            .filter(|(n, _)| a.position >= *n - 0.01)
-            .and_then(|(_, id)| sc.ids.iter().position(|i| *i == id));
-        let selected = sc
-            .ids
-            .iter()
-            .position(|i| *i == a.draft.part)
-            .unwrap_or(usize::MAX);
-        let choosing = a.picker.is_some();
-        let highlight = if let Some(p) = &a.picker {
-            p.hover.or(p.selected)
-        } else if !a.lid_saved && a.draft.lid && a.options.lid_step == 0 {
-            a.draft.support
+        if model.vertices.is_empty() {
+            references.paint_cached(&painter, r, cache);
         } else {
-            None
-        };
-        let tint = highlight.and_then(|id| sc.ids.iter().position(|i| *i == id));
-        let preview = sc.preview && !choosing && !a.positioning();
+            cache.paint_resident(&key, &model, &boards.faces, &boards.entities, ui, r, references);
+        }
         if !sc.gpu.is_empty() {
             sc.gpu.paint_pose(
                 ui,
                 r,
                 &view,
                 if preview { selected } else { usize::MAX },
-                if choosing { tint } else { conflict.or(tint) },
+                focus,
                 sc.gpu.normalized(pose),
                 Some(cnc_view::AssemblyView {
                     path: a.options.path && !choosing && sc.parent_motion.is_none(),
@@ -805,7 +845,7 @@ impl BenchUpApp {
         {
             self.paint_tool_cursor(&ctx, res);
         }
-        if self.doc.model.objects.is_empty() && self.assembly.navigation() == Some(Tool::Select) {
+        if self.doc.model.objects.is_empty() {
             self.model_guidance(ui, r, top, rail);
         }
         self.paint_compass(ui, res);
@@ -1510,6 +1550,21 @@ fn panel_targets(
 mod tests {
     use super::*;
     use benchup_core::Ray;
+
+    #[test]
+    fn empty_grid_reaches_beyond_the_intro_and_respects_the_display_menu() {
+        let mut doc = Document::default();
+        let size = DVec2::new(900., 700.);
+        let display = assembly_display(&doc, false.into());
+        let lines = grid::visible_lines(&doc.camera, &display, size, None);
+        assert!(lines.iter().any(|line| line.points.iter().zip(line.opacity)
+            .any(|(p, alpha)| (p.x - size.x * 0.5).abs() > 256. && alpha > 0.5)));
+        doc.display.grid = false;
+        assert!(!assembly_display(&doc, false.into()).grid);
+        crate::test_ui::add_part(&mut doc.model);
+        doc.display.grid = true;
+        assert!(assembly_display(&doc, false.into()).grid_fade_beyond_model);
+    }
 
     #[test]
     fn position_snap_uses_the_mounting_center_edges_other_hardware_and_menu_preferences() {

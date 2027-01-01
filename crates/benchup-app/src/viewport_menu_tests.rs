@@ -1305,6 +1305,27 @@ fn constraint_scope_button_picks_only_the_reference_part_or_its_parents() {
 }
 
 #[test]
+fn assembly_stage_empty_guidance_survives_orbit_and_position() {
+    let mut h = Harness::new();
+    h.app.new_model(&h.ctx);
+    let camera = h.app.doc.camera.clone();
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let mut frame = h.frame(vec![], Modifiers::NONE);
+    assert_eq!(h.app.doc.camera, camera);
+    let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    for tool in [Tool::Orbit, Tool::Move, Tool::Select] {
+        let button = text_position_in(&frame, h.app.viewport_tool_label(tool), rail);
+        h.click(button);
+        frame = h.frame(vec![], Modifiers::NONE);
+        assert_eq!(h.app.assembly.navigation(), Some(tool));
+        text_position(&frame, tr!("empty.hardware"));
+        text_position(&frame, tr!("empty.design_action"));
+        assert!(h.app.doc.display.grid && h.app.doc.display.grid_fade_beyond_model);
+    }
+}
+
+#[test]
 fn assembly_shares_design_viewport_controls_and_keeps_its_camera() {
     let mut h = Harness::new();
     let design_camera = h.app.doc.camera.clone();
