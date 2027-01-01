@@ -197,6 +197,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("add_chain_timber", true),
     ("add_knekts", true),
     ("add_lath", true),
+    ("add_square", true),
     ("set_lath", true),
     ("select", false),
     ("enter_object", false),
@@ -698,6 +699,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     list.extend(parts::definitions());
     list.extend(chains::definitions());
     list.extend(laths::definitions());
+    list.extend(squares::definitions());
     list
 }
 
@@ -2425,6 +2427,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "add_text" => add_text(model, parse(arguments)?),
         "add_chain" => chains::add_chain(model, parse(arguments)?),
         "add_lath" => laths::add_lath(model, parse(arguments)?),
+        "add_square" => squares::add_square(model, parse(arguments)?),
         "set_lath" => laths::set_lath(model, parse(arguments)?),
         "set_chain" => chains::set_chain(model, parse(arguments)?),
         "add_chain_brace" => chains::add_chain_brace(model, parse(arguments)?),
@@ -2528,6 +2531,7 @@ const CREATING: &[&str] = &[
     "add_chain_timber",
     "add_knekts",
     "add_lath",
+    "add_square",
 ];
 /// Editing tools that open the group around their targets by themselves.
 const AUTO_SCOPE: &[&str] = &[
@@ -2951,6 +2955,8 @@ mod parts;
 mod chains;
 #[path = "ops_lath.rs"]
 mod laths;
+#[path = "ops_square.rs"]
+mod squares;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]

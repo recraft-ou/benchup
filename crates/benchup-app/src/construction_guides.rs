@@ -332,7 +332,7 @@ impl BenchUpApp {
             }
         }
         if self.history_preview.is_none()
-            && (matches!(self.tool, Tool::Chain | Tool::Lath)
+            && (matches!(self.tool, Tool::Chain | Tool::Lath | Tool::Square)
                 || self.create_guides && matches!(self.tool, Tool::TapeMeasure | Tool::Protractor))
             && self
                 .measurement

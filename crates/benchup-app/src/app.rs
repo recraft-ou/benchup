@@ -81,6 +81,8 @@ mod chain_placing;
 mod lath_editing;
 #[path = "lath_inspector.rs"]
 mod lath_inspector;
+#[path = "square_tool.rs"]
+mod square_tool;
 #[path = "knekt_dialog.rs"]
 mod knekt_dialog;
 #[path = "clipboard.rs"]
@@ -646,6 +648,9 @@ pub struct BenchUpApp {
     /// The lath end that waits for a line to follow; true for the last end.
     lath_end_pick: Option<(u64, bool)>,
     lath_cache: Option<lath_inspector::LathCache>,
+    square_settings: square_tool::SquareSettings,
+    /// The bevel being drawn leans towards its start.
+    square_back: bool,
     knekt_settings: benchup_core::KnektSettings,
     knekt_draft: Option<benchup_core::KnektSettings>,
     knekt_offer: Option<knekt_dialog::KnektOffer>,
@@ -935,6 +940,8 @@ impl BenchUpApp {
             lath_drag: None,
             lath_end_pick: None,
             lath_cache: None,
+            square_settings: Default::default(),
+            square_back: false,
             knekt_settings: Default::default(),
             knekt_draft: None,
             knekt_offer: None,
@@ -3184,10 +3191,10 @@ impl BenchUpApp {
             }
             return;
         }
-        // While placing braces on a chain, Tab offers the next slope.
-        if self.chain_placing.is_some()
+        // While placing braces on a chain, Tab offers the next slope; it also turns a bevel over.
+        if (self.chain_placing.is_some() || self.tool == Tool::Square)
             && ctx.input(|i| i.focused && i.key_pressed(Key::Tab) && !i.modifiers.any())
-            && self.next_brace_slope()
+            && (self.chain_placing.is_some() && self.next_brace_slope() || self.lean_bevel())
         {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab));
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
@@ -3841,7 +3848,7 @@ impl BenchUpApp {
                                     | ' '
                                     | '°'
                             )
-                            || c == ':' && matches!(self.tool, Tool::Rotate | Tool::Protractor)
+                            || c == ':' && matches!(self.tool, Tool::Rotate | Tool::Protractor | Tool::Square)
                     }) && self.length_input.len() + text.len() <= precision::MAX_INPUT_LEN
                     {
                         if self.rect_fields_active() {
@@ -7150,6 +7157,7 @@ impl BenchUpApp {
                                 Tool::TapeMeasure
                                 | Tool::Protractor
                                 | Tool::Chain
+                                | Tool::Square
                                 | Tool::Dimensions
                                 | Tool::Text => GestureKind::Measure,
                                 Tool::GrainDirection => GestureKind::GrainDirection,
@@ -8182,7 +8190,7 @@ impl BenchUpApp {
             && self.grain_anchor.is_none()
             && self.paste_preview.is_none()
             && (self.measurement.is_none()
-                || matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath))
+                || matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath | Tool::Square))
             && self.text_editor.is_none())
         .then(|| renderer::SceneKey {
             stage_joint,

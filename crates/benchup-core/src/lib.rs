@@ -21,6 +21,7 @@ mod history;
 mod import_geometry;
 pub mod chain;
 pub mod lath;
+pub mod square;
 pub mod chain_timbers;
 pub mod knekt;
 pub mod guides;
@@ -125,6 +126,7 @@ pub enum Tool {
     Clean,
     Chain,
     Lath,
+    Square,
 }
 
 impl Tool {
@@ -140,10 +142,11 @@ impl Tool {
         Self::SOLID.contains(&self)
     }
 
-    pub const MEASURING: [Self; 6] = [
+    pub const MEASURING: [Self; 7] = [
         Self::Dimensions,
         Self::TapeMeasure,
         Self::Protractor,
+        Self::Square,
         Self::Chain,
         Self::Lath,
         Self::Text,
@@ -153,9 +156,10 @@ impl Tool {
     }
     // Menu placement is separate from interaction: Image uses rectangle
     // inference, while appearing with Text and the measurement tools.
-    pub const MEASUREMENT_MENU: [Self; 6] = [
+    pub const MEASUREMENT_MENU: [Self; 7] = [
         Self::Dimensions,
         Self::Protractor,
+        Self::Square,
         Self::Chain,
         Self::Lath,
         Self::Text,
@@ -188,7 +192,7 @@ impl Tool {
     pub fn is_advanced(self) -> bool {
         Self::ADVANCED_GROUPS.iter().any(|group| group.contains(&self))
     }
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Select,
         Self::Line,
         Self::Rectangle,
@@ -210,6 +214,7 @@ impl Tool {
         Self::Paint,
         Self::TapeMeasure,
         Self::Protractor,
+        Self::Square,
         Self::Chain,
         Self::Lath,
         Self::Text,
@@ -261,6 +266,7 @@ impl Tool {
             Self::Protractor => tr!("tools.protractor"),
             Self::Chain => tr!("tools.chain"),
             Self::Lath => tr!("tools.lath"),
+            Self::Square => tr!("tools.square"),
             Self::Dimensions => tr!("tools.dimensions"),
             Self::Text => tr!("tools.text"),
             Self::Erase => tr!("tools.erase"),
@@ -297,7 +303,7 @@ impl Tool {
             Self::TapeMeasure => "T",
             Self::Protractor => "A",
             Self::Dimensions => "I",
-            Self::Arc | Self::Text | Self::GrainDirection | Self::Walk | Self::WoodGlue | Self::Router | Self::Clean | Self::Chain | Self::Lath => "",
+            Self::Arc | Self::Text | Self::GrainDirection | Self::Walk | Self::WoodGlue | Self::Router | Self::Clean | Self::Chain | Self::Lath | Self::Square => "",
             Self::Erase => "E",
             Self::Orbit => "O",
         }
@@ -354,6 +360,7 @@ impl Tool {
             }
             Self::Chain => tr!("tools.click_two_feet_then_the_crown"),
             Self::Lath => tr!("tools.lath_instructions"),
+            Self::Square => tr!("tools.square_instructions"),
             Self::Dimensions => {
                 tr!("tools.click_two_endpoints_then_click_to_place_the")
             }

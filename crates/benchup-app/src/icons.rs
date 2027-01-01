@@ -289,7 +289,7 @@ fn paint_tool(p: &egui::Painter, rect: Rect, tool: Tool, colors: ToolPalette) {
     let xy = |x: f32, y: f32| c + egui::vec2(x * r, y * r);
     let color = match tool {
         Tool::Select => outline,
-        Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath => gold,
+        Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath | Tool::Square => gold,
         Tool::Erase
         | Tool::Clean
         | Tool::PushPull
@@ -648,6 +648,17 @@ fn paint_tool(p: &egui::Painter, rect: Rect, tool: Tool, colors: ToolPalette) {
             for at in [xy(-0.9, 0.85), xy(0., -0.85), xy(0.9, 0.85)] {
                 p.circle_filled(at, r * 0.16, metal);
                 p.circle_stroke(at, r * 0.16, Stroke::new(1.2, outline));
+            }
+        }
+        Tool::Square => {
+            // A steel blade up from a wooden stock.
+            for (from, to, fill) in [(xy(-0.35, -0.95), xy(0.05, 0.5), metal), (xy(-0.9, 0.35), xy(0.95, 0.85), yellow)] {
+                let part = Rect::from_two_pos(from, to);
+                p.rect_filled(part, 0., fill);
+                p.rect_stroke(part, 0., Stroke::new(1.2, outline), egui::StrokeKind::Middle);
+            }
+            for y in [-0.65, -0.35, -0.05] {
+                p.line_segment([xy(-0.12, y), xy(0.05, y)], Stroke::new(1., outline));
             }
         }
         Tool::Protractor => {

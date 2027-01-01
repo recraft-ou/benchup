@@ -521,6 +521,8 @@ fn grain_tool_can_anchor_on_an_edge_of_another_part_and_cancel() {
 
 #[path = "lath_tests.rs"]
 mod lath_tests;
+#[path = "square_tests.rs"]
+mod square_tests;
 #[path = "construction_guide_tests.rs"]
 mod construction_guides;
 #[path = "axis_lock_tests.rs"]

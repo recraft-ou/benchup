@@ -10,6 +10,8 @@ pub(super) struct Measurement {
     pub(super) offset: DVec3,
     pub(super) text: String,
     pub(super) reference_direction: Option<DVec3>,
+    /// Across the edge, into the face that a square is held on; zero when there is none.
+    pub(super) side: DVec3,
     pub(super) guide_id: Option<u64>,
     pub(super) dimension_id: Option<u64>,
 }
@@ -26,6 +28,7 @@ impl BenchUpApp {
                 *end,
                 reference.or_else(|| (*end - *start).try_normalize())?,
             ),
+            (Tool::Square, points) => return self.square_line(points).ok(),
             (Tool::Protractor, [center, _, end]) => (*center, (*end - *center).try_normalize()?),
             (Tool::Chain, [start, end, top]) => {
                 let height = top.z - (start.z + end.z) * 0.5;
@@ -58,7 +61,7 @@ impl BenchUpApp {
     }
 
     pub(super) fn measurement_precision_available(&self) -> bool {
-        matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath)
+        matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath | Tool::Square)
             && self.measurement.as_ref().is_some_and(|m| {
                 (!m.complete || (m.guide_id.is_some() && !(self.tool == Tool::Lath && self.lath_settings.pins)) || m.dimension_id.is_some())
                     && m.points.len() + 1 >= self.measurement_clicks()
@@ -92,13 +95,15 @@ impl BenchUpApp {
         }
     }
 
-    fn finish_measurement(&mut self, ctx: &egui::Context) {
+    pub(super) fn finish_measurement(&mut self, ctx: &egui::Context) {
         if self.tool == Tool::Chain { return self.finish_chain(ctx); }
         let Some(mut m) = self.measurement.clone().filter(|m| m.complete) else { return; };
         let angular = self.tool == Tool::Protractor;
-        if !angular && !self.create_guides { return; }
+        // "Measure only" belongs to Measure and Protractor.
+        let create = self.create_guides || self.tool == Tool::Square;
+        if !angular && !create { return; }
         if let Some(normal) = self.plane_lock() { m.normal = normal.vector(); }
-        let guide = self.create_guides.then(|| self.measurement_guide()).flatten();
+        let guide = create.then(|| self.measurement_guide()).flatten();
         let before = self.doc.model.clone();
         let mut next = before.clone();
         let adjusting = if angular { m.dimension_id.is_some() } else { m.guide_id.is_some() };
@@ -135,7 +140,7 @@ impl BenchUpApp {
         } else if angular { return; }
         if m.guide_id.is_some_and(|id| self.doc.model.guides.contains_key(&id)) {
             self.doc.display.guides = true;
-        } else if self.create_guides { return; }
+        } else if create { return; }
         self.measurement = Some(m);
     }
 
@@ -149,6 +154,7 @@ impl BenchUpApp {
                 return;
             }
         };
+        if self.tool == Tool::Square { return self.place_square(point, ctx); }
         let count = self.measurement_clicks();
         let m = self.measurement.as_mut().unwrap();
         m.points.truncate(count - 1);
@@ -166,6 +172,11 @@ impl BenchUpApp {
             .ok_or(tr!("measurement_tools.choose_a_starting_point_first"))?;
         if self.tool == Tool::Lath { return self.precise_lath_point(); }
         let origin = m.points[0];
+        if self.tool == Tool::Square {
+            let distance = precision::length(&self.length_input, self.doc.display.units.length)?;
+            if !(0. ..=1e7).contains(&distance) { return Err(tr!("core.square.distance_zero_or_more")); }
+            return Ok(origin + m.reference_direction.ok_or(tr!("square.click_an_edge_first"))? * distance);
+        }
         if self.tool == Tool::Protractor {
             let angle =
                 precision::angle(&self.length_input, self.doc.display.units.angle)?.to_radians();
@@ -292,7 +303,7 @@ impl BenchUpApp {
             &self.doc.camera,
             size,
         );
-        if self.tool == Tool::Lath && self.update_lath(pos) {
+        if self.tool == Tool::Lath && self.update_lath(pos) || self.tool == Tool::Square && self.update_square(pos) {
             return;
         }
         let points = self
@@ -428,6 +439,7 @@ impl BenchUpApp {
             return;
         }
         if self.tool == Tool::Lath { return self.lath_click(pos, ctx); }
+        if self.tool == Tool::Square { return self.square_click(pos, ctx); }
         if self.measurement_precision_available() && !self.length_input.trim().is_empty() {
             self.commit_measurement_value(ctx);
             return;
@@ -619,6 +631,7 @@ impl BenchUpApp {
             return status;
         }
         if self.tool == Tool::Lath { return self.lath_status(); }
+        if self.tool == Tool::Square { return self.square_status(); }
         if matches!(self.tool, Tool::TapeMeasure | Tool::Protractor) {
             return match (
                 self.create_guides,
@@ -867,8 +880,9 @@ impl BenchUpApp {
             if let Some((at, height)) = screen(*top).zip(self.measurement_value()) {
                 measurement_label(p, at + egui::vec2(0., -14.), height, colors.green);
             }
-        } else if self.doc.display.dimensions && matches!(self.tool, Tool::TapeMeasure | Tool::Chain | Tool::Lath) && points.len() == 2 {
+        } else if self.doc.display.dimensions && matches!(self.tool, Tool::TapeMeasure | Tool::Chain | Tool::Lath | Tool::Square) && points.len() == 2 {
             segment(points[0], points[1]);
+            if self.tool == Tool::Square { self.paint_square_foot(p, rect, colors.green); }
             if let Some(mid) = screen((points[0] + points[1]) * 0.5) {
                 measurement_label(
                     p,
@@ -980,6 +994,6 @@ pub(super) fn measurement_label_shape(
         ]),
     )
 }
-fn measurement_label(p: &egui::Painter, at: Pos2, text: String, color: Color32) {
+pub(super) fn measurement_label(p: &egui::Painter, at: Pos2, text: String, color: Color32) {
     p.add(measurement_label_shape(p, at, text, color).1);
 }

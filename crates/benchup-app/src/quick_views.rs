@@ -311,6 +311,8 @@ impl BenchUpApp {
                 }
                 Tool::Polygon => view_strip_width(ui, [tr!("app.polygon_sides"), ": 64"]),
                 Tool::Lath => view_strip_width(ui, [tr!("lath.bow"), tr!("lath.pins")]),
+                Tool::Square => view_strip_width(ui, [tr!("square.square"), tr!("square.bevel")])
+                    + if self.square_settings.bevel { square_tool::ANGLE_WIDTH + 8. + gap } else { 0. },
                 Tool::Sketch => stock_width,
                 _ => 0.,
             }
