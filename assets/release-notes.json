@@ -1,5 +1,43 @@
 [
   {
+    "version": "0.9.0",
+    "date": "2027-01-01",
+    "title": "Assembly, design checks and CNC sheet planning",
+    "sections": [
+      {
+        "title": "Hardware and motion",
+        "changes": [
+          "Press 4 to open Assembly. Fit handles, hinges, drawer slides and shelf pins to your parts, then drag the hardware into position in the 3D view.",
+          "Open a door, slide out a drawer or lift a lid with Interact. Switch to Drilling to inspect the mounting template. Linked holes in Shaping move with the fitting."
+        ]
+      },
+      {
+        "title": "Design and joinery",
+        "changes": [
+          "Open Checks to find overlapping tenons, oversized roundovers and missing or undersized stock. Select a finding to locate the affected boards, preview suggested fixes or save a project report.",
+          "Inspect constraints in 3D and pick parts, groups or geometry directly in the model when editing a relationship.",
+          "Use pocket screws on flush rectangular boards. Joinery now preserves biscuit, Domino and dowel pockets on shared cabinet faces."
+        ]
+      },
+      {
+        "title": "Shaping and CNC",
+        "changes": [
+          "Save custom router profiles in the library, edit their contours and rotate the preview. Choose a profile once and apply it to several edges.",
+          "Arrange parts across material sheets and find each piece in the 3D preview. Move, rotate or lock parts, trim sheets to fit and save the layout with the project.",
+          "Check spacing, grain direction and machine travel before exporting a DXF or SVG for each sheet. You can also export a machined face as a full-scale SVG from Design."
+        ]
+      },
+      {
+        "title": "Starting a project",
+        "changes": [
+          "Illustrated prompts guide you through empty workspaces. The cut list offers actions for missing materials, thicknesses and filters that hide parts.",
+          "Choose the first sheet when you start a drawing set. You can undo sheet creation, and switching sheets keeps the project title in place.",
+          "Watch the 30-second demo on the website and follow download progress while the browser app starts."
+        ]
+      }
+    ]
+  },
+  {
     "version": "0.8.4",
     "date": "2026-12-28",
     "title": "Exploded views and editable drill grids",
