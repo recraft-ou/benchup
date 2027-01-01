@@ -3,6 +3,7 @@
 // a stable grain seed. The first vector follows the length of the board.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <random>
 #include <vector>
@@ -37,10 +38,17 @@ struct Grain {
 };
 
 extern "C" void boards(unsigned char *pixels, int width, int height, float *faces, int count) {
+    if (width <= 0 || height <= 0 || count <= 0)
+        return;
+    const auto stride = static_cast<std::size_t>(width);
+    std::vector<float> depth;
+    if (static_cast<std::size_t>(height) > depth.max_size() / stride)
+        return;
+    depth.assign(stride * height, -1e6f);
+    const auto index = [stride](int x, int y) { return y * stride + x; };
     static Grain grain;
-    std::vector<float> depth(width * height, -1e6f);
     for (int n = 0; n < count; n++) {
-        const float *p = faces + n * 13;
+        const float *p = faces + static_cast<std::size_t>(n) * 13;
         const float *a = p + 3, *b = p + 6;
         float det = a[0] * b[1] - b[0] * a[1];
         if (std::abs(det) < .01f)
@@ -59,7 +67,7 @@ extern "C" void boards(unsigned char *pixels, int width, int height, float *face
                 if (min(u, v) < 0 || max(u, v) > 1)
                     continue;
                 float z = p[2] + u * a[2] + v * b[2];
-                int k = y * width + x;
+                const auto k = index(x, y);
                 if (z < depth[k])
                     continue;
                 depth[k] = z;
@@ -79,12 +87,12 @@ extern "C" void boards(unsigned char *pixels, int width, int height, float *face
                                   {22, 22}, {-22, 22}, {22, -22}, {-22, -22}};
     for (int y = 32; y < height - 32; y++)
         for (int x = 32; x < width - 32; x++) {
-            int k = y * width + x;
+            const auto k = index(x, y);
             if (depth[k] < -1e5f)
                 continue;
             float shade = 1;
             for (auto &o : offsets) {
-                float dz = depth[k + o[1] * width + o[0]] - depth[k];
+                float dz = depth[index(x + o[0], y + o[1])] - depth[k];
                 if (dz > 0 && dz < 160)
                     shade -= .043f * min(1.f, dz * .07f) * (1 - dz / 160.f);
             }
