@@ -1,0 +1,19 @@
+{
+  "scenes": [
+    {
+      "id": "model",
+      "text": "Dans BenchUp, choisissons les millimètres et ouvrons la table d’appoint. Le modèle contient douze pièces.",
+      "duration": 7.0
+    },
+    {
+      "id": "dimensions",
+      "text": "Sélectionnons la tablette du bas. Elle mesure quatre cent trente-six millimètres sur trois cent quatre-vingts, pour dix-huit millimètres d’épaisseur.",
+      "duration": 9.0
+    },
+    {
+      "id": "cutlist",
+      "text": "Ouvrons la liste de débit. Voici la tablette dans le coin du panneau. Les zones hachurées indiquent les chutes à conserver.",
+      "duration": 8.0
+    }
+  ]
+}

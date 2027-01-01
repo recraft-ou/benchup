@@ -39,11 +39,11 @@ pub(super) fn group_heading(ui: &mut egui::Ui, title: &str, unit: Option<&str>) 
 const TILE_ICON_SIZE: f32 = 24.;
 const TILE_ICON_GAP: f32 = 3.;
 
-pub(super) fn tile_grid<T: Copy>(
+pub(super) fn tile_grid<'a, T: Copy>(
     ui: &mut egui::Ui,
     choices: &[T],
-    label: impl Fn(T) -> &'static str,
-    mut draw: impl FnMut(&mut egui::Ui, T, &'static str, Vec2),
+    label: impl Fn(T) -> &'a str,
+    mut draw: impl FnMut(&mut egui::Ui, T, &'a str, Vec2),
 ) {
     ui.scope(|ui| {
         const GAP: f32 = 5.;

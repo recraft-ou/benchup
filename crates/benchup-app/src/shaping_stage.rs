@@ -55,6 +55,7 @@ impl ShapingLists {
                 parent,
                 parent.is_none().then_some(id),
                 settings.profile as u8,
+                settings.bit.as_ref().map(|bit| serde_json::to_string(bit).unwrap_or_default()),
                 settings.width.to_bits(),
                 settings.depth.to_bits(),
                 settings.offset.to_bits(),
@@ -204,6 +205,11 @@ impl SectionContents<ShapingSection> for BenchUpApp {
         self.inspector
     }
 
+    fn pane_placeholder(&self, section: ShapingSection) -> Option<crate::empty_state::EmptyState<'static>> {
+        (section == ShapingSection::Editor && !self.model_has_list_geometry() && !self.shaping_tool_active())
+            .then(|| crate::empty_state::EmptyState::new(tr!("empty.edges"), tr!("empty.edges_hint")))
+    }
+
     fn footer_list(&self, side: InspectorSide) -> Option<ShapingSection> {
         (side == InspectorSide::Left).then_some(ShapingSection::SharpEdges)
     }
@@ -215,7 +221,7 @@ impl SectionContents<ShapingSection> for BenchUpApp {
         (section == ShapingSection::Editor)
             .then(|| self.shaping_feature())
             .flatten()
-            .map(|(_, settings)| router::shaping_feature_title(settings))
+            .map(|(_, settings)| router::shaping_feature_title(&settings, self.doc.display.units))
     }
 
     fn sidebar_list(&self, section: ShapingSection) -> Option<sidebar::SidebarList<Self>> {
@@ -257,7 +263,13 @@ impl SectionContents<ShapingSection> for BenchUpApp {
         match section {
             ShapingSection::Routes => self.shaping_routes(ui),
             ShapingSection::Outliner => self.outliner_rows(ui, fill_pane, None),
-            ShapingSection::Editor => self.router_contents(ui),
+            ShapingSection::Editor => {
+                if let Some(placeholder) = self.pane_placeholder(section) {
+                    placeholder.show(ui);
+                } else {
+                    self.router_contents(ui);
+                }
+            }
             ShapingSection::History => self.history_contents(ui),
             ShapingSection::CrossSection => self.section_controls(ui),
             ShapingSection::SharpEdges => self.shaping_sharp_edges(ui),
@@ -350,7 +362,7 @@ impl BenchUpApp {
             let detail = parent
                 .and_then(|parent| model.objects.get(&parent))
                 .map_or_else(|| edge.clone(), |piece| format!("{} · {edge}", piece.name));
-            let profile = router::shaping_feature_title(*settings);
+            let profile = router::shaping_feature_title(settings, self.doc.display.units);
             if !query.is_empty()
                 && !format!("{profile} {detail}")
                     .to_lowercase()
@@ -386,12 +398,16 @@ impl BenchUpApp {
                         egui::pos2(row.rect.left() + 19., row.rect.center().y),
                         Vec2::splat(15.),
                     );
-                    router::profile_tile_icon(
-                        ui.painter(),
-                        icon,
-                        settings.profile,
-                        workshop_controls::muted(ui),
-                    );
+                    if settings.bit.is_some() {
+                        router::library::section(ui, icon.expand(3.), settings);
+                    } else {
+                        router::profile_tile_icon(
+                            ui.painter(),
+                            icon,
+                            settings.profile,
+                            workshop_controls::muted(ui),
+                        );
+                    }
                     row
                 })
                 .inner;
@@ -413,13 +429,15 @@ impl BenchUpApp {
         }
         for (&id, hole) in &self.shaping_lists.drills {
             if self.shaping_lists.drill_leader(id) != id { continue; }
-            let diameter = router::shaping_length(hole.settings.diameter);
-            let title = if let Some(p) = model.drill_patterns.get(&id) {
+            let diameter = self.doc.display.units.format_workshop_length(hole.settings.diameter);
+            let title = if let Some(owner) = model.fitting_owner(id) {
+                format!("{} · Ø {diameter}", model.fittings[&owner].product())
+            } else if let Some(p) = model.drill_patterns.get(&id) {
                 format!("{} {} × {} · Ø {diameter}", tr!("drill.dynamic"), p.grid.columns.count, p.grid.rows.count)
             } else {
                 format!("{} · Ø {diameter}", tr!("drill.tool"))
             };
-            let depth = hole.settings.depth.map(router::shaping_length)
+            let depth = hole.settings.depth.map(|depth| self.doc.display.units.format_workshop_length(depth))
                 .unwrap_or_else(|| tr!("drill.through").into());
             let part = entities.parent(id).and_then(|p| model.objects.get(&p))
                 .map_or("", |o| o.name.as_str());

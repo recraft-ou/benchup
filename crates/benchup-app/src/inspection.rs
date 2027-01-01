@@ -24,8 +24,11 @@ impl BenchUpApp {
             return;
         }
         if self.inspection_camera.is_none() {
-            self.inspection_separation = self.separation(ctx, false);
+            self.inspection_separation = self.separation(ctx, "design/explosion-motion", false);
         }
+        // Inspection renders the committed assembly in a different pose.
+        self.relationships = None;
+        self.constraint_badges = Default::default();
         self.doc.display.design_exploded = true;
         self.view_transition = None;
         self.pending_viewport_action = None;
@@ -40,8 +43,13 @@ impl BenchUpApp {
         ctx.request_repaint();
     }
 
-    fn separation(&self, ctx: &egui::Context, target: bool) -> f64 {
-        let id = egui::Id::unique("design/explosion-motion").with(self.doc_epoch);
+    pub(in crate::app) fn separation(
+        &self,
+        ctx: &egui::Context,
+        key: &'static str,
+        target: bool,
+    ) -> f64 {
+        let id = egui::Id::unique(key).with(self.doc_epoch);
         let t = f64::from(ctx.animate_bool_with_time(id, target, 0.30));
         t * t * (3. - 2. * t)
     }
@@ -78,7 +86,7 @@ impl BenchUpApp {
         let views = self.quick_view_bar(ui, rect);
         self.viewport_options_bar(ui, rect, views);
         let target = self.doc.display.design_exploded;
-        let amount = self.separation(ctx, target);
+        let amount = self.separation(ctx, "design/explosion-motion", target);
         self.inspection_separation = amount;
         self.inspection_camera = Some((self.doc_epoch, self.doc.camera.clone()));
         if amount < 1. || !target {

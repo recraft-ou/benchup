@@ -25,7 +25,7 @@ mod reference_volume;
 pub(crate) mod ground_shadow;
 use scene_buffers::GpuBuffers;
 pub(crate) use scale_handles::{Cache as ScaleHandleCache, paint as paint_scale_handles};
-pub(crate) use resident::{CaptureScene, edited_geometry as geometry_changes, supported as resident_supported, supported_capture as resident_capture_supported};
+pub(crate) use resident::{CaptureScene, dense_scene, edited_geometry as geometry_changes, supported_capture as resident_capture_supported};
 
 /// The normal to shade a point of a face with: Router profiles bring their own,
 /// other curves take the blend between their facets. `cached.normal` when flat.
@@ -312,6 +312,9 @@ pub struct SceneKey {
     pub hover: Option<u64>,
     pub outliner_hover: std::collections::BTreeSet<u64>,
     pub solid_sidebar_hover: bool,
+    pub constraint_focus: Option<[u64; 2]>,
+    pub design_checks: bool,
+    pub review_hover: std::collections::BTreeSet<u64>,
     pub erasing: std::collections::BTreeSet<u64>,
     /// Viewport-only references affect clipping and replay, never model geometry.
     pub reference_bounds: Option<(DVec3, DVec3)>,
@@ -343,9 +346,28 @@ impl JointPose {
     }
 }
 
+/// A rigid motion of one assembly subtree in document coordinates.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct AssemblyPose {
+    pub part: u64,
+    pub transform: glam::DMat4,
+    pub hidden: bool,
+    pub travel_bounds: Option<(DVec3, DVec3)>,
+}
+
+impl AssemblyPose {
+    fn relative_to(self, origin: DVec3) -> glam::DMat4 {
+        glam::DMat4::from_translation(-origin) * self.transform * glam::DMat4::from_translation(origin)
+    }
+}
+
+/// Per-owner translations and the remaining motion relative to the fully exploded model.
+pub(crate) type Explosion = (Arc<BTreeMap<u64, DVec3>>, f32);
+
 #[derive(Default)]
 pub struct SceneCache {
-    pub(crate) explosion: Option<(Arc<BTreeMap<u64, DVec3>>, f32)>,
+    pub(crate) assembly_pose: Option<AssemblyPose>,
+    pub(crate) explosion: Option<Explosion>,
     pub(crate) joint_pose: Option<JointPose>,
     pub(crate) detail_pose: Option<(benchup_core::joinery::JoineryOptions, JointPose)>,
     pub(crate) scale_transform: Option<ScaleTransform>,
@@ -389,18 +411,23 @@ pub(crate) struct ScaleTransform {
 }
 
 pub(crate) fn scale_preview_supported(camera: &Camera, display: &benchup_core::DisplaySettings,
-    model: &Model, faces: &FaceCache) -> bool {
-    resident_supported(&SceneKey {
+    model: &Model, faces: &FaceCache, software_adapter: bool) -> bool {
+    resident_capture_supported(&SceneKey {
         stage_joint: false, joinery_members: None, joint_preview: None, model_revision: 0,
         edit_context: model.edit_context, camera: camera.clone(), size: DVec2::ONE,
         pixels_per_point: 1., display: display.clone(), surface_catalog: None, appearance: Appearance::original(false),
         tool: benchup_core::Tool::Scale, selected: Default::default(), hover: None,
         hidden_wireframes: Default::default(),
-        outliner_hover: Default::default(), solid_sidebar_hover: false, erasing: Default::default(), reference_bounds: None,
-    }, model, faces)
+        outliner_hover: Default::default(), constraint_focus: None, solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
+    }, model, faces, false, software_adapter)
 }
 
 impl SceneCache {
+    #[cfg(test)]
+    pub(crate) fn retained_vertex_bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.retained.as_ref().expect("retained scene").vertices)
+    }
+
     /// Scope bounds depend on geometry and inherited visibility, not on orbit.
     pub(crate) fn context_bounds(&mut self, model: &Model, faces: &FaceCache,
         entities: &EntityCache, revision: u64) -> Option<(DVec3, DVec3)> {
@@ -581,7 +608,7 @@ pub struct Mesh {
 }
 
 pub(crate) struct EdgeDraw {
-    pub constrained: bool,
+    pub review_dash: bool,
     pub id: u64,
     pub key: (u64, u64),
     pub points: [DVec3; 2],
@@ -702,6 +729,9 @@ impl Mesh {
         if let Some((near, far)) = planes {
             self.view = camera.view_with_clip_planes(self.size, near, far);
         }
+    }
+    pub(crate) fn camera_view(&self) -> &CameraView {
+        &self.view
     }
     pub(crate) fn reference_image_depth_bounds(&mut self, model: &Model) {
         if !self.parallel { return; }
@@ -1412,17 +1442,16 @@ impl Mesh {
                             .unwrap_or_default(),
                     );
                 }
-                // The projected path already clips the stroke into visible
-                // polygons. Store a continuous phase on these vertices so the
-                // fragment shader paints dots without extra primitives.
-                if edge.constrained
+                // Keep review dashes centered on the full edge, including
+                // when the visible stroke has been clipped into polygons.
+                if edge.review_dash
                     && let Some((a,b)) = mesh.section_line(a,b).and_then(|(a,b)|mesh.view.segment(a,b))
                 {
                     let axis = (b-a).normalize_or_zero();
-                    let offset = 16. - (a.distance(b) * 0.5) % 16.;
+                    let offset = 17.5 - (a.distance(b) * 0.5) % 14.;
                     for v in &mut mesh.vertices[ink..] {
                         let p = DVec2::new(1. + v.position[0] as f64, 1. - v.position[1] as f64) * mesh.size * 0.5;
-                        v.dash_phase = -2. - (((p-a).dot(axis) + offset) / 16.) as f32;
+                        v.dash_phase = (((p - a).dot(axis) + offset) / 14.) as f32;
                     }
                 }
             }
@@ -4880,7 +4909,7 @@ mod tests {
         let inverse = camera.matrix(size).inverse();
         let world = |x, y| inverse.project_point3(DVec3::new(x / 256. - 1., 1. - y / 256., 0.4));
         let edges: Vec<_> = (0..256).map(|i| EdgeDraw {
-            constrained: false,
+            review_dash: false,
             id: i, key: (0, 1), points: [world(10., i as f64 * 1.8), world(500., i as f64 * 1.8)],
             color: Color32::BLACK, width: 1.8, visible: true, back: false, overlay: false, decorate: true,
         }).collect();
@@ -5076,7 +5105,7 @@ mod tests {
                     if selected { mesh.begin_selected_edges(); }
                     let edges: Vec<_> = (0..288).map(|i| {
                         let y = 20. + f64::from(i) * 1.5;
-                        EdgeDraw { constrained: false, id: i as u64 + u64::from(selected) * 1000,
+                        EdgeDraw { review_dash: false, id: i as u64 + u64::from(selected) * 1000,
                             key: (0, 1), points: [world(10., y, 0.4), world(490., 500. - y, 0.4)],
                             color: if selected { Color32::RED } else { Color32::BLACK },
                             width: if selected { 3. } else { 1.8 },

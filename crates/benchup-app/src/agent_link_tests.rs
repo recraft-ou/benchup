@@ -364,16 +364,22 @@ fn live_drawings_tools_edit_the_sheet_set_and_its_options_persist() {
     let empty = setup.call("get_drawings", json!({}));
     assert_eq!(empty["ok"], true, "{empty}");
     let empty = &empty["result"];
-    assert_eq!(empty["sheets"], json!([{
-        "sheet": 1, "kind": "assembly", "title": tr!("drawings.assembly"), "included": true, "page": 1,
-        "views": ["top", "front", "right", "isometric"], "scale": "fit", "back_edges": false, "dimensions": true
-    }]));
+    assert_eq!(empty["sheets"], json!([]));
+    assert_eq!(empty["pages"], 0);
+    assert_eq!(empty["ready_to_export"], false);
     assert_eq!(empty["options"], json!({
         "paper": "a3", "orientation": "landscape", "units": "project", "length_format": "decimal", "part_indicators": true
     }));
-    assert_eq!(empty["missing"], json!({"assembly": false, "exploded": false, "parts": []}));
-    assert_eq!(empty["current_sheet"], 1);
+    assert_eq!(empty["missing"], json!({"assembly": true, "exploded": false, "parts": []}));
+    assert_eq!(empty["current_sheet"], Value::Null);
     assert_eq!(setup.call("get_drawings", json!({"sheet": 1}))["ok"], false);
+
+    let added = setup.call("add_drawing_sheet", json!({"kind": "assembly"}));
+    assert_eq!(added["result"]["added"], json!([{
+        "sheet": 1, "kind": "assembly", "title": tr!("drawings.assembly"), "included": true, "page": 1,
+        "views": ["top", "front", "right", "isometric"], "scale": "fit", "back_edges": false, "dimensions": true
+    }]));
+    let original = setup.app.doc.drawings.clone();
 
     // Identical parts share one sheet, titled with the mark the cut list gives them.
     let shelves = setup.plywood_shelves();
@@ -402,14 +408,14 @@ fn live_drawings_tools_edit_the_sheet_set_and_its_options_persist() {
     let dry = setup.call("run_batch", json!({"dry_run": true, "calls": calls}));
     assert_eq!(dry["ok"], true, "{dry}");
     assert_eq!(dry["result"]["results"][5]["sheets"].as_array().unwrap().len(), 3, "later calls see the tentative set");
-    assert_eq!(setup.app.doc.drawings, benchup_core::DrawingSet::default());
+    assert_eq!(setup.app.doc.drawings, original);
     assert!(setup.app.drawings.preferences == preferences && setup.app.doc.display.drawing_part_indicators);
     let failed = setup.call("run_batch", json!({"calls": [
         calls[0].clone(), calls[3].clone(),
         {"tool": "set_drawing_sheet", "arguments": {"sheet": 9, "included": false}}
     ]}));
     assert_eq!(failed["ok"], false, "{failed}");
-    assert_eq!(setup.app.doc.drawings, benchup_core::DrawingSet::default());
+    assert_eq!(setup.app.doc.drawings, original);
     assert!(setup.app.drawings.preferences == preferences && setup.app.doc.display.drawing_part_indicators);
 
     let applied = setup.call("run_batch", json!({"calls": calls}));

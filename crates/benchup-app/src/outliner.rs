@@ -74,6 +74,7 @@ struct Outliner<'a> {
     show_geometry: bool,
     filtered_objects: Option<&'a BTreeSet<u64>>,
     selected: &'a BTreeSet<u64>,
+    constraints: Option<&'a mut parametric::Relationships>,
     reveal: Option<u64>,
     entities: &'a renderer::EntityCache,
     action: Option<OutlinerAction>,
@@ -95,6 +96,7 @@ pub(in crate::app) struct OutlinerCache {
     paint: std::collections::BTreeMap<u64, OutlinerPaint>,
     materials: BTreeMap<u64, PartMaterial>,
     part_counts: BTreeMap<u64, usize>,
+    total_parts: std::cell::Cell<Option<(u64, usize)>>,
     measurements_revision: Option<u64>,
     measurements: BTreeMap<u64, Option<PartSize>>,
     matching_parts_revision: Option<u64>,
@@ -264,7 +266,7 @@ pub(in crate::app) struct PartSize {
 }
 
 impl PartSize {
-    fn measure(model: &Model, id: u64) -> Option<Self> {
+    pub(in crate::app) fn measure(model: &Model, id: u64) -> Option<Self> {
         let basis = part_basis(&model.objects[&id]);
         let bounds = model.selection_bounds_in_basis(&BTreeSet::from([id]), basis)?;
         let size = bounds.1 - bounds.0;
@@ -603,6 +605,13 @@ enum PartGroup {
 }
 
 impl PartGroup {
+    fn count(&self, ids: &[u64], part_counts: &BTreeMap<u64, usize>) -> usize {
+        match self {
+            Self::Shape(PartShape::Assembly) => ids.len(),
+            _ => ids.iter().map(|id| part_counts[id]).sum(),
+        }
+    }
+
     fn label(&self) -> &str {
         match self {
             Self::Shape(shape) => shape.label(),
@@ -723,16 +732,18 @@ fn part_groups(
     groups
 }
 
+// An assembly contributes its leaf parts once, regardless of nesting depth.
 fn nested_part_counts(model: &Model, roots: &BTreeSet<u64>) -> BTreeMap<u64, usize> {
     fn visit(model: &Model, id: u64, counts: &mut BTreeMap<u64, usize>) -> usize {
         let Some(part) = model.objects.get(&id) else {
             return 0;
         };
-        let count = 1 + part
+        let count = part
             .entities
             .iter()
             .map(|&child| visit(model, child, counts))
-            .sum::<usize>();
+            .sum::<usize>()
+            .max(1);
         counts.insert(id, count);
         count
     }
@@ -1081,7 +1092,9 @@ impl Outliner<'_> {
                 .measurements
                 .entry(id)
                 .or_insert_with(|| PartSize::measure(self.model, id));
-            (size.map(|size| size.lengths()), material.label().to_owned())
+            // Keep transient measurements out of the committed stock cache.
+            let preview = self.constraints.as_deref_mut().and_then(|v| v.variable_size(id));
+            (preview.or(*size).map(|size| size.lengths()), material.label().to_owned())
         });
         let geometry_measurement = if object.is_none() {
             id.and_then(|id| geometry_length(self.model, id))
@@ -1219,7 +1232,11 @@ impl Outliner<'_> {
                     .corner_radius(8)
                     .truncate()
                     .sense(sense);
-                if selected {
+                if id.is_some_and(|id| self.constraints.as_deref().and_then(|v| v.variable_users()).is_some_and(|parts| parts.contains(&id))) {
+                    let accent = Palette::for_ui(ui).accent;
+                    button = button.fill(ControlPalette::for_ui(ui).selected)
+                        .stroke(Stroke::new(1., accent.gamma_multiply(0.42)));
+                } else if selected {
                     button = button.fill(crate::theme::ControlPalette::for_ui(ui).selected);
                 }
                 let response = ui.place(row, button);
@@ -1615,7 +1632,7 @@ impl Outliner<'_> {
         let show_headings = show_group_headings(self.grouping, parent, groups.len());
         for (group, ids) in groups {
             if show_headings {
-                let count = ids.iter().map(|id| self.part_counts[id]).sum();
+                let count = group.count(&ids, self.part_counts);
                 let key = group.section_key(parent, &ids);
                 if !self.group_heading(ui, &group, &ids, count, key, right_edge) {
                     continue;
@@ -1842,9 +1859,34 @@ mod tests {
         let (app, group, component, edge) = nested_model();
         let model = &app.doc.model;
         let counts = nested_part_counts(model, &model.root_entities());
-        assert_eq!(counts[&group], 2);
+        assert_eq!(app.outliner_part_count(), 1);
+        assert_eq!(counts[&group], 1);
         assert_eq!(counts[&component], 1);
         assert!(!counts.contains_key(&edge));
+    }
+
+    #[test]
+    fn armchair_counts_boards_and_assemblies_separately() {
+        let doc =
+            crate::project_files::decode(include_bytes!("../../../assets/start/armchair.bup"))
+                .unwrap();
+        let mut app = BenchUpApp::with_document(doc, None, true);
+        assert_eq!(app.outliner_part_count(), 19);
+        let revision = app.document_revision(&egui::Context::default());
+        app.outliner_cache.update(&app.doc.model, revision, "Seat");
+        assert_eq!(app.outliner_part_count(), 19);
+        let ids: Vec<_> = app.doc.model.root_entities().into_iter().collect();
+        let counts = &app.outliner_cache.part_counts;
+        assert_eq!(PartGroup::Shape(PartShape::Assembly).count(&ids, counts), 5);
+        assert_eq!(PartGroup::Untagged.count(&ids, counts), 19);
+        app.selected = ids.into_iter().collect();
+        assert_eq!(app.selected_joint_ids().len(), 16);
+        let ctx = egui::Context::default();
+        app.doc.model.erase(&app.selected);
+        app.changed(&ctx);
+        assert_eq!(app.outliner_part_count(), 0);
+        app.document_revision(&ctx);
+        assert_eq!(app.outliner_part_count(), 0);
     }
 
     #[test]
@@ -3153,6 +3195,28 @@ fn assignment_choices<T: Copy + Ord>(
 }
 
 impl BenchUpApp {
+    pub(in crate::app) fn outliner_part_count(&self) -> usize {
+        // A collapsed panel still draws its header without laying out the tree.
+        let cached = &self.outliner_cache.total_parts;
+        let revision = self.document_model.revision();
+        if !self.document_model_dirty
+            && let Some((stamp, count)) = cached.get()
+            && stamp == revision
+        {
+            return count;
+        }
+        let model = &self.doc.model;
+        let count = model
+            .objects
+            .values()
+            .filter(|o| !has_nested_parts(model, o))
+            .count();
+        if !self.document_model_dirty {
+            cached.set(Some((revision, count)));
+        }
+        count
+    }
+
     pub(super) fn parts_header_controls(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let mut toggle = Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 30.));
         if self.main_section == MainSection::Design {
@@ -3179,12 +3243,29 @@ impl BenchUpApp {
     }
 
     pub(super) fn parts_add_menu(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let label = tr!("outliner.place_component");
-        let button = header_add_button(ui, rect, "parts_add", label, self.component_library_open);
+        self.component_library_open = Self::add_library_menu(
+            ui,
+            rect,
+            "parts_add",
+            tr!("outliner.place_component"),
+            self.component_library_open,
+            |ui, height, focus| self.component_library(ui, height, focus),
+        );
+    }
+
+    pub(in crate::app) fn add_library_menu(
+        ui: &mut egui::Ui,
+        rect: Rect,
+        button_id: &'static str,
+        label: &'static str,
+        was_open: bool,
+        contents: impl FnOnce(&mut egui::Ui, f32, bool),
+    ) -> bool {
+        let button = header_add_button(ui, rect, button_id, label, was_open);
         if !button.enabled() {
-            return;
+            return false;
         }
-        let mut open = self.component_library_open ^ button.clicked();
+        let mut open = was_open ^ button.clicked();
         let focus_search = button.clicked() && open && !ui.input(|i| i.has_touch_screen());
         let screen = ui.ctx().content_rect();
         let width = (screen.width() - 36.).clamp(1., 336.);
@@ -3197,9 +3278,64 @@ impl BenchUpApp {
             .accessible_name(label)
             .show(|ui| {
                 ui.set_width(width);
-                self.component_library(ui, (screen.height() * 0.48).min(320.), focus_search);
+                contents(ui, (screen.height() * 0.48).min(320.), focus_search);
             });
-        self.component_library_open = open;
+        open
+    }
+
+    pub(in crate::app) fn library_search(
+        ui: &mut egui::Ui,
+        hint: &'static str,
+        query: &mut String,
+        focus_search: bool,
+    ) -> egui::Response {
+        let colors = crate::theme::ControlPalette::for_ui(ui);
+        let clear_slot = egui::IdSalt::new("clear_component_search");
+        let field = list_section::search_field(
+            ui,
+            hint,
+            egui::TextEdit::singleline(&mut *query)
+                .return_key(None)
+                .suffix(
+                    egui::Atom::custom(clear_slot, Vec2::splat(24.))
+                        .atom_align(Align2::CENTER_CENTER),
+                ),
+        );
+        let clear_rect = field.rect(clear_slot);
+        let mut search = field.response.accessible_name(hint);
+        if !query.is_empty()
+            && let Some(rect) = clear_rect
+        {
+            let label = tr!("common.clear_search");
+            let icon = egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
+                icons::sized_line_icon(
+                    ui.painter(),
+                    args.rect.center(),
+                    "close",
+                    colors.muted,
+                    20.,
+                );
+            });
+            if ui
+                .place(
+                    rect,
+                    egui::Button::new(icon)
+                        .frame_when_inactive(false)
+                        .corner_radius(6),
+                )
+                .accessible_name(label)
+                .on_hover_text(label)
+                .clicked()
+            {
+                query.clear();
+                search.mark_changed();
+                search.request_focus();
+            }
+        }
+        if focus_search {
+            search.request_focus();
+        }
+        search
     }
 
     fn component_library(&mut self, ui: &mut egui::Ui, list_height: f32, focus_search: bool) {
@@ -3230,46 +3366,12 @@ impl BenchUpApp {
 
         ui.text_small(RichText::new(tr!("outliner.component_placement_help")).color(colors.muted));
         ui.add_space(8.);
-        let hint = tr!("sidebar.search_components");
-        let clear_slot = egui::IdSalt::new("clear_component_search");
-        let field = list_section::search_field(
+        let search = Self::library_search(
             ui,
-            hint,
-            egui::TextEdit::singleline(&mut self.component_filter)
-                .return_key(None)
-                .suffix(
-                    egui::Atom::custom(clear_slot, Vec2::splat(24.))
-                        .atom_align(Align2::CENTER_CENTER),
-                ),
+            tr!("sidebar.search_components"),
+            &mut self.component_filter,
+            focus_search,
         );
-        let clear_rect = field.rect(clear_slot);
-        let mut search = field.response.accessible_name(hint);
-        if !self.component_filter.is_empty()
-            && let Some(rect) = clear_rect
-        {
-            let label = tr!("common.clear_search");
-            let icon = egui::Atom::paint(Vec2::splat(16.), move |ui, args| {
-                icons::sized_line_icon(ui.painter(), args.rect.center(), "close", colors.muted, 20.);
-            });
-            if ui
-                .place(
-                    rect,
-                    egui::Button::new(icon)
-                        .frame_when_inactive(false)
-                        .corner_radius(6),
-                )
-                .accessible_name(label)
-                .on_hover_text(label)
-                .clicked()
-            {
-                self.component_filter.clear();
-                search.mark_changed();
-                search.request_focus();
-            }
-        }
-        if focus_search {
-            search.request_focus();
-        }
         ui.add_space(4.);
         ui.separator();
 
@@ -3324,9 +3426,17 @@ impl BenchUpApp {
     }
 
     pub(in crate::app) fn parts_search_input(&mut self) -> ListSearch<'_> {
-        ListSearch::new(OUTLINER_SEARCH_ID, tr!("design.find_part"), &mut self.outliner_filter)
-            .with_focus(std::mem::take(&mut self.focus_outliner_search))
-            .with_help(tr!("outliner.find_groups_and_components_at_any_depth_by"))
+        ListSearch::new(
+            OUTLINER_SEARCH_ID,
+            if self.main_section == MainSection::Assembly {
+                tr!("assembly.search")
+            } else {
+                tr!("design.find_part")
+            },
+            &mut self.outliner_filter,
+        )
+        .with_focus(std::mem::take(&mut self.focus_outliner_search))
+        .with_help(tr!("outliner.find_groups_and_components_at_any_depth_by"))
     }
 
     #[cfg(test)]
@@ -3472,6 +3582,7 @@ impl BenchUpApp {
             paint: &self.outliner_cache.paint,
             filtered_objects: filtered_objects.as_ref(),
             selected: &self.selected,
+            constraints: self.relationships.as_deref_mut(),
             reveal,
             entities: &self.outliner_cache.entities,
             action: None,
@@ -3719,7 +3830,7 @@ impl BenchUpApp {
                     .map(|(id, stock)| {
                         (
                             id,
-                            selection_toolbar::material_label(&stock),
+                            selection_toolbar::material_label(&stock, self.doc.display.units),
                             catalog.wood_color(Some(id), &stock),
                         )
                     })

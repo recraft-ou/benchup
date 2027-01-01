@@ -76,7 +76,7 @@ impl BenchUpApp {
                 .objects
                 .iter()
                 .filter(|(id, p)| {
-                    model.entity_in_context(**id) == Some(**id)
+                    model.connection_member_in_context(**id)
                         && !model.is_hidden(**id)
                         && !p
                             .entities
@@ -156,12 +156,12 @@ impl BenchUpApp {
         });
         sidebar::remember_scroll(ui.ctx(), SCROLL_KEY, list.state.clamped_offset());
         if let Some(Contact { members, needs_overlap }) = list.inner {
-            if needs_overlap {
-                self.joinery.reverse = members[0] > members[1];
-            }
             self.selected = members.into_iter().collect();
             self.set_tool(Tool::Select);
             self.connection_sidebar_selection(ui.ctx());
+            if needs_overlap {
+                self.set_joinery_board_order(members);
+            }
             sidebar::set_section_open(ui.ctx(), "joinery_stage/editor", true);
             self.focus_stage_joint(ui.ctx());
         }
@@ -275,7 +275,7 @@ impl BenchUpApp {
                     || !c
                         .members
                         .iter()
-                        .all(|&m| model.entity_in_context(m) == Some(m) && !model.is_hidden(m))
+                        .all(|&m| model.connection_member_in_context(m) && !model.is_hidden(m))
                     || model.selection_protected(&c.members.into_iter().collect())
                 {
                     continue;

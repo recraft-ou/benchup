@@ -549,6 +549,23 @@ impl PickingCache {
             .is_none_or(|(_, t, _)| t + 1e-5 >= point.distance(ray.origin))
     }
 
+    /// A leader lies in a screen-parallel plane through its anchor. Ignore
+    /// the anchor's own boards (including machined faces and nested groups).
+    pub(crate) fn leader_occluded(
+        &self,
+        faces: &FaceCache,
+        entities: &EntityCache,
+        view: &benchup_core::CameraView,
+        pixel_depth: DVec3,
+        owners: &std::collections::BTreeSet<u64>,
+    ) -> bool {
+        let ray = view.ray(pixel_depth.truncate());
+        let (point, _) = view.unproject_depth(pixel_depth);
+        self.nearest_matching(faces, entities, ray, false, false, &mut 0,
+            |id| !entities.in_set(id, owners))
+            .is_some_and(|(_, t, _)| t + 1e-5 < point.distance(ray.origin))
+    }
+
     fn nearest_matching(
         &self,
         faces: &FaceCache,

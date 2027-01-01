@@ -453,6 +453,29 @@ fn edge_world_endpoints_follow_same_size_topology_edits_and_document_replacement
 }
 
 #[test]
+fn design_checks_leader_depth_respects_projection_and_owners() {
+    use benchup_core::Projection;
+    let model = triangle_grid(1);
+    let mut faces = FaceCache::default();
+    let mut entities = EntityCache::default();
+    let mut picking = PickingCache::default();
+    faces.update(&model);
+    entities.update(&model);
+    picking.update(&faces);
+    for projection in [Projection::Parallel, Projection::Perspective] {
+        let camera = Camera { projection, ..Default::default() };
+        let view = camera.view(DVec2::new(1000., 800.));
+        let target = DVec3::new(0.25, 0.25, 0.);
+        let ray = view.ray(view.project(target).unwrap());
+        let behind = view.project_depth(target + ray.direction * 0.1).unwrap();
+        let ahead = view.project_depth(target - ray.direction * 0.1).unwrap();
+        assert!(picking.leader_occluded(&faces, &entities, &view, behind, &Default::default()));
+        assert!(!picking.leader_occluded(&faces, &entities, &view, ahead, &Default::default()));
+        assert!(!picking.leader_occluded(&faces, &entities, &view, behind, &[7].into()));
+    }
+}
+
+#[test]
 fn markers_ignore_owners_but_are_occluded_by_other_objects() {
     let camera = Camera::default();
     let size = DVec2::new(1000., 800.);

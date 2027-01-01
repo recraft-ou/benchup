@@ -58,6 +58,8 @@ pub(super) struct Project {
     pub import_format: String,
     pub export_stl: bool,
     pub export_scale_open: bool,
+    pub face_svg_separate: bool,
+    pub face_svg_dialog: Option<Vec<face_svg::Outline>>,
     pub modified: bool,
     // Only the desktop poll reads these; the web build never has a project path.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -96,6 +98,8 @@ impl Default for Project {
             import_format: "skp".into(),
             export_stl: false,
             export_scale_open: false,
+            face_svg_separate: false,
+            face_svg_dialog: None,
             modified: false,
             disk_stamp: None,
             disk_hash: None,
@@ -164,6 +168,7 @@ impl Project {
             || self.confirm.is_some()
             || self.error.is_some()
             || self.workshop_labels_selection.is_some()
+            || self.face_svg_dialog.is_some()
             || self.external_change
     }
 }
@@ -187,7 +192,7 @@ impl BenchUpApp {
         let size_mm = self.doc.model.bounds().map(|(lo, hi)| (hi - lo).to_array().map(|v| (v * 1000.).round() as u64));
         let entry = RecentProject {
             preview, last_used: Some(sharing::now_timestamp()), size_mm,
-            parts: Some(self.doc.model.objects.len()), name: self.doc.name.clone(), path, server, browser_file, browser_identity };
+            parts: Some(self.outliner_part_count()), name: self.doc.name.clone(), path, server, browser_file, browser_identity };
         self.project.recent.retain(|old| !entry.same_identity(old));
         self.project.recent.insert(0, entry);
         self.project.recent.truncate(10);
@@ -251,7 +256,9 @@ impl BenchUpApp {
             self.main_section = MainSection::Design;
         }
         self.project.start_open = false;
+        self.cnc_cache = None;
         self.reset_image_project();
+        self.assembly.reset_project();
         self.router_editor = Default::default();
         self.fasteners.open=false;
         self.fastener_dialog=Default::default();
@@ -266,11 +273,15 @@ impl BenchUpApp {
         doc.display.grain_direction = self.design_view_defaults()
             .map_or(self.doc.display.grain_direction, |view| view.grain_direction);
         doc.display.design_exploded = self.doc.display.design_exploded;
+        doc.display.check_markers = self.doc.display.check_markers;
+        doc.display.check_x_ray = self.doc.display.check_x_ray;
+        self.checks.reset_project();
         doc.display.router_preview = self.doc.display.router_preview;
         doc.display.environment_horizon = self.doc.display.environment_horizon;
         doc.display.ground_shadow = self.doc.display.ground_shadow;
         doc.display.tool_tooltips = self.doc.display.tool_tooltips;
         doc.display.drawing_part_indicators = self.doc.display.drawing_part_indicators;
+        doc.display.show_relationships = self.doc.display.show_relationships;
         // Snapping targets are app preferences, including when an older project
         // carries the former geometry master switch in its document.
         doc.snap_to_geometry = self.snap_to_edge
@@ -287,7 +298,8 @@ impl BenchUpApp {
         self.drawings.reset_document();
         self.constraint_point = None;
         self.pending_relation = None;
-        self.picked_part_edge = None;
+        self.picked_part_primitive = None;
+        self.relationships = None;
         self.doc = doc;
         self.doc_epoch += 1;
         self.view_transition = None;
@@ -455,7 +467,8 @@ impl BenchUpApp {
     }
 
     pub(super) fn cut_report_selection(&self) -> bool {
-        !self.cut_scope().is_empty() && self.project.cutting_plan_selection_preference.unwrap_or(true)
+        // Restoring a highlighted part on re-entry must not silently filter the report.
+        self.project.cutting_plan_selection_preference == Some(true) && !self.cut_scope().is_empty()
     }
 
     #[allow(dead_code, reason = "Retained after removing its Tools menu entry")]
@@ -507,7 +520,8 @@ impl BenchUpApp {
                 self.document_revision(ctx);
                 pdf_export::Request::CutReport {
                     report, name: self.doc.name.clone(), model: self.document_model.shared(),
-                    selected, layout: self.project.cutting_plan_layout,
+                    selected, layout: self.project.cutting_plan_layout, units: self.doc.display.units,
+                    stock_units: self.general_settings.stock.stock_units(),
                 }
             }
         };

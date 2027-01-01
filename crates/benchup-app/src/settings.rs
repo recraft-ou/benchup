@@ -17,6 +17,7 @@ pub(super) enum Section {
     #[serde(alias = "Grid")]
     Units,
     StockPricing,
+    Hardware,
     SurfaceTreatment,
     // Older preferences opened this page under its former Diagnostics name.
     #[serde(alias = "Diagnostics")]
@@ -42,7 +43,7 @@ impl Section {
             ),
             (
                 tr!("settings.materials_estimates"),
-                &[Self::StockPricing, Self::SurfaceTreatment],
+                &[Self::StockPricing, Self::Hardware, Self::SurfaceTreatment],
             ),
             (
                 tr!("settings.system"),
@@ -51,13 +52,14 @@ impl Section {
         ]
     }
     #[cfg(test)]
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::General,
         Self::Units,
         Self::Navigation,
         Self::Shortcuts,
         Self::Colors,
         Self::StockPricing,
+        Self::Hardware,
         Self::SurfaceTreatment,
         Self::Rendering,
         Self::Tools,
@@ -70,6 +72,7 @@ impl Section {
             Self::Navigation => tr!("settings.navigation"),
             Self::Shortcuts => tr!("settings.shortcuts"),
             Self::Units => tr!("settings.default_units"),
+            Self::Hardware => tr!("assembly.hardware"),
             Self::StockPricing => tr!("sidebar.materials"),
             Self::SurfaceTreatment => tr!("settings.sanding_finishing"),
             Self::Rendering => tr!("settings.rendering"),
@@ -86,6 +89,7 @@ impl Section {
             Self::Navigation => "settings_mouse",
             Self::Shortcuts => "settings_shortcuts",
             Self::Units => "units",
+            Self::Hardware => "settings_hardware",
             Self::StockPricing => "settings_stock",
             Self::SurfaceTreatment => "settings_brush",
             Self::Rendering => "settings_monitor",
@@ -693,7 +697,6 @@ impl BenchUpApp {
                             ui.text_strong(label);
                         }
                         1 => {
-                            let colors = Palette::for_ui(ui);
                             let value = &mut *self.general_settings.navigation_speeds_mut()[i];
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 28.;
@@ -701,22 +704,8 @@ impl BenchUpApp {
                                     ui.spacing_mut().slider_width =
                                         (ui.available_width() - 155.).max(60.).min(300.);
                                     ui.spacing_mut().interact_size.y = 18.;
-                                    ui.spacing_mut().slider_rail_height = 4.;
-                                    let visuals = ui.visuals_mut();
-                                    visuals.selection.bg_fill = colors.accent;
-                                    visuals.widgets.inactive.bg_fill = colors.border;
-                                    // egui shares the idle fill between the rail and thumb.
-                                    // Draw the thumb with a thick accent outline.
-                                    visuals.widgets.inactive.fg_stroke =
-                                        Stroke::new(7., colors.accent);
-                                    visuals.widgets.inactive.expansion = -3.5;
-                                    visuals.widgets.hovered.bg_fill = colors.accent;
-                                    visuals.widgets.active.bg_fill = colors.accent;
-                                    ui.add(
-                                        egui::Slider::new(value, 0.1..=4.)
-                                            .handle_shape(egui::style::HandleShape::Circle)
-                                            .trailing_fill(true)
-                                            .show_value(false),
+                                    ui.control_slider(
+                                        egui::Slider::new(value, 0.1..=4.).show_value(false),
                                     );
                                 });
                                 ui.add_sized(
@@ -744,7 +733,8 @@ impl BenchUpApp {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         benchup_core::i18n::set_language(&self.general_settings.language);
         let response = Modal::settings()
-            .dismissible(self.material_removal.is_none())
+            .nested(self.main_section == MainSection::Assembly && self.assembly.dialog_open())
+            .dismissible(self.material_confirmation.is_none() && !self.assembly.catalog_editing())
             .show(ctx, |modal| {
                 modal.header(|ui| {
                     ui.spacing_mut().interact_size.y = 34.;
@@ -859,6 +849,7 @@ impl BenchUpApp {
                                     Section::Navigation => "settings/navigation",
                                     Section::Shortcuts => "settings/shortcuts",
                                     Section::Units => "settings/units",
+                                    Section::Hardware => "settings/hardware",
                                     Section::StockPricing => "settings/stock",
                                     Section::SurfaceTreatment => "settings/treatment",
                                     Section::Rendering => "settings/rendering",
@@ -898,13 +889,17 @@ impl BenchUpApp {
                                             ui.set_width(ui.available_width().max(min_width));
                                             settings_ui::style(ui);
                                             ui.spacing_mut().item_spacing.y = 8.;
-                                            ui.text_label(
-                                                RichText::new(
-                                                    self.general_settings.section.label(),
-                                                )
-                                                .variation(b"wght", 720.)
-                                                .size(27.),
-                                            );
+                                            if self.general_settings.section
+                                                != Section::StockPricing
+                                            {
+                                                ui.text_label(
+                                                    RichText::new(
+                                                        self.general_settings.section.label(),
+                                                    )
+                                                    .variation(b"wght", 720.)
+                                                    .size(27.),
+                                                );
+                                            }
                                             ui.spacing_mut().item_spacing.y = 12.;
                                             self.settings_contents(ui);
                                         });
@@ -930,6 +925,12 @@ impl BenchUpApp {
                     if ui.add(close).clicked() {
                         ui.close();
                     }
+                    if self.general_settings.section == Section::Hardware {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            self.hardware_restore_button(ui)
+                        });
+                        return;
+                    }
                     let width = ui.available_size_before_wrap().x;
                     if width < 390. {
                         return;
@@ -946,7 +947,8 @@ impl BenchUpApp {
                     );
                 });
             });
-        if response.should_close() {
+        self.hardware_settings_dialog(ctx);
+        if response.should_close() && !self.assembly.catalog_editing() {
             self.settings_open = false;
         }
     }
@@ -1086,43 +1088,8 @@ impl BenchUpApp {
                     &mut self.general_settings.finishing_tab,
                 );
             }
-            Section::StockPricing => {
-                ui.text_weak(tr!("settings.stock_hint")).on_hover_text(tr!(
-                    "stock_settings.save_the_wood_stock_and_finishing_products_you"
-                ));
-                settings_ui::tabs(ui, |ui| {
-                    let products = &mut self.general_settings.catalog.products_tab;
-                    tab(ui, products, false, tr!("stock_settings.wood_stock"));
-                    tab(
-                        ui,
-                        products,
-                        true,
-                        tr!("finish_settings.finishing_products"),
-                    );
-                });
-                let products = self.general_settings.catalog.products_tab;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x =
-                        if ui.available_width() < 650. { 9. } else { 16. };
-                    self.general_settings.stock.options(ui, products);
-                    if !products {
-                        if ui.available_size_before_wrap().x < 207. {
-                            ui.end_row();
-                        }
-                        let width = ui.available_size_before_wrap().x;
-                        ui.add_space((width - 231.).max(0.));
-                        self.project_materials_add_button(ui);
-                    }
-                });
-                ui.add_space(10.);
-                if let Some(id) = self.general_settings.stock.show(
-                    ui,
-                    &mut self.wood_type_filters,
-                    &mut self.general_settings.catalog,
-                ) {
-                    self.material_removal = Some(id);
-                }
-            }
+            Section::Hardware => self.hardware_settings(ui),
+            Section::StockPricing => self.material_settings(ui),
             Section::Colors => {
                 let d = &mut self.doc.display;
                 settings_ui::intro(ui, tr!("settings.colors_hint"));
@@ -1644,20 +1611,26 @@ mod tests {
         let mut app = BenchUpApp::with_document(Document::default(), None, true);
         app.general_settings.section = Section::StockPricing;
         app.general_settings.stock.finishes.push(Default::default());
-        for products in [false, true] {
-            app.general_settings.catalog.products_tab = products;
-            for width in [780., 684., 630., 580., 520., 390.] {
-                let _ = ctx.run_test_ui(Default::default(), |ui| {
-                    ui.set_width(width);
-                    settings_ui::style(ui);
-                    let bounds = ui.vertical(|ui| app.settings_contents(ui)).response.rect;
-                    assert!(
-                        bounds.width() <= width + 1.,
-                        "products={products} width={width} bounds={bounds:?}"
-                    );
-                });
+        app.general_settings.stock.wood.push(Default::default());
+        crate::theme::apply(&ctx);
+        for (language, _) in languages() {
+            benchup_core::i18n::set_language(language);
+            for products in [false, true] {
+                app.general_settings.catalog.products_tab = products;
+                for width in [780., 684., 630., 580., 520., 390., 320.] {
+                    let _ = ctx.run_test_ui(Default::default(), |ui| {
+                        ui.set_width(width);
+                        settings_ui::style(ui);
+                        let bounds = ui.vertical(|ui| app.settings_contents(ui)).response.rect;
+                        assert!(
+                            bounds.width() <= width + 1.,
+                            "{language} products={products} width={width} bounds={bounds:?}"
+                        );
+                    });
+                }
             }
         }
+        benchup_core::i18n::set_language("en_US");
     }
 
     #[test]

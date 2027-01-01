@@ -513,6 +513,8 @@ impl Model {
                 })
     }
     pub(crate) fn clean_entity_state(&mut self) {
+        self.fittings.retain(|_, f| f.parts().all(|id| self.objects.contains_key(&id))
+            && f.holes.iter().all(|id| self.faces.contains_key(id)));
         self.drill_patterns.retain(|_, p| p.members.iter().all(|id| self.faces.contains_key(id)));
         self.prune_constraints();
         self.routes.retain(|edge, _| self.edges.contains_key(edge));
@@ -551,6 +553,9 @@ impl Model {
             connections: self.connections.iter()
                 .filter(|(_, c)| c.members.iter().all(|id| ids.contains(id)))
                 .map(|(id, c)| (*id, c.clone())).collect(),
+            fittings: self.fittings.iter()
+                .filter(|(_, f)| f.parts().all(|id| ids.contains(&id)) && f.holes.iter().all(|id| ids.contains(id)))
+                .map(|(&id, f)| (id, f.clone())).collect(),
             drill_patterns: self.drill_patterns.iter()
                 .filter(|(_, p)| p.members.iter().all(|id| ids.contains(id)))
                 .map(|(&id, p)| (id, p.clone())).collect(),
@@ -558,7 +563,7 @@ impl Model {
                 .filter(|(edge, _)| ids.contains(edge) && self.route_board(**edge).is_none_or(|board| {
                     self.objects[&board].entities.is_subset(&ids)
                 }))
-                .map(|(&edge, &settings)| (edge, settings))
+                .map(|(&edge, settings)| (edge, settings.clone()))
                 .collect(),
             routing_appearance: self.routing_appearance.subset(&ids),
             edges: subset(&self.edges, &ids),
@@ -770,15 +775,21 @@ impl Model {
                 .collect();
             self.objects.insert(o.id, o);
         }
+        for fitting in source.fittings.values() {
+            if let Some(copy) = fitting.remap(&ids) {
+                let key = self.id();
+                self.fittings.insert(key, copy);
+            }
+        }
         for pattern in source.drill_patterns.values() {
             let Some(members) = pattern.members.iter().map(|id| ids.get(id).copied()).collect::<Option<Vec<_>>>() else { continue };
             if let Some(&leader) = members.first() {
                 self.drill_patterns.insert(leader, crate::drill::Pattern { members, ..pattern.clone() });
             }
         }
-        for (&edge, &settings) in &source.routes {
+        for (&edge, settings) in &source.routes {
             if let Some(&id) = ids.get(&edge) {
-                self.routes.insert(id, settings);
+                self.routes.insert(id, settings.clone());
             }
         }
         for connection in source.connections.values() {
@@ -841,6 +852,7 @@ impl Model {
         let mut copy = self.copy_entities(selected);
         // Regrouping remaps existing relations rather than duplicating them.
         copy.connections.clear();
+        copy.fittings.clear();
         if copy.edges.is_empty() && copy.dimensions.is_empty() && copy.texts.is_empty() && copy.guides.is_empty() {
             return None;
         }
@@ -871,9 +883,21 @@ impl Model {
         // attachments before cleaning state for the old primitives.
         let constraints = self.constraints.clone();
         let relations = self.relations.clone();
+        let fittings = std::mem::take(&mut self.fittings);
         self.clean_entity_state();
         let prepared = self.prepare_clipboard(&copy).ok()?;
         let (entities, remap) = self.paste_mapped(&prepared, DVec3::ZERO, true);
+        // An assembly can span both the regrouped objects and the remaining scene.
+        for (id, mut f) in fittings {
+            let update = |k: &mut u64| *k = remap.get(k).copied().unwrap_or(*k);
+            update(&mut f.part);
+            f.support
+                .iter_mut()
+                .chain(&mut f.opposite)
+                .chain(&mut f.holes)
+                .for_each(update);
+            self.fittings.insert(id, f);
+        }
         for connection in self.connections.values_mut() {
             for member in &mut connection.members {
                 if let Some(id) = remap.get(member) {
@@ -927,7 +951,8 @@ impl Model {
         let used: BTreeSet<_> = self.edges.values().flat_map(|e| [e.a, e.b]).collect();
         self.vertices.retain(|id, _| used.contains(id));
         self.sync_dimensions();
-        for (old, constraint) in constraints {
+        for (old, mut constraint) in constraints {
+            constraint.remap_assembly(&remap);
             if let Some(&new) = remap.get(&old) {
                 self.constraints.remove(&old);
                 if matches!(constraint, crate::Constraint::Fixed(_)) {
@@ -937,6 +962,8 @@ impl Model {
                 } else {
                     self.constraints.insert(new, constraint);
                 }
+            } else if matches!(constraint, crate::Constraint::Overall { .. } | crate::Constraint::EqualSpacing(_)) {
+                self.constraints.insert(old, constraint);
             }
         }
         self.remap_relations(relations, &remap);

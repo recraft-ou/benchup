@@ -164,8 +164,10 @@ impl Step {
 fn steps(
     model: &Model,
     view: Option<&CutView>,
+    catalog: &stock_settings::Settings,
     joints_rate: &time_estimates::JoineryRates,
     router_rate: time_estimates::RouterRates,
+    units: benchup_core::UnitSettings,
 ) -> Vec<Step> {
     let mut stock = Vec::new();
     let mut blanks = Vec::new();
@@ -174,8 +176,8 @@ fn steps(
             stock.push(format!(
                 "{} · {} · {}",
                 section.material.name,
-                cutting_view::dimensions_mm(section.material.dimensions),
-                tr!("cutting_view.sheet_count", count = section.sheets())
+                cutting_view::dimensions(section.material.dimensions, units),
+                catalog.stock_unit(section).count(section.sheets())
             ));
             if section.excluded() > 0 {
                 stock.push(
@@ -188,7 +190,7 @@ fn steps(
                     piece_mark(row.mark),
                     row.names.join(", "),
                     section.material.name,
-                    cutting_view::dimensions_mm(row.dimensions),
+                    cutting_view::dimensions(row.dimensions, units),
                     tr!("common.pieces", count = row.quantity)
                 ));
             }
@@ -207,7 +209,7 @@ fn steps(
         let Some(path) = model.edges.get(&edge) else {
             continue;
         };
-        bits.insert(route.profile as u8);
+        bits.insert(route.title());
         meters += model.edge_length(path);
         let name = model
             .parent(edge)
@@ -218,10 +220,10 @@ fn steps(
             "{} · {} #{edge} · {} · {}",
             name,
             tr!("outliner.edge"),
-            route.profile.label(),
+            route.title(),
             tr!(
                 "plan.depth",
-                value = crate::cutting_plan::metric_length((route.depth * 10000.).round() as u64)
+                value = units.format_workshop_length(route.depth)
             )
         ));
     }
@@ -332,6 +334,7 @@ pub(super) struct Cache {
         u64,
         crate::cutting_layout::Settings,
         benchup_core::i18n::Language,
+        benchup_core::UnitSettings,
         bool,
     )>,
     steps: Vec<Step>,
@@ -438,7 +441,7 @@ fn section_heading(ui: &mut egui::Ui, title: &str, detail: &str) {
     });
 }
 
-fn wood_row(ui: &mut egui::Ui, color: Color32, name: &str, dimensions: [u64; 3], detail: &str) {
+fn wood_row(ui: &mut egui::Ui, units: benchup_core::UnitSettings, color: Color32, name: &str, dimensions: [u64; 3], detail: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(44., 30.), Sense::hover());
         let p = ui.painter();
@@ -468,7 +471,7 @@ fn wood_row(ui: &mut egui::Ui, color: Color32, name: &str, dimensions: [u64; 3],
             ui.label(
                 RichText::new(format!(
                     "{} · {}",
-                    cutting_view::dimensions_mm(dimensions),
+                    cutting_view::dimensions(dimensions, units),
                     detail
                 ))
                 .size(text_size::SMALL)
@@ -804,6 +807,7 @@ impl Panels<'_> {
                 &selected,
                 self.app.project.cutting_plan_layout.kerf_mm,
                 false,
+                self.app.doc.display.units,
             );
             if let Some(picked) = picked {
                 self.app.select_cut_parts(picked, ui.ctx());
@@ -851,15 +855,15 @@ impl Panels<'_> {
                                 ui.separator();
                                 if buy {
                                     let count = section.sheets();
-                                    let mut detail = tr!("cutting_view.sheet_count", count = count);
+                                    let mut detail = stock.stock_unit(section).count(count);
                                     if let Some(price) = stock.wood_price(section.material_id, &section.material) {
                                         detail.push_str(&format!(" · {}", currency::format_value(&stock.currency, price * count as f64)));
                                     }
-                                    wood_row(ui, color, &section.material.name, section.material.dimensions, &detail);
+                                    wood_row(ui, self.app.doc.display.units, color, &section.material.name, section.material.dimensions, &detail);
                                 } else {
                                     let marks = section.rows.iter().map(|r| piece_mark(r.mark)).collect::<Vec<_>>().join(", ");
                                     let pieces = section.rows.iter().map(|row| row.quantity).sum::<usize>();
-                                    wood_row(ui, color, &section.material.name, section.material.dimensions,
+                                    wood_row(ui, self.app.doc.display.units, color, &section.material.name, section.material.dimensions,
                                         &format!("{} · {}", tr!("common.pieces", count = pieces), marks));
                                 }
                             }
@@ -876,7 +880,7 @@ impl Panels<'_> {
                                     let tint = if ui.visuals().dark_mode { Color32::from_rgb(63, 52, 32) }
                                         else { Color32::from_rgb(250, 240, 213) };
                                     egui::Frame::new().fill(tint).corner_radius(6).inner_margin(8).show(ui, |ui| {
-                                        ui.text_label(format!("{} · {}", section.material.name, crate::cutting_plan::offcut_label(offcut)));
+                                        ui.text_label(format!("{} · {}", section.material.name, crate::cutting_plan::offcut_label(offcut, self.app.doc.display.units)));
                                     });
                                 }
                                 ui.separator();
@@ -1095,6 +1099,7 @@ impl SectionContents<Section> for Panels<'_> {
                         view,
                         &cutting_view::totals(view, stock),
                         &stock.currency,
+                        self.app.doc.display.units,
                     );
                 }
             }
@@ -1129,6 +1134,7 @@ impl BenchUpApp {
             revision,
             settings,
             benchup_core::i18n::current_language(),
+            self.doc.display.units,
             ready,
         );
         if cache.key != Some(key)
@@ -1140,8 +1146,10 @@ impl BenchUpApp {
             cache.steps = steps(
                 &model,
                 view.as_ref().ok().copied(),
+                &self.general_settings.stock,
                 &self.joinery_rates,
                 self.router_rates,
+                self.doc.display.units,
             );
             cache.stock_colors = view
                 .as_ref()
@@ -1309,7 +1317,9 @@ mod tests {
             &doc.model,
             Some(&cut),
             &Default::default(),
+            &Default::default(),
             Default::default(),
+            doc.display.units,
         );
         assert!(rows.iter().any(|step| step.kind == PlanStep::Cut));
         let sections = printable(&rows, &doc.model, &Preferences::default());

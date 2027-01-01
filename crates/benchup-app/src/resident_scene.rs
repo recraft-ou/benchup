@@ -33,11 +33,33 @@ struct FaceVertex {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
-struct SurfaceVertex {
+pub(super) struct SurfaceVertex {
     grain: [f32; 3],
     finish: [u8; 4],
     direction: [f32; 3],
 }
+impl SurfaceVertex {
+    pub(super) fn at(p: DVec3, surface: Option<FaceMaterial>, direction: Option<(DVec3,DVec3,DVec3,bool)>) -> Self {
+        Self {
+            grain: surface.map_or([0.; 3], |material| material.coordinates(p)),
+            finish: surface.map_or([0; 4], |material| material.params),
+            direction: direction.map_or([0.; 3], |(anchor, along, across, end)| {
+                let delta = (p - anchor) * 10.;
+                [delta.dot(along) as f32, delta.dot(across) as f32, if end { 1. } else { -1. }]
+            }),
+        }
+    }
+}
+
+impl CachedFace {
+    pub(super) fn grain_direction(&self, model: &Model, entities: &EntityCache, face: u64) -> Option<(DVec3,DVec3,DVec3,bool)> {
+        if model.routing_appearance.faces.contains(&face) {return None;}
+        std::iter::successors(entities.parent(face), |id| entities.parent(*id))
+            .find_map(|id| model.objects.get(&id)?.world_grain_axis())
+            .and_then(|axis| self.grain_frame(axis))
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct EdgeInstance {
@@ -95,6 +117,7 @@ struct Uniform {
     volume_high: [f32; 4],
     joint_colors: [[f32; 4]; 2],
     explosion: [f32; 4],
+    assembly_pose: [[f32; 4]; 4],
 }
 #[derive(Default)]
 pub(super) struct Cache {
@@ -150,7 +173,14 @@ struct DrawBuffers {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
 }
+#[derive(Clone, Copy, PartialEq)]
+enum FaceMode {
+    Opaque,
+    XRay,
+    Wireframe,
+}
 struct Draw {
+    face_mode: FaceMode,
     geometry: Arc<Geometry>,
     overlay: Option<Arc<Geometry>>,
     states: Arc<OnceLock<appearance::StateTexture>>,
@@ -164,6 +194,7 @@ struct Draw {
     gpu: OnceLock<DrawBuffers>,
 }
 struct Pipelines {
+    x_ray: wgpu::RenderPipeline,
     face: wgpu::RenderPipeline,
     material: wgpu::RenderPipeline,
     marker: wgpu::RenderPipeline,
@@ -188,7 +219,7 @@ fn geometry_key(key: &SceneKey) -> SceneKey {
         pixels_per_point: 1., display: key.display.clone(), surface_catalog: key.surface_catalog.clone(), appearance: key.appearance.for_model(),
         tool: benchup_core::Tool::Orbit, selected: Default::default(), hover: None,
         hidden_wireframes: Default::default(),
-        outliner_hover: Default::default(), solid_sidebar_hover: false, erasing: Default::default(), reference_bounds: None,
+        outliner_hover: Default::default(), constraint_focus: None, solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
     };
     key.display.group_emphasis = false;
     // Reference overlays are submitted separately from the retained geometry.
@@ -196,6 +227,7 @@ fn geometry_key(key: &SceneKey) -> SceneKey {
     key.display.grid = false;
     key.display.guides = false;
     key.display.wood_joinery = false;
+    key.display.show_relationships = false;
     key.display.edges = true;
     key.display.ground_shadow = false;
     // Light, intensity and filtering affect the cached shadow map/uniform,
@@ -450,11 +482,22 @@ pub(crate) fn edited_geometry(
     Some(edges)
 }
 
-pub(crate) fn supported(key: &SceneKey, model: &Model, faces: &FaceCache) -> bool {
-    supported_capture(key, model, faces, false)
+// Holes and routed profiles can have thousands of visible edges on a
+// relatively small number of faces. On software adapters the additional
+// visibility pass costs more than clipping those edges on the CPU, so keep
+// the original face threshold there.
+pub(crate) fn dense_scene(model: &Model, software_adapter: bool) -> bool {
+    model.faces.len() >= 1024 || (!software_adapter && model.edges.len() >= 2048)
 }
 
-pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache, paper: bool) -> bool {
+#[cfg(test)]
+fn supported(key: &SceneKey, model: &Model, faces: &FaceCache) -> bool {
+    supported_capture(key, model, faces, false, false)
+}
+
+pub(crate) fn supported_capture(
+    key: &SceneKey, model: &Model, faces: &FaceCache, paper: bool, software_adapter: bool,
+) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         thread_local! {
@@ -470,7 +513,7 @@ pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache
     // A pull changes the model on every pointer move. Even medium-sized
     // assemblies benefit from retaining the stationary geometry in this case.
     let pulling = key.tool == benchup_core::Tool::PushPull && !paper;
-    (model.faces.len() >= 1024 || (pulling && model.faces.len() >= 128))
+    (dense_scene(model, software_adapter) || (pulling && model.faces.len() >= 128))
         && faces.max_edge_faces <= 4
         && (matches!(d.face_style, benchup_core::FaceStyle::Materials | benchup_core::FaceStyle::Shaded)
             || (paper && d.face_style == benchup_core::FaceStyle::HiddenLine && !d.shadows))
@@ -484,11 +527,12 @@ pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache
             || d.endpoints
             || d.extensions
             || (d.grain_direction && !pulling)
-            || d.hidden_geometry
-            || d.hidden_objects
+            || ((d.hidden_geometry || d.hidden_objects) && !model.hidden.is_empty())
             || d.section_planes
             || d.section_cuts)
-        && model.dimensions.values().all(|d| d.vertex.is_some())
+        // Paper output and interactive dimension previews need precise label clipping.
+        && (!(paper || matches!(key.tool, benchup_core::Tool::Dimensions | benchup_core::Tool::Scale))
+            || model.dimensions.values().all(|d| d.vertex.is_some()))
         && model.texts.is_empty()
         && model.connections.is_empty()
         && key.tool != benchup_core::Tool::Paint
@@ -522,7 +566,9 @@ impl SceneCache {
         // Match the scene's authoritative revision and baked appearance before
         // sharing anything; unsupported styles continue through the full renderer.
         key.model_revision = revision;
-        if geometry_key(&key) != *previous || self.scale_transform.is_some() {
+        if geometry_key(&key) != *previous || self.scale_transform.is_some()
+            || (display.dimensions && model.dimensions.values().any(|d| d.vertex.is_none()))
+        {
             return None;
         }
         let mut cache = SceneCache::default();
@@ -679,14 +725,17 @@ impl SceneCache {
     ) {
         let geometry = Arc::clone(self.resident.geometry.as_ref().unwrap());
         let source_bounds = self.resident.bounds.unwrap_or(geometry.bounds);
-        let bounds = scaled_scene_bounds(source_bounds, self.scale_transform);
+        let bounds = self.posed_bounds(source_bounds);
         let bounds = self.joint_pose.map_or(bounds, |pose| {
             let padding = pose.first_offset.abs();
             (bounds.0 - padding, bounds.1 + padding)
         });
-        let [joint_first, joint_second] = self.joint_pose.map_or([0; 2], |pose| {
+        // Design constraints and Joinery never run simultaneously. Share
+        // their pair of owner uniforms to tint faces without remeshing.
+        let members = self.joint_pose.map(|pose| pose.members).or(key.constraint_focus);
+        let [joint_first, joint_second] = members.map_or([0; 2], |members| {
             let hierarchy = self.resident.hierarchy.as_ref().unwrap();
-            pose.members.map(|member| hierarchy.slot(member))
+            members.map(|member| hierarchy.slot(member))
         });
         let clip_bounds = include_reference_bounds(Some(bounds), key.reference_bounds).unwrap();
         let (near, far) = clip_planes(&key.camera, clip_bounds);
@@ -696,13 +745,13 @@ impl SceneCache {
         self.image_depth = None;
         let eye = key.camera.eye();
         let toward_eye = (eye - key.camera.target).normalize();
-        let light =
-            (toward_eye * 0.8 - key.camera.right() * 0.45 + key.camera.up() * 0.65).normalize();
+        let light = crate::app::display_scene::FaceLighting::key_direction(&key.camera);
         let appearance = self.resident.hierarchy.as_ref().unwrap().update_with_effects(
             &mut self.resident.appearance,
             key,
             &self.resident.removed,
             &self.agent_effects.starts,
+            self.assembly_pose.map(|pose| pose.part),
         );
         // The state texture already maps primitives to their owning part. Append
         // translations once per pose, changing only a uniform during animation.
@@ -729,12 +778,20 @@ impl SceneCache {
         let rgba = |color: Color32| color.to_array().map(|v| v as f32 / 255.);
         let previous_shadow = self.resident.shadows.clone();
         let shadows = shadows::Map::for_scene_scaled(
-            &mut self.resident.shadows, key, bounds, geometry.origin, self.scale_transform,
+            &mut self.resident.shadows, key, bounds, geometry.origin, self.scale_transform, self.assembly_pose,
         );
         if shadows.as_ref().is_some_and(|map| previous_shadow.as_ref().is_none_or(|old| !Arc::ptr_eq(old, map))) {
             self.resident.shadow_builds += 1;
         }
+        let face_mode = if key.display.face_style == benchup_core::FaceStyle::Wireframe {
+            FaceMode::Wireframe
+        } else if key.display.x_ray && self.assembly_pose.is_some() {
+            FaceMode::XRay
+        } else {
+            FaceMode::Opaque
+        };
         let callback = Draw {
+            face_mode,
             shadows: shadows.clone(),
             hidden_wireframes: key.hidden_wireframes.clone(),
             markers: key.selected.iter().any(|id| model.edges.contains_key(id)
@@ -762,7 +819,7 @@ impl SceneCache {
                     key.size.x as f32,
                     key.size.y as f32,
                     key.pixels_per_point,
-                    1.8,
+                    if key.display.profiles { key.display.profile_width as f32 } else { 0. },
                 ],
                 interaction: [
                     self.resident
@@ -771,16 +828,22 @@ impl SceneCache {
                         .unwrap()
                         .slot(key.hover.unwrap_or(0)),
                     u32::from(key.edit_context.is_some() && key.display.group_emphasis),
-                    u32::from(key.display.edges),
+                    u32::from(key.display.edges || face_mode == FaceMode::Wireframe),
                     u32::from(key.tool == benchup_core::Tool::Erase)
                         | (u32::from(!self.resident.removed.is_empty()) << 1)
-                        | (u32::from(key.solid_sidebar_hover) << 3),
+                        | (u32::from(key.solid_sidebar_hover) << 3)
+                        | (u32::from(key.design_checks) << 4)
+                        | (u32::from(key.constraint_focus.is_some()) << 5)
+                        | (u32::from(self.assembly_pose.is_some()) << 6)
+                        | (u32::from(self.assembly_pose.is_some_and(|p| p.hidden)) << 7),
                 ],
-                face_selected: rgba(face_palette.selected),
+                face_selected: rgba(if key.design_checks { crate::theme::CHECK_TINT } else { face_palette.selected }),
                 face_hovered: rgba(face_palette.hovered),
                 face_inactive: rgba(face_palette.inactive),
-                edge_selected: rgba(crate::theme::ACCENT),
-                edge_hovered: rgba(if matches!(key.tool, benchup_core::Tool::Router | benchup_core::Tool::Clean) && !key.solid_sidebar_hover {
+                edge_selected: rgba(if key.design_checks { crate::theme::CHECK_FOCUS } else { crate::theme::ACCENT }),
+                edge_hovered: rgba(if key.design_checks {
+                    crate::theme::ACCENT
+                } else if matches!(key.tool, benchup_core::Tool::Router | benchup_core::Tool::Clean) && !key.solid_sidebar_hover {
                     palette.accent
                 } else {
                     palette.green
@@ -797,6 +860,8 @@ impl SceneCache {
                     (scale.pivot - geometry.origin).extend(1.).as_vec4().to_array()),
                 scale_factors: self.scale_transform.map_or([1.; 3], |scale| scale.factors.as_vec3().to_array()),
                 explosion,
+                assembly_pose: self.assembly_pose.map_or(glam::DMat4::IDENTITY, |pose|
+                    pose.relative_to(geometry.origin)).as_mat4().to_cols_array_2d(),
                 joint_first,
                 joint_offset: self.joint_pose.map_or([0.; 3], |pose| pose.first_offset.as_vec3().to_array()),
                 joint_second,
@@ -805,10 +870,17 @@ impl SceneCache {
                     (low - geometry.origin).extend(1.).as_vec4().to_array()),
                 volume_high: key.reference_bounds.map_or([0.; 4], |(_, high)|
                     (high - geometry.origin).extend(0.).as_vec4().to_array()),
-                joint_colors: JOINERY_PART_COLORS.map(|color| {
-                    let [r, g, b, _] = rgba(color);
-                    [r, g, b, JOINERY_PART_TINT]
-                }),
+                joint_colors: if key.constraint_focus.is_some() {
+                    Palette::new(key.appearance).constraint_tints().map(|(color, tint)| {
+                        let [r, g, b, _] = rgba(color);
+                        [r, g, b, tint]
+                    })
+                } else {
+                    JOINERY_PART_COLORS.map(|color| {
+                        let [r, g, b, _] = rgba(color);
+                        [r, g, b, JOINERY_PART_TINT]
+                    })
+                },
                 flags: [
                     0.,
                     key.camera.projection_blend.map_or_else(
@@ -911,13 +983,9 @@ impl Geometry {
                 (cached.triangles.as_slice(), &[][..], None),
                 |glue| (glue.bare.as_slice(), glue.coated.as_slice(), Some(glue.material)),
             );
-            let direction = if key.display.grain_direction && !model.routing_appearance.faces.contains(&face.id) {
-                std::iter::successors(entities.parent(face.id), |id| entities.parent(*id))
-                    .find_map(|id| model.objects.get(&id)?.world_grain_axis())
-                    .and_then(|axis| cached.grain_frame(axis))
-            } else {
-                None
-            };
+            let direction = if key.display.grain_direction {
+                cached.grain_direction(model, entities, face.id)
+            } else { None };
             for (triangle, finish) in bare.iter().map(|triangle| (triangle, finish))
                 .chain(coated.iter().map(|triangle| (triangle, glue)))
             {
@@ -925,14 +993,7 @@ impl Geometry {
                     let surface = finish.filter(|_| !paper);
                     if surface.is_some() || direction.is_some() {
                         material_vertices.resize(vertices.len(), SurfaceVertex::default());
-                        material_vertices.push(SurfaceVertex {
-                            grain: surface.map_or([0.; 3], |material| material.coordinates(p)),
-                            finish: surface.map_or([0; 4], |material| material.params),
-                            direction: direction.map_or([0.; 3], |(anchor, along, across, end)| {
-                                let delta = (p - anchor) * 10.;
-                                [delta.dot(along) as f32, delta.dot(across) as f32, if end { 1. } else { -1. }]
-                            }),
-                        });
+                        material_vertices.push(SurfaceVertex::at(p, surface, direction));
                     }
                     vertices.push(FaceVertex {
                         position: point(p),
@@ -1043,7 +1104,7 @@ impl Geometry {
             let (n2, i2, f2) = surface(2);
             let (n3, i3, f3) = surface(3);
             let (a, b) = model.points(edge);
-            let width = if model.constraints.contains_key(&edge.id) || related.contains(&edge.id) { 5. } else { 1.8 };
+            let width = if model.constraints.contains_key(&edge.id) || related.contains(&edge.id) { 3.25 } else { 1.8 };
             edges.push(EdgeInstance {
                 a: point(a),
                 b: point(b),
@@ -1083,20 +1144,26 @@ impl Geometry {
                 route_markers.push(MarkerInstance { position: point(p), edges: [hierarchy.slot(id), 0, 0, 0] });
             }
         }
-        // Angular strokes share the retained edge buffers, camera uniforms,
+        // Dimension strokes share the retained edge buffers, camera uniforms,
         // interaction texture and fragment depth clipping. Tessellate only
         // when their geometry changes, never during camera movement.
         for dimension in model.dimensions.values().filter(|d| {
-            key.display.dimensions && d.vertex.is_some()
+            key.display.dimensions
                 && dirty.is_none_or(|dirty| dirty.contains(&d.id))
                 && entities.get(d.id).displayed(&key.display)
         }) {
+            let stroke = |a, b, width| EdgeInstance {
+                a: point(a), b: point(b), color: palette.ink.to_array(), width,
+                interaction: hierarchy.pair(dimension.id),
+                ..bytemuck::Zeroable::zeroed()
+            };
             for (a, b) in dimension.segments(model) {
-                edges.push(EdgeInstance {
-                    a: point(a), b: point(b), color: palette.ink.to_array(), width: -1.,
-                    interaction: hierarchy.pair(dimension.id),
-                    ..bytemuck::Zeroable::zeroed()
-                });
+                edges.push(stroke(a, b, -1.));
+            }
+            if dimension.vertex.is_none() {
+                // Each tick starts at its anchor and points to the opposite end.
+                let [_, _, a, b] = dimension.layout(model);
+                edges.extend([stroke(a, b, -1.5), stroke(b, a, -1.5)]);
             }
         }
         let mut markers: Vec<_> = endpoints.into_iter().flat_map(|(id, edges)| {
@@ -1203,6 +1270,7 @@ pub(super) fn install(
     use Pass::*;
     #[derive(Clone, Copy)]
     enum Pass {
+        XRay,
         Face,
         Material,
         Visibility,
@@ -1255,6 +1323,7 @@ pub(super) fn install(
                     Edge | PaperEdge => "edge_color",
                     Material => "material_color",
                     Face => "face_color",
+                    XRay => "x_ray_color",
                 }),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: match pass {
@@ -1278,7 +1347,7 @@ pub(super) fn install(
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(!edge || depth),
+                depth_write_enabled: Some((!edge || depth) && !matches!(pass, XRay)),
                 depth_compare: Some(if matches!(pass, PaperEdge) {
                     // The color pass masks the centerline in the shader.
                     wgpu::CompareFunction::Always
@@ -1295,6 +1364,7 @@ pub(super) fn install(
     };
     renderer.callback_resources.insert(Pipelines {
         face: create(Face),
+        x_ray: create(XRay),
         material: create(Material),
         marker: markers::pipeline(device, &shader, &pipeline_layout, format),
         shadow: shadows::pipeline(device, &shader, &pipeline_layout),
@@ -1539,6 +1609,11 @@ impl egui_wgpu::CallbackTrait for Draw {
                 }),
                 ..Default::default()
             });
+            // Transparent and wireframe views see all edges. Leave the
+            // centerline visibility target clear, including after a mode change.
+            if self.face_mode != FaceMode::Opaque {
+                return Vec::new();
+            }
             pass.set_pipeline(if self.uniform.flags[2] != 0. {
                 &pipelines.paper_visibility
             } else {
@@ -1571,7 +1646,11 @@ impl egui_wgpu::CallbackTrait for Draw {
         pass.set_bind_group(1, &draw.visibility_bind, &[]);
         for (geometry, layer) in geometries.iter().zip(&draw.layers) {
             let buffers = geometry.gpu.get().unwrap();
-            if let Some(materials) = &buffers.materials {
+            if self.face_mode == FaceMode::Wireframe {
+                break;
+            } else if self.face_mode == FaceMode::XRay {
+                pass.set_pipeline(&pipelines.x_ray);
+            } else if let Some(materials) = &buffers.materials {
                 pass.set_pipeline(&pipelines.material);
                 pass.set_vertex_buffer(1, materials.slice(..));
             } else {
@@ -1621,6 +1700,11 @@ impl egui_wgpu::CallbackTrait for Draw {
 }
 
 impl SceneCache {
+    fn posed_bounds(&self, bounds: (DVec3, DVec3)) -> (DVec3, DVec3) {
+        let bounds = scaled_scene_bounds(bounds, self.scale_transform);
+        include_reference_bounds(Some(bounds), self.assembly_pose.and_then(|p| p.travel_bounds)).unwrap()
+    }
+
     pub(crate) fn resident_reference_mesh(&self, key: &SceneKey, model: &Model) -> Mesh {
         let bounds = self
             .resident
@@ -1634,7 +1718,7 @@ impl SceneCache {
                     |(lo, hi), p| (lo.min(p), hi.max(p)),
                 )
             });
-        let bounds = scaled_scene_bounds(bounds, self.scale_transform);
+        let bounds = self.posed_bounds(bounds);
         let clip_bounds = include_reference_bounds(Some(bounds), key.reference_bounds).unwrap();
         let (near, far) = clip_planes(&key.camera, clip_bounds);
         let mut mesh = Mesh::new(&key.camera, key.size);
@@ -1682,7 +1766,7 @@ mod tests {
             ..Default::default()
         };
         let shared = include_str!("surface_appearance.wgsl");
-        for shader in [include_str!("resident_scene.wgsl"), include_str!("edges.wgsl"), include_str!("agent_robot.wgsl")] {
+        for shader in [include_str!("resident_scene.wgsl"), include_str!("edges.wgsl"), include_str!("agent_robot.wgsl"), include_str!("cnc_view.wgsl")] {
             let effects = include_str!("agent_effects.wgsl");
             let source = format!("{shared}\n{effects}\n{shader}");
             let module = wgsl::parse_str(&source).unwrap();
@@ -1770,7 +1854,8 @@ mod tests {
             hidden_wireframes: Default::default(),
             hover: None,
             outliner_hover: Default::default(),
-            solid_sidebar_hover: false,
+            constraint_focus: None,
+            solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(),
             erasing: Default::default(),
             reference_bounds: None,
         }
@@ -1904,14 +1989,55 @@ mod tests {
         assert_eq!(overlay.edges.len(), 1);
         assert!(overlay.edges[0].width > 3.);
 
-        // Rigid preserves positions. Both edges must still get the dotted
+        // Rigid preserves positions. Both edges must still get the thicker
         // shader style, without uploading the other 3,069 edge instances.
         model.relate_edges(11, 18, benchup_core::RelationKind::Rigid).unwrap();
         render(&model, &mut key, &mut cache);
         assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
         let overlay = cache.resident.overlay.as_ref().unwrap();
         assert_eq!(overlay.edges.len(), 3);
-        assert!(overlay.edges.iter().all(|edge| edge.width == 5.));
+        assert!(overlay.edges.iter().all(|edge| edge.width == 3.25));
+    }
+
+    #[test]
+    fn edge_dense_scene_keeps_linear_dimensions_resident_during_inspection() {
+        let mut model = model(700);
+        let id = model.add_dimension(DVec3::Z, DVec3::new(4., 0., 1.), DVec3::Y).unwrap();
+        let mut faces = FaceCache::default();
+        faces.update(&model);
+        let mut entities = EntityCache::default();
+        entities.update(&model);
+        let ctx = egui::Context::default();
+        let mut cache = SceneCache::default();
+        let mut key = key();
+        key.display.hidden_geometry = true;
+        key.display.hidden_objects = true;
+        assert!(!supported_capture(&key, &model, &faces, true, false));
+        assert!(!supported_capture(&key, &model, &faces, false, true));
+        let paint = |key: &SceneKey, cache: &mut SceneCache| {
+            assert!(supported(key, &model, &faces));
+            let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+                cache.prepare_resident(key, &model, &faces, &entities, ui);
+            });
+        };
+        paint(&key, &mut cache);
+        let geometry = cache.resident.geometry.as_ref().unwrap().clone();
+        assert_eq!(geometry.edges.iter().filter(|e| e.width == -1.).count(), 3);
+        let ticks: Vec<_> = geometry.edges.iter().filter(|e| e.width == -1.5).collect();
+        assert_eq!(ticks.len(), 2);
+        assert_eq!(ticks[0].a, ticks[1].b);
+        assert_eq!(ticks[1].a, ticks[0].b);
+        key.camera.yaw += 0.5;
+        key.tool = benchup_core::Tool::Select;
+        key.selected.insert(id);
+        key.display.edges = false;
+        paint(&key, &mut cache);
+        assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
+        assert_eq!(cache.resident.builds, 1);
+        for tool in [benchup_core::Tool::Dimensions, benchup_core::Tool::Scale] {
+            key.tool = tool;
+            assert!(!supported(&key, &model, &faces));
+        }
     }
 
     #[test]
@@ -2038,8 +2164,14 @@ mod tests {
             cache.resident.appearance.values[hierarchy.slot(7) as usize] & appearance::SELECTED,
             0
         );
-        key.hover = Some(14);
+        key.constraint_focus = Some([7, 21]);
         key.outliner_hover.insert(21);
+        render(&model, &mut key, &mut cache);
+        assert_eq!(cache.resident.builds, 1);
+        assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
+        key.constraint_focus = None;
+        key.display.show_relationships = false;
+        key.hover = Some(14);
         key.edit_context = Some(900_000);
         model.edit_context = key.edit_context;
         key.display.edges = false;
@@ -2263,6 +2395,46 @@ mod tests {
     }
 
     #[test]
+    fn assembly_stage_retains_design_edges_and_moves_only_nested_part_owners() {
+        let mut model = model(2);
+        let board = model.make_object(&[4, 5, 6, 7].into(), false, "Board").unwrap();
+        let group = model.make_object(&[board].into(), false, "Group").unwrap();
+        let mut faces = FaceCache::default();
+        faces.update(&model);
+        let mut entities = EntityCache::default();
+        entities.update(&model);
+        let mut cache = SceneCache::default();
+        let key = key();
+        let _ = egui::Context::default().run_test_ui(Default::default(), |ui| {
+            cache.prepare_resident(&key, &model, &faces, &entities, ui);
+            let geometry = cache.resident.geometry.clone().unwrap();
+            assert_eq!(geometry.visible_edge_count, 6);
+            let hierarchy = cache.resident.hierarchy.clone().unwrap();
+            for angle in [0., 0.75] {
+                let pose = AssemblyPose {
+                    part: group,
+                    transform: glam::DMat4::from_rotation_x(angle),
+                    travel_bounds: model.bounds(),
+                    hidden: false,
+                };
+                cache.assembly_pose = Some(pose);
+                let references = cache.resident_reference_mesh(&key, &model);
+                cache.paint_resident(&key, &model, &faces, &entities, ui, ui.max_rect(), references);
+                assert_eq!(cache.resident_builds(), 1);
+                let states = &cache.resident.appearance.values;
+                let moving = |pair: [u32; 2]| states[pair[0] as usize] & appearance::MOVING != 0;
+                assert_eq!(geometry.faces.iter().filter(|v| moving(v.interaction)).count(), 3);
+                assert_eq!(geometry.edges.iter().filter(|e| moving(e.interaction)).count(), 3);
+                let edge = geometry.edges.iter().find(|e| moving(e.interaction)).unwrap();
+                let start = DVec3::from_array(edge.a.map(f64::from));
+                let posed = pose.relative_to(geometry.origin).transform_point3(start) + geometry.origin;
+                assert!(posed.distance(pose.transform.transform_point3(start + geometry.origin)) < 1e-9);
+                assert_eq!(states[hierarchy.slot(group) as usize] & appearance::SELECTED, 0);
+            }
+        });
+    }
+
+    #[test]
     fn appearance_inherits_selection_hover_locks_and_nested_scopes() {
         use appearance::{ACTIVE, ERASING, HOVERED, LOCKED, OUTLINER, REMOVED, SELECTED};
         use std::collections::BTreeSet;
@@ -2334,6 +2506,19 @@ mod tests {
         let values = hierarchy.update(&mut cache, &key, &Default::default());
         assert_eq!(flags(&values, face) & (SELECTED | HOVERED | OUTLINER), 0);
         assert_ne!(flags(&values, loose) & ACTIVE, 0);
+        // Checks targets a nested part without entering its parent's edit scope.
+        key.review_hover.insert(child);
+        key.outliner_hover.insert(child);
+        key.design_checks = true;
+        let values = hierarchy.update(&mut cache, &key, &Default::default());
+        assert_eq!(flags(&values, face) & (SELECTED | HOVERED | OUTLINER), HOVERED | OUTLINER);
+        assert_eq!(flags(&values, loose) & HOVERED, 0);
+        key.design_checks = false;
+        key.review_hover.clear();
+        let values = hierarchy.update(&mut cache, &key, &Default::default());
+        assert_eq!(flags(&values, face) & HOVERED, 0);
+        key.hover = None;
+        key.outliner_hover.clear();
         key.erasing.insert(root);
         let values = hierarchy.update(&mut cache, &key, &Default::default());
         assert_ne!(flags(&values, face) & ERASING, 0);
@@ -2389,11 +2574,11 @@ mod tests {
         let id = *model.faces.keys().next().unwrap();
         let slot = hierarchy.slot(id) as usize;
         let starts = Arc::new(BTreeMap::from([(id, 4095.5)]));
-        let values = hierarchy.update_with_effects(&mut cache, &key, &Default::default(), &starts);
+        let values = hierarchy.update_with_effects(&mut cache, &key, &Default::default(), &starts, None);
         assert_eq!(values[slot] & 128, 128);
         assert_eq!(values[slot] >> 8, 4_095_500);
         assert!(Arc::ptr_eq(&values,
-            &hierarchy.update_with_effects(&mut cache, &key, &Default::default(), &starts)));
+            &hierarchy.update_with_effects(&mut cache, &key, &Default::default(), &starts, None)));
         let restored = hierarchy.update(&mut cache, &key, &Default::default());
         assert_eq!(restored[slot] & 128, 0);
         assert_eq!(restored[slot] >> 8, 0);
@@ -2511,7 +2696,8 @@ mod tests {
 
     #[test]
     fn unsupported_visibility_modes_keep_the_precision_renderer() {
-        let model = model(1024);
+        let mut model = model(1024);
+        model.hidden.insert(4);
         let mut faces = FaceCache::default();
         faces.update(&model);
         let key = key();
@@ -2520,6 +2706,7 @@ mod tests {
             (|k: &mut SceneKey| k.display.x_ray = true) as fn(&mut SceneKey),
             |k| k.display.section_cuts = true,
             |k| k.display.hidden_geometry = true,
+            |k| k.display.hidden_objects = true,
             |k| k.display.back_edges = true,
             |k| k.display.profiles = true,
             |k| k.display.grain_direction = true,

@@ -42,7 +42,6 @@ enum ViewportMenu {
     Grid,
     Units,
     Display,
-    Variables,
     Tags,
 }
 
@@ -57,8 +56,9 @@ struct ViewportMenus {
 impl ViewportMenu {
     fn available(self, app: &BenchUpApp) -> bool {
         match self {
-            Self::Variables | Self::Tags | Self::Paint => app.main_section == MainSection::Design,
-            Self::Snap => app.main_section == MainSection::Design || app.drilling(),
+            Self::Tags | Self::Paint => app.main_section == MainSection::Design,
+            Self::Snap => app.main_section == MainSection::Design || app.drilling()
+                || (app.main_section == MainSection::Assembly && app.assembly.positioning()),
             Self::Fit | Self::Grid | Self::Units | Self::Display => true,
         }
     }
@@ -71,15 +71,12 @@ impl ViewportMenu {
             Self::Grid => (tr!("sidebar.grid"), "grid"),
             Self::Units => (tr!("sidebar.units"), "units"),
             Self::Display => (tr!("sidebar.display"), "display"),
-            Self::Variables => (tr!("pv.title"), "fx"),
             Self::Tags => (tr!("sidebar.tags"), "tags"),
         };
         let colors = ControlPalette::for_ui(ui);
         let ink = if selected { colors.ink } else { colors.muted };
         let icon = egui::Atom::paint(egui::vec2(18., 18.), move |ui, args| {
-            if self == Self::Variables {
-                ui.painter().text(args.rect.center(), egui::Align2::CENTER_CENTER, "fx", egui::FontId::proportional(16.), ink);
-            } else if self == Self::Paint {
+            if self == Self::Paint {
                 icons::rail_tool(ui.painter(), args.rect, Tool::Paint, ink);
             } else {
                 icons::line_icon(ui.painter(), args.rect.center(), icon, ink);
@@ -205,7 +202,6 @@ impl ViewportMenus {
 impl BenchUpApp {
     pub(in crate::app) fn viewport_menu_open(&self, ctx: &egui::Context) -> bool {
         (self.tags_menu_open && ViewportMenu::Tags.available(self))
-            || (self.variables_menu_open && ViewportMenu::Variables.available(self))
             || self.display_menu_open
             || self.units_menu_open
             || self.grid_menu_open
@@ -221,9 +217,7 @@ impl BenchUpApp {
         let mut state = ui
             .data(|d| d.get_temp::<ViewportMenus>(id))
             .unwrap_or_default();
-        let active = if self.variables_menu_open {
-            Some(Variables)
-        } else if self.tags_menu_open {
+        let active = if self.tags_menu_open {
             Some(Tags)
         } else if self.display_menu_open {
             Some(Display)
@@ -238,7 +232,7 @@ impl BenchUpApp {
         // Resolve all triggers before drawing a popup so switching in either direction
         // never paints the previous menu underneath the new one.
         // The viewport toolbar lays out controls from right to left.
-        let buttons = [Fit, Snap, Paint, Grid, Units, Display, Tags, Variables].map(|menu| {
+        let buttons = [Fit, Snap, Paint, Grid, Units, Display, Tags].map(|menu| {
             let enabled = menu.available(self);
             let selected =
                 enabled && (active == Some(menu) || (menu == Paint && self.tool == Tool::Paint));
@@ -248,20 +242,30 @@ impl BenchUpApp {
             }
             (menu, response)
         });
-        let active = state.show(ui, self, &buttons, active);
+        let selected = self.variables_menu_open && self.main_section == MainSection::Design;
+        let label = tr!("pv.constraints");
+        let fx = ui.add_enabled(
+            self.main_section == MainSection::Design && !self.project.blocked(),
+            egui::Button::new(egui::RichText::new(format!("ƒx  {label}")).size(13.).semibold()).selected(selected).min_size(egui::vec2(0.,32.)),
+        ).accessible_name(tr!("pv.title")).on_hover_text(tr!("pv.title"));
+        let active = if fx.clicked() {
+            self.toggle_constraints(ui.ctx());
+            None
+        } else {
+            state.show(ui, self, &buttons, active)
+        };
         state.preview &= active.is_some();
         if active != Some(Tags) {
             self.tag_rename = None;
         }
         // Hover alone must never write an open menu into inspector preferences.
         let confirmed = active.filter(|_| !state.preview);
-        self.variables_menu_open = confirmed == Some(Variables);
         self.tags_menu_open = confirmed == Some(Tags);
         self.display_menu_open = confirmed == Some(Display);
         self.units_menu_open = confirmed == Some(Units);
         self.grid_menu_open = confirmed == Some(Grid);
         state.transient = match confirmed {
-            Some(Variables | Tags | Display | Units | Grid) => None,
+            Some(Tags | Display | Units | Grid) => None,
             _ => active,
         };
         ui.data_mut(|d| d.insert_temp(id, state));
@@ -284,7 +288,6 @@ impl BenchUpApp {
             }
             Snap => return popup.show(|ui| self.snapping_menu_contents(ui)),
             Paint => return popup.show(|ui| self.paint_menu_contents(ui)),
-            Variables => (420., 0.75, Self::variables_contents),
             Tags => (400., 0.66, Self::tags_contents),
             Units => (440., 1., Self::units_menu_contents),
             Grid => (360., 1., |app, ui, _| app.grid_menu_contents(ui)),
@@ -581,7 +584,7 @@ impl BenchUpApp {
                 )
                 .clicked()
             {
-                self.fit_viewport_bounds(self.doc.model.bounds());
+                self.fit_viewport_bounds(self.viewport_model_bounds());
             }
             ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
                 if ui
@@ -600,7 +603,7 @@ impl BenchUpApp {
             .clicked()
         {
             self.doc.camera = Camera::default();
-            self.fit_viewport_bounds(self.doc.model.bounds());
+            self.fit_viewport_bounds(self.viewport_model_bounds());
         }
         if before != self.doc.camera {
             self.camera_changed(ui.ctx());

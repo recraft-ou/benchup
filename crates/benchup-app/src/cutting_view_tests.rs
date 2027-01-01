@@ -50,6 +50,57 @@ fn piece(length: u64, width: u64, quantity: usize) -> Piece {
 }
 
 #[test]
+fn mixed_stock_counts_use_project_dimensions_when_catalog_ids_are_missing() {
+    let catalog = board_catalog(10.);
+    let mut sections = Vec::new();
+    for (name, dimensions, quantity) in [
+        ("2×6", [381, 1397, 24384], 5),
+        ("Hard maple", [190, 1397, 24384], 2),
+        ("Plywood", [178, 12192, 24384], 1),
+    ] {
+        let mut stock = section(&catalog, &[]);
+        stock.material_id = Some(benchup_core::MaterialId::new_v4());
+        stock.material = benchup_core::StockMaterial { name: name.into(), dimensions, species: None };
+        stock.layout = cutting_layout::sheets(
+            &[piece(dimensions[2], dimensions[1], quantity)],
+            LayoutSettings {
+                sheet_width_mm: dimensions[1] as f64 / 10.,
+                sheet_length_mm: dimensions[2] as f64 / 10.,
+                ..Default::default()
+            },
+        );
+        sections.push(stock);
+    }
+    let view = CutView { sections, skipped: 0, joinery_omitted: false };
+    let summary = cost_summary(&view, &catalog);
+    assert_eq!(summary.unpriced, 8);
+    let counts: Vec<_> = summary.rows.iter().map(|row| row.unit.count(row.sheets)).collect();
+    assert_eq!(counts, ["5 boards", "2 boards", "1 sheet"]);
+}
+
+#[test]
+fn explicit_sheet_types_override_narrow_stock_and_unknown_types_use_the_sheet_threshold() {
+    use stock_settings::WoodType::*;
+    use cutting_plan::StockUnit::{Board, Sheet};
+
+    let mut catalog = board_catalog(10.);
+    let mut stock = section(&catalog, &[]);
+    for kind in [Plywood, Mdf, Particleboard, Osb, Hardboard, Veneer] {
+        catalog.wood[0].wood_type = kind;
+        assert_eq!(catalog.stock_unit(&stock), Sheet);
+        assert_eq!(catalog.stock_units()[&catalog.wood[0].id], Sheet);
+    }
+    for kind in [Unspecified, Other] {
+        catalog.wood[0].wood_type = kind;
+        assert!(catalog.stock_units().is_empty());
+        for (width, length, expected) in [(5999, 10000, Board), (10000, 5999, Board), (6000, 6000, Sheet)] {
+            stock.material.dimensions = [190, width, length];
+            assert_eq!(catalog.stock_unit(&stock), expected);
+        }
+    }
+}
+
+#[test]
 fn cost_totals_price_whole_sheets_and_the_area_cut_from_them() {
     let catalog = board_catalog(10.);
     let view = CutView {
@@ -195,10 +246,14 @@ fn a_late_layout_for_an_older_key_does_not_replace_the_matching_one() {
 }
 
 #[test]
-fn table_sizes_stay_in_millimetres_even_when_long() {
-    assert_eq!(millimetres(7700), tr!("cutting_plan.mm", 770));
-    assert_eq!(millimetres(200), tr!("cutting_plan.mm", 20));
-    assert_eq!(millimetres(2905), tr!("cutting_plan.mm_2", 290, 5));
+fn table_sizes_follow_fractional_feet_and_the_selected_denominator() {
+    let units = UnitSettings {
+        length: benchup_core::LengthUnit::Feet,
+        length_format: benchup_core::LengthFormat::Fractional,
+        fraction_denominator: 8,
+        ..Default::default()
+    };
+    assert_eq!(dimensions([191, 889, 6255], units), "2 ft 5/8 in × 0 ft 3 1/2 in × 0 ft 3/4 in");
 }
 
 #[test]
@@ -254,7 +309,7 @@ fn selected_pieces_have_a_readable_outline_on_light_and_dark_materials() {
             ctx.set_theme(theme);
             let outlines = |selected: BTreeSet<u64>| {
                 let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
-                    draw_sheet(ui, &section.layout.stock[0], &rows, &selected, material);
+                    draw_sheet(ui, &section.layout.stock[0], &rows, &selected, material, UnitSettings::default());
                 });
                 output
                     .shapes

@@ -1,0 +1,80 @@
+{
+  "title": "BenchUp | What will you build next?",
+  "language": "en-US",
+  "url": "https://benchup.io",
+  "scenes": [
+    {
+      "at": 0,
+      "id": "hook",
+      "text": "What will you build next?",
+      "visual": "The boards slide together to form an armchair as the camera turns.",
+      "section": "The hook",
+      "still": 1.0
+    },
+    {
+      "at": 2.7,
+      "id": "design",
+      "text": "With BenchUp, design custom furniture in 3D, down to the millimeter.",
+      "visual": "Orbit the chair and select a back slat. A tabletop grows from 500 to 750 mm.",
+      "section": "3D design",
+      "still": 6.4
+    },
+    {
+      "at": 7,
+      "id": "constraints",
+      "text": "Use constraints to keep parts aligned.",
+      "visual": "Apply the 750 mm width and show the updated dimensions of the linked parts.",
+      "section": "Constraints",
+      "still": 8.6
+    },
+    {
+      "at": 9.3,
+      "id": "detail",
+      "text": "Try different woods. Shape the edges. See how every joint fits.",
+      "visual": "Switch woods, chamfer an armrest, then explode and rotate the joint.",
+      "section": "Materials and joinery",
+      "still": 12.7
+    },
+    {
+      "at": 13.3,
+      "id": "checks",
+      "text": "Catch mistakes before you make a single cut.",
+      "visual": "Click Preview fix to see the tenon overlap drop from 8 mm to zero.",
+      "section": "Fit checks",
+      "still": 16.2
+    },
+    {
+      "at": 16.7,
+      "id": "shop",
+      "text": "Get cut lists, cost estimates, and detailed plans.",
+      "visual": "Open the cut list, price breakdown and assembly drawings for the same chair.",
+      "section": "Shop planning",
+      "still": 19.7
+    },
+    {
+      "at": 20.4,
+      "id": "assembly",
+      "text": "Open a lid to test your assembly.",
+      "visual": "Swing the box lid open on its back edge and hold the open position.",
+      "section": "Assembly",
+      "still": 22.25
+    },
+    {
+      "at": 22.9,
+      "id": "cnc",
+      "text": "Export for CNC.",
+      "visual": "Switch to CNC to show the panel layout for the same box.",
+      "section": "CNC export",
+      "still": 24.25
+    },
+    {
+      "at": 24.7,
+      "id": "cta",
+      "text": "Try BenchUp in your browser, or download it free today.",
+      "visual": "Show four designs, then hold the logo, website and QR code for four seconds.",
+      "section": "Call to action",
+      "still": 28.0
+    }
+  ],
+  "duration": 30
+}

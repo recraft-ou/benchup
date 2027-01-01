@@ -2,7 +2,7 @@ use super::*;
 use crate::cutting_layout::Settings as LayoutSettings;
 use crate::cutting_plan::{CuttingPlan, MaterialRequirement};
 use crate::inspector_table::{Column, InspectorTable};
-use benchup_core::{AreaUnit, FaceStyle, LengthUnit, MaterialId, StockMaterial, surface_treatment};
+use benchup_core::{AreaUnit, FaceStyle, UnitSettings, MaterialId, StockMaterial, surface_treatment};
 use std::collections::BTreeMap;
 use stock_settings::{Settings as StockCatalog, WoodType};
 
@@ -58,7 +58,7 @@ struct MaterialRow {
     usage: Usage,
 }
 
-fn purchasing_unit(kind: WoodType, dimensions: [u64; 3]) -> (f64, &'static str) {
+fn purchasing_unit(kind: WoodType, dimensions: [u64; 3], unit: AreaUnit) -> (f64, &'static str) {
     let [thickness, width, length] = dimensions.map(|value| value as f64 / 10_000.);
     let area = width * length;
     match kind {
@@ -71,7 +71,7 @@ fn purchasing_unit(kind: WoodType, dimensions: [u64; 3]) -> (f64, &'static str) 
         | WoodType::Particleboard
         | WoodType::Osb
         | WoodType::Hardboard
-        | WoodType::Veneer => (area, AreaUnit::SquareMeters.symbol()),
+        | WoodType::Veneer => (area / unit.factor(), unit.symbol()),
         _ => (1., tr!("design.piece_unit")),
     }
 }
@@ -80,6 +80,7 @@ fn material_rows(
     model: &Model,
     catalog: &StockCatalog,
     requirements: &[MaterialRequirement],
+    area_unit: AreaUnit,
 ) -> BTreeMap<(String, WoodType), MaterialRow> {
     let mut rows = BTreeMap::new();
     let mut inputs: BTreeMap<_, _> = model
@@ -111,7 +112,7 @@ fn material_rows(
         }
         row.min_thickness = row.min_thickness.min(thickness);
         row.max_thickness = row.max_thickness.max(thickness);
-        let (quantity, _) = purchasing_unit(kind, material.dimensions);
+        let (quantity, _) = purchasing_unit(kind, material.dimensions, area_unit);
         let price = catalog.wood_price(id, material);
         if let Some(price) = price.filter(|_| quantity > 0.) {
             let rate = price / quantity;
@@ -139,59 +140,55 @@ fn money(catalog: &StockCatalog, amount: f64) -> String {
     format!("{symbol} {}", currency::format_value(code, amount))
 }
 
-fn material_amount(row: &MaterialRow) -> String {
+fn material_amount(row: &MaterialRow, units: UnitSettings) -> String {
     if row.usage.parts == 0 {
         tr!("design.unused").into()
     } else {
-        material_quantity(row)
+        material_quantity(row, units)
     }
 }
 
-fn material_quantity(row: &MaterialRow) -> String {
-    if matches!(
+fn material_quantity(row: &MaterialRow, units: UnitSettings) -> String {
+    if row.kind == WoodType::SolidWood {
+        let (_, unit) = purchasing_unit(row.kind, [1; 3], units.area);
+        format!("{:.2} {unit}", row.usage.quantity)
+    } else if matches!(
         row.kind,
-        WoodType::SolidWood
-            | WoodType::Plywood
+        WoodType::Plywood
             | WoodType::Mdf
             | WoodType::Particleboard
             | WoodType::Osb
             | WoodType::Hardboard
             | WoodType::Veneer
     ) {
-        let (_, unit) = purchasing_unit(row.kind, [1; 3]);
-        format!("{:.2} {unit}", row.usage.quantity)
+        units.format_area(row.usage.quantity * units.area.factor())
     } else {
         tr!("common.pieces", count = row.usage.pieces)
     }
 }
 
-fn stock_length(metres: f64, unit: LengthUnit) -> String {
-    let digits = if unit == LengthUnit::Millimeters {
-        1
-    } else {
-        6
-    };
-    format!("{:.*}", digits, metres / unit.factor())
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_owned()
+#[test]
+fn sheet_purchases_convert_area_and_unit_price_together() {
+    let dimensions = [180, 3048, 6096];
+    let (quantity, unit) = purchasing_unit(WoodType::Plywood, dimensions, AreaUnit::SquareFeet);
+    assert_eq!(unit, "ft²");
+    assert!((quantity - 2.).abs() < 1e-12);
+    assert!((20. / quantity - 10.).abs() < 1e-12);
+    assert_eq!(
+        purchasing_unit(WoodType::SolidWood, dimensions, AreaUnit::SquareFeet),
+        purchasing_unit(WoodType::SolidWood, dimensions, AreaUnit::SquareMeters)
+    );
 }
 
-fn stock_description(row: &MaterialRow, catalog: &StockCatalog) -> String {
-    let thickness = |value| stock_length(value as f64 / 10_000., catalog.units);
-    let size = if row.min_thickness == row.max_thickness {
+fn stock_description(row: &MaterialRow, catalog: &StockCatalog, units: UnitSettings) -> String {
+    let thickness = |value| units.format_workshop_length(value as f64 / 10_000.);
+    let mut description = if row.min_thickness == row.max_thickness {
         thickness(row.min_thickness)
     } else {
-        format!(
-            "{}–{}",
-            thickness(row.min_thickness),
-            thickness(row.max_thickness)
-        )
+        format!("{}–{}", thickness(row.min_thickness), thickness(row.max_thickness))
     };
-    let unit = catalog.units.symbol();
-    let mut description = format!("{size} {unit}");
     if row.min_rate.is_finite() {
-        let (_, price_unit) = purchasing_unit(row.kind, [1; 3]);
+        let (_, price_unit) = purchasing_unit(row.kind, [1; 3], units.area);
         let mut rate = money(catalog, row.min_rate);
         if currency::format_value(&catalog.currency, row.min_rate)
             != currency::format_value(&catalog.currency, row.max_rate)
@@ -467,39 +464,6 @@ impl BenchUpApp {
         ctx.request_repaint();
     }
 
-    pub(super) fn project_materials_add_button(&mut self, ui: &mut egui::Ui) {
-        use super::searchable_selector::{Choice, SearchableSelector};
-
-        let choices: Vec<_> = self
-            .general_settings
-            .stock
-            .wood
-            .iter()
-            .filter(|stock| !self.doc.model.stock_materials.contains_key(&stock.id))
-            .map(|stock| Choice::new(Some(stock.id), stock.dimension_label()))
-            .collect();
-        let editable = !choices.is_empty()
-            && self.shared_edit_allowed(ui.ctx())
-            && self.history_preview.is_none();
-        let mut material = None;
-        ui.add_enabled_ui(editable, |ui| {
-            SearchableSelector {
-                id_salt: egui::IdSalt::new("add_project_material"),
-                scroll_key: "materials/add_catalog",
-                selected: egui::Atoms::new(tr!("design.add_material_to_project")),
-                width: ui.available_width().min(231.),
-                popup_width: 300.,
-                hint: tr!("stock_settings.search_name_or_size"),
-                empty_text: tr!("stock_settings.no_stock_materials_match_your_search"),
-            }
-            .show(ui, &mut material, &mut self.stock_material_filter, choices);
-        });
-        if let Some(id) = material {
-            self.assign_design_material(&[], Some(id), ui.ctx());
-            sidebar::set_section_open(ui.ctx(), "materials", true);
-        }
-    }
-
     pub(super) fn open_material_settings(&mut self, ctx: &egui::Context) {
         self.general_settings.section = settings::Section::StockPricing;
         self.general_settings.catalog.products_tab = false;
@@ -552,6 +516,7 @@ impl BenchUpApp {
             &self.doc.model,
             &self.general_settings.stock,
             &self.materials_cache.requirements,
+            self.doc.display.units.area,
         )
     }
 
@@ -598,7 +563,7 @@ impl BenchUpApp {
         let mut choices: Vec<_> = definitions
             .iter()
             .filter(|&(id, _)| !sources.contains(id))
-            .map(|(&id, stock)| (selection_toolbar::typed_material_label(catalog, id, stock), id, stock))
+            .map(|(&id, stock)| (selection_toolbar::typed_material_label(catalog, id, stock, self.doc.display.units), id, stock))
             .collect();
         choices.sort_unstable_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
 
@@ -672,7 +637,7 @@ impl BenchUpApp {
                 let count = tr!("design.part_count", count = material.usage.parts);
                 text_width(ui, count, semibold(text_size::BODY)).max(text_width(
                     ui,
-                    material_amount(material),
+                    material_amount(material, self.doc.display.units),
                     FontId::proportional(text_size::SECONDARY),
                 ))
             })
@@ -744,7 +709,7 @@ impl BenchUpApp {
                     });
                     compact_label(
                         ui,
-                        RichText::new(stock_description(material, &self.general_settings.stock))
+                        RichText::new(stock_description(material, &self.general_settings.stock, self.doc.display.units))
                             .size(text_size::SMALL)
                             .color(secondary),
                     );
@@ -760,7 +725,7 @@ impl BenchUpApp {
                         );
                         compact_label(
                             ui,
-                            RichText::new(material_amount(material))
+                            RichText::new(material_amount(material, self.doc.display.units))
                                 .size(text_size::SECONDARY)
                                 .color(secondary),
                         );
@@ -875,7 +840,7 @@ impl BenchUpApp {
                     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                         compact_label(
                             ui,
-                            RichText::new(format!("{} · {cost}", material_quantity(row)))
+                            RichText::new(format!("{} · {cost}", material_quantity(row, self.doc.display.units)))
                                 .semibold(),
                         );
                     });

@@ -6,9 +6,14 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Pose {
     source: Option<u64>,
-    offsets: Arc<std::collections::BTreeMap<u64, DVec3>>,
+    layout: Option<Layout>,
+}
+
+/// A single evaluated assembly supports both Parts and Checks inspection.
+pub(super) struct Layout {
+    pub(super) model: Arc<Model>,
+    pub(super) offsets: Arc<std::collections::BTreeMap<u64, DVec3>>,
     fallback_vertices: Vec<(u64, DVec3)>,
-    model: Option<Arc<Model>>,
 }
 
 impl BenchUpApp {
@@ -25,29 +30,47 @@ impl BenchUpApp {
                     .update_in_scope(stock, JoineryScope::Assembly);
                 &self.joinery_geometry.result.as_ref()?.model
             };
-            let layout = model.exploded_layout();
-            let (model, offsets) = match layout {
-                Some((model, offsets)) => (Some(Arc::new(model)), Arc::new(offsets)),
-                None => (None, Default::default()),
-            };
             self.exploded_pose = Pose {
                 source: Some(source),
-                model,
-                offsets,
-                fallback_vertices: Vec::new(),
+                layout: Layout::new(model),
             };
         }
-        self.exploded_pose.model.clone()
+        self.exploded_pose
+            .layout
+            .as_ref()
+            .map(|pose| pose.model.clone())
     }
 
     pub(super) fn inspection_render_model(&mut self) -> Option<Arc<Model>> {
-        let model = self.exploded_model()?;
-        let amount = self.inspection_separation;
+        self.exploded_model()?;
+        Some(self.exploded_pose.layout.as_mut()?.render(
+            self.inspection_separation,
+            &self.doc.display,
+            &mut self.scene_cache,
+        ))
+    }
+}
+
+impl Layout {
+    pub(super) fn new(source: &Model) -> Option<Self> {
+        let (model, offsets) = source.exploded_layout()?;
+        Some(Self {
+            model: Arc::new(model),
+            offsets: Arc::new(offsets),
+            fallback_vertices: Vec::new(),
+        })
+    }
+
+    pub(super) fn render(
+        &mut self,
+        amount: f64,
+        display: &benchup_core::DisplaySettings,
+        scene: &mut renderer::SceneCache,
+    ) -> Arc<Model> {
+        let model = &self.model;
         if amount >= 1. {
-            return Some(model);
+            return model.clone();
         }
-        let pose = &mut self.exploded_pose;
-        let display = &self.doc.display;
         if !display.x_ray
             && !display.section_cuts
             && !display.section_planes
@@ -65,14 +88,14 @@ impl BenchUpApp {
                 benchup_core::FaceStyle::Materials | benchup_core::FaceStyle::Shaded
             )
         {
-            self.scene_cache.explosion = Some((pose.offsets.clone(), (amount - 1.) as f32));
-            return Some(model);
+            scene.explosion = Some((self.offsets.clone(), (amount - 1.) as f32));
+            return model.clone();
         }
         // The precision renderer sorts transparent faces, clips sections and
         // computes shadows from actual positions. Only update detached vertices
         // during the short transition, never recalculate joinery or the layout.
-        if pose.fallback_vertices.is_empty() {
-            for (&owner, &delta) in pose.offsets.iter() {
+        if self.fallback_vertices.is_empty() {
+            for (&owner, &delta) in self.offsets.iter() {
                 let mut vertices = BTreeSet::new();
                 for id in &model.objects[&owner].entities {
                     if let Some(edge) = model.edges.get(id) {
@@ -87,17 +110,19 @@ impl BenchUpApp {
                         );
                     }
                 }
-                pose.fallback_vertices
+                self.fallback_vertices
                     .extend(vertices.into_iter().map(|id| (id, delta)));
             }
         }
-        let mut frame = (*model).clone();
-        for &(id, delta) in &pose.fallback_vertices {
+        let mut frame = (**model).clone();
+        for &(id, delta) in &self.fallback_vertices {
             frame.vertices.get_mut(&id).unwrap().position += delta * (amount - 1.);
         }
-        Some(Arc::new(frame))
+        Arc::new(frame)
     }
+}
 
+impl BenchUpApp {
     pub(super) fn exploded_bounds(&mut self) -> Option<(DVec3, DVec3)> {
         let model = self.exploded_model()?;
         self.render_model.update_detail(&model);

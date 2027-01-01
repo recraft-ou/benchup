@@ -1,0 +1,6 @@
+playwright==1.66.1
+pillow==13.0.0
+piper-tts==1.9.3
+imageio-ffmpeg==0.8.2
+numpy==2.6.0
+qrcode==8.2

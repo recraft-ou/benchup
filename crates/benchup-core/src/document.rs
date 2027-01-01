@@ -87,6 +87,8 @@ pub struct Model {
     pub relations: BTreeMap<u64, crate::EdgeRelation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
     pub plan_progress: BTreeMap<PlanStep, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
+    pub design_reviews: BTreeMap<String, crate::design_checks::Review>,
     #[serde(default, deserialize_with = "deserialize_map_or_empty_sequence")]
     pub guides: BTreeMap<u64, crate::ConstructionGuide>,
     #[serde(default)]
@@ -96,6 +98,12 @@ pub struct Model {
     pub routes: BTreeMap<u64, crate::router::Settings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_map_or_empty_sequence")]
     pub drill_patterns: BTreeMap<u64, crate::drill::Pattern>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_map_or_empty_sequence"
+    )]
+    pub fittings: BTreeMap<u64, crate::assembly::Fitting>,
     #[serde(skip)]
     pub routing_appearance: crate::router::Appearance,
     #[serde(deserialize_with = "deserialize_map_or_empty_sequence")]
@@ -156,6 +164,7 @@ impl Model {
             && self.connections == other.connections
             && self.routes == other.routes
             && self.drill_patterns == other.drill_patterns
+            && self.fittings == other.fittings
             && self.routing_appearance == other.routing_appearance
             && self.vertices == other.vertices
             && self.edges == other.edges
@@ -247,14 +256,15 @@ impl Model {
                 }
             }
             self.edges.remove(&edge.id);
-            self.constraints.remove(&edge.id);
+            self.constraints.retain(|id, c| *id != edge.id
+                && !matches!(c, crate::Constraint::EqualSpacing(edges) if edges.contains(&edge.id)));
             self.relations.retain(|id, link| *id != edge.id && link.reference != edge.id);
             drawing_edges.remove(&edge.id);
             let first = self.insert_edge(edge.a, vertex);
             let second = self.insert_edge(vertex, edge.b);
             drawing_edges.extend([first, second]);
             if let Some(settings) = self.routes.remove(&edge.id) {
-                self.routes.insert(first, settings);
+                self.routes.insert(first, settings.clone());
                 self.routes.insert(second, settings);
             }
         }
@@ -366,6 +376,10 @@ impl Model {
         let connections: Vec<_> = self.connections.keys().copied().collect();
         let boards = self.connected_boards();
         self.erase_entities(ids);
+        self.fittings.retain(|_, f| {
+            f.parts().all(|p| self.objects.contains_key(&p))
+                && f.holes.iter().all(|h| self.faces.contains_key(h))
+        });
         self.drop_connections_of_removed_boards(&boards);
         // Component propagation can remove peer connections before the final
         // prune. Report every old id absent after the complete edit, including
@@ -483,9 +497,9 @@ impl Model {
         for id in vertices.difference(&used) {
             self.vertices.remove(id);
         }
-        self.prune_constraints();
         self.sync_dimensions();
         self.objects.retain(|id, _| !ids.contains(id));
+        self.prune_constraints();
         let removed: BTreeSet<_> = ids.union(&removed_faces).copied().collect();
         for id in &removed {
             self.entity_tags.remove(id);
@@ -568,6 +582,7 @@ impl Model {
         }
         self.validate_routes()?;
         self.validate_drill_patterns()?;
+        self.validate_fittings()?;
         let max_id = self
             .vertices
             .keys()
@@ -985,7 +1000,7 @@ impl Default for DrawingMachining {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DrawingSet {
     pub sheets: Vec<DrawingSheet>,
@@ -994,17 +1009,6 @@ pub struct DrawingSet {
     pub designer: String,
     pub client: String,
     pub revision: String,
-}
-impl Default for DrawingSet {
-    fn default() -> Self {
-        Self {
-            sheets: vec![DrawingSheet::default()],
-            tolerances: DrawingTolerances::default(),
-            designer: String::new(),
-            client: String::new(),
-            revision: String::new(),
-        }
-    }
 }
 
 /// The viewport controls that follow a modeling stage. Units, snapping and
@@ -1078,6 +1082,8 @@ pub struct Document {
     pub cnc_confirmations: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cnc_focus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnc_plan: Option<crate::cnc_plan::Plan>,
     #[serde(default, skip_serializing_if = "QuoteDetails::is_empty")]
     pub quote: QuoteDetails,
     #[serde(default)]
@@ -1125,6 +1131,7 @@ impl Default for Document {
             quote: QuoteDetails::default(),
             cnc_confirmations: BTreeSet::new(),
             cnc_focus: None,
+            cnc_plan: None,
             drawings: DrawingSet::default(),
             project_id: None,
             shared_project: None,
@@ -1152,6 +1159,7 @@ impl Document {
             quote: self.quote.clone(),
             cnc_confirmations: self.cnc_confirmations.clone(),
             cnc_focus: self.cnc_focus.clone(),
+            cnc_plan: self.cnc_plan.clone(),
             drawings: self.drawings.clone(),
             shared_project: self.shared_project.clone(),
             project_author: self.project_author.clone(),

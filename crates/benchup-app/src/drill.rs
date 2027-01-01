@@ -434,6 +434,15 @@ impl BenchUpApp {
     }
 
     pub(super) fn drill_inspector(&mut self, id: u64, ui: &mut egui::Ui) {
+        if let Some(owner) = self.doc.model.fitting_owner(id) {
+            ui.text_label(self.doc.model.fittings[&owner].product());
+            ui.text_weak(tr!("assembly.owned"));
+            if ui.button(tr!("assembly.edit")).clicked() {
+                self.switch_main_section(MainSection::Assembly, ui.ctx());
+                self.select_fitting(owner);
+            }
+            return;
+        }
         let original = self.shaping_lists.drills[&id].settings;
         let revision = self.document_model.revision();
         if self
@@ -464,7 +473,8 @@ impl BenchUpApp {
             });
         }
         let draft = self.router_editor.drill.as_mut().unwrap();
-        drill_grid::controls(&mut draft.grid, ui, true);
+        let units = self.doc.display.units;
+        drill_grid::controls(&mut draft.grid, ui, true, units);
         if draft.unlinking() {
             ui.text_weak(tr!("drill.unlink_hint"));
             if ui.button(tr!("common.apply")).clicked() {
@@ -473,14 +483,14 @@ impl BenchUpApp {
             return;
         }
         router::size_field(
-            ui,
+            ui, units,
             "drill_diameter",
             tr!("joinery.diameter"),
             &mut draft.diameter,
         );
         ui.checkbox(&mut draft.through, tr!("drill.through"));
         if !draft.through {
-            router::size_field(ui, "drill_depth", tr!("router.depth"), &mut draft.depth);
+            router::size_field(ui, units, "drill_depth", tr!("router.depth"), &mut draft.depth);
         }
         let draft = *draft;
         let settings = draft.settings();

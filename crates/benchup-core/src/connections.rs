@@ -269,6 +269,28 @@ impl Member {
     }
 }
 impl Model {
+    /// At the project root, a joint can span boards in separate groups.
+    /// Never cross a component boundary or reach outside an open edit scope.
+    pub fn connection_member_in_context(&self, id: u64) -> bool {
+        self.entity_in_context(id) == Some(id)
+            || (self.edit_context.is_none() && self.is_independent_board(id))
+    }
+
+    /// A board that can be joined from the root without editing a component.
+    pub fn is_independent_board(&self, id: u64) -> bool {
+        if !self.is_board_object(id) {
+            return false;
+        }
+        let mut current = Some(id);
+        while let Some(object) = current {
+            if !matches!(self.objects[&object].kind, crate::ObjectKind::Group) {
+                return false;
+            }
+            current = self.parent(object);
+        }
+        true
+    }
+
     pub fn has_joinery_between(&self, members: [u64; 2]) -> bool {
         self.connections.values().any(|connection|
             matches!(connection.operation, ConnectionOperation::Joinery(_))
@@ -286,7 +308,7 @@ impl Model {
                 || connection
                     .members
                     .iter()
-                    .any(|id| self.is_hidden(*id) || self.entity_in_context(*id) != Some(*id))
+                    .any(|id| self.is_hidden(*id) || !self.connection_member_in_context(*id))
             {
                 return Err(tr!("core.connections.select_two_visible_editable_boards_in_the_current").into());
             }
@@ -694,6 +716,21 @@ mod tests {
         assert!(model.connections[&id].evaluate(&model).errors.is_empty());
         model.validate().unwrap();
     }
+    #[test]
+    fn joint_targets_respect_component_boundaries_and_active_groups() {
+        for linked in [false, true] {
+            let (mut model, c) = pair();
+            let group = model
+                .make_object(&c.members.into(), linked, "Assembly")
+                .unwrap();
+            let board = *model.objects[&group].entities.first().unwrap();
+            assert_eq!(model.connection_member_in_context(board), !linked);
+            model.edit_context = Some(group);
+            assert!(model.connection_member_in_context(board));
+            assert!(!model.connection_member_in_context(group));
+        }
+    }
+
     #[test]
     fn reverse_and_thickness_changes_recompute_depths() {
         let (mut model, mut c) = pair();

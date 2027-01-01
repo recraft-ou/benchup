@@ -185,13 +185,11 @@ impl State {
         };
         let content = rail_width(size.x);
         let space = width;
-        let rail = egui::Area::new(egui::Id::unique("drawings/annotation_options"))
-            .order(egui::Order::Foreground)
+        let rail = viewports::overlay("drawings/annotation_options")
             .pivot(Align2::CENTER_BOTTOM)
             .fixed_pos(viewport.center_bottom() - Vec2::Y * 16.)
             .constrain_to(viewport)
             .default_size(egui::vec2(width, size.y + 14.))
-            .movable(false)
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 if !enabled {
@@ -370,7 +368,7 @@ mod tests {
         };
         let build = |doc: &Document, blocks: Vec<DrawingBlock>| {
             let scene = Scene::new(doc.name.clone(), doc.display.clone(), doc.model.clone());
-            let mut set = DrawingSet::default();
+            let mut set = assembly_set();
             set.sheets[0].blocks = Some(blocks);
             let mut cache = None;
             page::Source::update(&mut cache, &scene, &set, 0, Default::default(), 1, true).unwrap();

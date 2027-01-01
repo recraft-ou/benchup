@@ -8,6 +8,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Diameter in metres of the optional cross peg in a mortise and tenon.
+pub const PEG_DIAMETER: f64 = 0.008;
+
 #[path = "joinery_frame.rs"]
 mod stock_frame;
 pub use stock_frame::JoineryFrame;
@@ -68,7 +71,7 @@ impl JointKind {
         matches!(self, Self::Screw | Self::PocketScrew | Self::Dowel | Self::Biscuit | Self::Domino | Self::Groove | Self::LooseTongue)
     }
     pub fn supports_face_contact(self) -> bool {
-        matches!(self, Self::Screw | Self::Dowel | Self::Biscuit | Self::Domino | Self::Groove | Self::LooseTongue)
+        self.uses_pockets()
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -131,6 +134,10 @@ pub struct JointSettings {
     pub tenon_length: Option<f64>,
     pub mortise_extra_depth: f64,
     pub mitred: bool,
+    /// Bevel the opposite edge of the tenon when the mating rail approaches
+    /// from the other side of the receiver.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reverse_mitre: bool,
     pub haunched: bool,
     pub pegged: bool,
     pub fingers: u32,
@@ -179,6 +186,7 @@ impl Default for JointSettings {
             tenon_length: None,
             mortise_extra_depth: 0.,
             mitred: false,
+            reverse_mitre: false,
             haunched: false,
             pegged: false,
             fingers: 4,
@@ -348,6 +356,15 @@ impl JoineryOptions {
         joint_direction(a,b,lo,hi,axis).unwrap_or(a.0[axis]+a.1[axis] <= b.0[axis]+b.1[axis])
     }
     pub fn requires_swapped_boards(&self, kind: JointKind) -> bool {
+        if kind == JointKind::PocketScrew && let Some(depth) = self.contact_axis {
+            // The entry face must be broad and perpendicular to the seam.
+            // At a shelf-to-side joint only the shelf can carry the pocket.
+            let can_enter = self.bounds.map(|(lo, hi)| {
+                let size = hi - lo;
+                (0..3).any(|i| i != depth && size[i] <= size.min_element() + EPS)
+            });
+            return can_enter == [false, true];
+        }
         // Insertion profiles must follow the stem into the crossbar.
         self.tee.is_some_and(|tee| tee.stem != 0)
             && matches!(kind, JointKind::MortiseTenon | JointKind::Dovetail | JointKind::TongueGroove)
@@ -358,11 +375,13 @@ impl JoineryOptions {
             if !settings.kind.supports_face_contact() {
                 return Err(tr!("core.joinery.position_the_boards_with_a_shared_volume_their"));
             }
+            if self.requires_swapped_boards(settings.kind) {
+                return Err(tr!("joinery.swap_first_and_second_boards"));
+            }
             if settings.depth_axis != axis {
                 return Err(tr!("joinery.no_supported_orientation"));
             }
-        }
-        if self.requires_swapped_boards(settings.kind) {
+        } else if self.requires_swapped_boards(settings.kind) {
             return Err(tr!("joinery.tee_swap_boards"));
         }
         if let Some(tee) = self.tee
@@ -418,7 +437,7 @@ impl JoineryOptions {
         let (d, u) = (settings.depth_axis, settings.width_axis);
         let v = 3 - d - u;
         let length = settings.tenon_length.unwrap_or(size[d]);
-        let radius = 0.004;
+        let radius = PEG_DIAMETER * 0.5;
         let usable = length - if settings.mitred { size[u] * settings.width_ratio } else { 0. };
         if usable <= 2. * radius || size[v] * settings.height_ratio <= 2. * radius {
             return Err(tr!("joinery.peg_exceeds"));
@@ -496,11 +515,13 @@ impl JointStock {
         let rectangular = || members.into_iter().zip(bounds).all(|(id, bounds)| {
             extension::rectangular_faces(model, id, axes, bounds).is_some()
         });
-        let contact_axis = (0..3).find(|&axis| {
+        let contact = (0..3).find(|&axis| {
             span[axis].abs() <= EPS && (0..3).all(|i| i == axis || span[i] > EPS * 10.)
-        }).filter(|_| rectangular());
+        }).filter(|_| rectangular())
+            .map(|axis| (axis, (lo[axis] + hi[axis]) * 0.5))
+            .or_else(|| extension::flush_seam(model, members, axes, bounds));
         let no_overlap = tr!("core.joinery.position_the_boards_with_a_shared_volume_their");
-        if contact_axis.is_none() && span.min_element() <= EPS * 10. {
+        if contact.is_none() && span.min_element() <= EPS * 10. {
             return Err(no_overlap);
         }
         let copies = members.map(|id| model.copy_entities(&BTreeSet::from([id])));
@@ -511,14 +532,13 @@ impl JointStock {
         }
         // Opposing faces of rectangular stock share a plane with area, even
         // when the solids have no intersection to partition.
-        if let Some(axis) = contact_axis {
-            let seam = (lo[axis] + hi[axis]) * 0.5;
+        if let Some((axis, seam)) = contact {
             lo[axis] = seam;
             hi[axis] = seam;
             let geometry = JoineryOverlap { frame: axes, bounds: (lo, hi) };
             return Ok(Self {
                 geometry, frame, bounds, solids, overlap: Vec::new(), tee: None,
-                contact_axis,
+                contact_axis: Some(axis),
             });
         }
         let overlap = csg::apply(solids[0].clone(), solids[1].clone(), Boolean::Intersect, frame.epsilon)?;
@@ -821,7 +841,7 @@ impl Model {
                     let bevel = h[u] - l[u];
                     if bevel >= h[d] - l[d] - EPS { return Err(tr!("joinery.mitre_exceeds")); }
                     for (p, far) in points.iter_mut().zip(distal) {
-                        if far && (p[u] - h[u]).abs() < EPS { p[d] += if forward { -bevel } else { bevel }; }
+                        if far && (p[u] - if settings.reverse_mitre { l[u] } else { h[u] }).abs() < EPS { p[d] += if forward { -bevel } else { bevel }; }
                     }
                 }
                 profiles.push(prism(points.map(|p| stock_frame.world(p)), frame)?);

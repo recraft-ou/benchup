@@ -78,10 +78,8 @@ impl BenchUpApp {
             let top = options
                 .filter(|bar| bar.top() >= views.bottom())
                 .map_or(views.bottom(), |bar| bar.bottom());
-            let location = egui::Area::new(egui::Id::unique("joinery_stage_location"))
-                .order(egui::Order::Foreground)
+            let location = viewports::overlay("joinery_stage_location")
                 .fixed_pos(egui::pos2(views.left(), top + 16.))
-                .movable(false)
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style())
                         .corner_radius(12)
@@ -105,12 +103,10 @@ impl BenchUpApp {
             });
             let label = names.join(" → ");
             let top = options.map_or(views.bottom(), |bar| bar.bottom()) + 16.;
-            let caption = egui::Area::new(egui::Id::unique("joinery_pair_caption"))
-                .order(egui::Order::Foreground)
+            let caption = viewports::overlay("joinery_pair_caption")
                 .pivot(Align2::RIGHT_TOP)
                 .fixed_pos(egui::pos2(rect.right() - 16., top))
                 .interactable(false)
-                .movable(false)
                 .show(ctx, |ui| {
                     egui::Frame::new()
                         .fill(ui.visuals().panel_fill)
@@ -131,13 +127,11 @@ impl BenchUpApp {
                 status_space = rect.shrink(16.);
                 status_space.min.y = below + 8.;
             }
-            egui::Area::new(egui::Id::unique("joinery_recalculating"))
-                .order(egui::Order::Foreground)
+            viewports::overlay("joinery_recalculating")
                 .pivot(Align2::CENTER_TOP)
                 .fixed_pos(status_space.center_top())
                 .constrain_to(rect)
                 .interactable(false)
-                .movable(false)
                 .fade_in(false)
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style())
@@ -206,7 +200,7 @@ impl BenchUpApp {
                         .show_ui(ui, |ui| {
                             for (&id, part) in &model.objects {
                                 if Some(id) == ordered[1 - index]
-                                    || model.entity_in_context(id) != Some(id)
+                                    || !model.connection_member_in_context(id)
                                     || model.is_hidden(id)
                                     || part
                                         .entities
@@ -242,11 +236,11 @@ impl BenchUpApp {
         let mut boards = ordered;
         boards[index] = Some(id);
         self.selected = boards.into_iter().flatten().collect();
-        if let [Some(first), Some(second)] = boards {
-            self.joinery.reverse = first > second;
-        }
         self.set_tool(Tool::Select);
         self.connection_sidebar_selection(ui.ctx());
+        if let [Some(first), Some(second)] = boards {
+            self.set_joinery_board_order([first, second]);
+        }
         ui.ctx().request_repaint();
         true
     }
@@ -278,6 +272,7 @@ impl BenchUpApp {
             palette::selector(ui, &mut edit.settings.kind);
             fields(
                 ui,
+                self.doc.display.units,
                 &mut edit.settings,
                 &self.doc.model,
                 edit.members,
@@ -308,8 +303,9 @@ impl BenchUpApp {
         {
             let s = self.draft_settings();
             let overlap = stock.overlap();
-            let span = (overlap.bounds.1 - overlap.bounds.0) * 1000.;
-            let length = s.tenon_length.map_or(span[s.depth_axis], |l| l * 1000.);
+            let units = self.doc.display.units;
+            let span = overlap.bounds.1 - overlap.bounds.0;
+            let length = s.tenon_length.unwrap_or(span[s.depth_axis]);
             sidebar::inspector_section(
                 ui,
                 tr!("joinery.machining"),
@@ -317,21 +313,19 @@ impl BenchUpApp {
                 false,
                 |ui| {
                     ui.label(format!(
-                        "{}  {:.1} × {:.1} × {:.1}{}",
+                        "{}  {} × {} × {}",
                         tr!("core.joinery.first_board"),
-                        span[s.width_axis] * s.width_ratio,
-                        span[3 - s.width_axis - s.depth_axis] * s.height_ratio,
-                        length,
-                        tr!("joinery.mm")
+                        units.format_workshop_length(span[s.width_axis] * s.width_ratio),
+                        units.format_workshop_length(span[3 - s.width_axis - s.depth_axis] * s.height_ratio),
+                        units.format_workshop_length(length),
                     ));
                     ui.label(format!(
-                        "{}  {:.1}{}",
+                        "{}  {}",
                         tr!("joinery.depth"),
-                        length + s.mortise_extra_depth * 1000.,
-                        tr!("joinery.mm")
+                        units.format_workshop_length(length + s.mortise_extra_depth),
                     ));
                     if s.pegged {
-                        ui.label(tr!("joinery.pegged"));
+                        ui.label(tr!("joinery.pegged", diameter = units.format_workshop_length(benchup_core::joinery::PEG_DIAMETER)));
                     }
                 },
             );
@@ -450,7 +444,7 @@ impl BenchUpApp {
             let midpoint = a.lerp(b, 0.5) + offset;
             let label = chip(
                 midpoint,
-                format!("{:.1}", delta.abs() * 1000.),
+                self.doc.display.units.format_workshop_length(delta.abs()),
                 ink, false,
             );
             if label.distance(midpoint) > 12. {

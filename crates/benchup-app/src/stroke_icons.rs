@@ -8,6 +8,8 @@ use kurbo::{BezPath, PathEl};
 
 const GRID: f32 = 24.;
 const STROKE: f32 = 1.6;
+/// A fingertip touching a moving part. Shared by the Assembly rail and cursor.
+pub(crate) const INTERACT: &str = "M8 14V6a1.5 1.5 0 0 1 3 0v5-1a1.5 1.5 0 0 1 3 0v2-1a1.5 1.5 0 0 1 3 0v2-1a1.5 1.5 0 0 1 3 0v3c0 4-2 7-6 7h-1c-2 0-3.5-.6-5-2.5L3.7 14a1.6 1.6 0 0 1 2.4-2.1L8 14zM5 7a4.6 4.6 0 1 1 9-1";
 /// The Advanced group of the toolbar.
 pub(crate) const LAYERS: &str = "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5";
 
@@ -80,6 +82,14 @@ pub(crate) fn tool(tool: Tool) -> Option<&'static str> {
 /// carries a meaning, such as a warning or an open sidebar.
 pub(crate) fn line(kind: &str) -> Option<&'static str> {
     Some(match kind {
+        "cnc_trim" => "M6 3v15h15M3 6h15v15",
+        "cnc_minus" => "M5 12h14",
+        "cnc_plus" => "M5 12h14M12 5v14",
+        "cnc_check" => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M8 12l3 3 5-6",
+        "cnc_select" => return tool(Tool::Select),
+        "flip" => return tool(Tool::Flip),
+        "cnc_hand" => "M7 12V5a1.5 1.5 0 0 1 3 0v6M10 6V3a1.5 1.5 0 0 1 3 0v8M13 6V4a1.5 1.5 0 0 1 3 0v7M16 8V7a1.5 1.5 0 0 1 3 0v7q0 8-7 8-4 0-6-3l-4-7q0-3 3-1l2 2",
+        "cnc_rotate" => "M21 4v6h-6M21 10a9 9 0 1 0 -1 7",
         "cut_list" => {
             "M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1zM3 9h18M9 9v11"
         }
@@ -150,6 +160,9 @@ pub(crate) fn line(kind: &str) -> Option<&'static str> {
         }
         "settings_language" => "M2 6h13M8 3v3M5 9l7 8M12 6c0 4-5 10-9 12M12 21l5-12 5 12M14 17h6",
         "settings_saved" => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8 12l3 3 5-6",
+        "settings_hardware" => {
+            "M10 4L3 3v18l7-1M14 4l7-1v18l-7-1M10 2h4v20h-4zM10 9h4M10 15h4M6.5 8v.5M6.5 15.5v.5M17.5 8v.5M17.5 15.5v.5"
+        }
         "settings_stock" | "settings/stock/wood" | "materials" => {
             "M4 5h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM4 10h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM4 15h10a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-10a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z"
         }
@@ -170,6 +183,8 @@ pub(crate) fn line(kind: &str) -> Option<&'static str> {
         }
         "search" => "M5 11a6 6 0 1 0 12 0a6 6 0 1 0 -12 0zM20 20l-4.5-4.5",
         "magnet" => "M6 3v8a6 6 0 0 0 12 0V3h-4v8a2 2 0 0 1-4 0V3zM6 7h4M14 7h4",
+        "checks" => "M12 2 3.5 5.5V12c0 5 5 8 8.5 10 3.5-2 8.5-5 8.5-10V5.5L12 2ZM8 12l3 3 5-6",
+        "checks_parts" => "M12 3 2 8l10 5 10-5L12 3zM2 12l10 5 10-5M2 16l10 5 10-5",
         "eye" => "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z",
         "eye_closed" => {
             "M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3 3.6M6.6 6.6A17 17 0 0 0 2 12s4 7 10 7a9.6 9.6 0 0 0 4.4-1"
@@ -291,7 +306,7 @@ mod tests {
         let lines = crate::icons::LINE_ICONS.into_iter().filter_map(line);
         let bounds = Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(GRID)).shrink(0.5);
         let mut count = 0;
-        for path in tools.chain(lines).chain([LAYERS]) {
+        for path in tools.chain(lines).chain([LAYERS, INTERACT]) {
             let outlines = outlines(path);
             assert!(!outlines.is_empty(), "{path}");
             for (points, _) in outlines {

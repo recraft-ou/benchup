@@ -1927,6 +1927,7 @@ pub(super) fn add_profile(model: &mut Model, a: AddProfileArgs) -> Res {
     }
     let settings = RouteSettings {
         profile: a.profile.profile(),
+        bit: None,
         width: mm_setting(a.width_mm, defaults.width, "width_mm")?,
         depth: mm_setting(a.depth_mm, defaults.depth, "depth_mm")?,
         offset: mm_setting(a.offset_mm, defaults.offset, "offset_mm")?,
@@ -1934,7 +1935,7 @@ pub(super) fn add_profile(model: &mut Model, a: AddProfileArgs) -> Res {
         reverse: a.reverse.unwrap_or(false),
     };
     for edge in &chosen {
-        model.routes.insert(*edge, settings);
+        model.routes.insert(*edge, settings.clone());
     }
     let errors = scene::joint_errors(model);
     if let Some((edge, error)) = chosen

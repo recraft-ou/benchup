@@ -33,6 +33,36 @@ fn assignment_at(h: &mut Harness, point: Pos2, submenu: &str) -> egui::FullOutpu
 }
 
 #[test]
+fn quick_flip_menu_mirrors_selected_parts_together_and_respects_locks() {
+    let mut h = Harness::with_outliner();
+    let a = object(&mut h, "Group", false, DVec3::ZERO);
+    let b = object(&mut h, "Component", true, DVec3::Y * 3.);
+    let other = object(&mut h, "Other", false, DVec3::Y * 8.);
+    let selected = BTreeSet::from([a, b]);
+    h.app.selected = selected.clone();
+    let before = h.app.doc.model.clone();
+    let menu = part_submenu(&mut h, "Group", "Flip");
+    h.click(flip_row(&menu, "World axes", "Y axis"));
+    assert_eq!(h.app.selected, selected);
+    assert_eq!(h.app.doc.history.undo_label(), Some("Flip Y"));
+    assert_eq!(h.app.doc.model.objects[&b].kind, before.objects[&b].kind);
+    for (part, y) in [(a, 0.), (b, -3.), (other, 8.)] {
+        let center = h.app.doc.model.selection_center(&BTreeSet::from([part])).unwrap();
+        assert_eq!(center, DVec3::new(1., y, 0.));
+    }
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
+
+    h.app.doc.model.locked.insert(b);
+    h.app.selected = selected;
+    let locked = h.app.doc.model.clone();
+    let menu = part_submenu(&mut h, "Group", "Flip");
+    h.click(flip_row(&menu, "Object axes", "X axis"));
+    assert_eq!(h.app.doc.model, locked);
+    assert_eq!(h.app.doc.history.undo_label(), None);
+}
+
+#[test]
 fn outliner_tag_submenu_swaps_and_clears_the_selection_in_one_edit() {
     let mut h = Harness::with_outliner();
     let a = object(&mut h, "First", false, DVec3::ZERO);
@@ -93,9 +123,9 @@ fn outliner_material_submenu_offers_project_and_catalog_stock_and_respects_locks
         .stock_material_id = Some(oak.id);
     h.app.selected = BTreeSet::from([other]);
     let before = h.app.doc.model.clone();
-    let choice = selection_toolbar::material_label(&pine.definition());
+    let choice = selection_toolbar::material_label(&pine.definition(), h.app.doc.display.units);
     let menu = part_submenu(&mut h, "Beam", tr!("sidebar.materials"));
-    menu_text_position(&menu, &selection_toolbar::material_label(&oak.definition()));
+    menu_text_position(&menu, &selection_toolbar::material_label(&oak.definition(), h.app.doc.display.units));
     h.click(menu_text_position(&menu, &choice));
     assert_eq!(h.app.doc.model.objects[&a].stock_material_id, Some(pine.id));
     assert_eq!(h.app.doc.model.objects[&other].stock_material_id, None);
@@ -645,7 +675,7 @@ fn design_viewport_assigns_tags_to_selected_parts_and_material_to_a_single_part(
     assert_eq!(h.app.doc.model.entity_tags[&b], tag);
     h.app.selected = BTreeSet::from([b]);
     let menu = assignment_at(&mut h, point, tr!("sidebar.materials"));
-    let choice = selection_toolbar::material_label(&stock.definition());
+    let choice = selection_toolbar::material_label(&stock.definition(), h.app.doc.display.units);
     h.click(menu_text_position(&menu, &choice));
     assert_eq!(h.app.doc.model.objects[&a].stock_material_id, Some(stock.id));
     assert!(h.app.doc.model.objects[&b].stock_material_id.is_none());
@@ -661,4 +691,62 @@ fn design_viewport_omits_assignment_menus_for_loose_geometry() {
     for label in [tr!("sidebar.tags"), tr!("sidebar.materials")] {
         assert!(find_text_position(&menu, label).is_none(), "{label}");
     }
+}
+
+#[test]
+fn face_svg_viewport_menu_keeps_closed_group_and_mixed_face_selection() {
+    let mut h = Harness::new();
+    let x = DVec3::X * 2.;
+    let y = DVec3::Y;
+    let mut model =
+        Model::solid_from_rectangle([DVec3::ZERO, x, x + y, y], DVec3::Z * 0.2).unwrap();
+    let group = model
+        .make_object(&model.root_entities(), false, "Panel")
+        .unwrap();
+    let center = DVec3::new(0.8, 0.5, 0.2);
+    let top = model
+        .faces
+        .values()
+        .find(|f| model.face_contains(f, center, false))
+        .unwrap()
+        .id;
+    h.app.doc.model = model;
+    h.app
+        .doc
+        .camera
+        .set_standard_view(benchup_core::StandardView::Top);
+    h.app.fit(&h.ctx);
+    let pos = h.at(center);
+    let menu = open_context_menu(&mut h, pos);
+    menu_text_position(&menu, tr!("face_svg.single"));
+    assert_eq!(h.app.selected, BTreeSet::from([group]));
+    assert!(
+        matches!(h.app.context_face, Some((owner, face_svg::Target::Stock(id))) if owner == group && id == top)
+    );
+    h.key(Key::Escape);
+
+    let edge = h.at(DVec3::new(0.8, 0., 0.2));
+    let menu = open_context_menu(&mut h, edge);
+    assert!(find_text_position(&menu, tr!("face_svg.single")).is_none());
+    assert!(h.app.context_face.is_none());
+    h.key(Key::Escape);
+
+    h.app.enter_object(group, &h.ctx);
+    let second = *h.app.doc.model.faces.keys().find(|&&id| id != top).unwrap();
+    let edge = *h.app.doc.model.edges.keys().next().unwrap();
+    let selection = BTreeSet::from([top, second, edge]);
+    h.app.selected = selection.clone();
+    let before = h.app.doc.model.clone();
+    let menu = open_context_menu(&mut h, pos);
+    h.click(menu_text_position(&menu, tr!("face_svg.multiple")));
+    let dialog = h.frame(vec![], egui::Modifiers::NONE);
+    assert_eq!(h.app.project.face_svg_dialog.as_ref().unwrap().len(), 2);
+    text_position(&dialog, tr!("face_svg.combined"));
+    h.click(text_position(&dialog, tr!("face_svg.separate")));
+    assert!(h.app.project.face_svg_separate);
+    h.key(Key::Escape);
+    assert!(h.app.project.face_svg_dialog.is_none());
+    assert!(h.app.project.pending.is_none());
+    assert_eq!(h.app.selected, selection);
+    assert_eq!(h.app.doc.model, before);
 }

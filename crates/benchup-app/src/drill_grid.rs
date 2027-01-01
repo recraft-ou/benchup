@@ -8,7 +8,7 @@ fn segment_width(ui: &egui::Ui, count: usize) -> f32 {
     (ui.available_width() - ui.spacing().item_spacing.x * (count - 1) as f32) / count as f32
 }
 
-fn alignment_icon(ui: &egui::Ui, rect: Rect, align: Align, vertical: bool, ink: Color32) {
+pub(super) fn alignment_icon(ui: &egui::Ui, rect: Rect, align: Align, vertical: bool, ink: Color32) {
     let center = rect.center();
     let offset = match align {
         Align::Start => -1.,
@@ -112,6 +112,7 @@ fn icon_choices<T: Copy + PartialEq>(
 }
 
 fn line_controls(
+    units: benchup_core::UnitSettings,
     line: &mut Line,
     ui: &mut egui::Ui,
     key: &'static str,
@@ -137,14 +138,14 @@ fn line_controls(
                         ui,
                         "pitch",
                         tr!("grid_menu.spacing"),
-                        router::size_input(&mut line.pitch),
+                        router::size_input(&mut line.pitch, units),
                     );
                 }
             },
         );
         alignment(ui, &mut line.align, vertical);
         if matches!(line.align, Align::Start | Align::End) {
-            router::size_field(ui, "inset", tr!("drill.inset"), &mut line.inset);
+            router::size_field(ui, units, "inset", tr!("drill.inset"), &mut line.inset);
         }
     });
 }
@@ -183,7 +184,7 @@ fn axis_icon(ui: &egui::Ui, rect: Rect, axis: Axis, ink: Color32) {
     }
 }
 
-pub(super) fn controls(grid: &mut Grid, ui: &mut egui::Ui, editing: bool) {
+pub(super) fn controls(grid: &mut Grid, ui: &mut egui::Ui, editing: bool, units: benchup_core::UnitSettings) {
     workshop_controls::group(ui, |ui| {
         let width = segment_width(ui, 2);
         for (dynamic, label) in [(false, tr!("drill.manual")), (true, tr!("drill.dynamic"))] {
@@ -224,12 +225,11 @@ pub(super) fn controls(grid: &mut Grid, ui: &mut egui::Ui, editing: bool) {
         ui,
         "drill_angle",
         tr!("app.angle"),
-        egui::DragValue::new(&mut grid.angle)
-            .range(-180.0..=180.0)
-            .suffix(tr!("joinery.degree_symbol")),
+        precision::angle_drag(&mut grid.angle, units).range(-180.0..=180.0),
     );
     ui.separator();
     line_controls(
+        units,
         &mut grid.columns,
         ui,
         "drill_columns",
@@ -238,6 +238,7 @@ pub(super) fn controls(grid: &mut Grid, ui: &mut egui::Ui, editing: bool) {
     );
     ui.separator();
     line_controls(
+        units,
         &mut grid.rows,
         ui,
         "drill_rows",

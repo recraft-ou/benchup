@@ -294,8 +294,8 @@ fn constraint_targets_follow_point_face_and_edge_clicks() {
     assert_eq!(h.app.constraint_target(), Some(cap));
     let button = accessible_control_position(&mut h, tr!("pv.title"));
     h.click(button);
-    let frame = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(menu_text_position(&frame, tr!("pv.plane")));
+    viewport_menus::sheet_click(&mut h, tr!("sheet.plane"));
+    viewport_menus::sheet_click(&mut h, tr!("common.create"));
     assert!(matches!(h.app.doc.model.constraints.get(&cap), Some(benchup_core::Constraint::Plane { .. })));
     h.click(button);
     let corner = DVec3::new(4., 0., 2.);
@@ -304,8 +304,8 @@ fn constraint_targets_follow_point_face_and_edge_clicks() {
     h.click(h.at(corner));
     assert_eq!(h.app.constraint_target(), Some(vertex));
     h.click(button);
-    let frame = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(menu_text_position(&frame, tr!("pv.z")));
+    viewport_menus::sheet_click(&mut h, tr!("pv.z"));
+    viewport_menus::sheet_click(&mut h, tr!("common.create"));
     assert!(matches!(h.app.doc.model.constraints.get(&vertex), Some(benchup_core::Constraint::Coordinate { axis: 2, .. })));
     h.click(button);
     h.time += 1.;
@@ -314,4 +314,64 @@ fn constraint_targets_follow_point_face_and_edge_clicks() {
     h.app.undo(&h.ctx, false);
     assert!(!h.app.doc.model.constraints.contains_key(&vertex));
     assert!(h.app.doc.model.constraints.contains_key(&cap));
+}
+
+#[test]
+fn constraints_follow_the_selected_level_at_faces_edges_and_corners() {
+    let (mut h, _, _, body) = body_fixture();
+    let group = h.app.doc.model.make_object(&body, false, "Board").unwrap();
+    h.app.changed(&h.ctx);
+    h.frame(vec![], egui::Modifiers::NONE);
+    let face_center = h.at(DVec3::new(2., 2., 2.));
+    let edge_center = h.at(DVec3::new(2., 0., 2.));
+    let corner = h.at(DVec3::new(4., 0., 2.));
+    let close_constraints = |h: &mut Harness| {
+        viewport_menus::sheet_click(h, tr!("pv.title"));
+        assert!(!h.app.variables_menu_open);
+        // Let the previous floating area's hit bounds retire before aiming
+        // at geometry in the same part of the viewport.
+        h.frame(vec![egui::Event::PointerGone], egui::Modifiers::NONE);
+        h.frame(vec![], egui::Modifiers::NONE);
+    };
+    for pos in [face_center, edge_center, corner] {
+        h.click(pos);
+        assert_eq!(h.app.selected, BTreeSet::from([group]));
+        assert_eq!(h.app.constraint_target(), Some(group));
+        assert!(h.app.constraint_point.is_none());
+        viewport_menus::sheet_click(&mut h, tr!("pv.title"));
+        accessible_control_position(&mut h, tr!("sheet.rigid"));
+        accessible_control_position(&mut h, tr!("sheet.fixed"));
+        close_constraints(&mut h);
+    }
+
+    h.time += 1.;
+    h.click(face_center);
+    assert_eq!(h.app.selected, [group].into());
+    h.click(face_center);
+    assert_eq!(h.app.doc.model.edit_context, Some(group));
+    h.click(face_center);
+    let face = h.app.constraint_target().unwrap();
+    assert!(h.app.doc.model.faces.contains_key(&face));
+    viewport_menus::sheet_click(&mut h, tr!("pv.title"));
+    accessible_control_position(&mut h, tr!("sheet.plane"));
+    close_constraints(&mut h);
+
+    h.click(edge_center);
+    let edge = h.app.constraint_target().unwrap();
+    assert!(h.app.doc.model.edges.contains_key(&edge));
+    viewport_menus::sheet_click(&mut h, tr!("pv.title"));
+    accessible_control_position(&mut h, tr!("sheet.local"));
+    close_constraints(&mut h);
+
+    h.click(corner);
+    let point = h.app.constraint_target().unwrap();
+    assert!(h.app.doc.model.faces[&face].vertices.contains(&point));
+    viewport_menus::sheet_click(&mut h, tr!("pv.title"));
+    viewport_menus::sheet_click(&mut h, tr!("pv.z"));
+    viewport_menus::sheet_click(&mut h, tr!("common.create"));
+    assert!(matches!(
+        h.app.doc.model.constraints.get(&point),
+        Some(benchup_core::Constraint::Coordinate { axis: 2, .. })
+    ));
+    assert_eq!(h.app.doc.model.edit_context, Some(group));
 }

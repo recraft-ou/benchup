@@ -74,6 +74,10 @@ pub(in super::super) trait DockSection:
     fn compact(self) -> bool {
         false
     }
+    /// Optional sentence-case heading for a list or the current entity.
+    fn heading_size(self) -> Option<f32> {
+        None
+    }
     fn header_divider(self, count: Option<usize>) -> bool {
         self.compact() && count.is_some()
     }
@@ -93,6 +97,12 @@ pub(in super::super) trait SectionContents<S: DockSection> {
 
     fn stage_sidebars_open(&self) -> bool {
         true
+    }
+
+    /// When a contextual section is alone, let its empty state occupy the
+    /// pane without changing the saved disclosure or the dock layout.
+    fn pane_placeholder(&self, _section: S) -> Option<crate::empty_state::EmptyState<'static>> {
+        None
     }
 
     /// A section with fixed controls can own the scroll area when it has a
@@ -836,6 +846,13 @@ impl<S: DockSection> SidebarLayout<S> {
             pane_ui.set_clip_rect(pane.rect.intersect(ui.clip_rect()));
             if let [section] = pane.sections.as_slice()
                 && dragging.is_none()
+                && let Some(placeholder) = host.pane_placeholder(*section)
+            {
+                placeholder.show(&mut pane_ui);
+                continue;
+            }
+            if let [section] = pane.sections.as_slice()
+                && dragging.is_none()
                 && section.fills_pane()
                 && host.scrolls_own_body(*section, pane.rect.size())
             {
@@ -1266,6 +1283,7 @@ fn section_panel<S: DockSection, H: SectionContents<S> + ?Sized>(
         count,
         note: note.as_deref(),
         compact: section.compact(),
+        heading_size: section.heading_size(),
         divider: section.header_divider(count),
         flush: list.is_some() || section.flush_body(),
     };
@@ -1446,7 +1464,7 @@ impl SectionContents<InspectorSection> for BenchUpApp {
             }));
         }
         (section == InspectorSection::Outliner).then(|| SidebarList::new(
-            section, self.doc.model.objects.len(), BenchUpApp::parts_search_input,
+            section, self.outliner_part_count(), BenchUpApp::parts_search_input,
         ))
     }
 
@@ -1457,7 +1475,6 @@ impl SectionContents<InspectorSection> for BenchUpApp {
             InspectorSection::TimeCostEstimates => self.time_estimates_contents(ui),
             InspectorSection::Materials => self.materials_contents(ui),
             InspectorSection::MaterialEstimate => self.material_estimate_contents(ui),
-            InspectorSection::ParametricEdges => self.parametric_rows(ui),
             InspectorSection::History => self.history_contents(ui),
             InspectorSection::Router => self.router_contents(ui),
             InspectorSection::Joints => {
@@ -1469,6 +1486,7 @@ impl SectionContents<InspectorSection> for BenchUpApp {
             | InspectorSection::Tags
             | InspectorSection::Display
             | InspectorSection::View
+            | InspectorSection::ParametricEdges
             | InspectorSection::Fasteners
             | InspectorSection::Appearance => {}
         }
@@ -1545,11 +1563,12 @@ mod tests {
 
     #[test]
     fn sidebar_list_search_matches_across_design_joinery_and_shaping() {
-        use crate::app::{joinery_stage::JoinerySection, shaping_stage::ShapingSection};
+        use crate::app::{design_checks::Section as CheckSection, joinery_stage::JoinerySection, shaping_stage::ShapingSection};
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             let mut expected = None;
             for (stage, id, hint) in [
                 (MainSection::Design, OUTLINER_SEARCH_ID, tr!("design.find_part")),
+                (MainSection::Design, "checks/search", tr!("checks.find")),
                 (MainSection::Joinery, "joinery_stage/search", tr!("joinery.find_joint")),
                 (MainSection::Shaping, shaping_stage::ROUTES_SEARCH_ID, tr!("shaping.search_routes")),
             ] {
@@ -1562,6 +1581,7 @@ mod tests {
                 let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
                     let pos = ui.cursor().min;
                     header = match stage {
+                        MainSection::Design if id == "checks/search" => section_panel(ui, &mut app, CheckSection::Findings, pos, 360., None, false),
                         MainSection::Design => section_panel(ui, &mut app, InspectorSection::Outliner, pos, 360., None, false),
                         MainSection::Joinery => section_panel(ui, &mut app, JoinerySection::Joints, pos, 360., None, false),
                         MainSection::Shaping => section_panel(ui, &mut app, ShapingSection::Routes, pos, 360., None, false),
@@ -2650,8 +2670,8 @@ mod tests {
             assert!(storage.flushes > flushes);
             assert!(!app.project.modified && app.dirty_since.is_none());
             let restored = restored(&storage);
-            assert!(!Outliner.visible(true));
-            assert!(!Contacts.visible(true));
+            assert!(!Outliner.visible(()));
+            assert!(!Contacts.visible(()));
             assert_eq!(restored.joinery_sidebar.areas(InspectorSide::Left), [vec![Outliner, Joints, Editor]]);
             assert!(restored.joinery_sidebar.is_empty(InspectorSide::Right));
             assert_eq!(restored.joinery.contacts_search, "rail");
@@ -2662,7 +2682,33 @@ mod tests {
         }
 
         #[test]
-        fn joinery_empty_project_collapses_only_the_editor_split_and_preserves_its_state() {
+        fn joinery_empty_project_keeps_the_stacked_editor_header_above_its_hint() {
+            use crate::app::joinery_stage::JoinerySection::{Editor, Joints};
+            let ctx = egui::Context::default();
+            let mut app = BenchUpApp::with_document(Document::default(), None, true);
+            app.switch_main_section(MainSection::Joinery, &ctx);
+            app.joinery_sidebar = SidebarLayout::restore_stage(&SidebarDocking {
+                left: None,
+                right: Some(DockLayout::stack(&[Editor, Joints])),
+            });
+            let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+                app.joinery_stage_sidebars(ui);
+            });
+            let label = tr!("joinery.add_touching_parts");
+            let hint = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos),
+                    _ => None,
+                })
+                .expect("stacked editor guidance");
+            assert!(header_position(&output, Editor.title()).y < hint.y);
+            assert!(hint.y < header_position(&output, Joints.title()).y);
+        }
+
+        #[test]
+        fn joinery_empty_project_preserves_the_editor_split_and_its_disclosure() {
             use crate::app::joinery_stage::JoinerySection::{Contacts, Editor, Joints, Outliner};
             let saved = SidebarDocking {
                 left: Some(DockLayout::Split {
@@ -2685,17 +2731,11 @@ mod tests {
                     let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(300., 600.));
                     let mut panes = Vec::new();
                     let side = InspectorSide::Left;
-                    let visibility = app.joinery_sidebar.visibility;
-                    app.joinery_sidebar.dock_mut(side).panes(ui, side, rect, &mut panes, false, visibility);
-                    if has_geometry {
-                        assert_eq!(panes.len(), 2);
-                        assert_eq!(panes[0].sections, [Editor]);
-                        assert_eq!(panes[1].sections, [Joints]);
-                    } else {
-                        assert_eq!(panes.len(), 1);
-                        assert_eq!(panes[0].sections, [Joints]);
-                        assert_eq!(panes[0].rect, rect);
-                    }
+                    app.joinery_sidebar.dock_mut(side).panes(ui, side, rect, &mut panes, false, ());
+                    assert_eq!(panes.len(), 2);
+                    assert_eq!(panes[0].sections, [Editor]);
+                    assert_eq!(panes[1].sections, [Joints]);
+                    assert_eq!(app.pane_placeholder(Editor).is_some(), !has_geometry);
                 });
                 assert_eq!(app.joinery_sidebar.saved(), saved);
                 assert_eq!(remembered_section_open(&ctx, Editor.key()), Some(false));

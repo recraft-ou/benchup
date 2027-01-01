@@ -1,4 +1,7 @@
 use super::*;
+#[path = "profile_library.rs"]
+pub(super) mod library;
+use benchup_core::UnitSettings;
 use benchup_core::{
     router::{Profile, Settings},
     tr,
@@ -11,6 +14,7 @@ pub(super) struct Preferences {
     // Expansion uses the shared "router" section key. Serde ignores the old
     // standalone panel's `open` field when loading existing preferences.
     pub settings: Settings,
+    pub library: library::Library,
     pub brush: bool,
     pub shaping_orbit: bool,
     pub shaping_clean: bool,
@@ -26,6 +30,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             brush: false,
+            library: Default::default(),
             shaping_orbit: false,
             shaping_clean: false,
             drill: false,
@@ -45,6 +50,7 @@ impl Default for Preferences {
 impl Preferences {
     pub(super) fn sanitize(&mut self) {
         self.grid.sanitize();
+        self.library.sanitize();
         if !Settings::SIZE.contains(&self.diameter) {
             self.diameter = Self::default().diameter;
         }
@@ -63,10 +69,10 @@ impl Preferences {
             .brush_presets
             .iter()
             .find(|preset| preset.profile == profile)
-            .copied()
+            .cloned()
             .unwrap_or_else(|| {
                 if self.settings.profile == profile {
-                    self.settings
+                    self.settings.clone()
                 } else {
                     Settings {
                         profile,
@@ -77,7 +83,11 @@ impl Preferences {
     }
 
     fn remember_brush(&mut self, settings: Settings) {
-        self.settings = settings;
+        self.settings = settings.clone();
+        self.remember_preset(settings);
+    }
+
+    fn remember_preset(&mut self, settings: Settings) {
         if let Some(preset) = self
             .brush_presets
             .iter_mut()
@@ -96,11 +106,11 @@ struct ProfileInteraction {
 }
 
 fn apply_draft(model: &mut Model, draft: &BTreeMap<u64, Settings>) {
-    for (&edge, &settings) in draft {
+    for (&edge, settings) in draft {
         if settings.profile == Profile::None {
             model.routes.remove(&edge);
         } else {
-            model.routes.insert(edge, settings);
+            model.routes.insert(edge, settings.clone());
         }
     }
 }
@@ -124,7 +134,6 @@ pub(super) struct Editor {
     original: BTreeMap<u64, Option<Settings>>,
     draft: BTreeMap<u64, Settings>,
     validation: Option<Validation>,
-    evaluation: benchup_core::joinery::EvaluationCache,
 }
 
 /// A grouped piece or the loose geometry at the document root. This is editor
@@ -159,40 +168,28 @@ impl Target {
 }
 
 struct Validation {
+    candidate: Model,
     source: (u64, Option<u64>, JoineryScope),
     draft: BTreeMap<u64, Settings>,
     result: benchup_core::joinery::GeometryEvaluation,
 }
 
-pub(super) fn size_field(ui: &mut egui::Ui, id: &str, label: &str, meters: &mut f64) {
-    crate::inspector_table::inspector_field(ui, id, label, |ui| ui.add(size_input(meters)));
+pub(super) fn size_field(ui: &mut egui::Ui, units: UnitSettings, id: &str, label: &str, meters: &mut f64) {
+    crate::inspector_table::inspector_field(ui, id, label, |ui| ui.add(size_input(meters, units)));
 }
 
-pub(super) fn size_input(meters: &mut f64) -> egui::DragValue<'_> {
-    egui::DragValue::from_get_set(move |new| {
-        if let Some(mm) = new {
-            *meters = mm / 1000.;
-        }
-        *meters * 1000.
-    })
-    .range(*Settings::SIZE.start() * 1000. ..=*Settings::SIZE.end() * 1000.)
-    .speed(0.1)
-    .suffix(tr!("joinery.mm"))
+pub(super) fn size_input(meters: &mut f64, units: UnitSettings) -> egui::DragValue<'_> {
+    precision::length_drag(meters, units).range(Settings::SIZE)
 }
 
-fn angle_input(degrees: &mut f64) -> egui::DragValue<'_> {
-    egui::DragValue::new(degrees)
-        .range(Settings::ANGLE)
-        .suffix(tr!("joinery.degree_symbol"))
+fn angle_input(degrees: &mut f64, units: UnitSettings) -> egui::DragValue<'_> {
+    precision::angle_drag(degrees, units).range(Settings::ANGLE)
 }
 
-pub(super) fn shaping_feature_title(settings: Settings) -> String {
-    let width = shaping_length(settings.width);
+pub(super) fn shaping_feature_title(settings: &Settings, units: UnitSettings) -> String {
+    if settings.bit.is_some() { return settings.title(); }
+    let width = units.format_workshop_length(settings.width);
     format!("{} · {width}", settings.profile.label())
-}
-
-pub(super) fn shaping_length(meters: f64) -> String {
-    crate::cutting_plan::metric_length((meters * 10000.).round() as u64)
 }
 
 fn thickness_axis(size: DVec3) -> usize {
@@ -221,13 +218,13 @@ impl RimSection {
 /// with equal take-up on both faces, edge orientation cannot change the flat.
 fn rim_section(model: &Model, edge: u64, settings: Settings) -> Option<RimSection> {
     const EPS: f64 = 1e-7;
-    let symmetric = |settings: Settings| {
+    let symmetric = |settings: &Settings| {
         matches!(
             settings.profile,
             Profile::Roundover | Profile::Chamfer | Profile::Cove
         )
     };
-    if !symmetric(settings) {
+    if !symmetric(&settings) {
         return None;
     }
     let part = model.route_board(edge)?;
@@ -286,13 +283,13 @@ fn rim_section(model: &Model, edge: u64, settings: Settings) -> Option<RimSectio
             let close = |p: DVec3, q: DVec3| p.distance_squared(q) < EPS * EPS;
             (close(a, c) && close(b, d)) || (close(a, d) && close(b, c))
         })?;
-    let mut cuts = [None; 2];
+    let mut cuts = [None, None];
     cuts[active] = Some(settings);
-    if let Some(&opposite) = model.routes.get(&matching.id) {
+    if let Some(opposite) = model.routes.get(&matching.id) {
         if !symmetric(opposite) || model.route_on_surface(matching.id) {
             return None;
         }
-        cuts[1 - active] = Some(opposite);
+        cuts[1 - active] = Some(opposite.clone());
     }
     if cuts.iter().flatten().map(|s| s.width).sum::<f64>() > thickness {
         return None;
@@ -305,6 +302,7 @@ fn rim_section(model: &Model, edge: u64, settings: Settings) -> Option<RimSectio
 }
 
 fn paint_rim_section(
+    units: UnitSettings,
     painter: &egui::Painter,
     area: Rect,
     section: &RimSection,
@@ -315,15 +313,15 @@ fn paint_rim_section(
     let left = area.left() + 36.;
     let height = 54.;
     let scale = height as f64 / section.thickness;
-    let join = section.cuts[0].map_or(0., |cut| cut.width) + section.flat_left() * 0.5;
+    let join = section.cuts[0].as_ref().map_or(0., |cut| cut.width) + section.flat_left() * 0.5;
     let mid_y = area.center().y - height * 0.5 + (join * scale) as f32;
     let mut outline = Vec::new();
     let mut mesh = egui::Mesh::default();
     let wood = Color32::from_rgb(121, 81, 54);
     let mut paths = Vec::new();
-    for (i, settings) in section.cuts.into_iter().enumerate() {
+    for (i, settings) in section.cuts.iter().enumerate() {
         let y = area.center().y + if i == 0 { -height * 0.5 } else { height * 0.5 };
-        let boundary = settings
+        let boundary = settings.as_ref()
             .and_then(|s| s.square_corner_boundary().ok())
             .unwrap_or_default();
         let at = |x: f64, depth: f64| {
@@ -383,7 +381,7 @@ fn paint_rim_section(
         painter.text(
             label + egui::vec2(2., 0.),
             Align2::LEFT_CENTER,
-            shaping_length(section.cuts[i].unwrap().width),
+            units.format_workshop_length(section.cuts[i].as_ref().unwrap().width),
             FontId::proportional(text_size::TINY),
             color,
         );
@@ -401,7 +399,7 @@ fn paint_rim_section(
     painter.text(
         egui::pos2(dim - 4., area.bottom() - 4.),
         Align2::LEFT_BOTTOM,
-        shaping_length(section.thickness),
+        units.format_workshop_length(section.thickness),
         FontId::proportional(text_size::TINY),
         colors.muted,
     );
@@ -618,6 +616,7 @@ fn profile_boundary(profile: Profile) -> Vec<egui::Vec2> {
     };
     match profile {
         Profile::None => vec![v(0., 0.)],
+        Profile::Library => vec![v(0.,1.),v(0.25,0.),v(0.4,0.),v(0.4,0.7),v(0.8,0.7),v(0.8,0.)],
         Profile::Chamfer => vec![v(0., 0.85), v(0.85, 0.)],
         Profile::Bevel => vec![v(0., 0.45), v(0.95, 0.)],
         Profile::Roundover => quarter(0.9, egui::Vec2::ZERO, true).collect(),
@@ -715,35 +714,35 @@ pub(super) fn profile_width_label(profile: Profile, surface: bool) -> &'static s
     }
 }
 
-fn profile_dimensions(ui: &mut egui::Ui, settings: &mut Settings, surface: bool) {
+fn profile_dimensions(ui: &mut egui::Ui, units: UnitSettings, settings: &mut Settings, surface: bool) {
     use crate::inspector_table::inspector_field;
     if settings.profile == Profile::None {
         return;
     }
     let width = profile_width_label(settings.profile, surface);
-    size_field(ui, "width", width, &mut settings.width);
+    size_field(ui, units, "width", width, &mut settings.width);
     if surface
         && !matches!(
             settings.profile,
             Profile::Bevel | Profile::Groove | Profile::Rabbet
         )
     {
-        size_field(ui, "depth", tr!("router.depth"), &mut settings.depth);
+        size_field(ui, units, "depth", tr!("router.depth"), &mut settings.depth);
     }
     match settings.profile {
         Profile::Bevel => {
             inspector_field(ui, "angle", tr!("router.angle"), |ui| {
-                ui.add(angle_input(&mut settings.angle_degrees))
+                ui.add(angle_input(&mut settings.angle_degrees, units))
             });
         }
         Profile::Rabbet | Profile::Groove => {
-            size_field(ui, "depth", tr!("router.depth"), &mut settings.depth);
+            size_field(ui, units, "depth", tr!("router.depth"), &mut settings.depth);
             if settings.profile == Profile::Groove && !surface {
-                size_field(ui, "offset", tr!("router.offset"), &mut settings.offset);
+                size_field(ui, units, "offset", tr!("router.offset"), &mut settings.offset);
             }
         }
         Profile::Bead => {
-            size_field(ui, "shoulder", tr!("router.shoulder"), &mut settings.offset);
+            size_field(ui, units, "shoulder", tr!("router.shoulder"), &mut settings.offset);
         }
         _ => {}
     }
@@ -799,6 +798,7 @@ fn brush_inputs(settings: &mut Settings) -> Vec<(&'static str, BrushInput<'_>)> 
 }
 
 fn brush_input(
+    units: UnitSettings,
     ui: &mut egui::Ui,
     rect: Rect,
     id: (u8, usize),
@@ -816,8 +816,8 @@ fn brush_input(
         builder = builder.disabled();
     }
     let input = match input {
-        BrushInput::Distance(value) => size_input(value),
-        BrushInput::Angle(value) => angle_input(value),
+        BrushInput::Distance(value) => size_input(value, units),
+        BrushInput::Angle(value) => angle_input(value, units),
         BrushInput::Toggle(value) => {
             let mut cell = ui.new_child(
                 builder.max_rect(rect).layout(egui::Layout::centered_and_justified(
@@ -876,10 +876,14 @@ fn number_cell(
 }
 
 pub(super) fn shaping_options_layer_id() -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shaping/tool-options"))
+    viewports::overlay("shaping/tool-options").layer()
 }
 
 impl BenchUpApp {
+    pub(super) fn shaping_tool_active(&self) -> bool {
+        self.drilling() || self.shaping_brush_profile().is_some()
+    }
+
     pub(super) fn shaping_options_bar(
         &mut self,
         ui: &egui::Ui,
@@ -892,11 +896,11 @@ impl BenchUpApp {
 
         let layer = shaping_options_layer_id();
         let drill = self.drilling();
-        let visible = (drill || self.shaping_brush_profile().is_some()) && self.history_preview.is_none();
+        let visible = self.shaping_tool_active() && self.history_preview.is_none();
         let progress = ui.ctx().animate_bool(layer.id.with("slide"), visible);
-        let previous = self.router_editor.duplicate.unwrap_or(self.router.settings);
+        let previous = self.router_editor.duplicate.clone().unwrap_or_else(|| self.router.settings.clone());
         let profile = previous.profile;
-        if progress <= 0. || (!drill && profile == Profile::None) {
+        if progress <= 0. || (!drill && matches!(profile, Profile::None | Profile::Library)) {
             return None;
         }
         let width = viewports::tool_panel_width(viewport)?;
@@ -916,7 +920,7 @@ impl BenchUpApp {
             inner_width - 22.,
         );
         let header_height = title.size().y.max(20.);
-        let mut settings = previous;
+        let mut settings = previous.clone();
         let mut diameter = self.router.diameter;
         let mut depth = self.router.drill_depth;
         let mut through = self.router.through;
@@ -968,7 +972,7 @@ impl BenchUpApp {
                         ),
                         egui::vec2(field_width, FIELD_HEIGHT),
                     );
-                    brush_input(ui, cell, (if drill { u8::MAX } else { profile as u8 }, index), label, input, interactive);
+                    brush_input(self.doc.display.units, ui, cell, (if drill { u8::MAX } else { profile as u8 }, index), label, input, interactive);
                 }
             },
         );
@@ -1083,7 +1087,7 @@ impl BenchUpApp {
             && self.tool == Tool::Router
             && !self.router.drill
             && self.router.brush
-            && SHAPING_PROFILES.contains(&profile))
+            && (SHAPING_PROFILES.contains(&profile) || profile == Profile::Library))
             .then_some(profile)
     }
 
@@ -1094,17 +1098,14 @@ impl BenchUpApp {
         self.router.select_profile(profile);
     }
 
-    pub(super) fn choose_shaping_profile(&mut self, profile: Profile, ctx: &egui::Context) {
-        let edges = self.selected_route_edges();
-        if edges.is_empty() {
-            self.arm_shaping_brush(profile);
-        } else if self.apply_shaping_profile(edges, ctx, |settings| settings.profile = profile) {
-            self.router.select_profile(profile);
-        }
+    fn arm_shaping_settings(&mut self, settings: Settings) {
+        self.arm_shaping_brush(settings.profile);
+        self.router.settings = settings;
     }
 
     fn duplicate_shaping_profile(&mut self, settings: Settings, ctx: &egui::Context) {
         self.arm_shaping_brush(settings.profile);
+        if settings.bit.is_some() { self.router.settings = settings.clone(); }
         self.router_editor.duplicate = Some(settings);
         self.say(ctx, tr!("shaping.place_duplicate"));
     }
@@ -1203,6 +1204,7 @@ impl BenchUpApp {
         self.load_route_edges(board, edges);
         for settings in self.router_editor.draft.values_mut() {
             update(settings);
+            if settings.profile != Profile::Library { settings.bit = None; }
         }
         let applied = self.apply_router_profile(ctx);
         self.router_editor = inspected;
@@ -1211,7 +1213,7 @@ impl BenchUpApp {
 
     pub(super) fn router_click(&mut self, pos: Pos2, ctx: &egui::Context) {
         let brush = self.shaping_brush_profile();
-        let duplicate = brush.and(self.router_editor.duplicate);
+        let duplicate = brush.and(self.router_editor.duplicate.clone());
         let Some(edge) = self.router_edge_at(pos) else {
             self.say(
                 ctx,
@@ -1226,9 +1228,9 @@ impl BenchUpApp {
             return;
         };
         if brush.is_some() {
-            let brush_settings = duplicate.unwrap_or(self.router.settings);
+            let brush_settings = duplicate.clone().unwrap_or_else(|| self.router.settings.clone());
             let applied = self.apply_shaping_profile(BTreeSet::from([edge]), ctx, |settings| {
-                *settings = brush_settings;
+                *settings = brush_settings.clone();
             });
             if applied && duplicate.is_some() {
                 self.router_editor.duplicate = None;
@@ -1269,14 +1271,15 @@ impl BenchUpApp {
         let original: BTreeMap<_, _> = edges
             .into_iter()
             .filter(|id| Target::for_edge(model, *id) == Some(board))
-            .map(|id| (id, model.routes.get(&id).copied()))
+            .map(|id| (id, model.routes.get(&id).cloned()))
             .collect();
         let draft = original
             .iter()
             .map(|(&id, settings)| {
                 (
                     id,
-                    settings.unwrap_or(Settings {
+                    settings.clone().unwrap_or(Settings {
+                        bit: None,
                         profile: Profile::None,
                         ..self.router.settings
                     }),
@@ -1290,7 +1293,7 @@ impl BenchUpApp {
             active: self.router_editor.active,
             reveal: self.router_editor.reveal,
             scroll_to: self.router_editor.scroll_to,
-            duplicate: self.router_editor.duplicate,
+            duplicate: self.router_editor.duplicate.clone(),
             selection: self.selected.clone(),
             board: Some(board),
             scope: model.edit_context,
@@ -1301,7 +1304,6 @@ impl BenchUpApp {
             original,
             draft,
             validation: None,
-            evaluation: Default::default(),
         };
     }
 
@@ -1349,14 +1351,12 @@ impl BenchUpApp {
             return;
         }
         let mut source = self.doc.model.clone();
-        if scope == JoineryScope::EditContext {
-            super::joinery::scope_joints_for_view(&mut source);
-        }
         apply_draft(&mut source, &editor.draft);
         editor.validation = Some(Validation {
             source: stamp,
             draft: editor.draft.clone(),
-            result: editor.evaluation.evaluate(&source),
+            result: self.joinery_geometry.evaluate_route_draft(&source, scope),
+            candidate: source,
         });
     }
 
@@ -1571,7 +1571,7 @@ impl BenchUpApp {
                     .model
                     .routes
                     .get(&edge)
-                    .map(|&settings| (edge, settings))
+                    .map(|settings| (edge, settings.clone()))
             })
         } else {
             self.selected.iter().find_map(|&edge| {
@@ -1579,7 +1579,7 @@ impl BenchUpApp {
                     .model
                     .routes
                     .get(&edge)
-                    .map(|&settings| (edge, settings))
+                    .map(|settings| (edge, settings.clone()))
             })
         }
     }
@@ -1605,12 +1605,12 @@ impl BenchUpApp {
             .router_editor
             .section
             .as_ref()
-            .is_none_or(|(rev, id, stored, _)| (*rev, *id, *stored) != (revision, edge, settings))
+            .is_none_or(|(rev, id, stored, _)| (*rev, *id, stored) != (revision, edge, &settings))
         {
             self.router_editor.section = Some((
                 revision,
                 edge,
-                settings,
+                settings.clone(),
                 rim_section(&self.doc.model, edge, settings),
             ));
         }
@@ -1621,7 +1621,8 @@ impl BenchUpApp {
         let Some((edge, settings)) = self.shaping_feature() else {
             return;
         };
-        let title = shaping_feature_title(settings);
+        let units = self.doc.display.units;
+        let title = shaping_feature_title(&settings, units);
         if viewport.right() - bar.right() >= 255. {
             let caption = self
                 .doc
@@ -1629,7 +1630,7 @@ impl BenchUpApp {
                 .route_board(edge)
                 .and_then(|id| self.doc.model.objects.get(&id))
                 .map_or_else(|| title.clone(), |part| format!("{title} · {}", part.name));
-            egui::Area::new(egui::Id::unique("shaping/current-feature"))
+            viewports::overlay("shaping/current-feature")
                 .anchor(
                     Align2::RIGHT_TOP,
                     egui::vec2(
@@ -1637,7 +1638,6 @@ impl BenchUpApp {
                         bar.top() - ui.ctx().content_rect().top(),
                     ),
                 )
-                .order(egui::Order::Foreground)
                 .interactable(false)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style())
@@ -1653,12 +1653,10 @@ impl BenchUpApp {
             return;
         }
         let revision = self.document_revision(ui.ctx());
-        let section = self.shaping_rim_section(revision, edge, settings);
+        let section = self.shaping_rim_section(revision, edge, settings.clone());
         let pos = egui::pos2(viewport.left() + 16., bar.bottom() + 12.);
-        egui::Area::new(egui::Id::unique("shaping/profile-section"))
+        viewports::overlay("shaping/profile-section")
             .fixed_pos(pos)
-            .order(egui::Order::Foreground)
-            .movable(false)
             .interactable(false)
             .show(ui.ctx(), |ui| {
                 let colors = Palette::for_ui(ui);
@@ -1672,12 +1670,15 @@ impl BenchUpApp {
                             ui.allocate_exact_size(egui::vec2(216., 106.), Sense::hover());
                         if let Some(section) = section {
                             paint_rim_section(
+                                units,
                                 ui.painter(),
                                 rect,
                                 section,
                                 ControlPalette::for_ui(ui),
                                 Palette::for_ui(ui).green,
                             );
+                        } else if settings.bit.is_some() {
+                            library::section(ui,rect,&settings);
                         } else {
                             profile_icon(
                                 ui.painter(),
@@ -1691,12 +1692,64 @@ impl BenchUpApp {
                     });
             });
     }
+    fn profile_tiles(&mut self, ui: &mut egui::Ui, current: &mut Settings) -> bool {
+        let mut interaction = ProfileInteraction::default();
+        workshop_controls::tile_grid(
+            ui,
+            &SHAPING_PROFILES,
+            Profile::label,
+            |ui, profile, label, size| {
+                let tile = workshop_controls::tile(
+                    ui,
+                    label,
+                    current.profile == profile,
+                    size,
+                    |ui, rect, ink| {
+                        profile_tile_icon(ui.painter(), rect, profile, ink);
+                    },
+                );
+                if tile.clicked() {
+                    current.profile = profile;
+                    interaction.activated = true;
+                }
+            },
+        );
+        self.library_button(ui);
+        let lib = &self.router.library;
+        if !lib.saved.is_empty() {
+            workshop_controls::group_heading(ui, tr!("bits.mine"), None);
+            let active = lib.matching(current);
+            let choices: Vec<_> = (0..lib.saved.len()).collect();
+            workshop_controls::tile_grid(
+                ui,
+                &choices,
+                |i| library::name(&lib.saved[i]),
+                |ui, i, label, size| {
+                    let tile = workshop_controls::thumbnail(
+                        ui, label, active == Some(i), size, 28.,
+                        |ui, rect| library::section(ui, rect, &lib.saved[i]),
+                    );
+                    if tile.clicked() {
+                        *current = lib.saved[i].clone();
+                        interaction.activated = true;
+                    }
+                },
+            );
+        }
+        interaction.activated
+    }
+
     pub(super) fn router_contents(&mut self, ui: &mut egui::Ui) {
+        let shaping = self.main_section == MainSection::Shaping;
         if self.drilling() {
-            drill_grid::controls(&mut self.router.grid, ui, false);
+            self.library_button(ui);
+            drill_grid::controls(&mut self.router.grid, ui, false, self.doc.display.units);
             return;
         }
         if let Some(id) = self.selected_drill() {
+            if shaping {
+                self.library_button(ui);
+            }
             self.drill_inspector(id, ui);
             return;
         }
@@ -1707,7 +1760,7 @@ impl BenchUpApp {
             self.router_editor = Editor {
                 active: self.router_editor.active,
                 scroll_to: self.router_editor.scroll_to,
-                duplicate: self.router_editor.duplicate,
+                duplicate: self.router_editor.duplicate.clone(),
                 ..Default::default()
             };
         }
@@ -1729,6 +1782,22 @@ impl BenchUpApp {
                 .keys()
                 .any(|id| self.doc.model.edges.contains_key(id))
         {
+            if shaping {
+                let mut settings = self.router.settings.clone();
+                if self.shaping_brush_profile().is_none() {
+                    settings.profile = Profile::None;
+                    settings.bit = None;
+                }
+                if self.profile_tiles(ui, &mut settings) {
+                    self.arm_shaping_brush(settings.profile);
+                    if settings.profile == Profile::Library {
+                        self.router.settings = settings;
+                    }
+                }
+                if self.shaping_brush_profile() == Some(Profile::Library) {
+                    library::pass(ui, &mut self.router.settings);
+                }
+            }
             ui.text_weak(if self.router_editor.duplicate.is_some() {
                 tr!("shaping.place_duplicate")
             } else if self.shaping_brush_profile().is_some() {
@@ -1751,7 +1820,7 @@ impl BenchUpApp {
             self.load_route_edges(board, self.selected.clone());
         } else if self.router_editor.original.iter().any(|(id, original)| {
             Target::for_edge(&self.doc.model, *id) != Some(board)
-                || self.doc.model.routes.get(id).copied() != *original
+                || self.doc.model.routes.get(id).cloned() != *original
         }) {
             self.load_route_edges(board, self.router_editor.draft.keys().copied().collect());
         }
@@ -1769,10 +1838,9 @@ impl BenchUpApp {
             .draft
             .values()
             .next()
-            .copied()
-            .unwrap_or(self.router.settings);
-        let previous = settings;
-        let shaping = self.main_section == MainSection::Shaping;
+            .cloned()
+            .unwrap_or_else(|| self.router.settings.clone());
+        let previous = settings.clone();
         let interaction = if shaping {
             if let Target::Object(id) = board
                 && let Some(piece) = self.doc.model.objects.get(&id)
@@ -1783,39 +1851,30 @@ impl BenchUpApp {
             ui.separator();
             ui.add_space(4.);
             ui.text_weak(tr!("shaping.type"));
-            let mut interaction = ProfileInteraction::default();
-            workshop_controls::tile_grid(
-                ui,
-                &SHAPING_PROFILES,
-                Profile::label,
-                |ui, profile, label, size| {
-                    let tile = workshop_controls::tile(
-                        ui,
-                        label,
-                        settings.profile == profile,
-                        size,
-                        |ui, rect, ink| {
-                            profile_tile_icon(ui.painter(), rect, profile, ink);
-                        },
-                    );
-                    if tile.clicked() {
-                        settings.profile = profile;
-                        interaction.activated = true;
-                    }
-                },
-            );
+            let interaction = ProfileInteraction {
+                activated: self.profile_tiles(ui, &mut settings),
+            };
             ui.add_space(6.);
             ui.separator();
             ui.add_space(4.);
             if settings.profile != Profile::None {
-                ui.text_weak(settings.profile.label());
+                ui.text_weak(settings.title());
             }
             interaction
         } else {
             ui.text_label(tr!("router.profile"));
             profile_grid(ui, &mut settings.profile)
         };
-        if shaping
+        if settings.profile != Profile::Library {
+            settings.bit = None;
+        }
+        if settings.bit.is_some() {
+            library::pass(ui, &mut settings);
+            ui.control_checkbox(&mut settings.reverse, tr!("router.reverse"));
+            if shaping && ui.button(tr!("bits.save")).clicked() {
+                self.copy_cut_to_library(&settings);
+            }
+        } else if shaping
             && !self.router_editor.surface
             && matches!(
                 settings.profile,
@@ -1828,61 +1887,47 @@ impl BenchUpApp {
                 tr!("router.radius")
             };
             let flat = self.shaping_feature().and_then(|(edge, _)| {
-                self.shaping_rim_section(revision, edge, settings)
+                self.shaping_rim_section(revision, edge, settings.clone())
                     .map(RimSection::flat_left)
             });
             let compact = ui.available_width() < 175.;
-            let mut mm = settings.width * 1000.;
-            let response = ui
-                .horizontal(|ui| {
-                    let colors = ControlPalette::for_ui(ui);
-                    let spacing = ui.spacing().item_spacing.x;
-                    let width = ui.available_width();
-                    let show_flat = flat.filter(|_| !compact);
-                    let field_width = if show_flat.is_some() {
-                        (width - spacing) * 0.5
-                    } else {
-                        width
-                    };
-                    let response = colors.dimension_frame(ui, 8, true, |ui| {
-                        ui.set_width((field_width - 16.).max(1.));
-                        ui.label(RichText::new(label).weak().size(text_size::SMALL));
-                        ui.add(
-                            egui::DragValue::new(&mut mm)
-                                .range(
-                                    *Settings::SIZE.start() * 1000.
-                                        ..=*Settings::SIZE.end() * 1000.,
-                                )
-                                .speed(0.1)
-                                .suffix(tr!("joinery.mm")),
-                        )
+            let units = self.doc.display.units;
+            ui.horizontal(|ui| {
+                let colors = ControlPalette::for_ui(ui);
+                let spacing = ui.spacing().item_spacing.x;
+                let width = ui.available_width();
+                let show_flat = flat.filter(|_| !compact);
+                let field_width = if show_flat.is_some() {
+                    (width - spacing) * 0.5
+                } else {
+                    width
+                };
+                colors.dimension_frame(ui, 8, true, |ui| {
+                    ui.set_width((field_width - 16.).max(1.));
+                    ui.label(RichText::new(label).weak().size(text_size::SMALL));
+                    ui.add(size_input(&mut settings.width, units))
                         .accessible_name(label)
+                });
+                if let Some(flat) = show_flat {
+                    colors.dimension_frame(ui, 8, false, |ui| {
+                        ui.set_width((field_width - 16.).max(1.));
+                        ui.label(
+                            RichText::new(tr!("shaping.flat_left"))
+                                .weak()
+                                .size(text_size::SMALL),
+                        );
+                        ui.label(units.format_workshop_length(flat))
                     });
-                    if let Some(flat) = show_flat {
-                        colors.dimension_frame(ui, 8, false, |ui| {
-                            ui.set_width((field_width - 16.).max(1.));
-                            ui.label(
-                                RichText::new(tr!("shaping.flat_left"))
-                                    .weak()
-                                    .size(text_size::SMALL),
-                            );
-                            ui.label(shaping_length(flat))
-                        });
-                    }
-                    response
-                })
-                .inner;
+                }
+            });
             if compact && let Some(flat) = flat {
                 ui.horizontal_wrapped(|ui| {
                     ui.weak(tr!("shaping.flat_left"));
-                    ui.label(shaping_length(flat));
+                    ui.label(units.format_workshop_length(flat));
                 });
             }
-            if response.changed() {
-                settings.width = mm / 1000.;
-            }
         } else {
-            profile_dimensions(ui, &mut settings, self.router_editor.surface);
+            profile_dimensions(ui, self.doc.display.units, &mut settings, self.router_editor.surface);
         }
         if shaping {
             self.shaping_rims(ui, revision, board);
@@ -1892,10 +1937,10 @@ impl BenchUpApp {
         }
         if interaction.activated || settings != previous {
             if self.shaping_brush_profile().is_none() {
-                self.router.settings = settings;
+                self.router.settings = settings.clone();
             }
             for draft in self.router_editor.draft.values_mut() {
-                *draft = settings;
+                *draft = settings.clone();
             }
             self.apply_router_profile(&ctx);
         }
@@ -1955,6 +2000,22 @@ impl BenchUpApp {
         {
             return self.commit_route_draft(tr!("router.removed"), ctx);
         }
+        let unchanged = self.router_editor.draft.iter()
+            .all(|(id, settings)| self.doc.model.routes.get(id) == Some(settings));
+        if !unchanged && !self.apply_checked_route(board, ctx) {
+            return false;
+        }
+        // Clean should stay active for erasing, but choosing a replacement
+        // on a selected edge arms that exact cut for the next click.
+        if self.tool == Tool::Clean
+            && let Some(settings) = self.router_editor.draft.values().next().cloned()
+        {
+            self.arm_shaping_settings(settings);
+        }
+        true
+    }
+
+    fn apply_checked_route(&mut self, board: Target, ctx: &egui::Context) -> bool {
         self.validate_router_draft(ctx);
         if let Some((id, error)) = self
             .router_editor
@@ -1984,9 +2045,22 @@ impl BenchUpApp {
             self.say(ctx, error);
             return false;
         }
-        self.finish_edit(label, before, ctx);
+        if !self.commit_changed_edit(label, before, ctx) {
+            return false;
+        }
+        // A constraint or relation may have moved stock during commit. Reuse
+        // the exact validated mesh only if the complete input still matches.
+        if let Some(validation) = self.router_editor.validation.take()
+            && validation.candidate == self.doc.model
+        {
+            self.joinery_geometry.update_geometry(
+                &self.doc.model,
+                validation.source.2,
+                Some(validation.result),
+            );
+        }
         for (id, original) in &mut self.router_editor.original {
-            *original = self.doc.model.routes.get(id).copied();
+            *original = self.doc.model.routes.get(id).cloned();
         }
         true
     }
@@ -2086,9 +2160,9 @@ mod tests {
             width: 0.003,
             ..Default::default()
         };
-        model.routes.insert(upper, roundover);
-        model.routes.insert(lower, chamfer);
-        for (i, (edge, settings)) in [(upper, roundover), (lower, chamfer)]
+        model.routes.insert(upper, roundover.clone());
+        model.routes.insert(lower, chamfer.clone());
+        for (i, (edge, settings)) in [(upper, roundover.clone()), (lower, chamfer)]
             .into_iter()
             .enumerate()
         {
@@ -2144,8 +2218,8 @@ mod tests {
             width: 0.003,
             ..Default::default()
         };
-        model.routes.insert(source, settings);
-        model.routes.insert(destination, original);
+        model.routes.insert(source, settings.clone());
+        model.routes.insert(destination, original.clone());
         let mut app = BenchUpApp::with_document(
             Document {
                 model,
@@ -2160,7 +2234,7 @@ mod tests {
         app.doc.camera.distance = 3.;
         app.inspect_router_edge(source, &ctx);
         let selection = app.selected.clone();
-        app.duplicate_shaping_profile(settings, &ctx);
+        app.duplicate_shaping_profile(settings.clone(), &ctx);
         assert!(app.shaping_is_duplicating());
         assert_eq!(app.doc.model.routes[&destination], original);
         let point = app.viewport.min + pv(app
@@ -2453,7 +2527,9 @@ mod tests {
         };
         render(&mut app);
         let stock = app.doc.model.vertices.clone();
+        let validated = app.router_editor.validation.as_ref().unwrap().result.model.clone();
         app.commit_route_draft(tr!("router.applied"), &ctx);
+        assert_eq!(app.joinery_geometry.result.as_ref().unwrap().model, validated);
         assert!(app.doc.model.routes.contains_key(&edge));
         assert_eq!(app.doc.model.vertices, stock);
         render(&mut app);

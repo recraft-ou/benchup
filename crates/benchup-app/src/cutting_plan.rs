@@ -4,12 +4,21 @@
 pub(crate) mod cnc;
 use benchup_core::tr;
 use crate::cutting_layout::{self, Settings as LayoutSettings};
-use benchup_core::{DVec3, Model, part_box::{PartBox, entity_vertices, project, projected_bounds, same_size}, part_groups::{Kind, PartGroups}};
+use benchup_core::{DVec3, Model, UnitSettings, part_box::{PartBox, entity_vertices, project, projected_bounds, same_size}, part_groups::{Kind, PartGroups}};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 #[path = "cutting_plan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+fn test_units() -> UnitSettings {
+    UnitSettings {
+        length: benchup_core::LengthUnit::Millimeters,
+        precision: benchup_core::UnitPrecision { length: Some(0), ..Default::default() },
+        ..Default::default()
+    }
+}
 
 type MaterialKey = (
     Option<benchup_core::MaterialId>,
@@ -20,6 +29,52 @@ type MaterialKey = (
 pub(crate) enum CutReport {
     CuttingPlan,
     WorkshopLabels,
+}
+
+/// Purchasing terminology only. Both boards and sheets use the same 2D layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum StockUnit {
+    Board,
+    Sheet,
+}
+
+pub(crate) type StockUnits = BTreeMap<benchup_core::MaterialId, StockUnit>;
+
+impl StockUnit {
+    /// Projects can outlive their catalog. For unclassified stock, use the
+    /// same size threshold as the layout's sheet edge trim.
+    pub(crate) fn resolve(classified: Option<Self>, material: &benchup_core::StockMaterial) -> Self {
+        classified.unwrap_or_else(|| {
+            let [_, width, length] = material.dimensions;
+            if width.min(length) as f64 / 10. >= cutting_layout::SHEET_MIN_MM {
+                Self::Sheet
+            } else {
+                Self::Board
+            }
+        })
+    }
+
+    pub(crate) fn count(self, count: usize) -> String {
+        match self {
+            Self::Board => tr!("cutting_view.board_count", count = count),
+            Self::Sheet => tr!("cutting_view.sheet_count", count = count),
+        }
+    }
+
+    pub(crate) fn required(self, count: usize, kerf: &str) -> String {
+        match self {
+            Self::Board => tr!("cutting_plan.boards_required", count = count, kerf = kerf),
+            Self::Sheet => tr!("cutting_plan.stock_required", count = count, kerf = kerf),
+        }
+    }
+
+    pub(crate) fn heading(self, number: usize, total: usize) -> String {
+        let unit = match self {
+            Self::Board => tr!("cutting_plan.board"),
+            Self::Sheet => tr!("cutting_plan.sheet"),
+        };
+        tr!("cutting_plan.stock_page_heading", unit, number, total)
+    }
 }
 
 #[derive(Debug)]
@@ -318,12 +373,23 @@ impl CuttingPlan {
                     }
                     continue;
                 };
-                let Some(part) = measure(model, &component, grain) else {
+                let Some(mut part) = measure(model, &component, grain) else {
                     if included {
                         skipped += 1;
                     }
                     continue;
                 };
+                // Stock is stored in tenths of a millimetre. At a rounding tie
+                // (¾ in = 19.05 mm), a rotation can put identical parts on
+                // opposite sides of the midpoint. Prefer the assigned thickness
+                // only within its rounding interval, before grouping the cuts.
+                let stock_thickness = material.1.dimensions[0];
+                let thickness = part.bounds.1.x - part.bounds.0.x;
+                if stock_thickness > 0
+                    && (thickness - stock_thickness as f64 / 10_000.).abs() <= 0.00005 + benchup_core::document::EPS
+                {
+                    part.dimensions[0] = stock_thickness;
+                }
                 let mut path = Vec::new();
                 let mut parent = scope;
                 while let Some(id) = parent {
@@ -505,7 +571,7 @@ impl CuttingPlan {
 
     #[cfg(test)]
     pub fn pdf(&self, name: &str, selection: bool, group_stock: bool) -> Vec<u8> {
-        self.pdf_with_layout(name, selection, group_stock, LayoutSettings::default())
+        self.pdf_with_layout(name, selection, group_stock, LayoutSettings::default(), test_units(), &StockUnits::new())
     }
 
     pub fn pdf_with_layout(
@@ -514,6 +580,8 @@ impl CuttingPlan {
         selection: bool,
         group_stock: bool,
         settings: LayoutSettings,
+        units: UnitSettings,
+        stock_units: &StockUnits,
     ) -> Vec<u8> {
         let count: usize = self.groups.iter().map(|g| g.parts.len()).sum();
         let mut pdf = Pdf::new(name, tr!("cutting_plan.cutting_plan"), selection);
@@ -548,14 +616,15 @@ impl CuttingPlan {
                     .or_default()
                     .push((index, group));
             }
-            for ((_, stock), groups) in stock_groups {
+            for ((id, stock), groups) in stock_groups {
+                let unit = StockUnit::resolve(id.and_then(|id| stock_units.get(&id).copied()), &stock);
                 pdf.ensure(170.);
                 let title = tr!(
                     "cutting_plan.material_x_x",
                     stock.name,
-                    metric_length(stock.dimensions[0]),
-                    metric_length(stock.dimensions[1]),
-                    metric_length(stock.dimensions[2])
+                    cut_length(units, stock.dimensions[0]),
+                    cut_length(units, stock.dimensions[1]),
+                    cut_length(units, stock.dimensions[2])
                 );
                 let settings = LayoutSettings {
                     sheet_width_mm: stock.dimensions[1] as f64 / 10.,
@@ -566,9 +635,7 @@ impl CuttingPlan {
                 pdf.heading(&title, 11.);
                 let quantity: usize = groups.iter().map(|(_, g)| g.parts.len()).sum();
                 let pieces = tr!("common.pieces", count = quantity);
-                let packed = stock_layout(&stock, &groups, settings);
-                let layout = Some(packed);
-                let sheet_stock = true;
+                let layout = stock_layout(&stock, &groups, settings);
                 let area: f64 = groups
                     .iter()
                     .map(|(_, g)| {
@@ -576,19 +643,11 @@ impl CuttingPlan {
                             / 100_000_000.
                     })
                     .sum();
-                let summary = tr!("cutting_plan.net_cut_area_m2", pieces = pieces, area = area);
+                let summary = tr!("cutting_plan.net_cut_area_m2", pieces = pieces, area = units.format_area(area));
                 pdf.paragraph(&summary, 9.);
-                if let Some(layout) = &layout {
-                    let count = layout.stock.len();
-                    let kerf = metric_length(cutting_layout::tenths(settings.kerf_mm));
-                    let summary = if sheet_stock {
-                        tr!("cutting_plan.stock_required", count = count, kerf = kerf)
-                    } else {
-                        tr!("cutting_plan.boards_required", count = count, kerf = kerf)
-                    };
-                    pdf.paragraph(&summary, 9.);
-                }
-                if layout.as_ref().is_some_and(|l| !l.oversized.is_empty()) {
+                let kerf = units.format_workshop_length(settings.kerf_mm / 1000.);
+                pdf.paragraph(&unit.required(layout.stock.len(), &kerf), 9.);
+                if !layout.oversized.is_empty() {
                     pdf.paragraph(tr!("cutting_plan.stock_count_covers_fitting_cuts_only_oversized_cuts"), 9.);
                 }
                 pdf.table_header();
@@ -598,11 +657,9 @@ impl CuttingPlan {
                         pdf.heading(&tr!("cutting_plan.continued", title = title), 10.);
                         pdf.table_header();
                     }
-                    cut_row(&mut pdf, index, group, true);
+                    cut_row(&mut pdf, index, group, true, units);
                 }
-                if let Some(layout) = &layout {
-                    draw_layout(&mut pdf, &title, layout, sheet_stock, settings, &groups);
-                }
+                draw_layout(&mut pdf, &title, &layout, unit, settings, &groups, units);
                 pdf.gap(12.);
             }
         } else {
@@ -612,13 +669,13 @@ impl CuttingPlan {
                     pdf.new_page();
                     pdf.table_header();
                 }
-                cut_row(&mut pdf, index, group, false);
+                cut_row(&mut pdf, index, group, false, units);
             }
         }
         pdf.finish()
     }
 
-    pub fn workshop_labels_pdf(&self, name: &str, selection: bool) -> Result<Vec<u8>, String> {
+    pub fn workshop_labels_pdf(&self, name: &str, selection: bool, units: UnitSettings) -> Result<Vec<u8>, String> {
         const WIDTH: f64 = 247.5;
         const HEIGHT: f64 = 66.;
         const ROW_GAP: f64 = 10.;
@@ -634,7 +691,7 @@ impl CuttingPlan {
         let mut slot = 0;
         for (index, group) in self.ordered_groups().into_iter().enumerate() {
             let mark = piece_mark(index);
-            let [t, w, l] = group.dimensions.map(metric_length);
+            let [t, w, l] = group.dimensions.map(|n| cut_length(units, n));
             let dimensions = format!("{t} × {w} × {l}");
             for part in &group.parts {
                 if slot == rows * 2 {
@@ -716,7 +773,7 @@ fn group_lines(group: &CutGroup) -> Vec<String> {
     lines
 }
 
-fn cut_row(pdf: &mut Pdf, index: usize, group: &CutGroup, colored: bool) {
+fn cut_row(pdf: &mut Pdf, index: usize, group: &CutGroup, colored: bool, units: UnitSettings) {
     let [t, w, l] = group.dimensions;
     let lines = group_lines(group);
     let mut offset = 0;
@@ -737,9 +794,9 @@ fn cut_row(pdf: &mut Pdf, index: usize, group: &CutGroup, colored: bool) {
             pdf.cell(
                 330.,
                 132.,
-                &format!("{} × {}", metric_length(t), metric_length(w)),
+                &format!("{} × {}", cut_length(units, t), cut_length(units, w)),
             );
-            pdf.cell(474., 79., &metric_length(l));
+            pdf.cell(474., 79., &cut_length(units, l));
         } else {
             pdf.text(100., pdf.y, 8., tr!("cutting_plan.continued_2"));
             pdf.y -= 12.;
@@ -892,25 +949,23 @@ pub(crate) fn hatch_lines(width: f64, height: f64, spacing: f64) -> impl Iterato
         })
 }
 
-pub(crate) fn millimetre_value(tenths: u64) -> String {
-    if tenths.is_multiple_of(10) {
-        (tenths / 10).to_string()
-    } else {
-        format!("{}.{}", tenths / 10, tenths % 10)
-    }
+/// Layout and stock dimensions are stored in tenths of a millimetre.
+pub(crate) fn cut_length(units: UnitSettings, tenths: u64) -> String {
+    units.format_workshop_length(tenths as f64 / 10_000.)
 }
 
-pub(crate) fn offcut_label(r: cutting_layout::Rect) -> String {
-    tr!("cutting_plan.keep_offcut", length = millimetre_value(r.length), width = millimetre_value(r.width))
+pub(crate) fn offcut_label(r: cutting_layout::Rect, units: UnitSettings) -> String {
+    tr!("cutting_plan.keep_offcut", length = cut_length(units, r.length), width = cut_length(units, r.width))
 }
 
 fn draw_layout(
     pdf: &mut Pdf,
     title: &str,
     layout: &cutting_layout::Layout,
-    sheet: bool,
+    unit: StockUnit,
     settings: LayoutSettings,
     groups: &[(usize, &CutGroup)],
+    units: UnitSettings,
 ) {
     let groups: BTreeMap<_, _> = groups.iter().copied().collect();
     if !layout.oversized.is_empty() {
@@ -923,8 +978,8 @@ fn draw_layout(
                     "cutting_plan.oversized_cut",
                     count = quantity,
                     mark = piece_mark(mark),
-                    width = metric_length(group.dimensions[1]),
-                    length = metric_length(group.dimensions[2]),
+                    width = cut_length(units, group.dimensions[1]),
+                    length = cut_length(units, group.dimensions[2]),
                 ),
                 9.,
             );
@@ -932,16 +987,8 @@ fn draw_layout(
     }
     for (number, stock) in layout.stock.iter().enumerate() {
         let scale = (511. / stock.length as f64).min(320. / stock.width as f64);
-        let width = if sheet {
-            stock.length as f64 * scale
-        } else {
-            511.
-        };
-        let height = if sheet {
-            stock.width as f64 * scale
-        } else {
-            48.
-        };
+        let width = stock.length as f64 * scale;
+        let height = stock.width as f64 * scale;
         let (grained, joined) = sheet_legend(stock, |mark| {
             groups.get(&mark).map(|group| (group.grain, &group.joinery))
         });
@@ -949,22 +996,14 @@ fn draw_layout(
         let has_joinery = settings.show_joinery && joined;
         let legend_height = 16. * f64::from(u8::from(has_grain) + u8::from(has_joinery));
         pdf.ensure(height + 115. + legend_height);
-        pdf.heading(
-            &tr!(
-                "cutting_plan.stock_page_heading",
-                if sheet { tr!("cutting_plan.stock") } else { tr!("cutting_plan.board") },
-                number + 1,
-                layout.stock.len()
-            ),
-            12.,
-        );
+        pdf.heading(&unit.heading(number + 1, layout.stock.len()), 12.);
         pdf.paragraph(title, 9.);
         pdf.paragraph(
             &tr!(
                 "cutting_plan.stock_x_kerf_gray_offcut_kerf",
-                metric_length(stock.length),
-                metric_length(stock.width),
-                metric_length(cutting_layout::tenths(settings.kerf_mm))
+                cut_length(units, stock.length),
+                cut_length(units, stock.width),
+                units.format_workshop_length(settings.kerf_mm / 1000.)
             ),
             8.,
         );
@@ -980,7 +1019,7 @@ fn draw_layout(
         let y_scale = height / stock.width as f64;
         let mut small_offcuts = Vec::new();
         for r in stock.reusable_offcuts() {
-            let label = offcut_label(r);
+            let label = offcut_label(r, units);
             if !pdf.offcut(
                 42. + r.x as f64 * x_scale, top - r.y as f64 * y_scale,
                 r.length as f64 * x_scale, r.width as f64 * y_scale, &label,
@@ -1014,11 +1053,7 @@ fn draw_layout(
                     size,
                     &label,
                 );
-                let dimensions = if sheet {
-                    format!("{} × {}", metric_length(r.length), metric_length(r.width))
-                } else {
-                    metric_length(r.length)
-                };
+                let dimensions = format!("{} × {}", cut_length(units, r.length), cut_length(units, r.width));
                 if h >= 30. && dimensions.chars().count() as f64 * 4.2 + 4. <= w {
                     pdf.text(
                         x + (w - dimensions.chars().count() as f64 * 4.2) * 0.5,
@@ -1051,8 +1086,8 @@ fn draw_layout(
                     "{} ×{} - {} × {}{}",
                     piece_mark(mark),
                     quantity,
-                    metric_length(group.dimensions[1]),
-                    metric_length(group.dimensions[2]),
+                    cut_length(units, group.dimensions[1]),
+                    cut_length(units, group.dimensions[2]),
                     if rotated { tr!("cutting_plan.rotation_used") } else { "" }
                 ),
             );
@@ -1135,18 +1170,6 @@ fn is_box(
         }
     }
     sides.len() == 6 && boundaries.values().all(|count| *count == 2)
-}
-
-pub(crate) fn metric_length(tenths: u64) -> String {
-    if tenths > 1000 {
-        let value = format!("{}.{:02}", tenths / 100, tenths % 100);
-        return tr!("cutting_plan.cm", value.trim_end_matches('0').trim_end_matches('.'));
-    }
-    if tenths.is_multiple_of(10) {
-        tr!("cutting_plan.mm", tenths / 10)
-    } else {
-        tr!("cutting_plan.mm_2", tenths / 10, tenths % 10)
-    }
 }
 
 fn nominal_stock(thickness: u64, width: u64) -> Option<&'static str> {

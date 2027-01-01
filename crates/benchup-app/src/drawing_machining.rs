@@ -96,7 +96,7 @@ impl MachiningNotes {
             }
         }
         if sheet.machining.shaping {
-            for (&id, &settings) in &model.routes {
+            for (&id, settings) in &model.routes {
                 if settings.profile == Profile::None
                     || !entities.contains(&id)
                     || model.is_hidden(id)
@@ -110,8 +110,8 @@ impl MachiningNotes {
                     .route_board(id)
                     .and_then(|id| model.objects.get(&id))
                     .map_or_else(
-                        || settings.profile.label().to_owned(),
-                        |board| format!("{} · {}", settings.profile.label(), board.name),
+                        || settings.title(),
+                        |board| format!("{} · {}", settings.title(), board.name),
                     );
                 let values = errors.get(&id).map_or_else(
                     || route_dimensions(settings, model.route_on_surface(id), units),
@@ -468,11 +468,18 @@ fn reference_location(point: DVec3, normal: DVec3, units: UnitSettings) -> Strin
 fn length_fields(units: UnitSettings, fields: &[(&str, f64)]) -> Vec<String> {
     fields
         .iter()
-        .map(|(label, value)| format!("{label} {}", units.format_length(*value)))
+        .map(|(label, value)| format!("{label} {}", units.format_workshop_length(*value)))
         .collect()
 }
 
-fn route_dimensions(settings: Settings, surface: bool, units: UnitSettings) -> String {
+fn route_dimensions(settings: &Settings, surface: bool, units: UnitSettings) -> String {
+    if let Some(bit) = &settings.bit {
+        let mut fields = vec![(tr!("router.depth"),settings.depth)];
+        if bit.paired() {
+            fields.extend([(tr!("router.width"),settings.width),(tr!("router.offset"),settings.offset),(tr!("bits.clearance"),bit.clearance)]);
+        }
+        return length_fields(units, &fields).join(" · ");
+    }
     let width = crate::app::router::profile_width_label(settings.profile, surface);
     let mut fields = vec![(width, settings.width)];
     if surface && settings.profile == Profile::Bevel {
@@ -627,14 +634,14 @@ mod tests {
             })
             .unwrap();
         let route = Settings::default();
-        stock.routes.insert(edge, route);
+        stock.routes.insert(edge, route.clone());
         let scene = Scene::new("Project".into(), Default::default(), stock.clone());
         let units = UnitSettings {
             length: benchup_core::LengthUnit::Millimeters,
             ..Default::default()
         };
         let mut set = DrawingSet::default();
-        set.sheets[0] = serde_json::from_value(serde_json::json!({"object": a})).unwrap();
+        set.sheets.push(serde_json::from_value(serde_json::json!({"object": a})).unwrap());
         assert!(set.sheets[0].machining.joinery && set.sheets[0].machining.shaping);
         for (joinery, shaping) in [(false, false), (true, false), (false, true), (true, true)] {
             set.sheets[0].machining = DrawingMachining { joinery, shaping };
@@ -787,11 +794,13 @@ fn joint_dimensions(
                 for (enabled, label) in [
                     (settings.mitred, tr!("joinery.mitred")),
                     (settings.haunched, tr!("joinery.haunched")),
-                    (settings.pegged, tr!("joinery.pegged")),
                 ] {
                     if enabled {
                         details.push(label.into());
                     }
+                }
+                if settings.pegged {
+                    details.push(tr!("joinery.pegged", diameter = units.format_workshop_length(benchup_core::joinery::PEG_DIAMETER)));
                 }
             }
             Dovetail => {

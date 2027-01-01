@@ -1,12 +1,122 @@
-//! Review the exact paths sent to external CAM. This is a 2D report like Cut list.
+//! CNC sheet planning and per-part review for external CAM.
 use super::*;
-use crate::cutting_plan::cnc::{Job, Part, Role};
+use crate::cutting_plan::cnc::{Format, Job, Output, Part, Role, layout};
 use crate::inspector_table::{Column, InspectorTable};
 use crate::renderer::cnc_view;
-use benchup_core::{i18n, tr};
+use benchup_core::{UnitSettings, i18n, tr};
 use std::sync::Arc;
 #[path = "cnc_preview.rs"]
 mod drawing;
+use benchup_core::cnc_plan::{Placement, Plan, Sheet};
+#[path = "cnc_canvas.rs"]
+mod canvas;
+#[path = "cnc_controls.rs"]
+mod controls;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Tab {
+    Batch,
+    Sheet,
+    #[default]
+    Part,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Preferences {
+    pub machine: [f64; 2],
+    tab: Tab,
+    hand: bool,
+    pub single: bool,
+    zoom: f32,
+    pan: Vec2,
+    pub grid_snap: bool,
+    pub grid_mm: f32,
+    output: Output,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            machine: [1300., 2500.],
+            tab: Tab::Part,
+            hand: false,
+            single: false,
+            zoom: 1.,
+            pan: Vec2::ZERO,
+            grid_snap: true,
+            grid_mm: 1.,
+            output: Output::default(),
+        }
+    }
+}
+#[derive(Default)]
+struct Workspace {
+    plan: Plan,
+    selected: BTreeSet<String>,
+    sheet: usize,
+    single: bool,
+    pan: Vec2,
+    dialog: Option<Dialog>,
+    highlighted: Option<usize>,
+    context_sheet: Option<usize>,
+    drag: Option<canvas::Drag>,
+    issues: layout::Issues,
+    undo: Vec<Plan>,
+    redo: Vec<Plan>,
+    editing: Option<Plan>,
+    drawing: drawing::Drawing,
+    textures: Option<canvas::Textures>,
+    outlines: std::collections::BTreeMap<String, drawing::Drawing>,
+}
+enum Dialog {
+    Detail,
+    Check,
+    Export,
+    Options,
+    Add(Sheet),
+    Remove,
+    Scope(BTreeSet<String>),
+}
+fn stock_color(catalog: &stock_settings::Settings, sheet: &Sheet) -> Color32 {
+    let Some(name) = &sheet.material else {
+        return Color32::from_gray(172);
+    };
+    if let Some(stock) = catalog.wood.iter().find(|stock| {
+        sheet
+            .material_id
+            .map_or_else(|| stock.name == *name, |id| stock.id == id)
+    }) {
+        return stock.color();
+    }
+    let [r, g, b] = stock_settings::default_wood_color(name, Default::default());
+    Color32::from_rgb(r, g, b)
+}
+
+impl Workspace {
+    fn show(&mut self, i: usize) {
+        self.sheet = i;
+        self.pan = Vec2::ZERO;
+    }
+    fn single(&mut self, single: bool) {
+        self.single = single;
+        self.pan = Vec2::ZERO;
+    }
+    fn refresh(&mut self, job: &Job, machine: [f64; 2]) {
+        if self.plan.sheets.is_empty() {
+            self.single = false;
+        }
+        self.sheet = self.sheet.min(self.plan.sheets.len().saturating_sub(1));
+        self.issues = layout::inspect(job, &self.plan, machine);
+    }
+    fn commit(&mut self, old: Plan) {
+        if self.undo.len() >= 48 {
+            self.undo.remove(0);
+        }
+        self.undo.push(old);
+        self.redo.clear();
+    }
+}
+
 use sidebar::{DockSection, InspectorSide, SectionContents};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -17,15 +127,23 @@ pub(super) enum Section {
     Operations,
     Frame,
     View,
+    Check,
 }
 impl DockSection for Section {
     type Visibility = ();
+    fn visible(self, _: ()) -> bool {
+        self != Self::Check
+    }
+    fn reserve_empty_side(_: ()) -> bool {
+        false
+    }
     const SECTIONS: &'static [Self] = &[
         Self::Parts,
         Self::Batch,
         Self::Operations,
         Self::Frame,
         Self::View,
+        Self::Check,
     ];
     const ID_SALT: &'static str = "cnc";
     fn index(self) -> usize {
@@ -34,6 +152,7 @@ impl DockSection for Section {
     fn key(self) -> &'static str {
         match self {
             Self::View => "cnc_view",
+            Self::Check => "cnc_check",
             Self::Parts => "cnc_parts",
             Self::Batch => "cnc_batch",
             Self::Operations => "cnc_operations",
@@ -44,7 +163,8 @@ impl DockSection for Section {
         match self {
             Self::View => tr!("cnc.view"),
             Self::Parts => DockSection::title(sidebar::InspectorSection::Outliner),
-            Self::Batch => tr!("cnc.batch"),
+            Self::Batch => tr!("cnc.plan"),
+            Self::Check => tr!("cnc.check"),
             Self::Operations => tr!("cnc.operations"),
             Self::Frame => tr!("cnc.frame"),
         }
@@ -78,18 +198,20 @@ pub(super) struct Cache {
     job: Job,
     assembly: Arc<cnc_view::Assembly>,
     pick: Option<(DVec3, DVec3, Option<usize>)>,
-    drawing: drawing::Drawing,
+    workspace: Workspace,
 }
 
 struct Sections<'a> {
     app: &'a mut BenchUpApp,
     design: Option<u64>,
     job: &'a Job,
+    ws: &'a mut Workspace,
     assembly: &'a Arc<cnc_view::Assembly>,
     pick: &'a mut Option<(DVec3, DVec3, Option<usize>)>,
     selection: bool,
     can_select: bool,
-    hovered: Option<(usize, usize)>,
+    hovered: Option<(usize, std::ops::Range<usize>)>,
+    pointer_part: Option<usize>,
     active: usize,
     confirm: Option<(String, bool)>,
     enabled: bool,
@@ -97,6 +219,33 @@ struct Sections<'a> {
 }
 
 impl BenchUpApp {
+    pub(super) fn cnc_history_label(&self, redo: bool) -> Option<String> {
+        let w = &self.cnc_cache.as_ref()?.workspace;
+        (w.dialog.is_none() && !(if redo { &w.redo } else { &w.undo }).is_empty())
+            .then(|| tr!("cnc.plan").into())
+    }
+    pub(super) fn cnc_undo(&mut self, ctx: &egui::Context, redo: bool) {
+        let Some(c) = &mut self.cnc_cache else { return };
+        let w = &mut c.workspace;
+        if w.dialog.is_some() {
+            return;
+        }
+        let (from, to) = if redo {
+            (&mut w.redo, &mut w.undo)
+        } else {
+            (&mut w.undo, &mut w.redo)
+        };
+        if let Some(plan) = from.pop() {
+            to.push(std::mem::replace(&mut w.plan, plan));
+            w.refresh(&c.job, self.cnc_options.machine);
+            w.single(false);
+            self.cnc_options.zoom = 1.;
+            w.drag = None;
+            w.editing = None;
+            self.doc.cnc_plan = Some(w.plan.clone());
+            self.changed_without_geometry(ctx);
+        }
+    }
     pub(super) fn cnc_stage(&mut self, ui: &mut egui::Ui) {
         self.viewport = Rect::NOTHING;
         let ctx = ui.ctx().clone();
@@ -120,6 +269,23 @@ impl BenchUpApp {
                     scope.clone(),
                     &self.doc.cnc_confirmations,
                 );
+                let plan =
+                    layout::prepare(&job, self.doc.cnc_plan.as_ref(), self.cnc_options.machine);
+                let sheet = self
+                    .doc
+                    .cnc_focus
+                    .as_ref()
+                    .and_then(|id| plan.placements.get(id))
+                    .and_then(|a| a.sheet)
+                    .unwrap_or(0);
+                let mut workspace = Workspace {
+                    sheet,
+                    single: self.cnc_options.single && !plan.sheets.is_empty(),
+                    pan: self.cnc_options.pan,
+                    plan,
+                    ..Default::default()
+                };
+                workspace.refresh(&job, self.cnc_options.machine);
                 Cache {
                     pick: None,
                     assembly: cnc_view::Assembly::new(&evaluated, &job.parts),
@@ -128,7 +294,7 @@ impl BenchUpApp {
                     language,
                     scope,
                     confirmations: self.doc.cnc_confirmations.clone(),
-                    drawing: Default::default(),
+                    workspace,
                 }
             });
         let job = &cache.job;
@@ -137,15 +303,25 @@ impl BenchUpApp {
             .iter()
             .position(|p| Some(&p.id) == self.doc.cnc_focus.as_ref())
             .unwrap_or(0);
+        let ws = &mut cache.workspace;
+        if ws.selected.is_empty()
+            && let Some(p) = job.parts.get(active)
+        {
+            ws.selected.insert(p.id.clone());
+        }
+        let before = ws.plan.clone();
+        let machine = self.cnc_options.machine;
         let mut sidebar = std::mem::take(&mut self.cnc_sidebar);
         let mut widths = [self.left_inspector_width, self.inspector_width];
         let mut sections = Sections {
+            ws,
             job,
             assembly: &cache.assembly,
             pick: &mut cache.pick,
             selection: self.cnc_selection,
             can_select: !self.selected.is_empty(),
             hovered: None,
+            pointer_part: None,
             active,
             confirm: None,
             enabled: !self.project.blocked(),
@@ -154,10 +330,27 @@ impl BenchUpApp {
             app: self,
         };
         sidebar.show_stage_sidebars(ui, &mut widths, 360., &mut sections);
+        sections.toolbar(ui);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Surfaces::for_ui(ui).report))
+            .show(ui, |ui| {
+                sections.canvas(ui);
+            });
+        // The assembly and the list can be drawn before the sheet under the
+        // pointer. Repaint on transitions only, without changing selection.
+        let highlight = sections.pointer_part.filter(|_| {
+            sections.ws.dialog.is_none()
+                && !egui::Popup::is_any_open(&ctx)
+                && !ctx.input(|i| i.pointer.any_down())
+        });
+        if sections.ws.highlighted != highlight {
+            sections.ws.highlighted = highlight;
+            ctx.request_repaint();
+        }
+        sections.dialog(&ctx);
         let Sections {
             active: focus,
             selection,
-            hovered,
             confirm,
             export,
             design,
@@ -165,6 +358,8 @@ impl BenchUpApp {
         } = sections;
         self.cnc_sidebar = sidebar;
         [self.left_inspector_width, self.inspector_width] = widths;
+        self.cnc_options.pan = ws.pan;
+        self.cnc_options.single = ws.single;
         if active != focus {
             self.doc.cnc_focus = Some(job.parts[focus].id.clone());
             self.changed_without_geometry(&ctx);
@@ -180,17 +375,20 @@ impl BenchUpApp {
             }
             self.changed_without_geometry(&ctx);
         }
-        workshop_controls::report_body(ui, "cnc/report", |ui| {
-            if let Some(p) = job.parts.get(focus) {
-                let highlighted = hovered.filter(|(id, _)| *id == focus).map(|(_, op)| op);
-                drawing::preview(ui, p, &mut cache.drawing, highlighted);
-            } else {
-                ui.heading(tr!("cnc.empty"));
-                if self.cnc_selection {
-                    ui.text_weak(tr!("cnc.select_hint"));
-                }
-            }
-        });
+        if ws.plan != before {
+            ws.editing.get_or_insert(before);
+            self.doc.cnc_plan = Some(ws.plan.clone());
+            self.changed_without_geometry(&ctx);
+            ws.refresh(job, self.cnc_options.machine);
+        } else if machine != self.cnc_options.machine {
+            ws.refresh(job, self.cnc_options.machine);
+        }
+        if !ctx.input(|i| i.pointer.primary_down())
+            && let Some(old) = ws.editing.take()
+            && old != ws.plan
+        {
+            ws.commit(old);
+        }
         if changed {
             ctx.request_repaint();
             return;
@@ -203,7 +401,7 @@ impl BenchUpApp {
             }
         }
         if export {
-            match job.zip() {
+            match job.export(&ws.plan, self.cnc_options.machine, self.cnc_options.output) {
                 Ok(bytes) => {
                     self.project.pending =
                         Some(crate::project_files::export_cnc(&ctx, &job.project, bytes))
@@ -216,12 +414,14 @@ impl BenchUpApp {
 }
 
 // Keep display rounding independent of CAM precision.
-fn mm(x: f64) -> String {
+fn component(x: f64) -> String {
     let x = (x * 1000.).round() / 1000.;
     if x == 0. { "0".into() } else { x.to_string() }
 }
-fn dimensions(v: DVec3) -> String {
-    format!("{} × {} × {} mm", mm(v.x), mm(v.y), mm(v.z))
+fn dimensions(v: DVec3, units: UnitSettings) -> String {
+    v.to_array()
+        .map(|mm| units.format_workshop_length(mm / 1000.))
+        .join(" × ")
 }
 
 fn status(ui: &egui::Ui, ready: bool) -> Color32 {
@@ -276,7 +476,7 @@ impl Sections<'_> {
     fn view(&mut self, ui: &mut egui::Ui) {
         if self.assembly.is_empty() {
             ui.text_weak(if self.job.parts.is_empty() {
-                tr!("cnc.empty")
+                tr!("empty.cnc_preview")
             } else {
                 tr!("screenshot_dialog.preview_unavailable")
             });
@@ -299,6 +499,11 @@ impl Sections<'_> {
             Stroke::new(1., palette.border),
             egui::StrokeKind::Inside,
         );
+        let target = Rect::from_min_size(rect.right_top() + egui::vec2(-35., 5.), Vec2::splat(30.));
+        let exploded = self.app.doc.display.cnc_exploded;
+        let fraction =
+            ui.ctx()
+                .animate_bool_with_time(ui.scope_id().with("cnc_explode"), exploded, 0.27);
         let size = dv(rect.size());
         let mut camera = cnc_view::camera(self.app.cnc_angles, size);
         if response.dragged() {
@@ -314,23 +519,28 @@ impl Sections<'_> {
         let view = camera.view_with_clip_planes(size, 0.01, camera.distance + 2.);
         let hover = response
             .hover_pos()
-            .filter(|_| !response.dragged())
+            .filter(|p| !response.dragged() && !target.contains(*p))
             .and_then(|pos| {
                 let ray = view.ray(dv(pos - rect.min));
                 if let Some((origin, direction, hit)) = *self.pick
+                    && (fraction == 0. || fraction == 1.)
                     && ray.origin == origin
                     && ray.direction == direction
                 {
                     return hit;
                 }
-                let hit = self.assembly.pick(ray);
-                *self.pick = Some((ray.origin, ray.direction, hit));
+                let hit = self.assembly.pick_at(ray, fraction);
+                *self.pick =
+                    (fraction == 0. || fraction == 1.).then_some((ray.origin, ray.direction, hit));
                 hit
             });
+        if hover.is_some() {
+            self.pointer_part = hover;
+        }
         if response.clicked()
             && let Some(i) = hover
         {
-            self.active = i;
+            self.select(ui, i);
             if !matches_query(
                 &self.job.parts[i],
                 &self.app.outliner_filter.trim().to_lowercase(),
@@ -339,7 +549,37 @@ impl Sections<'_> {
             }
             ui.ctx().request_repaint();
         }
-        self.assembly.paint(ui, rect, &view, self.active, hover);
+        let selected = self
+            .job
+            .parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| self.ws.selected.contains(&p.id).then_some(i))
+            .collect();
+        self.assembly
+            .paint(ui, rect, &view, selected, fraction, self.ws.highlighted);
+        let colors = ControlPalette::for_ui(ui);
+        let ink = if exploded {
+            colors.surface
+        } else {
+            colors.muted
+        };
+        let button = egui::Button::new(joinery::move_arrows(ink))
+            .fill(if exploded { colors.ink } else { palette.paper })
+            .stroke(Stroke::new(
+                1.,
+                if exploded { colors.ink } else { palette.border },
+            ))
+            .corner_radius(6);
+        let toggle = ui.place(target, button);
+        toggle.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::Button,
+                true,
+                exploded,
+                tr!("design.exploded_view"),
+            )
+        });
         let response = response
             .clone()
             .on_hover_and_drag_cursor(if response.dragged() {
@@ -349,6 +589,15 @@ impl Sections<'_> {
             } else {
                 egui::CursorIcon::Grab
             });
+        if toggle
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tr!("design.exploded_view"))
+            .clicked()
+        {
+            self.app.doc.display.cnc_exploded ^= true;
+            *self.pick = None;
+            ui.ctx().request_repaint();
+        }
         if let Some(i) = hover {
             let p = &self.job.parts[i];
             response.on_hover_text(format!("{}  {}", p.name, p.id));
@@ -364,26 +613,42 @@ impl Sections<'_> {
     }
 }
 
-fn part_row(ui: &mut egui::Ui, p: &Part, i: usize, active: &mut usize, design: &mut Option<u64>) {
-    let size = dimensions(p.size);
+// Separate from selection and machining warnings, including in dark mode.
+const PART_HOVER: Color32 = Color32::from_rgb(0, 139, 159);
+
+fn part_row(
+    ui: &mut egui::Ui,
+    units: UnitSettings,
+    p: &Part,
+    selected: bool,
+    ws: &Workspace,
+    design: &mut Option<u64>,
+) -> egui::Response {
+    let size = dimensions(p.size, units);
     let (name, mark) = if p.name.is_empty() {
         (p.id.as_str(), "")
     } else {
         (p.name.as_str(), p.id.as_str())
     };
-    let ready = p.ready();
+    let ready = !ws.issues.contains_key(&p.id);
+    let at = ws.plan.placements[&p.id];
+    let badge = if ws.plan.excluded.contains(&p.id) {
+        "—".to_owned()
+    } else if let Some(sheet) = at.sheet {
+        format!("F{:02}", sheet + 1)
+    } else {
+        "!".into()
+    };
     let row = workshop_controls::status_row(
         ui,
-        if ready { "✓" } else { "!" },
+        &badge,
         name,
         &size,
         mark,
-        i == *active,
+        selected,
         Some(status(ui, ready)),
     );
-    if row.clicked() {
-        *active = i;
-    }
+
     crate::menu::context(&row, |ui| {
         if ui
             .add_enabled(
@@ -406,6 +671,7 @@ fn part_row(ui: &mut egui::Ui, p: &Part, i: usize, active: &mut usize, design: &
             }
         }
     });
+    row
 }
 
 impl SectionContents<Section> for Sections<'_> {
@@ -420,51 +686,9 @@ impl SectionContents<Section> for Sections<'_> {
     fn has_footer(&self, side: InspectorSide) -> bool {
         side == InspectorSide::Right
     }
-
     fn section_footer(&mut self, ui: &mut egui::Ui, _side: InspectorSide) {
-        let parts = &self.job.parts;
-        ui.spacing_mut().item_spacing.y = 5.;
-        let ready = parts.iter().filter(|p| p.ready()).count();
-        key_value(
-            ui,
-            tr!("cnc.ready"),
-            &format!("{} / {}", ready, parts.len()),
-        );
-        let (track, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.), Sense::hover());
-        ui.painter()
-            .rect_filled(track, 3, Palette::for_ui(ui).border);
-        if ready > 0 {
-            let width = track.width() * ready as f32 / parts.len() as f32;
-            ui.painter().rect_filled(
-                Rect::from_min_size(track.min, egui::vec2(width, track.height())),
-                3,
-                status(ui, true),
-            );
-        } else if !parts.is_empty() {
-            ui.label(
-                RichText::new(tr!("cnc.reports"))
-                    .color(status(ui, false))
-                    .size(text_size::SECONDARY),
-            );
-        }
-        ui.add_space(6.);
-        self.export |= ui
-            .with_layout(
-                egui::Layout::top_down_justified(egui::Align::Center),
-                |ui| {
-                    crate::modal::primary_button_with_icon(
-                        ui,
-                        tr!("cnc.export"),
-                        self.enabled && !parts.is_empty(),
-                        Some("export"),
-                    )
-                },
-            )
-            .inner
-            .clicked();
+        self.check_panel(ui);
     }
-
     fn section_count(&self, section: Section) -> Option<usize> {
         match section {
             Section::Operations => self.job.parts.get(self.active).map(|p| p.operations.len()),
@@ -474,6 +698,7 @@ impl SectionContents<Section> for Sections<'_> {
 
     fn section_contents(&mut self, ui: &mut egui::Ui, section: Section, _fill: bool) {
         workshop_controls::controls(ui);
+        let units = self.app.doc.display.units;
         let parts = &self.job.parts;
         let current = parts.get(self.active);
         match section {
@@ -488,37 +713,49 @@ impl SectionContents<Section> for Sections<'_> {
                     }
                     visible = true;
                     ui.push_id(&p.id, |ui| {
-                        part_row(ui, p, i, &mut self.active, &mut self.design);
+                        let row = part_row(
+                            ui,
+                            units,
+                            p,
+                            self.ws.selected.contains(&p.id),
+                            self.ws,
+                            &mut self.design,
+                        );
+                        if row.hovered() {
+                            self.pointer_part = Some(i);
+                        }
+                        if self.ws.highlighted == Some(i) {
+                            ui.painter().rect(
+                                row.rect,
+                                8,
+                                PART_HOVER.gamma_multiply(0.10),
+                                Stroke::new(1.6, PART_HOVER),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if row.clicked() {
+                            self.select(ui, i);
+                        }
                     });
                 }
-                if !visible {
-                    ui.text_weak(if parts.is_empty() {
-                        tr!("cnc.empty")
-                    } else {
-                        tr!("outliner.no_matching_objects")
-                    });
+                if parts.is_empty() {
+                    crate::empty_state::EmptyState::new(tr!("empty.parts"), tr!("cnc.select_hint"))
+                        .fit_content().show(ui);
+                } else if !visible {
+                    ui.text_weak(tr!("outliner.no_matching_objects"));
                 }
             }
-            Section::Batch => {
-                sidebar::scope_control(
-                    ui,
-                    &mut self.selection,
-                    self.can_select,
-                    [
-                        tr!("estimate_stage.scope_whole"),
-                        if self.can_select {
-                            tr!("cnc.selection")
-                        } else {
-                            tr!("cnc.select_hint")
-                        },
-                    ],
-                );
-                for (id, e) in &self.job.errors {
-                    ui.label(RichText::new(format!("#{id}  {e}")).color(status(ui, false)));
-                }
-            }
+            Section::Batch => self.properties(ui),
+            Section::Check => {} // Legacy saved layouts. The check now lives in the footer.
             Section::Operations => {
-                let Some(p) = current else { return };
+                let Some(p) = current else {
+                    ui.text_weak(tr!("empty.cnc_operations"));
+                    return;
+                };
+                if self.ws.selected.len() > 1 {
+                    ui.text_weak(tr!("design.selected_parts", self.ws.selected.len()));
+                    return;
+                }
                 if p.operations.is_empty() {
                     ui.text_weak(tr!("cnc.no_ops"));
                     return;
@@ -535,7 +772,17 @@ impl SectionContents<Section> for Sections<'_> {
                     ["", tr!("joinery.machining"), tr!("router.depth")],
                     [egui::Align::Min, egui::Align::Min, egui::Align::Max],
                 );
-                for (i, op) in p.operations.iter().enumerate() {
+                // Consecutive equivalent operations share a depth row. Keep
+                // every candidate that still needs a decision independently editable.
+                let mut ops = p.operations.iter().enumerate().peekable();
+                while let Some((i, op)) = ops.next() {
+                    let mut count = 1;
+                    while ops
+                        .next_if(|(_, other)| same_operation(op, other))
+                        .is_some()
+                    {
+                        count += 1;
+                    }
                     let color = role_color(ui, op.role);
                     let row = table.row(ui, (&p.id, i), |col, cell| match col {
                         0 => {
@@ -556,25 +803,36 @@ impl SectionContents<Section> for Sections<'_> {
                         }
                         1 => {
                             cell.spacing_mut().item_spacing.y = 2.;
+                            if count > 1 {
+                                let mut name = format!("{count} × {}", op.role.label());
+                                if let Some((_, d)) = op.circle {
+                                    name.push_str(&format!(
+                                        "  Ø{}",
+                                        units.format_workshop_length(d / 1000.)
+                                    ));
+                                }
+                                cell.text_label(name);
+                                return;
+                            }
                             cell.text_label(op.role.label());
                             if let Some((c, d)) = op.circle {
                                 cell.label(
                                     RichText::new(format!(
                                         "Ø{}   X {}   Y {}",
-                                        mm(d),
-                                        mm(c.x),
-                                        mm(c.y)
+                                        units.format_workshop_length(d / 1000.),
+                                        units.format_workshop_length(c.x / 1000.),
+                                        units.format_workshop_length(c.y / 1000.)
                                     ))
                                     .size(text_size::SMALL)
                                     .color(workshop_controls::muted(cell)),
                                 );
                             }
                         }
-                        _ => right_value(cell, &format!("{} mm", mm(op.depth))),
+                        _ => right_value(cell, &units.format_workshop_length(op.depth / 1000.)),
                     });
                     if ui.rect_contains_pointer(row) {
                         ui.painter().rect_filled(row, 6, color.gamma_multiply(0.07));
-                        self.hovered = Some((self.active, i));
+                        self.hovered = Some((self.active, i..i + count));
                     }
                     if let Some(key) = &op.candidate {
                         let mut circle = op.confirmed && op.circle.is_some();
@@ -591,7 +849,7 @@ impl SectionContents<Section> for Sections<'_> {
                         });
                         ui.add_space(4.);
                     }
-                    if i + 1 < p.operations.len() {
+                    if ops.peek().is_some() {
                         ui.separator();
                     }
                 }
@@ -614,20 +872,13 @@ impl SectionContents<Section> for Sections<'_> {
                         if col == 0 {
                             cell.text_weak(name);
                         } else {
-                            right_value(
-                                cell,
-                                &format!(
-                                    "({}, {}, {}){}",
-                                    mm(v.x),
-                                    mm(v.y),
-                                    mm(v.z),
-                                    if name == tr!("core.inference.origin") {
-                                        " mm"
-                                    } else {
-                                        ""
-                                    }
-                                ),
-                            );
+                            let values = if name == tr!("core.inference.origin") {
+                                v.to_array()
+                                    .map(|mm| units.format_workshop_length(mm / 1000.))
+                            } else {
+                                v.to_array().map(component)
+                            };
+                            right_value(cell, &format!("({})", values.join(", ")));
                         }
                     });
                 }
@@ -636,6 +887,20 @@ impl SectionContents<Section> for Sections<'_> {
     }
 }
 
+fn same_operation(
+    a: &crate::cutting_plan::cnc::Operation,
+    b: &crate::cutting_plan::cnc::Operation,
+) -> bool {
+    a.candidate.is_none()
+        && b.candidate.is_none()
+        && a.role == b.role
+        && (a.depth - b.depth).abs() < 1e-6
+        && match (a.circle, b.circle) {
+            (Some((_, x)), Some((_, y))) => (x - y).abs() < 1e-6,
+            (None, None) => true,
+            _ => false,
+        }
+}
 fn right_value(ui: &mut egui::Ui, value: &str) {
     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
         ui.text_label(semibold_text(value, text_size::SECONDARY));

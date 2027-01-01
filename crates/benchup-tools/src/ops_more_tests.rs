@@ -177,6 +177,7 @@ fn roundover_reaches_the_sloped_end_of_the_wine_rack_side() {
         .model;
     let mut env = ToolEnv::default();
     let (side, edge) = (97, 88);
+    model.edit_context = model.parent(side);
     let joined = model.evaluate_joinery();
     assert!(joined.errors.is_empty(), "{:?}", joined.errors);
     let volume = joined.model.solid_volume(side).unwrap();
@@ -213,10 +214,11 @@ fn roundover_reaches_the_sloped_end_of_the_wine_rack_side() {
 
 #[test]
 fn cove_routes_around_wine_rack_corner_in_either_order() {
-    let stock = crate::files::decode(include_bytes!("../../../assets/start/wine-rack.bup"))
+    let mut stock = crate::files::decode(include_bytes!("../../../assets/start/wine-rack.bup"))
         .unwrap()
         .model;
     let side = 163;
+    stock.edit_context = stock.parent(side);
     let mut evaluation = benchup_core::joinery::EvaluationCache::default();
     let joined = evaluation.evaluate(&stock);
     assert!(joined.errors.is_empty(), "{:?}", joined.errors);
@@ -231,7 +233,7 @@ fn cove_routes_around_wine_rack_corner_in_either_order() {
         let mut source = stock.clone();
         let mut previous_volume = joined_volume;
         for edge in edges {
-            source.routes.insert(edge, cove);
+            source.routes.insert(edge, cove.clone());
             let machined = evaluation.evaluate(&source);
             assert!(machined.errors.is_empty(), "Edge {edge}: {:?}", machined.errors);
             machined.model.validate().unwrap();

@@ -130,6 +130,7 @@ impl OperationAllowances {
 struct Paper {
     bg: Color32,
     panel: Color32,
+    table: EstimateTableColors,
     line: Color32,
     ink: Color32,
     muted: Color32,
@@ -145,6 +146,7 @@ impl Paper {
         Self {
             bg: surfaces.estimate,
             panel: surfaces.estimate_card,
+            table: EstimateTableColors::new(colors, appearance.dark),
             line: colors.border,
             ink: colors.ink,
             muted: colors.muted,
@@ -159,7 +161,7 @@ impl Paper {
             BREAKDOWN_FIELD_SIZE.y,
         );
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        ui.painter().rect_filled(rect, 6, self.bg);
+        ui.painter().rect_filled(rect, 6, self.table.field);
         // Keep long values inside the field without expanding the table row.
         let mut field_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -277,11 +279,13 @@ struct StockLine {
 }
 
 impl StockLine {
-    fn detail(&self) -> String {
-        if self.excluded > 0 {
+    fn detail(&self, units: benchup_core::UnitSettings) -> String {
+        if self.dimensions == [0; 3] {
+            tr!("assembly.hardware").into()
+        } else if self.excluded > 0 {
             tr!("time_estimates.cuts_excluded_label", count = self.excluded)
         } else {
-            cutting_view::dimensions_mm(self.dimensions)
+            cutting_view::dimensions(self.dimensions, units)
         }
     }
 }
@@ -533,6 +537,17 @@ impl Data {
                 partial = true;
                 issue = Some(message.clone());
             }
+        }
+        for (name, count, price) in super::assembly_stage::lines(model, selected) {
+            materials += count as f64 * price;
+            stocks.push(StockLine {
+                name,
+                dimensions: [0; 3],
+                count,
+                price: Some(price),
+                index: None,
+                excluded: 0,
+            });
         }
         let cutting: Vec<_> = cut_parts
             .into_iter()
@@ -834,7 +849,7 @@ fn table<T>(
                 .auto_shrink([false, true]),
         )
         .show(ui, |ui| {
-            let card = p.card(Margin::ZERO);
+            let card = p.card(Margin::ZERO).fill(p.table.row);
             card.show(ui, |ui| {
                 let inset = card.stroke.width * 2.;
                 let width = width - inset;
@@ -850,7 +865,7 @@ fn table<T>(
                 let align = |column| if column == 0 { Align::Min } else { Align::Max };
                 let corners = card.corner_radius - card.stroke.width as u8;
                 Frame::new()
-                    .fill(p.bg)
+                    .fill(p.table.header)
                     .corner_radius(if rows.is_empty() {
                         corners
                     } else {
@@ -864,7 +879,9 @@ fn table<T>(
                         grid.row(ui, "headers", |i, ui| {
                             ui.with_layout(Layout::top_down(align(i)), |ui| {
                                 ui.add_space(7.);
-                                p.caption(ui, columns[i]);
+                                let label =
+                                    section_label_within(ui, columns[i], ui.available_width());
+                                ui.text_label(label.color(p.ink));
                                 ui.add_space(7.);
                             });
                         });
@@ -890,7 +907,7 @@ fn table<T>(
                         };
                         ui.painter().set(
                             background,
-                            egui::Shape::rect_filled(rect, radius, p.hovered),
+                            egui::Shape::rect_filled(rect, radius, p.table.hovered),
                         );
                     }
                     ui.painter()
@@ -904,6 +921,7 @@ fn table<T>(
 
 fn material_table(
     ui: &mut Ui,
+    units: benchup_core::UnitSettings,
     p: Paper,
     d: &Data,
     catalog: &mut stock_settings::Settings,
@@ -932,7 +950,7 @@ fn material_table(
         |i, r, ui| match i {
             0 => {
                 ui.text_label(&r.name);
-                ui.text_label(RichText::new(r.detail()).small().color(p.muted));
+                ui.text_label(RichText::new(r.detail(units)).small().color(p.muted));
             }
             1 => {
                 ui.text_label(r.count.to_string());
@@ -940,6 +958,8 @@ fn material_table(
             2 => {
                 if let Some(stock) = r.index.and_then(|idx| catalog.wood.get_mut(idx)) {
                     p.field(ui, currency::price_input(&curr, &mut stock.price));
+                } else if let Some(value) = r.price {
+                    ui.text_label(money(&curr, Some(value)));
                 } else {
                     ui.text_label(tr!("time_estimates.price_unavailable"));
                 }
@@ -1525,15 +1545,13 @@ impl BenchUpApp {
         reveal: Option<BreakdownCategory>,
     ) {
         if self.breakdown_is_empty() {
-            let empty = p.card(Margin::same(16)).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                crate::empty_state::EmptyState::new(
-                    tr!("time_estimates.no_estimates_yet"),
-                    tr!("time_estimates.draw_or_import_parts_to_estimate_time_and"),
-                )
-                .show(ui);
-            });
-            BreakdownCategory::Materials.reveal(ui, reveal, empty.response.rect);
+            use crate::empty_state::{EmptyState, Illustration};
+            let open = EmptyState::new(tr!("empty.estimate"), tr!("empty.estimate_hint"))
+                .illustrated(Illustration::Estimate)
+                .show_action(ui, tr!("empty.design_action"));
+            if open {
+                self.start_in_parts(ui.ctx());
+            }
             return;
         }
         kpis(ui, p, self.breakdown_kpis(d, curr, totals));
@@ -1541,7 +1559,15 @@ impl BenchUpApp {
         stage_panel(ui, p, d, curr);
         ui.add_space(3.);
         let width = ui.available_width().max(600.);
-        material_table(ui, p, d, &mut self.general_settings.stock, reveal, width);
+        if d.stocks.iter().any(|row| row.price.is_none()) {
+            p.card(Margin::same(12)).show(ui, |ui| {
+                ui.text_label(tr!("empty.price_hint"));
+                if ui.button(tr!("empty.material_action")).clicked() {
+                    self.open_material_settings(ui.ctx());
+                }
+            });
+        }
+        material_table(ui, self.doc.display.units, p, d, &mut self.general_settings.stock, reveal, width);
         operations(ui, p, self, d, reveal, width);
         ui.add_space(10.);
         self.show_breakdown_notes(ui, p, d);
@@ -1627,13 +1653,13 @@ impl BenchUpApp {
             ),
             tr!("time_estimates.finishing_applies_only_to_objects_assigned_a_material").into(),
             tr!("time_estimates.includes_final_drying_objects_dry_together_between_steps").into(),
-            tr!("wood_glue.estimate_note", area = glue_area_value(d.glue)),
+            tr!("wood_glue.estimate_note", area = glue_area_value(d.glue, self.doc.display.units)),
             tr!(
                 "time_estimates.kerf_rotation",
                 self.doc
                     .display
                     .units
-                    .format_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
+                    .format_workshop_length(self.project.cutting_plan_layout.kerf_mm / 1000.),
                 if self.project.cutting_plan_layout.allow_rotation {
                     tr!("time_estimates.rotation_on")
                 } else {
@@ -1851,6 +1877,39 @@ mod tests {
     }
 
     #[test]
+    fn estimate_tables_stand_out_in_every_theme() {
+        fn contrast(a: Color32, b: Color32) -> f32 {
+            let luminance = |color: Color32| {
+                let [r, g, b, _] = egui::Rgba::from(color).to_array();
+                0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+            };
+            let (a, b) = (luminance(a), luminance(b));
+            a.max(b) / a.min(b)
+        }
+
+        for theme in ColorTheme::ALL {
+            for dark in [false, true] {
+                let appearance = Appearance { theme, dark };
+                let p = Paper::new(appearance);
+                let fills = p.table;
+                for bg in [p.bg, Palette::new(appearance).canvas] {
+                    assert!(contrast(fills.header, bg) >= 1.25, "{appearance:?}");
+                    assert!(contrast(fills.row, bg) >= 1.05, "{appearance:?}");
+                }
+                assert!(contrast(fills.header, fills.row) >= 1.25, "{appearance:?}");
+                assert!(contrast(fills.field, p.bg) >= 1.08, "{appearance:?}");
+                for fill in [fills.row, fills.hovered] {
+                    assert!(contrast(fills.field, fill) >= 1.1, "{appearance:?}");
+                    assert!(contrast(p.muted, fill) >= 4.5, "{appearance:?}");
+                }
+                for fill in [fills.header, fills.row, fills.hovered, fills.field] {
+                    assert!(contrast(p.ink, fill) >= 4.5, "{appearance:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn breakdown_table_header_follows_the_rounded_border() {
         use crate::test_ui::ContextExt as _;
 
@@ -1874,6 +1933,8 @@ mod tests {
                         |column, item, ui| {
                             if column == 0 {
                                 ui.label(*item);
+                            } else if column == 2 {
+                                p.field(ui, egui::DragValue::new(&mut 12.5));
                             }
                         },
                     );
@@ -1888,13 +1949,15 @@ mod tests {
                     })
                     .unwrap()
             };
-            let border = rect_with_fill(p.panel);
-            let header = rect_with_fill(p.bg);
+            let border = rect_with_fill(p.table.row);
+            let header = rect_with_fill(p.table.header);
             let interior = border.rect.shrink(border.stroke.width);
             assert_eq!(header.rect.left_top(), interior.left_top());
             assert_eq!(header.rect.right_top(), interior.right_top());
             let mut expected = border.corner_radius - border.stroke.width as u8;
             if !rows.is_empty() {
+                let field = rect_with_fill(p.table.field);
+                assert!(field.rect.top() >= header.rect.bottom());
                 expected.sw = 0;
                 expected.se = 0;
             }

@@ -120,7 +120,37 @@ fn operation(tool: Tool) -> Option<SolidOperation> {
         _ => return None,
     })
 }
+
+pub(super) fn flip_label(axis: Axis) -> &'static str {
+    match axis {
+        Axis::X => tr!("solid_tools.flip_x"),
+        Axis::Y => tr!("solid_tools.flip_y"),
+        Axis::Z => tr!("solid_tools.flip_z"),
+    }
+}
+
 impl BenchUpApp {
+    pub(super) fn quick_flip_visible(&self) -> bool {
+        self.main_section == MainSection::Design
+            && !self.selected.is_empty()
+            && self
+                .selected
+                .iter()
+                .all(|id| self.doc.model.objects.contains_key(id))
+    }
+
+    pub(super) fn quick_flip_enabled(&mut self, ctx: &egui::Context) -> bool {
+        if self.design_exploded() || !self.selected_part_edit_allowed(ctx) {
+            return false;
+        }
+        let revision = self.document_revision(ctx);
+        self.entity_cache.update_for_revision(&self.doc.model, revision);
+        self.selected.iter().all(|&id| {
+            let state = self.entity_cache.get(id);
+            !state.hidden && state.context == Some(id)
+        })
+    }
+
     pub(super) fn start_solid_tool(&mut self, tool: Tool, ctx: &egui::Context) {
         self.set_tool(tool);
         self.notice = None;
@@ -171,17 +201,23 @@ impl BenchUpApp {
         }
     }
     pub(super) fn apply_flip(&mut self, axis: Axis, ctx: &egui::Context) {
+        self.apply_flip_direction(FlipDirection::Selection(axis), ctx);
+    }
+
+    pub(super) fn apply_flip_direction(&mut self, direction: FlipDirection, ctx: &egui::Context) {
         let before = self.doc.model.clone();
-        match self.doc.model.flip_selection(&self.selected, axis) {
-            Ok(()) => self.finish_edit(
-                match axis {
-                    Axis::X => tr!("solid_tools.flip_x"),
-                    Axis::Y => tr!("solid_tools.flip_y"),
-                    Axis::Z => tr!("solid_tools.flip_z"),
-                },
-                before,
-                ctx,
-            ),
+        let label = flip_label(direction.axis());
+        match self.doc.model.flip_in_direction(&self.selected, direction) {
+            Ok(()) => match direction {
+                FlipDirection::Model(_) | FlipDirection::Selection(_) => {
+                    self.finish_edit(label, before, ctx)
+                }
+                FlipDirection::Object(_) => self.finish_edit(
+                    &format!("{label} · {}", tr!("solid_tools.object_axes")),
+                    before,
+                    ctx,
+                ),
+            },
             Err(message) => self.say(ctx, message),
         }
     }
@@ -412,15 +448,10 @@ impl BenchUpApp {
                         color,
                     ),
                 ));
-                let label = match axis {
-                    Axis::X => tr!("solid_tools.flip_x"),
-                    Axis::Y => tr!("solid_tools.flip_y"),
-                    Axis::Z => tr!("solid_tools.flip_z"),
-                };
                 p.text(
                     points[2],
                     Align2::CENTER_CENTER,
-                    label,
+                    flip_label(axis),
                     FontId::proportional(text_size::SECONDARY),
                     color,
                 );

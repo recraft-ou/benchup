@@ -7,15 +7,20 @@ const vm = require('node:vm');
 const catalog = require('../assets/i18n/en_US.json');
 const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
 const script = id => html.match(new RegExp(`<script id="${id}">([\\s\\S]*?)<\\/script>`))[1];
+const browserTitle = script('browser-title');
 const startupLanguage = script('startup-language');
 const startup = script('startup-messages');
 
 // The loading page also requests the release notes to show the app version.
 // Answer that here, so that `fetchCatalog` only receives catalog requests.
-function runStartup(document, fetchCatalog, {language = null, languages = ['en-US'], storageBlocked = false} = {}) {
+function runStartup(document, fetchCatalog, {
+    language = null, languages = ['en-US'], storageBlocked = false, window = {location: {port: ''}},
+} = {}) {
     document.documentElement ??= {};
+    document.title ??= 'BenchUp';
     const fetch = async url => url === 'assets/release-notes.json' ? {ok: false} : fetchCatalog(url);
-    return vm.runInNewContext(startupLanguage + startup, {document, fetch, window: {}, navigator: {languages},
+    return vm.runInNewContext(browserTitle + startupLanguage + startup, {
+        document, fetch, window, navigator: {languages},
         localStorage: {getItem() { if (storageBlocked) throw new Error('blocked'); return language; }},
         Math: {random: () => 0, floor: Math.floor}});
 }
@@ -61,12 +66,28 @@ test('translation safety rejects introduced destinations and hidden text control
     assertSafeTranslation('Save .bup', '保存 .bup', 'fixture');
 });
 
+test('browser titles include a nonstandard port once across startup and project changes', async () => {
+    for (const port of ['', '80', '443', '8060']) {
+        const prefix = port === '8060' ? '8060 - ' : '';
+        const document = {title: 'BenchUp', getElementById: () => ({setAttribute() {}})};
+        const window = {location: {port}};
+        const ready = runStartup(document, async () => ({ok: true, json: async () => catalog}), {window});
+        assert.equal(document.title, prefix + 'BenchUp');
+        await ready;
+        assert.equal(document.title, prefix + catalog['web.initial_title']);
+        for (const title of ['Workshop - BenchUp', 'Workshop - BenchUp', 'Desk - BenchUp', 'BenchUp']) {
+            window.benchupSetTitle(title);
+            assert.equal(document.title, prefix + title);
+        }
+    }
+});
+
 test('the browser shell uses English catalog messages while loading', async () => {
-    const loading = {};
+    const loading = {}, quote = {};
     const attributes = {};
     const canvas = {setAttribute: (name, value) => { attributes[name] = value; }};
     const document = {
-        getElementById: id => ({'benchup-canvas': canvas, 'loading-label': loading})[id],
+        getElementById: id => ({'benchup-canvas': canvas, 'loading-label': loading, 'loading-quote': quote})[id],
     };
     await runStartup(document, async url => {
         assert.equal(url, 'assets/i18n/en_US.json');
@@ -74,28 +95,34 @@ test('the browser shell uses English catalog messages while loading', async () =
     });
     assert.equal(document.title, 'Untitled model - BenchUp');
     assert.equal(attributes['aria-label'], 'BenchUp modeling workspace');
-    assert.equal(loading.textContent, 'Making room for your next big idea…');
+    assert.equal(loading.textContent, catalog['web.downloading']);
+    assert.equal(quote.textContent, catalog['web.loading.01']);
 });
 
 test('a late catalog response leaves the open project title intact', async () => {
     const document = {
-        title: 'Workshop - BenchUp',
         getElementById: id => id === 'benchup-canvas' ? {setAttribute() {}} : null,
     };
-    await runStartup(document, async () => ({ok: true, json: async () => catalog}));
-    assert.equal(document.title, 'Workshop - BenchUp');
+    const window = {location: {port: '8060'}};
+    const ready = runStartup(document, async () => ({ok: true, json: async () => catalog}), {window});
+    window.benchupSetTitle('Workshop - BenchUp');
+    await ready;
+    assert.equal(document.title, '8060 - Workshop - BenchUp');
 });
 
 test('the loading screen respects the saved language before browser languages', async () => {
     const messages = require('../assets/i18n/it_IT.json');
-    const loading = {};
-    const document = {getElementById: id => id === 'loading-label' ? loading : {setAttribute() {}}};
+    const loading = {}, quote = {};
+    const document = {
+        getElementById: id => ({'loading-label': loading, 'loading-quote': quote})[id] ?? {setAttribute() {}},
+    };
     await runStartup(document, async url => {
         assert.equal(url, 'assets/i18n/it_IT.json');
         return {ok: true, json: async () => messages};
     }, {language: 'it_IT', languages: ['es-MX']});
     assert.equal(document.documentElement.lang, 'it-IT');
-    assert.equal(loading.textContent, messages['web.loading.01']);
+    assert.equal(loading.textContent, messages['web.downloading']);
+    assert.equal(quote.textContent, messages['web.loading.01']);
 });
 
 test('browser language detection works without storage and avoids Traditional Chinese', async () => {

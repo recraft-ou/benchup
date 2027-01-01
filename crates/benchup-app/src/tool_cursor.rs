@@ -3,7 +3,7 @@ use eframe::{
     egui,
     wasm_bindgen::{self, prelude::*},
 };
-use benchup_core::Tool;
+use crate::icons::CursorGlyph;
 use serde_json::{Value, json};
 
 #[wasm_bindgen(module = "/src/tool_cursor.js")]
@@ -18,20 +18,21 @@ extern "C" {
     ) -> Result<bool, JsValue>;
 }
 
-pub fn show(ctx: &egui::Context, tool: Tool, hotspot: egui::Vec2, offset: egui::Vec2) -> bool {
-    show_impl(ctx, tool, hotspot, offset, false)
+pub fn show(ctx: &egui::Context, glyph: CursorGlyph, hotspot: egui::Vec2, offset: egui::Vec2) -> bool {
+    show_impl(ctx, Some(glyph), hotspot, offset)
 }
 
 pub fn show_focus(ctx: &egui::Context) -> bool {
-    show_impl(ctx, Tool::Orbit, egui::Vec2::ZERO, egui::Vec2::ZERO, true)
+    show_impl(ctx, None, egui::Vec2::ZERO, egui::Vec2::ZERO)
 }
 
-fn show_impl(ctx: &egui::Context, tool: Tool, hotspot: egui::Vec2, offset: egui::Vec2, focus: bool) -> bool {
+fn show_impl(ctx: &egui::Context, glyph: Option<CursorGlyph>, hotspot: egui::Vec2, offset: egui::Vec2) -> bool {
     let appearance = crate::color_theme::Appearance::of(ctx);
     let dark = appearance.dark;
     let scale = ctx.zoom_factor();
-    let key = format!("{tool:?}:{appearance:?}:{scale}:{focus}");
-    // Only generate geometry when the tool, theme, or browser zoom changes.
+    // Design Move and Assembly Position share a glyph but use different anchors.
+    let anchor = offset - hotspot;
+    let key = format!("{glyph:?}:{appearance:?}:{scale}:{}:{}", anchor.x, anchor.y);
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
     }
@@ -43,18 +44,13 @@ fn show_impl(ctx: &egui::Context, tool: Tool, hotspot: egui::Vec2, offset: egui:
             appearance.store(&icon_ctx);
             let painter = icon_ctx.layer_painter(egui::LayerId::background());
             // A 64-point image leaves room for measurement icons' offset.
-            if focus {
-                crate::icons::origin_target(&painter, egui::pos2(24., 24.),
-                    if dark { egui::Color32::WHITE } else { egui::Color32::BLACK });
-            } else {
-                crate::icons::tool_vectors(
-                    &painter,
-                    egui::Rect::from_center_size(
-                        egui::pos2(24., 24.) - hotspot + offset,
-                        egui::Vec2::splat(28.),
-                    ),
-                    tool,
-                );
+            let rect = egui::Rect::from_center_size(
+                egui::pos2(24., 24.) + anchor, egui::Vec2::splat(28.));
+            match glyph {
+                None => crate::icons::origin_target(&painter, rect.center(),
+                    if dark { egui::Color32::WHITE } else { egui::Color32::BLACK }),
+                Some(CursorGlyph::Tool(tool)) => crate::icons::tool_vectors(&painter, rect, tool),
+                Some(CursorGlyph::Interact) => crate::icons::interact_cursor(&painter, rect),
             }
             let mut commands = Vec::new();
             painter.for_each_shape(|shape| encode(&shape.shape, &mut commands));

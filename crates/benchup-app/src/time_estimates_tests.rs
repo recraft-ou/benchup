@@ -1312,10 +1312,24 @@ fn unified_cost_table_groups_stock_and_finishes_with_one_header() {
     app.time_estimates.stain.product_id = Some(paint.id);
     app.general_settings.stock.finishes = vec![paint];
     let ctx = egui::Context::default();
-    let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
-        ui.set_width(600.);
-        app.material_cost_estimate_contents(ui);
-    });
+    let render = |app: &mut BenchUpApp, rows| {
+        let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(600.);
+            app.material_cost_estimate_contents(ui);
+        });
+        let appearance = Appearance::of(&ctx);
+        let fills = EstimateTableColors::new(Palette::new(appearance), appearance.dark);
+        let count = |fill| {
+            output.shapes.iter().filter(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == fill)
+            }).count()
+        };
+        assert_eq!(count(fills.header), 1);
+        assert_eq!(count(fills.row), rows);
+        output
+    };
+    render(&mut BenchUpApp::with_document(Document::default(), None, true), 0);
+    let output = render(&mut app, 2);
     let mut labels = Vec::new();
     for shape in output.shapes {
         collect(&shape.shape, &mut labels);
@@ -1402,7 +1416,7 @@ fn wood_glue_area_appears_in_the_estimate_report_independent_of_selection() {
     );
     app.selected = BTreeSet::from([second]);
     let report = app.time_estimate_report();
-    assert!(report.notes.iter().any(|note| note == "Wood glue coverage (whole project): 6.0000 m²"));
+    assert!(report.notes.iter().any(|note| note == "Wood glue coverage (whole project): 6.000 m²"));
 }
 
 
@@ -1582,5 +1596,5 @@ fn wood_glue_estimate_counts_touching_coated_faces_once() {
     );
     // Each face is 6 m², with a 3 m² matching patch between them.
     let report = app.time_estimate_report();
-    assert!(report.notes.iter().any(|note| note == "Wood glue coverage (whole project): 9.0000 m²"));
+    assert!(report.notes.iter().any(|note| note == "Wood glue coverage (whole project): 9.000 m²"));
 }

@@ -1,6 +1,10 @@
 # BenchUp
 
-![BenchUp editor screenshot](assets/screenshots/benchup.jpg)
+<video controls src="https://github.com/user-attachments/assets/35891bcd-8590-4d16-acb0-38cae9efc569">
+
+[![Play the 30-second BenchUp demo](site/media/benchup-demo.jpg)](https://zerobuck3d.github.io/benchup/media/benchup-demo.mp4)
+
+</video>
 
 [![Try BenchUp in your browser](https://img.shields.io/badge/Try_BenchUp_in_your_browser-d63b32?style=for-the-badge)](https://zerobuck3d.github.io/benchup/play/)
 
@@ -153,6 +157,10 @@ in `benchup-io`, with the C/C++ reader and its safe Rust boundary in `benchup-sk
 The application depends on these crates, so UI edits reuse their compiled
 artifacts. The native reader compiles C/C++ files in parallel and no
 longer rebuilds when application server or update configuration changes.
+
+### Record a demo video
+
+On Linux, run `scripts/video/setup.sh` once, then `scripts/video/render` to record a French walkthrough of an existing web build in `dist/`. The film and diagnostic captures stay in the Git-ignored `scripts/video/output/` directory by default. See the [video guide](scripts/video/README.md) for build selection, narration and export options.
 
 ## Compile for distribution
 
@@ -312,7 +320,7 @@ Serve the resulting `dist/` directory with a static web server. Use HTTPS for We
 
 ## Development and verification
 
-Refresh the README screenshot from an existing desktop executable:
+Refresh the editor screenshot from an existing desktop executable:
 
 ```sh
 python3 -B scripts/capture_readme_desktop.py
@@ -324,11 +332,11 @@ release and debug output directories; `--binary /path/to/benchup-app` selects on
 explicitly. It launches the desktop app in an isolated temporary profile, loads
 [`assets/examples/Example.bup`](assets/examples/Example.bup) with its saved
 camera and display settings, dismisses open dialogs and popups, captures the
-settled window at 1920 × 1080, and updates `assets/screenshots/benchup.jpg` and its
-README link. Visually verify that no modal remains open before using the image.
-When refreshing the screenshot, update the landing page and its social preview
-references to the same capture.
-It never compiles the app, runs tests, or starts benchmarks. The screenshot
+settled window at 1920 × 1080, and updates `assets/screenshots/benchup.jpg`.
+Verify that no modal remains open and update the screenshot dimensions in
+the landing page’s structured data. The README and landing page share the
+[video and poster](site/media/) independently of this screenshot.
+The capture script never compiles the app, runs tests, or starts benchmarks. The screenshot
 reflects the existing executable; a missing executable is reported without
 building one.
 
