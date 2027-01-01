@@ -1007,6 +1007,29 @@ pub fn chain_load(chain: &benchup_core::Chain) -> &'static str {
 }
 pub fn guide_json(model: &Model, id: u64) -> Option<Value> {
     let guide = model.guides.get(&id)?;
+    if let Some(lath) = &guide.lath {
+        let pins: Vec<Value> = guide.lath_pins().into_iter().map(point_mm).collect();
+        let n = lath.normal;
+        let mut entry = json!({"id": id, "kind": "lath", "plane_normal": [n.x, n.y, n.z], "show_bend": lath.show_bend});
+        match &lath.shape {
+            benchup_core::LathShape::Bow { end, top } => {
+                entry["shape"] = json!("bow");
+                entry["start_mm"] = pins[0].clone();
+                entry["end_mm"] = pins[2].clone();
+                entry["top_mm"] = pins[1].clone();
+                entry["width_mm"] = json!(mm(guide.origin.distance(*end)));
+                entry["height_mm"] = json!(mm(top.distance((guide.origin + *end) * 0.5)));
+            }
+            benchup_core::LathShape::Pins { ends, .. } => {
+                entry["shape"] = json!("pins");
+                entry["points_mm"] = json!(pins);
+                for (key, held) in [("start_direction", ends[0]), ("end_direction", ends[1])] {
+                    if let Some(d) = held { entry[key] = json!([d.x, d.y, d.z]); }
+                }
+            }
+        }
+        return Some(entry);
+    }
     let Some(chain) = &guide.chain else {
         let mut entry = json!({"id": id, "kind": "point", "origin_mm": point_mm(guide.origin)});
         if let Some(d) = guide.direction {

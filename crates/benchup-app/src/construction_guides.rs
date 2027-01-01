@@ -67,8 +67,9 @@ impl BenchUpApp {
                     .modeling
                     .as_ref()
                     .is_none_or(|edit| !edit.snap_excluded.contains(id))
+                && self.lath_drag.as_ref().is_none_or(|drag| drag.id != **id)
         }) {
-            if guide.chain.is_some() {
+            if guide.is_curve() {
                 // A plane or an axis crosses the curve at points of its own.
                 let on_lock = |p: DVec3| start.zip(constraint).is_none_or(|(start, c)| c.contains(p - start));
                 let hit = guide.chain_at(&self.doc.camera, size, cursor, 8., |p| on_lock(p) && visible(p));
@@ -316,6 +317,7 @@ impl BenchUpApp {
             } else {
                 (GUIDE_COLOR, 1.5)
             };
+            let guide = self.lath_drag.as_ref().filter(|drag| drag.id == *id).map_or(guide, |drag| &drag.guide);
             self.paint_construction_guide(p, rect, guide, color, width);
         }
         if let Some(preview) = &self.paste_preview {
@@ -330,7 +332,7 @@ impl BenchUpApp {
             }
         }
         if self.history_preview.is_none()
-            && (self.tool == Tool::Chain
+            && (matches!(self.tool, Tool::Chain | Tool::Lath)
                 || self.create_guides && matches!(self.tool, Tool::TapeMeasure | Tool::Protractor))
             && self
                 .measurement
@@ -341,6 +343,7 @@ impl BenchUpApp {
             self.paint_construction_guide(p, rect, &guide, GUIDE_COLOR, 1.5);
         }
         self.paint_chain_placing(p, rect, GUIDE_COLOR);
+        self.paint_lath_pins(p, rect, colors.accent);
     }
 
     fn paint_construction_guide(
@@ -354,7 +357,7 @@ impl BenchUpApp {
         let camera = &self.doc.camera;
         let size = dv(rect.size());
         // On a line the crosses must show beside its dashes, and its ends count too.
-        let (arm, ends) = if guide.chain.is_some() { (3., vec![]) } else {
+        let (arm, ends) = if guide.is_curve() { (3., vec![]) } else {
             (5., guide.start.filter(|_| guide.show_marks).map_or(vec![], |start| vec![start, guide.origin]))
         };
         for mark in guide.marks().into_iter().chain(ends) {
@@ -364,7 +367,14 @@ impl BenchUpApp {
                 p.line_segment([at - egui::vec2(0., arm), at + egui::vec2(0., arm)], Stroke::new(1., color));
             }
         }
-        if guide.chain.is_some() {
+        if guide.lath.as_ref().is_some_and(|lath| lath.show_bend) {
+            for [a, b] in guide.bend_lines() {
+                if let Some((a, b)) = camera.segment(a, b, size) {
+                    p.line_segment([rect.min + pv(a), rect.min + pv(b)], Stroke::new(1., color.gamma_multiply(0.6)));
+                }
+            }
+        }
+        if guide.is_curve() {
             let dashed = |points: &[DVec3], width: f32| {
                 let mut path: Vec<Pos2> = vec![];
                 for (a, b) in benchup_core::guides::screen_curve(points, camera, size) {

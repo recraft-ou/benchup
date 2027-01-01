@@ -139,7 +139,7 @@ fn a_measured_line_tells_its_ends_and_whether_it_is_marked() {
     let mut m = Model::default();
     let plain = m.add_guide(DVec3::ZERO, Some(DVec3::X)).unwrap();
     let line = benchup_core::ConstructionGuide {
-        origin: DVec3::X * 3., direction: Some(DVec3::X), chain: None, start: Some(DVec3::ZERO), show_marks: true,
+        origin: DVec3::X * 3., direction: Some(DVec3::X), chain: None, lath: None, start: Some(DVec3::ZERO), show_marks: true,
     };
     let id = m.insert_guide(line).unwrap();
     let entry = crate::scene::guide_json(&m, id).unwrap();

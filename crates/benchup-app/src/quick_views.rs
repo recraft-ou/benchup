@@ -310,6 +310,7 @@ impl BenchUpApp {
                     view_strip_width(ui, [tr!("orbit.set_focus"), self.orbit_origin.label()]) + 40.
                 }
                 Tool::Polygon => view_strip_width(ui, [tr!("app.polygon_sides"), ": 64"]),
+                Tool::Lath => view_strip_width(ui, [tr!("lath.bow"), tr!("lath.pins")]),
                 Tool::Sketch => stock_width,
                 _ => 0.,
             }

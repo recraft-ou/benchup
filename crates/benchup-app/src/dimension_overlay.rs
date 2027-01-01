@@ -47,6 +47,7 @@ impl BenchUpApp {
             Tool::Scale => tr!("app.factor"),
             Tool::Rotate | Tool::Protractor => tr!("app.angle"),
             Tool::Chain => tr!("chain.height"),
+            Tool::Lath if !self.lath_settings.pins => tr!("lath.height"),
             Tool::PushPull => tr!("app.distance"),
             Tool::Offset => tr!("app.offset"),
             Tool::Move if self.last_move_copy.is_some() => tr!("app.copies"),

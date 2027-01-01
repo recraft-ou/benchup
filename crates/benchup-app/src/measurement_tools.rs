@@ -31,12 +31,16 @@ impl BenchUpApp {
                 let height = top.z - (start.z + end.z) * 0.5;
                 return benchup_core::ConstructionGuide::chain_between(*start, *end, height, self.chain_settings).ok();
             }
+            // While the pointer is where no pin can be, show the pins placed so far.
+            (Tool::Lath, points) => return self.drawn_lath(points).ok()
+                .or_else(|| self.drawn_lath(&self.measurement.as_ref()?.points).ok()),
             _ => return None,
         };
         Some(benchup_core::ConstructionGuide {
             origin,
             direction: Some(direction),
             chain: None,
+            lath: None,
             // A line beside an edge does not run between the two points.
             start: (self.tool == Tool::TapeMeasure && reference.is_none()).then(|| points[0]),
             show_marks: self.tool == Tool::TapeMeasure && reference.is_none() && self.guide_marks,
@@ -45,13 +49,18 @@ impl BenchUpApp {
 
     /// How many points complete a guide or an angle.
     fn measurement_clicks(&self) -> usize {
-        if matches!(self.tool, Tool::Protractor | Tool::Chain) { 3 } else { 2 }
+        match self.tool {
+            // Any number of pins; the next one is at the pointer.
+            Tool::Lath if self.lath_settings.pins => self.measurement.as_ref().map_or(1, |m| m.points.len() + 1),
+            Tool::Protractor | Tool::Chain | Tool::Lath => 3,
+            _ => 2,
+        }
     }
 
     pub(super) fn measurement_precision_available(&self) -> bool {
-        matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain)
+        matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath)
             && self.measurement.as_ref().is_some_and(|m| {
-                (!m.complete || m.guide_id.is_some() || m.dimension_id.is_some())
+                (!m.complete || (m.guide_id.is_some() && !(self.tool == Tool::Lath && self.lath_settings.pins)) || m.dimension_id.is_some())
                     && m.points.len() + 1 >= self.measurement_clicks()
             })
     }
@@ -131,6 +140,7 @@ impl BenchUpApp {
     }
 
     pub(super) fn commit_measurement_value(&mut self, ctx: &egui::Context) {
+        if self.tool == Tool::Lath { return self.commit_lath_value(ctx); }
         let result = self.precise_measurement_endpoint();
         let point = match result {
             Ok(point) => point,
@@ -154,6 +164,7 @@ impl BenchUpApp {
             .measurement
             .as_ref()
             .ok_or(tr!("measurement_tools.choose_a_starting_point_first"))?;
+        if self.tool == Tool::Lath { return self.precise_lath_point(); }
         let origin = m.points[0];
         if self.tool == Tool::Protractor {
             let angle =
@@ -281,6 +292,9 @@ impl BenchUpApp {
             &self.doc.camera,
             size,
         );
+        if self.tool == Tool::Lath && self.update_lath(pos) {
+            return;
+        }
         let points = self
             .measurement
             .as_ref()
@@ -413,6 +427,7 @@ impl BenchUpApp {
             self.chain_placing_click(pos, ctx);
             return;
         }
+        if self.tool == Tool::Lath { return self.lath_click(pos, ctx); }
         if self.measurement_precision_available() && !self.length_input.trim().is_empty() {
             self.commit_measurement_value(ctx);
             return;
@@ -585,6 +600,11 @@ impl BenchUpApp {
                 .map(|angle| self.doc.display.units.format_angle(angle))
         } else if let (Tool::Chain, [start, end, top]) = (self.tool, points.as_slice()) {
             Some(self.doc.display.units.format_length(top.z - (start.z + end.z) * 0.5))
+        } else if let (Tool::Lath, false, [start, end, top]) = (self.tool, self.lath_settings.pins, points.as_slice()) {
+            Some(self.doc.display.units.format_length(top.distance((*start + *end) * 0.5)))
+        } else if self.tool == Tool::Lath {
+            (points.len() > 1 && self.drawing_lath())
+                .then(|| self.doc.display.units.format_length(points[points.len() - 2].distance(points[points.len() - 1])))
         } else {
             (points.len() >= 2).then(|| {
                 self.doc
@@ -598,6 +618,7 @@ impl BenchUpApp {
         if let Some(status) = self.chain_placing_status() {
             return status;
         }
+        if self.tool == Tool::Lath { return self.lath_status(); }
         if matches!(self.tool, Tool::TapeMeasure | Tool::Protractor) {
             return match (
                 self.create_guides,
@@ -842,11 +863,11 @@ impl BenchUpApp {
                     }
                 }
             }
-        } else if let (Tool::Chain, [_, _, top]) = (self.tool, points.as_slice()) {
+        } else if let (Tool::Chain | Tool::Lath, [.., _, _, top]) = (self.tool, points.as_slice()) {
             if let Some((at, height)) = screen(*top).zip(self.measurement_value()) {
                 measurement_label(p, at + egui::vec2(0., -14.), height, colors.green);
             }
-        } else if self.doc.display.dimensions && matches!(self.tool, Tool::TapeMeasure | Tool::Chain) && points.len() == 2 {
+        } else if self.doc.display.dimensions && matches!(self.tool, Tool::TapeMeasure | Tool::Chain | Tool::Lath) && points.len() == 2 {
             segment(points[0], points[1]);
             if let Some(mid) = screen((points[0] + points[1]) * 0.5) {
                 measurement_label(
@@ -860,6 +881,8 @@ impl BenchUpApp {
                 );
             }
         }
+        // A finished lath shows its own pins.
+        let points = if self.tool == Tool::Lath && !self.drawing_lath() { vec![] } else { points };
         for point in points {
             if let Some(point) = screen(point) {
                 p.circle_filled(point, 3., colors.paper);

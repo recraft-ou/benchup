@@ -255,6 +255,7 @@ struct ToolPreferences {
     guide_marks: bool,
     chain: benchup_core::ChainSettings,
     chain_timbers: chain_placing::ChainTimberSettings,
+    lath: lath_editing::LathSettings,
     knekts: benchup_core::KnektSettings,
     walk_sitting: bool,
     axis_lock: Option<Axis>,
@@ -1314,6 +1315,7 @@ mod guide_preference_tests {
             app.chain_settings = benchup_core::ChainSettings { ridge: 0.25, marks: mode, ..Default::default() };
             app.chain_timbers = chain_placing::ChainTimberSettings { brace: [0.12, 0.18], mirror: mode, slope: Some("3:4:5".into()), ..Default::default() };
             app.knekt_settings = benchup_core::KnektSettings { inside: 1.1, ..Default::default() };
+            app.lath_settings = lath_editing::LathSettings { pins: mode, show_bend: mode };
             app.set_tool(Tool::TapeMeasure);
             storage.flushed = false;
             app.persist_inspector_changes(&ctx, Some(&mut storage), false);
@@ -1327,6 +1329,7 @@ mod guide_preference_tests {
             assert_eq!(restored.tool, Tool::TapeMeasure);
             assert_eq!(restored.chain_settings, app.chain_settings);
             assert_eq!(restored.chain_timbers, app.chain_timbers);
+            assert_eq!(restored.lath_settings, app.lath_settings);
             assert_eq!(restored.knekt_settings, app.knekt_settings);
             restored.replace_project(Document::default(), None, &egui::Context::default());
             assert_eq!(restored.create_guides, mode);
@@ -1350,6 +1353,7 @@ impl Default for ToolPreferences {
             guide_marks: false,
             chain: Default::default(),
             chain_timbers: Default::default(),
+            lath: Default::default(),
             knekts: Default::default(),
             walk_sitting: false,
             axis_lock: None,
@@ -1373,6 +1377,7 @@ impl ToolPreferences {
             guide_marks: app.guide_marks,
             chain: app.chain_settings,
             chain_timbers: app.chain_timbers.clone(),
+            lath: app.lath_settings,
             knekts: app.knekt_settings,
             walk_sitting: app.walk.sitting,
             axis_lock: app.lock,
@@ -1415,6 +1420,7 @@ impl ToolPreferences {
         app.guide_marks = self.guide_marks;
         app.chain_settings = benchup_core::ChainSettings { ridge: self.chain.ridge.clamp(0., 1.), ..self.chain };
         app.chain_timbers = self.chain_timbers.clone().checked();
+        app.lath_settings = self.lath;
         app.knekt_settings = if self.knekts.valid() { self.knekts } else { Default::default() };
         app.walk.sitting = self.walk_sitting;
         app.lock = self.axis_lock;

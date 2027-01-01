@@ -360,6 +360,9 @@ impl Model {
             text.offset = linear * text.offset;
         }
         for guide in self.guides.values_mut() {
+            if let Some(lath) = &guide.lath {
+                guide.lath = lath.map(guide.origin, |p| linear * p + translation);
+            }
             guide.origin = linear * guide.origin + translation;
             guide.direction = guide.direction.map(|d| (linear * d).normalize());
             guide.start = guide.start.map(|p| linear * p + translation);

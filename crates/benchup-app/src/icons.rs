@@ -289,7 +289,7 @@ fn paint_tool(p: &egui::Painter, rect: Rect, tool: Tool, colors: ToolPalette) {
     let xy = |x: f32, y: f32| c + egui::vec2(x * r, y * r);
     let color = match tool {
         Tool::Select => outline,
-        Tool::TapeMeasure | Tool::Protractor | Tool::Chain => gold,
+        Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath => gold,
         Tool::Erase
         | Tool::Clean
         | Tool::PushPull
@@ -626,6 +626,17 @@ fn paint_tool(p: &egui::Painter, rect: Rect, tool: Tool, colors: ToolPalette) {
             ));
             for x in [0.2, 0.5, 0.8] {
                 p.line_segment([xy(x, 0.9), xy(x, 0.65)], Stroke::new(1.2, outline));
+            }
+        }
+        Tool::Lath => {
+            let curve: Vec<_> = (0..=16)
+                .map(|i| { let x = i as f32 / 8. - 1.; xy(x * 0.95, 0.6 - 1.2 * (x * std::f32::consts::FRAC_PI_2).cos()) })
+                .collect();
+            p.add(egui::Shape::line(curve, Stroke::new(3.2, yellow)));
+            p.line_segment([xy(-0.95, 0.6), xy(0.95, 0.6)], Stroke::new(1.2, outline));
+            for at in [xy(-0.95, 0.6), xy(0.95, 0.6)] {
+                p.circle_filled(at, r * 0.14, metal);
+                p.circle_stroke(at, r * 0.14, Stroke::new(1.2, outline));
             }
         }
         Tool::Chain => {

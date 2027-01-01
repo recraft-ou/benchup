@@ -140,7 +140,7 @@ pub struct MeasurementGeometry {
     pub points: Vec<(u64, DVec3)>,
     pub segments: Vec<(u64, DVec3, DVec3)>,
     pub guide_points: Vec<(u64, DVec3)>,
-    /// The pieces of chains.
+    /// The pieces of chains and laths.
     pub guide_segments: Vec<(u64, DVec3, DVec3)>,
     pub lines: Vec<(u64, DVec3, DVec3)>,
 }

@@ -4,10 +4,12 @@ use crate::{Camera, DVec2, DVec3, Model};
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConstructionGuide {
     pub origin: DVec3,
-    /// A unit direction for an infinite line; None denotes a guide point or a chain.
+    /// A unit direction for an infinite line; None denotes a guide point, a chain or a lath.
     pub direction: Option<DVec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain: Option<crate::Chain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lath: Option<crate::Lath>,
     /// Where a line drawn between two points began; it ended at `origin`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<DVec3>,
@@ -37,7 +39,11 @@ impl ConstructionGuide {
             None => None,
         };
         let chain = self.chain.as_ref().map(|c| crate::Chain { end: f(c.end), top: f(c.top), settings: c.settings });
-        let guide = Self { origin, direction, chain, start: self.start.map(&f), show_marks: self.show_marks };
+        let lath = match &self.lath {
+            Some(l) => Some(l.map(self.origin, &f)?),
+            None => None,
+        };
+        let guide = Self { origin, direction, chain, lath, start: self.start.map(&f), show_marks: self.show_marks };
         guide.valid().then_some(guide)
     }
 
@@ -50,23 +56,26 @@ impl ConstructionGuide {
             chain.end += offset;
             chain.top += offset;
         }
+        if let Some(lath) = &mut self.lath {
+            lath.shift(offset);
+        }
     }
 
     /// The points that say how much room the guide takes; a line has no end.
     pub fn extent(&self) -> Vec<DVec3> {
-        if self.chain.is_some() { self.points() } else { vec![self.origin] }
+        if self.is_curve() { self.points() } else { vec![self.origin] }
     }
 
-    /// What is seen of a line or a chain, for drawing and picking; empty for a point.
+    /// What is seen of a line or a curve, for drawing and picking; empty for a point.
     pub fn screen_lines(&self, camera: &Camera, size: DVec2) -> Vec<(DVec2, DVec2)> {
-        if self.chain.is_none() {
+        if !self.is_curve() {
             return self.screen_segment(camera, size).into_iter().collect();
         }
         screen_curve(&self.points(), camera, size)
     }
 
     pub fn is_point(&self) -> bool {
-        self.direction.is_none() && self.chain.is_none()
+        self.direction.is_none() && !self.is_curve()
     }
 
     pub fn valid(&self) -> bool {
@@ -77,6 +86,7 @@ impl ConstructionGuide {
                 .is_none_or(|d| d.is_finite() && (d.length() - 1.).abs() < 1e-7)
             && self.start.is_none_or(|p| self.direction.is_some() && p.is_finite() && p.abs().max_element() <= 1e10)
             && self.chain.as_ref().is_none_or(|chain| self.direction.is_none() && chain.valid(self.origin))
+            && self.lath.as_ref().is_none_or(|lath| self.direction.is_none() && self.chain.is_none() && lath.valid(self.origin))
     }
 }
 
@@ -106,7 +116,7 @@ impl Model {
         let direction = direction
             .map(|d| d.try_normalize().ok_or(tr!("core.guides.choose_a_direction_for_the_guide")))
             .transpose()?;
-        self.insert_guide(ConstructionGuide { origin, direction, chain: None, start: None, show_marks: false })
+        self.insert_guide(ConstructionGuide { origin, direction, chain: None, lath: None, start: None, show_marks: false })
     }
 
     /// Show or hide the marks on a line that was drawn between two points.
@@ -259,7 +269,7 @@ mod tests {
     }
 
     fn measured(start: DVec3, end: DVec3, show_marks: bool) -> ConstructionGuide {
-        ConstructionGuide { origin: end, direction: Some((end - start).normalize()), chain: None, start: Some(start), show_marks }
+        ConstructionGuide { origin: end, direction: Some((end - start).normalize()), chain: None, lath: None, start: Some(start), show_marks }
     }
 
     #[test]

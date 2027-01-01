@@ -123,6 +123,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("get_cut_list", false),
     ("get_guide", false),
     ("measure_chain", false),
+    ("measure_lath", false),
     ("get_estimate", false),
     ("get_cutting_plan", false),
     ("set_cutting_options", false),
@@ -195,6 +196,8 @@ const TOOLS: &[(&str, bool)] = &[
     ("add_chain_brace", true),
     ("add_chain_timber", true),
     ("add_knekts", true),
+    ("add_lath", true),
+    ("set_lath", true),
     ("select", false),
     ("enter_object", false),
     ("exit_to_root", false),
@@ -694,6 +697,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     list.extend(images::definitions());
     list.extend(parts::definitions());
     list.extend(chains::definitions());
+    list.extend(laths::definitions());
     list
 }
 
@@ -2383,6 +2387,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
             read(crate::review::check(model))
         }
         "measure_chain" => chains::measure_chain(model, parse(arguments)?),
+        "measure_lath" => laths::measure_lath(model, parse(arguments)?),
         "check_parts" => parts::check_parts(model, &parse(arguments)?),
         "get_cut_list" => {
             parse::<Empty>(arguments)?;
@@ -2419,6 +2424,8 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "add_dimension" => add_dimension(model, parse(arguments)?),
         "add_text" => add_text(model, parse(arguments)?),
         "add_chain" => chains::add_chain(model, parse(arguments)?),
+        "add_lath" => laths::add_lath(model, parse(arguments)?),
+        "set_lath" => laths::set_lath(model, parse(arguments)?),
         "set_chain" => chains::set_chain(model, parse(arguments)?),
         "add_chain_brace" => chains::add_chain_brace(model, parse(arguments)?),
         "add_chain_timber" => chains::add_chain_timber(model, parse(arguments)?),
@@ -2520,6 +2527,7 @@ const CREATING: &[&str] = &[
     "add_chain_brace",
     "add_chain_timber",
     "add_knekts",
+    "add_lath",
 ];
 /// Editing tools that open the group around their targets by themselves.
 const AUTO_SCOPE: &[&str] = &[
@@ -2560,6 +2568,7 @@ const AUTO_SCOPE: &[&str] = &[
     "mirror",
     "split_by_plane",
     "set_chain",
+    "set_lath",
 ];
 
 /// The group to open so that all `ids` are editable, if they share one that is
@@ -2940,6 +2949,8 @@ mod images;
 mod parts;
 #[path = "ops_chain.rs"]
 mod chains;
+#[path = "ops_lath.rs"]
+mod laths;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]
@@ -2968,3 +2979,7 @@ mod parts_tests;
 #[cfg(test)]
 #[path = "ops_chain_tests.rs"]
 mod chain_tests;
+
+#[cfg(test)]
+#[path = "ops_lath_tests.rs"]
+mod lath_tests;

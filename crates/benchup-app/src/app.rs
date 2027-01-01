@@ -77,6 +77,10 @@ mod construction_guides;
 mod chain_inspector;
 #[path = "chain_placing.rs"]
 mod chain_placing;
+#[path = "lath_editing.rs"]
+mod lath_editing;
+#[path = "lath_inspector.rs"]
+mod lath_inspector;
 #[path = "knekt_dialog.rs"]
 mod knekt_dialog;
 #[path = "clipboard.rs"]
@@ -371,6 +375,7 @@ enum GestureKind {
     Clean,
     Solid,
     Measure,
+    LathPin,
     Paste,
     Erase { ids: BTreeSet<u64> },
 }
@@ -634,6 +639,13 @@ pub struct BenchUpApp {
     chain_fit_cache: Option<chain_inspector::FitCache>,
     chain_placing: Option<chain_placing::ChainPlacing>,
     chain_timbers: chain_placing::ChainTimberSettings,
+    lath_settings: lath_editing::LathSettings,
+    /// The pin chosen on a lath, and the one the pointer holds.
+    lath_pin: Option<(u64, usize)>,
+    lath_drag: Option<lath_editing::LathDrag>,
+    /// The lath end that waits for a line to follow; true for the last end.
+    lath_end_pick: Option<(u64, bool)>,
+    lath_cache: Option<lath_inspector::LathCache>,
     knekt_settings: benchup_core::KnektSettings,
     knekt_draft: Option<benchup_core::KnektSettings>,
     knekt_offer: Option<knekt_dialog::KnektOffer>,
@@ -918,6 +930,11 @@ impl BenchUpApp {
             chain_fit_cache: None,
             chain_placing: None,
             chain_timbers: Default::default(),
+            lath_settings: Default::default(),
+            lath_pin: None,
+            lath_drag: None,
+            lath_end_pick: None,
+            lath_cache: None,
             knekt_settings: Default::default(),
             knekt_draft: None,
             knekt_offer: None,
@@ -1152,6 +1169,9 @@ impl BenchUpApp {
         self.last_move_copy = None;
         self.measurement = None;
         self.chain_placing = None;
+        self.lath_pin = None;
+        self.lath_drag = None;
+        self.lath_end_pick = None;
         self.text_editor = None;
         if tool == Tool::Router {
             self.inspector = true;
@@ -1369,6 +1389,10 @@ impl BenchUpApp {
         self.line_group = None;
         self.snap = None;
         self.length_input.clear();
+        self.lath_pin = None;
+        self.lath_drag = None;
+        // The lath being shaped stays in hand, so that the next pin can be taken.
+        let lath = self.selected_lath().filter(|_| self.tool == Tool::Lath);
         let path = self.doc.model.edit_path();
         let author = self.current_history_author();
         let did = self.doc.history.seek_applied_attributed(
@@ -1385,6 +1409,8 @@ impl BenchUpApp {
                     && !self.doc.model.is_hidden(*id)
             });
             self.selected.clear();
+            self.selected.extend(lath.filter(|id| self.doc.model.guides.get(id).is_some_and(|g| g.lath.is_some())
+                && self.doc.model.entity_in_context(*id) == Some(*id)));
             self.hover = None;
             self.prune_inspector_hidden_selections();
             self.changed(ctx);
@@ -3425,7 +3451,7 @@ impl BenchUpApp {
                 ctx.request_repaint();
                 return;
             }
-            if self.cancel_chain_placing() {
+            if self.cancel_chain_placing() || self.cancel_lath() {
                 ctx.request_repaint();
                 return;
             }
@@ -3735,13 +3761,14 @@ impl BenchUpApp {
                         continue;
                     }
                     match key {
+                        Key::Delete if self.pull_lath_pin(ctx) => {}
                         Key::Delete => self.erase_selected(ctx),
                         Key::Backspace => {
                             if self.rect_fields_active() {
                                 self.rect_input_backspace();
                             } else if self.precision_available() {
                                 self.length_input.pop();
-                            } else {
+                            } else if !self.pull_lath_pin(ctx) {
                                 self.erase_selected(ctx);
                             }
                         }
@@ -5415,6 +5442,7 @@ impl BenchUpApp {
         self.measurement_inspector(ui);
         self.guide_marks_inspector(ui);
         self.chain_inspector(ui);
+        self.lath_inspector(ui);
         self.text_entity_info(ui);
         self.selection_geometry_properties(ui, revision);
         if self
@@ -6106,7 +6134,8 @@ impl BenchUpApp {
     fn snap_targets(&self) -> benchup_core::inference::SnapTargets {
         benchup_core::inference::SnapTargets {
             measurements: self.snap_to_measurements,
-            guides: self.snap_to_guide && self.doc.display.guides,
+            // A lath held by a pin must not catch itself; `construction_snap` finds the other guides.
+            guides: self.snap_to_guide && self.doc.display.guides && self.lath_drag.is_none(),
             edges: self.snap_to_edge,
             faces: self.snap_to_face,
             face_centers: self.snap_to_face_center,
@@ -6873,6 +6902,10 @@ impl BenchUpApp {
 
     /// Process canvas input and report whether to draw the live snap marker.
     fn viewport_input(&mut self, ctx: &egui::Context, response: &egui::Response) -> bool {
+        // Whatever ended the gesture also let go of the pin.
+        if !self.gesture.as_ref().is_some_and(|g| matches!(g.kind, GestureKind::LathPin)) {
+            self.lath_drag = None;
+        }
         if self.tool == Tool::Walk {
             self.walk_viewport_input(ctx, response);
             return false;
@@ -7113,6 +7146,7 @@ impl BenchUpApp {
                                 Tool::Select => GestureKind::Select {
                                     additive: modifiers.shift,
                                 },
+                                Tool::Lath => if self.grab_lath(pos) { GestureKind::LathPin } else { GestureKind::Measure },
                                 Tool::TapeMeasure
                                 | Tool::Protractor
                                 | Tool::Chain
@@ -7347,6 +7381,7 @@ impl BenchUpApp {
                             {
                                 self.solid_click(pos, ctx);
                             }
+                            GestureKind::LathPin => self.drop_lath_pin(pos, ctx),
                             GestureKind::Measure
                                 if self.viewport.contains(pos)
                                     && gesture.start.distance(pos) < 5. =>
@@ -8147,7 +8182,7 @@ impl BenchUpApp {
             && self.grain_anchor.is_none()
             && self.paste_preview.is_none()
             && (self.measurement.is_none()
-                || matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain))
+                || matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath))
             && self.text_editor.is_none())
         .then(|| renderer::SceneKey {
             stage_joint,
