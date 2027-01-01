@@ -7,6 +7,7 @@ use super::*;
 #[cfg(test)]
 use crate::test_ui::ContextExt as _;
 use benchup_core::LengthUnit;
+use crate::cutting_plan::{MaterialSection, StockUnit, StockUnits};
 
 /// Purchasing categories; existing stock remains unspecified until classified.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
@@ -47,6 +48,16 @@ impl WoodType {
             Self::Hardboard => tr!("stock_settings.hardboard"),
             Self::Veneer => tr!("stock_settings.veneer"),
             Self::Other => tr!("stock_settings.other"),
+        }
+    }
+
+    fn stock_unit(self) -> Option<StockUnit> {
+        match self {
+            Self::SolidWood => Some(StockUnit::Board),
+            Self::Plywood | Self::Mdf | Self::Particleboard | Self::Osb | Self::Hardboard | Self::Veneer => {
+                Some(StockUnit::Sheet)
+            }
+            Self::Unspecified | Self::Other => None,
         }
     }
 
@@ -334,6 +345,18 @@ impl Settings {
         &self,
     ) -> std::collections::BTreeMap<benchup_core::MaterialId, benchup_core::StockMaterial> {
         self.wood.iter().map(|stock| (stock.id, stock.definition())).collect()
+    }
+
+    pub(super) fn stock_unit(&self, section: &MaterialSection) -> StockUnit {
+        let classified = section.material_id
+            .and_then(|id| self.wood.iter().find(|stock| stock.id == id))
+            .and_then(|stock| stock.wood_type.stock_unit());
+        StockUnit::resolve(classified, &section.material)
+    }
+
+    /// Carry just the catalog classifications into the PDF worker.
+    pub(super) fn stock_units(&self) -> StockUnits {
+        self.wood.iter().filter_map(|stock| Some((stock.id, stock.wood_type.stock_unit()?))).collect()
     }
 
     pub(super) fn wood_color(

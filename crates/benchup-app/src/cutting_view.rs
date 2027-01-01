@@ -160,6 +160,7 @@ pub(crate) fn show(
     for (index, section) in view.sections.iter().enumerate() {
         let material_color = catalog.wood_color(section.material_id, &section.material);
         let sheets = section.sheets();
+        let unit = catalog.stock_unit(section);
         report_card(ui, |ui| {
             ui.text_label(section_title(tr!(
                 "cutting_view.material_heading",
@@ -167,11 +168,7 @@ pub(crate) fn show(
                 dimensions(section.material.dimensions, units)
             )));
             let pieces: usize = section.rows.iter().map(|row| row.quantity).sum();
-            ui.text_weak(tr!(
-                "cutting_plan.stock_required",
-                count = sheets,
-                kerf = kerf.as_str()
-            ));
+            ui.text_weak(unit.required(sheets, &kerf));
             ui.text_weak(tr!(
                 "cutting_plan.net_cut_area_m2",
                 pieces = tr!("common.pieces", count = pieces),
@@ -264,13 +261,7 @@ pub(crate) fn show(
         for (number, stock) in section.layout.stock.iter().enumerate() {
             report_card(ui, |ui| {
                 ui.text_weak(
-                    egui::RichText::new(tr!(
-                        "cutting_plan.stock_page_heading",
-                        tr!("cutting_plan.stock"),
-                        number + 1,
-                        sheets
-                    ))
-                    .size(text_size::SECONDARY),
+                    egui::RichText::new(unit.heading(number + 1, sheets)).size(text_size::SECONDARY),
                 );
                 let (grained, joined) = cutting_plan::sheet_legend(stock, |mark| {
                     row_for(&section.rows, mark).map(|row| (row.grain, &row.joinery))
@@ -394,7 +385,7 @@ pub(crate) fn stock_to_buy(ui: &mut egui::Ui, view: &CutView, totals: &Totals, c
             } else {
                 cell.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                     ui.text_label(
-                        egui::RichText::new(tr!("cutting_view.sheet_count", count = cost.sheets))
+                        egui::RichText::new(cost.unit.count(cost.sheets))
                             .semibold(),
                     );
                     if let Some(whole) = cost.whole {
@@ -455,6 +446,7 @@ pub(super) fn dimensions([t, w, l]: [u64; 3], units: UnitSettings) -> String {
 }
 
 struct CostRow {
+    unit: cutting_plan::StockUnit,
     sheets: usize,
     whole: Option<f64>,
 }
@@ -504,7 +496,7 @@ fn cost_summary(view: &CutView, catalog: &stock_settings::Settings) -> CostSumma
         if price.is_none() {
             summary.unpriced += sheets;
         }
-        summary.rows.push(CostRow { sheets, whole });
+        summary.rows.push(CostRow { unit: catalog.stock_unit(section), sheets, whole });
     }
     summary
 }

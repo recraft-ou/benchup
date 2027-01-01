@@ -589,6 +589,32 @@ fn the_stage_lists_parts_stock_and_summary_beside_the_cut_table() {
 }
 
 #[test]
+fn cut_list_stock_units_follow_catalog_changes_without_repacking() {
+    let (mut app, _) = app_with_bench();
+    let stock = stock_settings::Stock {
+        name: material().name,
+        thickness_mm: 20.,
+        width_mm: 1220.,
+        length_mm: 2440.,
+        wood_type: stock_settings::WoodType::SolidWood,
+        ..Default::default()
+    };
+    app.general_settings.stock.wood = vec![stock];
+    app.doc.model.sync_stock_materials(&app.general_settings.stock.wood_definitions());
+    let mut stage = Stage::new(app);
+    let kerf = stage.app.doc.display.units.format_workshop_length(stage.app.project.cutting_plan_layout.kerf_mm / 1000.);
+    let output = stage.frame(vec![]);
+    for label in ["1 board", "BOARD 1 of 1", &format!("Stock required: 1 board | Saw kerf: {kerf}")] {
+        assert!(find_text(&output, label).is_some(), "missing {label}");
+    }
+    stage.app.general_settings.stock.wood[0].wood_type = stock_settings::WoodType::Plywood;
+    let output = stage.frame(vec![]);
+    for label in ["1 sheet", "SHEET 1 of 1", &format!("Stock required: 1 sheet | Saw kerf: {kerf}")] {
+        assert!(find_text(&output, label).is_some(), "missing {label}");
+    }
+}
+
+#[test]
 fn clicking_parts_in_the_stage_selects_them_and_keeps_the_scope() {
     let (mut app, bench) = app_with_bench();
     app.selected = BTreeSet::from([bench.top, bench.shelf]);

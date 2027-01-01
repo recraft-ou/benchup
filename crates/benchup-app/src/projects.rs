@@ -520,6 +520,7 @@ impl BenchUpApp {
                 pdf_export::Request::CutReport {
                     report, name: self.doc.name.clone(), model: self.document_model.shared(),
                     selected, layout: self.project.cutting_plan_layout, units: self.doc.display.units,
+                    stock_units: self.general_settings.stock.stock_units(),
                 }
             }
         };
