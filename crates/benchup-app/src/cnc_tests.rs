@@ -15,7 +15,7 @@ fn birdhouse_dowel_cuts_stay_closed_after_rigid_transforms() {
     let delta = DVec3::new(0.143, 0.342, -0.232);
     let pivot = DVec3::new(1.75, 2., -3.52);
     let scene = |model: &Model| Job::collect_scene(model, "Birdhouse".into(), None, &Default::default());
-    let (baseline, solid) = scene(&original);
+    let (baseline, mut solid) = scene(&original);
     assert_eq!(baseline.joints.len(), 8);
     assert_eq!(baseline.parts.len(), 6);
     assert!(baseline.errors.is_empty());
@@ -34,7 +34,7 @@ fn birdhouse_dowel_cuts_stay_closed_after_rigid_transforms() {
         if t != 0. {
             model.move_selection(&roots, delta * t).unwrap();
         }
-        let (cnc, machined) = scene(&model);
+        let (cnc, mut machined) = scene(&model);
         assert!(cnc.errors.is_empty(), "{angle}° at {p:?}, offset {t}: {:?}", cnc.errors);
         assert_eq!(cnc.parts.len(), baseline.parts.len());
         assert_eq!(cnc.joints.len(), baseline.joints.len());
@@ -51,6 +51,10 @@ fn birdhouse_dowel_cuts_stay_closed_after_rigid_transforms() {
             for (a, b) in sizes[0].iter().zip(sizes[1]) {
                 assert!((a - b).abs() < 0.001, "{id} at {angle}°: {sizes:?}");
             }
+            // solid_volume resolves the selection in the current editing context.
+            // Compare individual boards even when several form one assembly.
+            solid.edit_context = solid.parent(id);
+            machined.edit_context = machined.parent(id);
             let error = (solid.solid_volume(id).unwrap() - machined.solid_volume(id).unwrap()).abs();
             largest_volume_error = largest_volume_error.max(error);
             assert!(error < 1e-9, "{id} at {angle}°: {error}");
@@ -72,7 +76,12 @@ fn cnc_examples() {
         ),
     ] {
         let doc = crate::project_files::decode(bytes).unwrap();
-        assert_eq!(doc.model.objects.len(), n);
+        let boards = doc
+            .model
+            .objects
+            .keys()
+            .filter(|&&id| doc.model.is_board_object(id));
+        assert_eq!(boards.count(), n);
         assert_eq!(doc.model.connections.len(), 8);
         let j = job(&doc.model);
         assert_eq!(j.joints.len(), 8);

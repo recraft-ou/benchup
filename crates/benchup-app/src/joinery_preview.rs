@@ -284,7 +284,14 @@ mod tests {
                 .unwrap();
         let mut app = BenchUpApp::with_document(doc, None, true);
         let ctx = egui::Context::default();
-        let id = *app.doc.model.connections.keys().next().unwrap();
+        // Exercise the asynchronous project preview with a joint spanning groups.
+        let model = &app.doc.model;
+        let id = *model
+            .connections
+            .iter()
+            .find(|(_, c)| model.parent(c.members[0]) != model.parent(c.members[1]))
+            .unwrap()
+            .0;
         assert!(app.open_saved_joint(id, &ctx));
         app.set_tool(Tool::Orbit);
         let stock = app.doc.model.clone();

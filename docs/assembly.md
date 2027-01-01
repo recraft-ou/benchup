@@ -15,7 +15,9 @@ Use **Hardware** and **Drilling** above the viewport to switch between the model
 
 ## Open a lid vertically
 
-Open **Box with lid**, press **4** and choose **+** beside **Assemblies**, then **Lift a lid**. In your own project, select a horizontal board first.
+Open **Box with lid** and press **4**. The starter includes two rear hinges. Choose **Interact** and click the lid to open it to 90°. The minimum box width is 84 mm to fit both hinges. Drilling is off so you can resize the box first. To add the holes, select the hinges, choose **Edit**, enable **Create linked holes in Shaping** and choose **Apply**.
+
+To fit a new lid in your own project, select a horizontal board and choose **+** beside **Assemblies**, then **Lift a lid**.
 
 1. In **Model**, choose a hinge.
 2. In **Parts**, check the lid and select the fixed panel directly below the desired hinge edge. Hover over a wall or its card to identify it. Selecting the back panel lifts the front of the lid.
