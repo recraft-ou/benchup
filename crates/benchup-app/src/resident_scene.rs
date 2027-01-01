@@ -474,16 +474,21 @@ pub(crate) fn edited_geometry(
 }
 
 // Holes and routed profiles can have thousands of visible edges on a
-// relatively small number of faces. Count the evaluated mesh in both cases.
-pub(crate) fn dense_scene(model: &Model) -> bool {
-    model.faces.len() >= 1024 || model.edges.len() >= 2048
+// relatively small number of faces. On software adapters the additional
+// visibility pass costs more than clipping those edges on the CPU, so keep
+// the original face threshold there.
+pub(crate) fn dense_scene(model: &Model, software_adapter: bool) -> bool {
+    model.faces.len() >= 1024 || (!software_adapter && model.edges.len() >= 2048)
 }
 
-pub(crate) fn supported(key: &SceneKey, model: &Model, faces: &FaceCache) -> bool {
-    supported_capture(key, model, faces, false)
+#[cfg(test)]
+fn supported(key: &SceneKey, model: &Model, faces: &FaceCache) -> bool {
+    supported_capture(key, model, faces, false, false)
 }
 
-pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache, paper: bool) -> bool {
+pub(crate) fn supported_capture(
+    key: &SceneKey, model: &Model, faces: &FaceCache, paper: bool, software_adapter: bool,
+) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         thread_local! {
@@ -499,7 +504,7 @@ pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache
     // A pull changes the model on every pointer move. Even medium-sized
     // assemblies benefit from retaining the stationary geometry in this case.
     let pulling = key.tool == benchup_core::Tool::PushPull && !paper;
-    (dense_scene(model) || (pulling && model.faces.len() >= 128))
+    (dense_scene(model, software_adapter) || (pulling && model.faces.len() >= 128))
         && faces.max_edge_faces <= 4
         && (matches!(d.face_style, benchup_core::FaceStyle::Materials | benchup_core::FaceStyle::Shaded)
             || (paper && d.face_style == benchup_core::FaceStyle::HiddenLine && !d.shadows))
@@ -1952,7 +1957,8 @@ mod tests {
         let mut key = key();
         key.display.hidden_geometry = true;
         key.display.hidden_objects = true;
-        assert!(!supported_capture(&key, &model, &faces, true));
+        assert!(!supported_capture(&key, &model, &faces, true, false));
+        assert!(!supported_capture(&key, &model, &faces, false, true));
         let paint = |key: &SceneKey, cache: &mut SceneCache| {
             assert!(supported(key, &model, &faces));
             let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
