@@ -192,7 +192,7 @@ impl BenchUpApp {
         let size_mm = self.doc.model.bounds().map(|(lo, hi)| (hi - lo).to_array().map(|v| (v * 1000.).round() as u64));
         let entry = RecentProject {
             preview, last_used: Some(sharing::now_timestamp()), size_mm,
-            parts: Some(self.doc.model.objects.len()), name: self.doc.name.clone(), path, server, browser_file, browser_identity };
+            parts: Some(self.outliner_part_count()), name: self.doc.name.clone(), path, server, browser_file, browser_identity };
         self.project.recent.retain(|old| !entry.same_identity(old));
         self.project.recent.insert(0, entry);
         self.project.recent.truncate(10);
@@ -467,7 +467,8 @@ impl BenchUpApp {
     }
 
     pub(super) fn cut_report_selection(&self) -> bool {
-        !self.cut_scope().is_empty() && self.project.cutting_plan_selection_preference.unwrap_or(true)
+        // Restoring a highlighted part on re-entry must not silently filter the report.
+        self.project.cutting_plan_selection_preference == Some(true) && !self.cut_scope().is_empty()
     }
 
     #[allow(dead_code, reason = "Retained after removing its Tools menu entry")]
@@ -520,6 +521,7 @@ impl BenchUpApp {
                 pdf_export::Request::CutReport {
                     report, name: self.doc.name.clone(), model: self.document_model.shared(),
                     selected, layout: self.project.cutting_plan_layout, units: self.doc.display.units,
+                    stock_units: self.general_settings.stock.stock_units(),
                 }
             }
         };

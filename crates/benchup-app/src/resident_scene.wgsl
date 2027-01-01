@@ -28,6 +28,7 @@ struct Camera {
     volume_high: vec4<f32>,
     joint_colors: array<vec4<f32>, 2>,
     explosion: vec4<f32>,
+    assembly_pose: mat4x4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var interaction_states: texture_2d<u32>;
@@ -69,7 +70,18 @@ fn preview_factors(state: u32) -> vec3<f32> {
     return select(vec3<f32>(1.0), camera.scale_factors.xyz,
         camera.scale_pivot.w > 0.0 && (state&1u)!=0u);
 }
+fn moving_part(state: u32) -> bool {
+    return (camera.interaction.w & 64u) != 0u && (state & 256u) != 0u;
+}
+fn hidden_part(state: u32) -> bool {
+    return moving_part(state) && (camera.interaction.w & 128u) != 0u;
+}
+fn preview_vector(v: vec3<f32>, state: u32) -> vec3<f32> {
+    if moving_part(state) { return (camera.assembly_pose * vec4<f32>(v, 0.0)).xyz; }
+    return v;
+}
 fn preview_point(point: vec3<f32>, state: u32, owner: u32) -> vec3<f32> {
+    if moving_part(state) { return (camera.assembly_pose * vec4<f32>(point, 1.0)).xyz; }
     if camera.explosion.x != 0.0 && owner != 0u {
         let start = u32(camera.explosion.y) + owner * 3u;
         let bits = vec3<u32>(slot_state(start), slot_state(start + 1u), slot_state(start + 2u));
@@ -126,7 +138,7 @@ fn surface_vertex(position: vec3<f32>, normal: vec3<f32>, anchor: vec3<f32>, col
     let state=interaction_state(interaction);
     let solid_hover = solid_sidebar_hover(state);
     let factors=preview_factors(state);
-    var n = normalize(normal / factors);
+    var n = normalize(preview_vector(normal / factors, state));
     let toward_eye = view_toward_eye(preview_point(anchor,state,interaction.x));
     if dot(n, toward_eye) < 0.0 { n = -n; }
     var material=color;
@@ -168,7 +180,7 @@ fn surface_vertex(position: vec3<f32>, normal: vec3<f32>, anchor: vec3<f32>, col
     var output: FaceOutput;
     output.position = camera.matrix * vec4<f32>(preview_point(position,state,interaction.x),1.0);
     output.world = preview_point(position,state,interaction.x);
-    if ((state&64u)!=0u && (camera.interaction.w&4u)==0u)
+    if hidden_part(state) || ((state&64u)!=0u && (camera.interaction.w&4u)==0u)
         || (camera.interaction.y!=0u && (state&4u)==0u && !solid_hover) {
         output.position=vec4<f32>(2.0,2.0,2.0,1.0);
     }
@@ -203,7 +215,7 @@ fn shadow_vertex(@location(0) position: vec3<f32>, @location(4) face_id: u32,
     var output: Output;
     let state=interaction_state(interaction);
     output.position = camera.shadow_matrix * vec4<f32>(preview_point(position,state,interaction.x),1.0);
-    if (slot_state(interaction.y)&64u)!=0u && (camera.interaction.w&4u)==0u {
+    if hidden_part(state) || ((slot_state(interaction.y)&64u)!=0u && (camera.interaction.w&4u)==0u) {
         output.position=vec4<f32>(2.0,2.0,2.0,1.0);
     }
     output.faces = vec4<u32>(face_id,0u,0u,0u);
@@ -240,6 +252,10 @@ fn shadow_coverage(input: FaceOutput) -> f32 {
         }
     }
     return covered / max(weight,0.0001);
+}
+@fragment
+fn x_ray_color(input: FaceOutput) -> @location(0) vec4<f32> {
+    return target_color(input.color) * 0.18;
 }
 @fragment
 fn face_color(input: FaceOutput) -> @location(0) vec4<f32> {
@@ -317,20 +333,25 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     // -2 marks an original routed path. Only its own explicit selection or
     // direct hover can reveal it; selecting the containing object cannot.
     if width == -2.0 && (slot_state(interaction.y)&1u)==0u && camera.interaction.x!=interaction.y {return output;}
-    if (state&64u)!=0u && (camera.interaction.w&4u)==0u {return output;}
-    // Annotation and hidden selection strokes are independent of the Edges option.
-    if width>=0.0 && camera.interaction.z==0u && camera.interaction.y==0u && !stroke_active {return output;}
+    if hidden_part(state) || ((state&64u)!=0u && (camera.interaction.w&4u)==0u) {return output;}
     let factors=preview_factors(state);
     let transformed_a=preview_point(world_a,state,interaction.x);
-    if silhouette_only != 0u {
-        if faces.x == 0u { return output; }
-        if faces.y != 0u {
-            let toward_eye = view_toward_eye(transformed_a);
-            let first_front = dot(normal0 / factors, toward_eye) > 0.0;
-            let second_front = dot(normal1 / factors, toward_eye) > 0.0;
-            if first_front == second_front { return output; }
-        }
+    let n0 = preview_vector(normal0 / factors, state);
+    let n1 = preview_vector(normal1 / factors, state);
+    let n2 = preview_vector(normal2 / factors, state);
+    let n3 = preview_vector(normal3 / factors, state);
+    var profile = false;
+    if silhouette_only != 0u || (camera.viewport.w > 0.0 && width >= 0.0) {
+        let toward_eye = view_toward_eye(transformed_a);
+        let first_front = dot(n0, toward_eye) > 0.0;
+        let silhouette = faces.y == 0u || first_front != (dot(n1, toward_eye) > 0.0)
+            || (faces.z != 0u && first_front != (dot(n2, toward_eye) > 0.0))
+            || (faces.w != 0u && first_front != (dot(n3, toward_eye) > 0.0));
+        if silhouette_only != 0u && (faces.x == 0u || !silhouette) { return output; }
+        profile = silhouette && camera.viewport.w > 0.0;
     }
+    // Profiles, annotations and hidden selection strokes are independent of Edges.
+    if width>=0.0 && camera.interaction.z==0u && camera.interaction.y==0u && !stroke_active && !profile {return output;}
     var a = camera.matrix * vec4<f32>(transformed_a,1.0);
     var b = camera.matrix * vec4<f32>(preview_point(world_b,state,interaction.x),1.0);
     // Linear dimension ticks stay the same size in logical pixels at any
@@ -352,7 +373,8 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     if dot(screen_delta,screen_delta) < 0.01 { return output; }
     let normal = normalize(vec2<f32>(-screen_delta.y,screen_delta.x));
     let fringe = (abs(normal.x) + abs(normal.y)) / camera.viewport.z;
-    let normal_width = select(abs(width), 1.1, role.a > 0.0 && width >= 0.0);
+    let profile_width = select(abs(width), camera.viewport.w, profile && !stroke_active);
+    let normal_width = select(profile_width, 1.1, role.a > 0.0 && width >= 0.0);
     let base_width=select(select(normal_width,max(3.0,normal_width + 1.0),stroke_active),1.0,outside && !wireframe);
     let stroke_width=select(base_width,select(select(2.25,3.0,pointed),3.5,focused),review);
     let radius = (stroke_width + fringe) * 0.5;
@@ -368,10 +390,10 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     // coordinates and cancel perspective interpolation in hidden_center instead.
     output.center = clip.xyz;
     let offset = normal * radius * selector.y * vec2<f32>(2.0,-2.0) / camera.viewport.xy;
-    let first = face_depth_offset(transformed_a,normal0/factors,inward0*factors,clip,offset,faces.x);
-    let second = face_depth_offset(transformed_a,normal1/factors,inward1*factors,clip,offset,faces.y);
-    let third = face_depth_offset(transformed_a,normal2/factors,inward2*factors,clip,offset,faces.z);
-    let fourth = face_depth_offset(transformed_a,normal3/factors,inward3*factors,clip,offset,faces.w);
+    let first = face_depth_offset(transformed_a,n0,preview_vector(inward0*factors,state),clip,offset,faces.x);
+    let second = face_depth_offset(transformed_a,n1,preview_vector(inward1*factors,state),clip,offset,faces.y);
+    let third = face_depth_offset(transformed_a,n2,preview_vector(inward2*factors,state),clip,offset,faces.z);
+    let fourth = face_depth_offset(transformed_a,n3,preview_vector(inward3*factors,state),clip,offset,faces.w);
     // Keep each half of the stroke at least as near as the centerline.
     // Receding incident planes can otherwise push ink behind visible geometry.
     let depth_offset = min(min(first, second), min(third, fourth));

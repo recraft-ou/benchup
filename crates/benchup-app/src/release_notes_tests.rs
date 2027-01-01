@@ -63,6 +63,81 @@ fn help_release_notes_navigates_boundaries_and_picker_and_reopens_on_latest() {
     text_position(&output, releases[0]["title"].as_str().unwrap());
 }
 
+// Show the dialog for a frame without the canvas. egui raises newly visible
+// areas within their layer when the viewport appears on the next frame.
+fn reveal_viewport_behind_dialog(h: &mut Harness) -> egui::FullOutput {
+    let section = h.app.main_section;
+    h.app.main_section = MainSection::Estimate;
+    h.frame_events(vec![]);
+    h.app.main_section = section;
+    h.frame_events(vec![]);
+    h.frame_events(vec![])
+}
+
+#[test]
+fn release_notes_stays_above_viewport_controls_that_appear_after_it() {
+    let mut h = Harness::new();
+    h.app.set_tool(Tool::Orbit);
+    h.app.release_notes.open_if_unread();
+    let output = reveal_viewport_behind_dialog(&mut h);
+    let front = text_position_in(&output, "Front", h.app.viewport);
+    let focus = text_position_in(&output, tr!("orbit.set_focus"), h.app.viewport);
+    let x_ray = text_position_in(&output, "X-Ray", h.app.viewport);
+    let camera = h.app.doc.camera.clone();
+    let modal = h.ctx.memory(|m| m.top_modal_layer()).unwrap();
+    for pos in [front, focus, x_ray] {
+        assert_eq!(h.ctx.layer_id_at(pos), Some(modal));
+        h.click(pos);
+    }
+    assert_eq!(h.app.doc.camera, camera);
+    assert!(!h.app.setting_orbit_focus);
+    assert!(!h.app.doc.display.x_ray);
+
+    h.click(text_position(
+        &output,
+        &format!("v{}", env!("CARGO_PKG_VERSION")),
+    ));
+    h.frame_events(vec![]);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key(Key::Escape);
+    assert!(h.app.release_notes.open);
+    h.key(Key::Escape);
+    assert!(!h.app.release_notes.open);
+
+    h.click(focus);
+    assert!(h.app.setting_orbit_focus);
+    h.click(x_ray);
+    assert!(h.app.doc.display.x_ray);
+    h.click(front);
+    assert_eq!(
+        h.app.doc.camera.standard_view(),
+        Some(benchup_core::StandardView::Front)
+    );
+}
+
+#[test]
+fn shared_modal_backdrop_blocks_camera_controls_across_viewports() {
+    for section in [
+        MainSection::Design,
+        MainSection::Joinery,
+        MainSection::Shaping,
+        MainSection::Assembly,
+    ] {
+        let mut h = Harness::new();
+        if section == MainSection::Design {
+            ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
+            h.app.open_design_checks();
+        } else {
+            h.app.switch_main_section(section, &h.ctx);
+        }
+        h.app.about = true;
+        let output = reveal_viewport_behind_dialog(&mut h);
+        let front = text_position_in(&output, "Front", h.app.viewport);
+        let modal = h.ctx.memory(|m| m.top_modal_layer()).unwrap();
+        assert_eq!(h.ctx.layer_id_at(front), Some(modal), "{section:?}");
+    }
+}
+
 #[test]
 fn outside_click_keeps_modal_open_without_editing_the_model() {
     for outside in [

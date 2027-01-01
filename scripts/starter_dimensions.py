@@ -29,6 +29,69 @@ MODELS = {
 }
 
 
+# Keep the boards as independent stock and joinery targets. Only their
+# Outliner parents change. Single boards stay directly accessible.
+GROUPS = {
+    "birdhouse": {"Walls": ["Back", "Side", "Front"]},
+    "box": {"Walls": ["Side", "End"]},
+    "side-table": {
+        "Legs": ["Leg"], "Aprons": ["Apron"], "Stretchers": ["Shelf stretcher"],
+    },
+    "bookshelf": {
+        "Sides": ["Side"], "Base": ["Bottom", "Plinth"], "Shelves": ["Shelf"],
+    },
+    "wine-rack": {
+        "Sides": ["Side panel"], "Neck cradles": ["Neck cradle"],
+        "Bottle cradles": ["Bottle cradle"],
+    },
+    "step-stool": {
+        "Sides": ["Upper side", "Base side"], "Rails": ["Cross rail", "Rear rail"],
+        "Treads": ["Upper tread", "Lower tread"],
+    },
+    "tool-tote": {
+        "Walls": ["End panel", "Side panel"], "Handle": ["Handle support", "Grip"],
+        "Dividers": ["Long divider", "Short divider"],
+    },
+    "coat-rack": {
+        "Brackets": ["Shelf bracket"], "Hooks": ["Peg", "Peg tip"],
+    },
+    "workbench": {
+        "Legs": ["Leg"], "Rails": ["Rail"], "Stretchers": ["Stretcher"],
+    },
+    "armchair": {
+        "Legs": ["Front leg", "Back post"], "Seat frame": ["Seat rail", "Side rail"],
+        "Armrests": ["Armrest"], "Seat slats": ["Seat slat"], "Backrest": ["Back slat"],
+    },
+    "trellis-planter": {
+        "Posts": ["Trellis post", "Corner post"], "Long panels": ["Long panel"],
+        "End panels": ["End panel"], "Bottom cleats": ["Bottom cleat"],
+        "Floor slats": ["Floor slat"], "Trellis rails": ["Trellis rail"],
+        "Trellis uprights": ["Trellis upright"],
+    },
+    "bed-frame": {
+        "Posts": ["Head post", "Foot post"], "Rails": ["Side rail", "End rail"],
+        "Headboard": ["Headboard panel"], "Slat supports": ["Slat support"],
+        "Center support": ["Center beam", "Center leg"], "Bed slats": ["Bed slat"],
+    },
+}
+
+
+def group_boards(model, m):
+    objects = m["objects"]
+    assigned = set()
+    for name, parts in GROUPS[model].items():
+        ids = sorted(o["id"] for o in objects.values() if o["name"] in parts)
+        assert len(ids) > 1 and assigned.isdisjoint(ids), (model, name)
+        assigned.update(ids)
+        # Re-baking a starter should preserve existing group IDs.
+        group = next((o for o in objects.values() if o["name"] == name), None)
+        if group is None:
+            m["next_id"] += 1
+            key = m["next_id"]
+            group = objects[str(key)] = {"id": key, "name": name, "kind": "Group"}
+        group["entities"] = ids
+
+
 def motion(model, part, index, size, lo, point):
     """Return X, Y and Z weights. Coordinates are in mm."""
     x, y, z = point
@@ -105,7 +168,9 @@ def bake(model, handles, minimum):
     edges = {int(k): (v["a"], v["b"]) for k, v in m["edges"].items()}
     parts = collections.defaultdict(list)
     for obj in sorted(m["objects"].values(), key=lambda o: o["id"]):
-        parts[obj["name"]].append([e for e in obj["entities"] if e in edges])
+        board = [e for e in obj["entities"] if e in edges]
+        if board:
+            parts[obj["name"]].append(board)
 
     def ids(board):
         return sorted({v for e in board for v in edges[e]})
@@ -167,6 +232,7 @@ def bake(model, handles, minimum):
             "minimum": minimum[axis] / 1000,
             "moves": list(moves[axis].items()),
         }}
+    group_boards(model, m)
     m["constraints"] = rules
     m["length_variables"] = lengths
     path.write_bytes(gzip.compress(json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode(), mtime=0))

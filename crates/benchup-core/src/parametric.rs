@@ -104,6 +104,75 @@ impl Model {
         }
     }
 
+    /// An overall dimension can drive both a mirrored part and stationary
+    /// parts. Keep the measured span and make future resizes move each part
+    /// in its own direction. Other constraints still validate the final edit.
+    pub(crate) fn reflect_partial_dimensions(
+        &mut self,
+        selected: &BTreeSet<u64>,
+        axis: crate::Axis,
+    ) {
+        let normal = axis.vector();
+        let reflection = DMat3::from_diagonal(DVec3::ONE - 2. * normal);
+        for constraint in self.constraints.values_mut() {
+            let Constraint::Overall {
+                axis: measurement,
+                frame,
+                limits,
+                moves,
+                ..
+            } = constraint
+            else {
+                continue;
+            };
+            if limits.iter().all(|id| selected.contains(id))
+                && moves
+                    .iter()
+                    .all(|(_, ids)| ids.iter().all(|id| selected.contains(id)))
+            {
+                // transform_assembly_axes already carried the whole assembly.
+                continue;
+            }
+            // A stationary endpoint on the mirror plane is its own reflection.
+            let local_normal = frame.transpose() * normal;
+            let carry = local_normal[*measurement].abs() > EPS
+                && limits.iter().any(|id| selected.contains(id))
+                && limits.iter().all(|id| {
+                    selected.contains(id) || self.vertices[id].position.dot(normal).abs() <= EPS
+                });
+            if !carry
+                && !moves.iter().any(|(delta, ids)| {
+                    delta.dot(local_normal).abs() > EPS
+                        && ids.iter().any(|id| selected.contains(id))
+                })
+            {
+                continue;
+            }
+            if carry {
+                *frame = reflection * *frame;
+            }
+            let mut groups: Vec<(DVec3, Vec<u64>)> = Vec::new();
+            for (direction, ids) in std::mem::take(moves) {
+                let reflected = direction - 2. * local_normal * local_normal.dot(direction);
+                for id in ids {
+                    // If the frame was reflected, compensate the stationary
+                    // vertices instead of reflecting selected vertices twice.
+                    let delta = if selected.contains(&id) != carry {
+                        reflected
+                    } else {
+                        direction
+                    };
+                    if let Some((_, group)) = groups.iter_mut().find(|(v, _)| *v == delta) {
+                        group.push(id);
+                    } else {
+                        groups.push((delta, vec![id]));
+                    }
+                }
+            }
+            *moves = groups;
+        }
+    }
+
     /// The thickness edge on the bottom board defines the spacing axis.
     /// Orient it toward the top board regardless of the edge winding.
     pub fn shelf_axis(&self, edges: &[u64]) -> Option<DVec3> {

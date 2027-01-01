@@ -4,7 +4,7 @@ use benchup_core::tr;
 use std::{cmp::Reverse, collections::BTreeMap};
 
 /// Factory edges exist only on sheet goods, so narrower stock (dimensional lumber) is never trimmed.
-const SHEET_MIN_MM: f64 = 600.;
+pub(crate) const SHEET_MIN_MM: f64 = 600.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

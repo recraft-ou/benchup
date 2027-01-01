@@ -96,6 +96,7 @@ pub(in crate::app) struct OutlinerCache {
     paint: std::collections::BTreeMap<u64, OutlinerPaint>,
     materials: BTreeMap<u64, PartMaterial>,
     part_counts: BTreeMap<u64, usize>,
+    total_parts: std::cell::Cell<Option<(u64, usize)>>,
     measurements_revision: Option<u64>,
     measurements: BTreeMap<u64, Option<PartSize>>,
     matching_parts_revision: Option<u64>,
@@ -604,6 +605,13 @@ enum PartGroup {
 }
 
 impl PartGroup {
+    fn count(&self, ids: &[u64], part_counts: &BTreeMap<u64, usize>) -> usize {
+        match self {
+            Self::Shape(PartShape::Assembly) => ids.len(),
+            _ => ids.iter().map(|id| part_counts[id]).sum(),
+        }
+    }
+
     fn label(&self) -> &str {
         match self {
             Self::Shape(shape) => shape.label(),
@@ -724,16 +732,18 @@ fn part_groups(
     groups
 }
 
+// An assembly contributes its leaf parts once, regardless of nesting depth.
 fn nested_part_counts(model: &Model, roots: &BTreeSet<u64>) -> BTreeMap<u64, usize> {
     fn visit(model: &Model, id: u64, counts: &mut BTreeMap<u64, usize>) -> usize {
         let Some(part) = model.objects.get(&id) else {
             return 0;
         };
-        let count = 1 + part
+        let count = part
             .entities
             .iter()
             .map(|&child| visit(model, child, counts))
-            .sum::<usize>();
+            .sum::<usize>()
+            .max(1);
         counts.insert(id, count);
         count
     }
@@ -1622,7 +1632,7 @@ impl Outliner<'_> {
         let show_headings = show_group_headings(self.grouping, parent, groups.len());
         for (group, ids) in groups {
             if show_headings {
-                let count = ids.iter().map(|id| self.part_counts[id]).sum();
+                let count = group.count(&ids, self.part_counts);
                 let key = group.section_key(parent, &ids);
                 if !self.group_heading(ui, &group, &ids, count, key, right_edge) {
                     continue;
@@ -1849,9 +1859,34 @@ mod tests {
         let (app, group, component, edge) = nested_model();
         let model = &app.doc.model;
         let counts = nested_part_counts(model, &model.root_entities());
-        assert_eq!(counts[&group], 2);
+        assert_eq!(app.outliner_part_count(), 1);
+        assert_eq!(counts[&group], 1);
         assert_eq!(counts[&component], 1);
         assert!(!counts.contains_key(&edge));
+    }
+
+    #[test]
+    fn armchair_counts_boards_and_assemblies_separately() {
+        let doc =
+            crate::project_files::decode(include_bytes!("../../../assets/start/armchair.bup"))
+                .unwrap();
+        let mut app = BenchUpApp::with_document(doc, None, true);
+        assert_eq!(app.outliner_part_count(), 19);
+        let revision = app.document_revision(&egui::Context::default());
+        app.outliner_cache.update(&app.doc.model, revision, "Seat");
+        assert_eq!(app.outliner_part_count(), 19);
+        let ids: Vec<_> = app.doc.model.root_entities().into_iter().collect();
+        let counts = &app.outliner_cache.part_counts;
+        assert_eq!(PartGroup::Shape(PartShape::Assembly).count(&ids, counts), 5);
+        assert_eq!(PartGroup::Untagged.count(&ids, counts), 19);
+        app.selected = ids.into_iter().collect();
+        assert_eq!(app.selected_joint_ids().len(), 16);
+        let ctx = egui::Context::default();
+        app.doc.model.erase(&app.selected);
+        app.changed(&ctx);
+        assert_eq!(app.outliner_part_count(), 0);
+        app.document_revision(&ctx);
+        assert_eq!(app.outliner_part_count(), 0);
     }
 
     #[test]
@@ -3158,6 +3193,28 @@ fn assignment_choices<T: Copy + Ord>(
 }
 
 impl BenchUpApp {
+    pub(in crate::app) fn outliner_part_count(&self) -> usize {
+        // A collapsed panel still draws its header without laying out the tree.
+        let cached = &self.outliner_cache.total_parts;
+        let revision = self.document_model.revision();
+        if !self.document_model_dirty
+            && let Some((stamp, count)) = cached.get()
+            && stamp == revision
+        {
+            return count;
+        }
+        let model = &self.doc.model;
+        let count = model
+            .objects
+            .values()
+            .filter(|o| !has_nested_parts(model, o))
+            .count();
+        if !self.document_model_dirty {
+            cached.set(Some((revision, count)));
+        }
+        count
+    }
+
     pub(super) fn parts_header_controls(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let mut toggle = Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 30.));
         if self.main_section == MainSection::Design {

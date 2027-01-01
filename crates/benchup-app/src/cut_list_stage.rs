@@ -125,7 +125,7 @@ struct Sections<'a> {
 impl SectionContents<CutListSection> for Sections<'_> {
     fn sidebar_list(&self, section: CutListSection) -> Option<sidebar::SidebarList<Self>> {
         (section == CutListSection::Parts).then(|| sidebar::SidebarList::new(
-            section, self.app.doc.model.objects.len(), |host: &mut Self| host.app.parts_search_input(),
+            section, self.app.outliner_part_count(), |host: &mut Self| host.app.parts_search_input(),
         ))
     }
 

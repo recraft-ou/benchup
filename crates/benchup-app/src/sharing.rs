@@ -405,7 +405,9 @@ impl BenchUpApp {
         self.prune_inspector_hidden_selections();
         let kept = self.doc.section_selections.get(self.main_section.selection_key())
             .map(|saved| &saved.hidden_in_inspector);
-        let restorable = |id: &u64| Self::selection_can_restore(&self.doc.model, *id, kept);
+        let restorable = |id: &u64| {
+            Self::selection_can_restore(&self.doc.model, *id, kept, Some(self.main_section))
+        };
         self.sharing.desired.retain(restorable);
         self.sharing.confirmed.retain(restorable);
         self.selected = self.sharing.desired.clone();

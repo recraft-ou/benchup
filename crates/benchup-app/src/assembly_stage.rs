@@ -302,7 +302,7 @@ pub(super) struct State {
     draft: Fitting,
     scene: Option<Scene>,
     surfaces: Option<Arc<surface_appearance::Catalog>>,
-    references: Box<renderer::SceneCache>,
+    boards: Box<BoardView>,
     position: f64,
     playing: bool,
     lid_saved: bool,
@@ -313,7 +313,6 @@ pub(super) struct State {
     position_release: Option<Pos2>,
     placement_drag: Option<viewport::PlacementDrag>,
     pivot: Option<DVec3>,
-    pub(super) frame_model: bool,
     contacts: BTreeSet<u64>,
     dialog: Option<Dialog>,
     catalog_edit: Option<controls::catalog::Edit>,
@@ -321,6 +320,14 @@ pub(super) struct State {
     picker: Option<controls::panels::Picker>,
     error: Option<&'static str>,
 }
+#[derive(Default)]
+struct BoardView {
+    snapshot: renderer::ModelSnapshot,
+    faces: renderer::FaceCache,
+    entities: renderer::EntityCache,
+    cache: renderer::SceneCache,
+}
+
 struct Scene {
     source: Fitting,
     parent_motion: Option<Fitting>,
@@ -480,7 +487,7 @@ impl Scene {
         model: &Model,
         active: Option<u64>,
         draft: &Fitting,
-        surfaces: Option<&surface_appearance::Catalog>,
+        faces: Option<&renderer::FaceCache>,
         preview: bool,
     ) -> Self {
         let moving = stock.expand_entities(&BTreeSet::from([draft.part]));
@@ -576,7 +583,11 @@ impl Scene {
             let stop = stop.map_or(motion.limit, |(v, _)| v.min(motion.limit));
             path = Self::travel_path(motion, b, stop);
         }
-        let gpu = cnc_view::Assembly::build_with_surfaces(model, &parts, &path, surfaces);
+        let gpu = match faces {
+            Some(faces) => cnc_view::Assembly::hardware(model, &parts, &path, faces),
+            // Standalone clearance checks do not have a viewport cache.
+            None => cnc_view::Assembly::build(model, &parts, &path),
+        };
         // Fit and clip the full sweep once, including the moving hardware.
         // Changing the angle should never move the camera or rescan the model.
         let mut travel_bounds = gpu.posed_bounds(DMat4::IDENTITY, None, false);
@@ -1129,7 +1140,6 @@ impl BenchUpApp {
                 .is_none_or(|old| !Arc::ptr_eq(old, &catalog))
             {
                 self.assembly.surfaces = Some(catalog);
-                self.assembly.scene = None;
             }
             self.assembly
                 .refresh(&self.doc.model, &mut self.joinery_geometry);
@@ -1188,12 +1198,16 @@ impl State {
             let shown = shown.clone();
             let finished =
                 Self::finished_boards(model, geometry, &mut self.clean, self.active, preview);
+            let boards = &mut self.boards;
+            let revision = boards.snapshot.update_scene(finished);
+            boards.faces.update_for_revision(finished, revision);
+            boards.entities.update_for_revision(finished, revision);
             self.scene = Some(Scene::new(
                 model,
                 finished,
                 self.active,
                 &shown,
-                self.surfaces.as_deref(),
+                Some(&boards.faces),
                 preview,
             ));
             self.position = self.position.min(self.end());

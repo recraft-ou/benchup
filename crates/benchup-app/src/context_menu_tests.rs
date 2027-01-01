@@ -33,6 +33,36 @@ fn assignment_at(h: &mut Harness, point: Pos2, submenu: &str) -> egui::FullOutpu
 }
 
 #[test]
+fn quick_flip_menu_mirrors_selected_parts_together_and_respects_locks() {
+    let mut h = Harness::with_outliner();
+    let a = object(&mut h, "Group", false, DVec3::ZERO);
+    let b = object(&mut h, "Component", true, DVec3::Y * 3.);
+    let other = object(&mut h, "Other", false, DVec3::Y * 8.);
+    let selected = BTreeSet::from([a, b]);
+    h.app.selected = selected.clone();
+    let before = h.app.doc.model.clone();
+    let menu = part_submenu(&mut h, "Group", "Flip");
+    h.click(flip_row(&menu, "World axes", "Y axis"));
+    assert_eq!(h.app.selected, selected);
+    assert_eq!(h.app.doc.history.undo_label(), Some("Flip Y"));
+    assert_eq!(h.app.doc.model.objects[&b].kind, before.objects[&b].kind);
+    for (part, y) in [(a, 0.), (b, -3.), (other, 8.)] {
+        let center = h.app.doc.model.selection_center(&BTreeSet::from([part])).unwrap();
+        assert_eq!(center, DVec3::new(1., y, 0.));
+    }
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
+
+    h.app.doc.model.locked.insert(b);
+    h.app.selected = selected;
+    let locked = h.app.doc.model.clone();
+    let menu = part_submenu(&mut h, "Group", "Flip");
+    h.click(flip_row(&menu, "Object axes", "X axis"));
+    assert_eq!(h.app.doc.model, locked);
+    assert_eq!(h.app.doc.history.undo_label(), None);
+}
+
+#[test]
 fn outliner_tag_submenu_swaps_and_clears_the_selection_in_one_edit() {
     let mut h = Harness::with_outliner();
     let a = object(&mut h, "First", false, DVec3::ZERO);

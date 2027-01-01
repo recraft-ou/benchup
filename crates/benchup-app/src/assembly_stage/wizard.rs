@@ -874,7 +874,7 @@ impl BenchUpApp {
             } else if let Err(error) = w.f.layout(m) {
                 w.error = Some(error);
             } else if w.f.lid
-                && Scene::new(m, finished, w.owner, &w.f, a.surfaces.as_deref(), true)
+                && Scene::new(m, finished, w.owner, &w.f, None, true)
                     .stop
                     .is_some_and(|(angle, _)| angle < w.f.limit)
             {

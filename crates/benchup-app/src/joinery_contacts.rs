@@ -76,7 +76,7 @@ impl BenchUpApp {
                 .objects
                 .iter()
                 .filter(|(id, p)| {
-                    model.entity_in_context(**id) == Some(**id)
+                    model.connection_member_in_context(**id)
                         && !model.is_hidden(**id)
                         && !p
                             .entities
@@ -275,7 +275,7 @@ impl BenchUpApp {
                     || !c
                         .members
                         .iter()
-                        .all(|&m| model.entity_in_context(m) == Some(m) && !model.is_hidden(m))
+                        .all(|&m| model.connection_member_in_context(m) && !model.is_hidden(m))
                     || model.selection_protected(&c.members.into_iter().collect())
                 {
                     continue;

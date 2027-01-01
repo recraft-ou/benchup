@@ -1343,3 +1343,135 @@ fn resize_grid_preserves_an_oblique_exit_after_rotation() {
         assert!((removed - area * 0.025).abs() < 1e-10);
     }
 }
+
+#[test]
+fn flip_object_axes_preserves_rotated_component_frames_and_mirrors_each_center_atomically() {
+    use crate::modeling::FlipDirection;
+    let mut model = box_model(DVec3::ZERO, DVec3::new(4., 2., 1.));
+    let original = model
+        .make_object(&model.root_entities(), true, "Panel")
+        .unwrap();
+    let copy = model.copy_entities(&BTreeSet::from([original]));
+    let peer = *model.paste_entities(&copy, DVec3::X * 8.).first().unwrap();
+    model
+        .rotate_selection(&BTreeSet::from([peer]), DVec3::X * 8., DVec3::Z, 37.)
+        .unwrap();
+    let selected = BTreeSet::from([original, peer]);
+    let direction = FlipDirection::Object(Axis::X);
+    let before = model.clone();
+    let targets = model.flip_targets(&selected, direction).unwrap();
+    assert_eq!(targets.len(), 2);
+    model.flip_in_direction(&selected, direction).unwrap();
+    for target in targets {
+        let id = *target.entities.first().unwrap();
+        let frame = before.objects[&id].transform.unwrap_or_default();
+        let normal = frame.basis.x_axis;
+        let center = before.selection_center(&target.entities).unwrap();
+        for corner in target.corners(0.) {
+            assert!((corner - center).dot(normal).abs() < 1e-9);
+        }
+        for vertex in before.selection_vertices(&target.entities) {
+            let p = before.vertices[&vertex].position;
+            let expected = p - 2. * normal * normal.dot(p - center);
+            assert!(model.vertices[&vertex].position.abs_diff_eq(expected, 1e-9));
+            assert!(target.mirror(p).abs_diff_eq(expected, 1e-9));
+        }
+        let result = model.objects[&id].transform.unwrap();
+        assert!(result.basis.abs_diff_eq(frame.basis, 1e-9));
+        assert_eq!(result.axes, DVec3::new(-1., 1., 1.));
+        assert_eq!(model.objects[&id].kind, before.objects[&id].kind);
+    }
+    model.validate().unwrap();
+    model.flip_in_direction(&selected, direction).unwrap();
+    for vertex in before.selection_vertices(&selected) {
+        assert!(
+            model.vertices[&vertex]
+                .position
+                .abs_diff_eq(before.vertices[&vertex].position, 1e-9)
+        );
+    }
+    model.locked.insert(peer);
+    let locked = model.clone();
+    assert!(model.flip_in_direction(&selected, direction).is_err());
+    assert_eq!(model, locked);
+}
+
+#[test]
+fn flip_object_axes_uses_local_bounds_for_an_asymmetric_nested_selection() {
+    let mut model = Model::default();
+    let edge = model.add_edge(DVec3::ZERO, DVec3::X * 4.).unwrap();
+    let leg = model.add_edge(DVec3::ZERO, DVec3::Y * 2.).unwrap();
+    let part = model
+        .make_object(&BTreeSet::from([edge, leg]), false, "Bracket")
+        .unwrap();
+    let group = model
+        .make_object(&BTreeSet::from([part]), false, "Frame")
+        .unwrap();
+    let child = *model.objects[&group].entities.first().unwrap();
+    let selected = BTreeSet::from([child]);
+    model
+        .rotate_selection(&BTreeSet::from([group]), DVec3::ZERO, DVec3::Z, 45.)
+        .unwrap();
+    assert!(model.enter_object(group));
+    let before = model.clone();
+    let rotation = glam::DMat3::from_rotation_z(45_f64.to_radians());
+    let center = rotation * DVec3::new(2., 1., 0.);
+    assert!(center.distance(before.selection_center(&selected).unwrap()) > 0.1);
+    let direction = crate::modeling::FlipDirection::Object(Axis::X);
+    let preview = model.flip_targets(&selected, direction).unwrap();
+    assert!(preview[0].center.abs_diff_eq(center, 1e-9));
+    model.flip_in_direction(&selected, direction).unwrap();
+    for id in before.selection_vertices(&selected) {
+        let point = before.vertices[&id].position;
+        let mut local = rotation.transpose() * point;
+        local.x = 4. - local.x;
+        assert!(
+            model.vertices[&id]
+                .position
+                .abs_diff_eq(rotation * local, 1e-9)
+        );
+        assert!(preview[0].mirror(point).abs_diff_eq(rotation * local, 1e-9));
+    }
+    assert_eq!(model.edit_context, Some(group));
+}
+
+#[test]
+fn flip_world_axes_rejects_a_changed_span_and_keeps_fixed_geometry() {
+    use crate::{Constraint, modeling::FlipDirection};
+    let mut model = Model::default();
+    let stationary = model.add_edge(DVec3::X, DVec3::X + DVec3::Y).unwrap();
+    let moving = model
+        .add_edge(DVec3::X * 3., DVec3::X * 3. + DVec3::Y)
+        .unwrap();
+    let limits = [model.edges[&stationary].a, model.edges[&moving].a];
+    let selected = BTreeSet::from([moving]);
+    model.define_length(None, "Span", 2.).unwrap();
+    model
+        .constrain(
+            stationary,
+            Constraint::Overall {
+                axis: 0,
+                variable: "Span".into(),
+                frame: glam::DMat3::IDENTITY,
+                limits,
+                minimum: 0.1,
+                moves: vec![(DVec3::X, vec![limits[1]])],
+            },
+        )
+        .unwrap();
+    let direction = FlipDirection::Model(Axis::X);
+    let before = model.clone();
+    assert!(model.flip_in_direction(&selected, direction).is_err());
+    assert_eq!(model, before);
+
+    let both = BTreeSet::from([stationary, moving]);
+    model.flip_in_direction(&both, direction).unwrap();
+    assert_eq!(model.vertices[&limits[0]].position, -DVec3::X);
+    assert_eq!(model.vertices[&limits[1]].position, -3. * DVec3::X);
+    model
+        .constrain(moving, model.fixed_constraint(moving).unwrap())
+        .unwrap();
+    let fixed = model.clone();
+    assert!(model.flip_in_direction(&both, direction).is_err());
+    assert_eq!(model, fixed);
+}

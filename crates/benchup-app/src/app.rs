@@ -14,6 +14,7 @@ use benchup_core::document::SectionView;
 #[cfg(test)]
 use benchup_core::infer_move_with_snapping;
 use benchup_core::inference::AxisConstraint;
+use benchup_core::modeling::FlipDirection;
 use benchup_core::tr;
 use benchup_core::{
     Axis, AxisGuide, Camera, DVec2, DVec3, Document, Inference, Model, ObjectKind, Snap, Tool,
@@ -1329,7 +1330,7 @@ impl BenchUpApp {
             .get(self.main_section.selection_key())
             .map(|saved| &saved.hidden_in_inspector);
         self.selected
-            .retain(|id| Self::selection_can_restore(model, *id, kept));
+            .retain(|id| Self::selection_can_restore(model, *id, kept, Some(self.main_section)));
         if geometry_changed {
             self.changed(ctx);
         } else {
@@ -3414,7 +3415,9 @@ impl BenchUpApp {
             return;
         }
         // Let the menu or its child picker handle Escape before cancelling a drawing.
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && self.viewport_menu_open(ctx) {
+        if ctx.input(|i| i.key_pressed(Key::Escape))
+            && (self.viewport_menu_open(ctx) || self.selection_toolbar.menu_open(ctx))
+        {
             return;
         }
         if self.component_library_open
@@ -8189,13 +8192,6 @@ impl BenchUpApp {
         } else {
             None
         };
-        let grid_bounds = if !display.grid || !display.grid_fade_beyond_model {
-            None
-        } else if display.hidden_geometry {
-            self.render_model.bounds()
-        } else {
-            self.render_model.visible_bounds()
-        };
         let routed = !model.routing_appearance.faces.is_empty();
         let surface_catalog = (matches!(
             display.face_style,
@@ -8335,7 +8331,7 @@ impl BenchUpApp {
             self.scene_cache
                 .prepare_resident(key, model, &self.face_cache, entities, ui);
             let mut references = self.scene_cache.resident_reference_mesh(key, model);
-            grid::paint_references(&mut references, ui, camera, display, size, grid_bounds);
+            grid::paint_references(&mut references, ui, camera, display, size, &mut self.render_model);
             if self.general_settings.volume.visible {
                 self.general_settings.volume.paint(&mut references);
             }
@@ -8418,7 +8414,7 @@ impl BenchUpApp {
             );
             #[cfg(not(target_arch = "wasm32"))]
             let grid_profile = viewport_benchmark::scope("grid");
-            grid::paint_references(&mut mesh, ui, camera, display, size, grid_bounds);
+            grid::paint_references(&mut mesh, ui, camera, display, size, &mut self.render_model);
             #[cfg(not(target_arch = "wasm32"))]
             drop(grid_profile);
             #[cfg(not(target_arch = "wasm32"))]
@@ -9048,17 +9044,11 @@ impl BenchUpApp {
             }
         }
         if display.axes {
-            // Reuse the rendered geometry, including a live modeling preview.
-            // A full membership/face scan here makes orbiting grouped imports
-            // dramatically slower whenever axes are enabled.
-            if let Some(origin) = screen(DVec3::ZERO) {
-                if self
-                    .picking_cache
-                    .visible(&self.face_cache, entities, camera, size, DVec3::ZERO)
-                {
-                    p.circle_filled(origin, 2.5, colors.muted);
-                }
-            }
+            grid::paint_origin(&p, rect, &view, colors.muted, |ray| {
+                self.picking_cache
+                    .nearest(&self.face_cache, entities, ray, false)
+                    .map(|(_, distance, _)| distance)
+            });
         }
         // Retained scenes draw endpoint handles directly from the GPU edge
         // buffer. Dense selections must not generate millions of egui vertices.
@@ -9985,9 +9975,6 @@ impl BenchUpApp {
         if !self.main_section.has_viewport() {
             return;
         }
-        if self.main_section == MainSection::Assembly {
-            self.assembly.frame_model = self.saved_section_view(MainSection::Assembly).is_none();
-        }
         // A project can open directly in Joinery. Keep its original framing
         // as the starting point for unvisited stages before focusing a joint.
         if self.main_section != MainSection::Design
@@ -10074,7 +10061,7 @@ impl BenchUpApp {
             .and_then(|section| doc.section_selections.get(section.selection_key()))
             .map(|saved| &saved.hidden_in_inspector);
         doc.selection
-            .retain(|id| Self::selection_can_restore(&doc.model, *id, kept));
+            .retain(|id| Self::selection_can_restore(&doc.model, *id, kept, section));
         doc.selection.clone()
     }
 
@@ -10087,8 +10074,18 @@ impl BenchUpApp {
                 .is_none_or(|parent| !model.is_entity_hidden(parent))
     }
 
-    fn selection_can_restore(model: &Model, id: u64, kept: Option<&BTreeSet<u64>>) -> bool {
-        model.entity_in_context(id) == Some(id)
+    fn selection_can_restore(
+        model: &Model,
+        id: u64,
+        kept: Option<&BTreeSet<u64>>,
+        section: Option<MainSection>,
+    ) -> bool {
+        let in_context = if section == Some(MainSection::Joinery) {
+            model.connection_member_in_context(id)
+        } else {
+            model.entity_in_context(id) == Some(id)
+        };
+        in_context
             && (!model.is_hidden(id)
                 || kept.is_some_and(|ids| ids.contains(&id))
                     && Self::inspector_hidden_part(model, id))
@@ -10150,7 +10147,9 @@ impl BenchUpApp {
         let selection: BTreeSet<_> = desired
             .iter()
             .copied()
-            .filter(|id| Self::selection_can_restore(&self.doc.model, *id, kept))
+            .filter(|id| {
+                Self::selection_can_restore(&self.doc.model, *id, kept, Some(self.main_section))
+            })
             .collect();
         let changed = self.section_selection_dirty
             || self.doc.selection != selection

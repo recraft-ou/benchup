@@ -313,7 +313,9 @@ impl Peer {
             Self::Create(pair) => pair,
         };
         let pair = BTreeSet::from(members);
-        members.iter().all(|&id| model.entity_in_context(id) == Some(id) && !model.is_hidden(id))
+        members
+            .iter()
+            .all(|&id| model.connection_member_in_context(id) && !model.is_hidden(id))
             && !model.selection_protected(&pair)
             && app.shared_fastener_edit_allowed(ctx, &pair)
     }
@@ -1409,12 +1411,19 @@ impl BenchUpApp {
         let Some(connection) = self.doc.model.connections.get(&id) else { return false; };
         if !matches!(connection.operation, ConnectionOperation::Joinery(_)) { return false; }
         let members = connection.members;
-        let parent = self.doc.model.parent(members[0]);
+        let model = &self.doc.model;
+        let [a, b] = members.map(|id| model.parent(id));
+        let parent = if a == b {
+            a
+        } else if members.iter().all(|&id| model.is_independent_board(id)) {
+            // Edit a joint spanning different groups in the project view.
+            None
+        } else {
+            return false;
+        };
         let pair = BTreeSet::from(members);
         if pair.len() != 2 || members.iter().any(|member| {
-            !self.doc.model.objects.contains_key(member)
-                || self.doc.model.parent(*member) != parent
-                || self.doc.model.is_hidden(*member)
+            !model.objects.contains_key(member) || model.is_hidden(*member)
         }) { return false; }
         if self.doc.model.selection_protected(&pair) {
             self.say(ctx, tr!("joinery.unlock_both_objects_before_editing_their_joint"));
@@ -1696,7 +1705,7 @@ impl BenchUpApp {
             }
             let first = self.selected.first().copied().filter(|id| self.selected.len() == 1
                 && self.doc.model.objects.contains_key(id) && !self.doc.model.is_hidden(*id)
-                && self.doc.model.entity_in_context(*id) == Some(*id)
+                && self.doc.model.connection_member_in_context(*id)
                 && !self.doc.model.selection_protected(&self.selected));
             return self.stage_board_pickers(ui, [first, None]);
         };
@@ -3448,6 +3457,33 @@ mod tests {
             assert_eq!(app.doc.model.edit_context, Some(group));
             assert!(!app.project.modified);
         }
+    }
+
+    #[test]
+    fn joint_across_groups_restores_both_boards_and_respects_ancestor_protection() {
+        let doc =
+            crate::project_files::decode(include_bytes!("../../../assets/start/armchair.bup"))
+                .unwrap();
+        let mut app = BenchUpApp::with_document(doc, None, true);
+        let ctx = egui::Context::default();
+        let (&key, joint) = app.doc.model.connections.first_key_value().unwrap();
+        let members = joint.members;
+        let [a, b] = members.map(|id| app.doc.model.parent(id).unwrap());
+        assert_ne!(a, b);
+        app.doc.model.hidden.insert(a);
+        assert!(!app.open_saved_joint(key, &ctx));
+        app.doc.model.hidden.clear();
+        app.doc.model.locked.insert(b);
+        assert!(!app.open_saved_joint(key, &ctx));
+        app.doc.model.locked.clear();
+        assert!(app.open_saved_joint(key, &ctx));
+        assert!(app.fastener_pair_eligible(&ctx, members));
+        app.switch_main_section(MainSection::Design, &ctx);
+        app.switch_main_section(MainSection::Joinery, &ctx);
+        assert_eq!(app.selected, BTreeSet::from(members));
+        assert!(app.fastener_pair_eligible(&ctx, members));
+        app.doc.model.edit_context = Some(a);
+        assert!(!app.fastener_pair_eligible(&ctx, members));
     }
 
     #[test]

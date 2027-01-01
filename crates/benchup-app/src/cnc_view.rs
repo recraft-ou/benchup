@@ -52,6 +52,9 @@ pub(crate) struct SurfaceHit {
 }
 
 struct Body {
+    // Assembly boards are drawn by Design. Keep only their positions here
+    // for the shared nearest-hit test against the hardware triangles.
+    board_triangles: Vec<[[f32; 3]; 3]>,
     offset: DVec3,
     hardware_start: usize,
     moving: bool,
@@ -145,6 +148,25 @@ impl Assembly {
         path: &[[DVec3; 2]],
         catalog: Option<&Catalog>,
     ) -> Arc<Self> {
+        Self::build_geometry(model, parts, path, catalog, None)
+    }
+
+    pub(crate) fn hardware(
+        model: &Model,
+        parts: &[Geometry],
+        path: &[[DVec3; 2]],
+        faces: &FaceCache,
+    ) -> Arc<Self> {
+        Self::build_geometry(model, parts, path, None, Some(faces))
+    }
+
+    fn build_geometry(
+        model: &Model,
+        parts: &[Geometry],
+        path: &[[DVec3; 2]],
+        catalog: Option<&Catalog>,
+        pick_faces: Option<&FaceCache>,
+    ) -> Arc<Self> {
         // Use the same evaluated triangles, material coordinates and grain
         // anchors as Design. Only the pose uniform changes during movement.
         let mut entities = EntityCache::default();
@@ -175,6 +197,7 @@ impl Assembly {
                 }
             }
             bodies.push(Body {
+                board_triangles: Vec::new(),
                 offset: DVec3::ZERO,
                 moving: part.moving,
                 hardware_start: 0,
@@ -201,6 +224,17 @@ impl Assembly {
         for (i, (part, body)) in parts.iter().zip(&mut bodies).enumerate() {
             body.range.start = points.len();
             for id in &part.faces {
+                if let Some(cache) = pick_faces {
+                    for triangle in &cache.get(*id).triangles {
+                        body.board_triangles.push(triangle.map(|p| {
+                            let p = (p - center) / radius;
+                            body.lo = body.lo.min(p);
+                            body.hi = body.hi.max(p);
+                            p.as_vec3().to_array()
+                        }));
+                    }
+                    continue;
+                }
                 let raw;
                 let (triangles, finish, color, tag, direction) = if catalog.is_some() {
                     let cached = faces.get(*id);
@@ -384,7 +418,7 @@ impl Assembly {
                 .iter()
                 .enumerate()
                 .filter(|(i, b)| {
-                    !b.range.is_empty() && (!selection_only || b.moving || Some(*i) == selected)
+                    (!b.range.is_empty() || !b.board_triangles.is_empty()) && (!selection_only || b.moving || Some(*i) == selected)
                 })
                 .flat_map(|(_, body)| {
                     Bounds {
@@ -451,7 +485,7 @@ impl Assembly {
         let mut best = f64::INFINITY;
         let mut hit = None;
         for (i, body) in self.bodies.iter().enumerate() {
-            if body.range.is_empty() || hide_moving && body.moving {
+            if (body.range.is_empty() && body.board_triangles.is_empty()) || hide_moving && body.moving {
                 continue;
             }
             let ray = if body.moving {
@@ -482,8 +516,15 @@ impl Assembly {
             if near > far {
                 continue;
             }
-            for (triangle, t) in self.points[body.range.clone()].chunks_exact(3).enumerate() {
-                let p = |j: usize| DVec3::from_array(t[j].xyz.map(f64::from));
+            let boards = body.board_triangles.iter().map(|t| (*t, None));
+            let triangles = self.points[body.range.clone()].chunks_exact(3).enumerate().map(|(i, t)| {
+                let hardware = (body.range.start + i * 3)
+                    .checked_sub(body.hardware_start)
+                    .map(|v| v / BLOCK_VERTICES);
+                ([t[0].xyz, t[1].xyz, t[2].xyz], hardware)
+            });
+            for (t, hardware) in boards.chain(triangles) {
+                let p = |j: usize| DVec3::from_array(t[j].map(f64::from));
                 let a = p(0);
                 let ab = p(1) - a;
                 let ac = p(2) - a;
@@ -505,10 +546,6 @@ impl Assembly {
                 let distance = ac.dot(q) / det;
                 if distance >= 0. && distance < best {
                     best = distance;
-                    let vertex = body.range.start + triangle * 3;
-                    let hardware = vertex
-                        .checked_sub(body.hardware_start)
-                        .map(|v| v / BLOCK_VERTICES);
                     hit = Some((i, hardware));
                 }
             }

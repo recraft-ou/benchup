@@ -83,6 +83,7 @@ pub(crate) fn line(kind: &str) -> Option<&'static str> {
         "cnc_plus" => "M5 12h14M12 5v14",
         "cnc_check" => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M8 12l3 3 5-6",
         "cnc_select" => return tool(Tool::Select),
+        "flip" => return tool(Tool::Flip),
         "cnc_hand" => "M7 12V5a1.5 1.5 0 0 1 3 0v6M10 6V3a1.5 1.5 0 0 1 3 0v8M13 6V4a1.5 1.5 0 0 1 3 0v7M16 8V7a1.5 1.5 0 0 1 3 0v7q0 8-7 8-4 0-6-3l-4-7q0-3 3-1l2 2",
         "cnc_rotate" => "M21 4v6h-6M21 10a9 9 0 1 0 -1 7",
         "cut_list" => {

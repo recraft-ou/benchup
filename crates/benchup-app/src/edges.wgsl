@@ -101,7 +101,9 @@ fn shade_finish(input: EdgeVertex, color: vec4<f32>, shadow: f32) -> vec4<f32> {
     let px = dpdx(p.xy);
     let py = dpdy(p.xy);
     let footprint = fwidth(p);
-    if all(input.finish.xyz == vec3<f32>(254.0 / 255.0, 1.0, 254.0 / 255.0)) {
+    // Recover the reserved grain-overlay bytes. UNORM conversion can differ
+    // from constant folding by one ULP, turning the ink into a solid finish.
+    if all(round(input.finish.xyz * 255.0) == vec3<f32>(254.0, 255.0, 254.0)) {
         let coverage = grain_direction_coverage(input.grain, dx, dy, input.finish.w * 8.0);
         if coverage < 0.001 { discard; }
         var ink = input.color.rgb;
