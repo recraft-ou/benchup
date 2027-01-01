@@ -10881,20 +10881,20 @@ fn workshop_labels_use_the_shared_cut_report_scope() {
     let edge = h.app.doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
     h.app.selected.insert(edge);
     h.app.prepare_cut_report(CutReport::WorkshopLabels, &h.ctx);
-    assert_eq!(h.app.project.workshop_labels_selection, Some(true));
+    assert_eq!(h.app.project.workshop_labels_selection, Some(false));
 
     let output = h.frame(vec![], egui::Modifiers::NONE);
     text_position(&output, "Workshop Labels");
-    let output = h.click(text_position(&output, "Whole project (visible only)"));
+    let output = h.click(text_position(&output, tr!("projects.selected_parts_assemblies_visible_only")));
     h.click(text_position(&output, "Cancel"));
     assert!(h.app.project.workshop_labels_selection.is_none());
     assert!(h.app.project.pending.is_none());
     assert!(!h.app.project.modified);
-    assert_eq!(h.app.project.cutting_plan_selection_preference, Some(false));
+    assert_eq!(h.app.project.cutting_plan_selection_preference, Some(true));
 
     h.app.prepare_cut_report(CutReport::CuttingPlan, &h.ctx);
     assert_eq!(h.app.main_section, MainSection::CutList);
-    assert!(!h.app.cut_report_selection());
+    assert!(h.app.cut_report_selection());
 }
 
 #[test]

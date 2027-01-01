@@ -467,7 +467,8 @@ impl BenchUpApp {
     }
 
     pub(super) fn cut_report_selection(&self) -> bool {
-        !self.cut_scope().is_empty() && self.project.cutting_plan_selection_preference.unwrap_or(true)
+        // Restoring a highlighted part on re-entry must not silently filter the report.
+        self.project.cutting_plan_selection_preference == Some(true) && !self.cut_scope().is_empty()
     }
 
     #[allow(dead_code, reason = "Retained after removing its Tools menu entry")]
@@ -520,6 +521,7 @@ impl BenchUpApp {
                 pdf_export::Request::CutReport {
                     report, name: self.doc.name.clone(), model: self.document_model.shared(),
                     selected, layout: self.project.cutting_plan_layout, units: self.doc.display.units,
+                    stock_units: self.general_settings.stock.stock_units(),
                 }
             }
         };

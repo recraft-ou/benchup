@@ -164,6 +164,7 @@ impl Step {
 fn steps(
     model: &Model,
     view: Option<&CutView>,
+    catalog: &stock_settings::Settings,
     joints_rate: &time_estimates::JoineryRates,
     router_rate: time_estimates::RouterRates,
     units: benchup_core::UnitSettings,
@@ -176,7 +177,7 @@ fn steps(
                 "{} · {} · {}",
                 section.material.name,
                 cutting_view::dimensions(section.material.dimensions, units),
-                tr!("cutting_view.sheet_count", count = section.sheets())
+                catalog.stock_unit(section).count(section.sheets())
             ));
             if section.excluded() > 0 {
                 stock.push(
@@ -854,7 +855,7 @@ impl Panels<'_> {
                                 ui.separator();
                                 if buy {
                                     let count = section.sheets();
-                                    let mut detail = tr!("cutting_view.sheet_count", count = count);
+                                    let mut detail = stock.stock_unit(section).count(count);
                                     if let Some(price) = stock.wood_price(section.material_id, &section.material) {
                                         detail.push_str(&format!(" · {}", currency::format_value(&stock.currency, price * count as f64)));
                                     }
@@ -1145,6 +1146,7 @@ impl BenchUpApp {
             cache.steps = steps(
                 &model,
                 view.as_ref().ok().copied(),
+                &self.general_settings.stock,
                 &self.joinery_rates,
                 self.router_rates,
                 self.doc.display.units,
@@ -1314,6 +1316,7 @@ mod tests {
         let rows = steps(
             &doc.model,
             Some(&cut),
+            &Default::default(),
             &Default::default(),
             Default::default(),
             doc.display.units,

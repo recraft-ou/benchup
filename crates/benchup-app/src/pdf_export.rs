@@ -27,6 +27,7 @@ pub(super) enum Request {
         model: std::sync::Arc<Model>,
         selected: BTreeSet<u64>,
         layout: crate::cutting_layout::Settings,
+        stock_units: crate::cutting_plan::StockUnits,
         units: benchup_core::UnitSettings,
     },
 }
@@ -43,8 +44,8 @@ impl Request {
                 input.render_breakdown()
             }
             Self::Quote { language, sheet } => { benchup_core::i18n::set_language(&language); crate::estimate_pdf::render_quote(&sheet) },
-            Self::CutReport { report, name, model, selected, layout, units } =>
-                project_files::render_cut_report(report, &name, &model, &selected, layout, units),
+            Self::CutReport { report, name, model, selected, layout, units, stock_units } =>
+                project_files::render_cut_report(report, &name, &model, &selected, layout, units, &stock_units),
         }
     }
 }
