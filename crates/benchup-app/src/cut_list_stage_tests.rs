@@ -398,6 +398,7 @@ fn empty_cut_list_explains_the_scope_without_warning_cards_or_exports() {
     for selection in [false, true] {
         let (mut app, bench) = app_with_bench();
         if selection {
+            app.project.cutting_plan_selection_preference = Some(true);
             app.selected.insert(bench.top);
         }
         for object in app.doc.model.objects.values_mut() {
@@ -501,6 +502,7 @@ fn set_thickness_extrudes_the_existing_loose_or_grouped_rectangle() {
             *model.faces.keys().next().unwrap()
         };
         app.selected.insert(selected);
+        app.project.cutting_plan_selection_preference = Some(true);
         let mut stage = Stage::new(app);
         stage.click_label(tr!("cutting_view.set_thickness"));
         stage.click_label(tr!("tools.push_pull"));
@@ -615,8 +617,37 @@ fn cut_list_stock_units_follow_catalog_changes_without_repacking() {
 }
 
 #[test]
+fn returning_from_design_restores_the_highlight_without_filtering_the_cut_list() {
+    let (app, bench) = app_with_bench();
+    let mut stage = Stage::new(app);
+    let output = stage.frame(vec![]);
+    let row = texts(&output, "Shelf").into_iter()
+        .find(|pos| pos.x > stage.app.left_inspector_width).unwrap();
+    stage.click(row, egui::Modifiers::NONE);
+    assert_eq!(stage.app.selected, BTreeSet::from([bench.shelf]));
+
+    stage.app.switch_main_section(MainSection::Design, &stage.ctx);
+    stage.frame(vec![]);
+    stage.app.selected = BTreeSet::from([bench.top]);
+    stage.frame(vec![]);
+    stage.app.switch_main_section(MainSection::CutList, &stage.ctx);
+    stage.wait_for(tr!("cutting_view.lead"));
+    assert_eq!(stage.app.selected, BTreeSet::from([bench.shelf]));
+    assert!(!stage.app.cut_report_selection());
+    let output = stage.frame(vec![]);
+    assert!(texts(&output, "Top").iter().any(|pos| pos.x > stage.app.left_inspector_width));
+
+    stage.click_label(tr!("estimate_stage.scope_selection"));
+    stage.wait_for(tr!("cutting_view.lead"));
+    assert!(stage.app.cut_report_selection());
+    let output = stage.frame(vec![]);
+    assert!(texts(&output, "Top").iter().all(|pos| pos.x < stage.app.left_inspector_width));
+}
+
+#[test]
 fn clicking_parts_in_the_stage_selects_them_and_keeps_the_scope() {
     let (mut app, bench) = app_with_bench();
+    app.project.cutting_plan_selection_preference = Some(true);
     app.selected = BTreeSet::from([bench.top, bench.shelf]);
     let mut stage = Stage::new(app);
     assert!(stage.app.cut_report_selection());
@@ -1033,6 +1064,7 @@ fn sizes_read_length_width_thickness_in_millimetres_like_the_cut_table() {
 #[test]
 fn layout_options_use_the_shared_scope_control_and_one_value_column() {
     let (mut app, bench) = app_with_bench();
+    app.project.cutting_plan_selection_preference = Some(true);
     app.selected = BTreeSet::from([bench.top]);
     let mut stage = Stage::new(app);
     let output = stage.frame(vec![]);
