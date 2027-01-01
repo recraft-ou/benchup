@@ -880,6 +880,10 @@ pub(super) fn shaping_options_layer_id() -> egui::LayerId {
 }
 
 impl BenchUpApp {
+    pub(super) fn shaping_tool_active(&self) -> bool {
+        self.drilling() || self.shaping_brush_profile().is_some()
+    }
+
     pub(super) fn shaping_options_bar(
         &mut self,
         ui: &egui::Ui,
@@ -892,7 +896,7 @@ impl BenchUpApp {
 
         let layer = shaping_options_layer_id();
         let drill = self.drilling();
-        let visible = (drill || self.shaping_brush_profile().is_some()) && self.history_preview.is_none();
+        let visible = self.shaping_tool_active() && self.history_preview.is_none();
         let progress = ui.ctx().animate_bool(layer.id.with("slide"), visible);
         let previous = self.router_editor.duplicate.clone().unwrap_or_else(|| self.router.settings.clone());
         let profile = previous.profile;

@@ -1024,13 +1024,17 @@ fn layout_options_use_the_shared_scope_control_and_one_value_column() {
     stage.click(whole, egui::Modifiers::NONE);
     assert!(!stage.app.cut_report_selection());
     assert_eq!(stage.app.project.cutting_plan_selection_preference, Some(false));
+    // Repacking changes the height of the sections above the scope control.
+    stage.wait_for(tr!("cutting_view.lead"));
     let output = stage.frame(vec![]);
     stage.click(in_right(&output, tr!("estimate_stage.scope_selection")), egui::Modifiers::NONE);
     assert_eq!(stage.app.project.cutting_plan_selection_preference, Some(true));
     assert!(!stage.app.project.modified);
 
-    // Labels share one column and values another, as in Design's sections.
+    // Compare positions from the same completed layout.
+    stage.wait_for(tr!("cutting_view.lead"));
     let output = stage.frame(vec![]);
+    let whole = in_right(&output, tr!("estimate_stage.scope_whole"));
     let labels = [
         tr!("cutting_view.cut_allowance"),
         tr!("projects.saw_kerf_cut_width"),

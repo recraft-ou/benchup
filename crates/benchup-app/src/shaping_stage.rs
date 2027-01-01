@@ -206,7 +206,7 @@ impl SectionContents<ShapingSection> for BenchUpApp {
     }
 
     fn pane_placeholder(&self, section: ShapingSection) -> Option<crate::empty_state::EmptyState<'static>> {
-        (section == ShapingSection::Editor && !self.model_has_list_geometry() && !self.drilling())
+        (section == ShapingSection::Editor && !self.model_has_list_geometry() && !self.shaping_tool_active())
             .then(|| crate::empty_state::EmptyState::new(tr!("empty.edges"), tr!("empty.edges_hint")))
     }
 

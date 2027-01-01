@@ -276,12 +276,7 @@ impl BenchUpApp {
             return;
         }
         if self.main_section == MainSection::Assembly {
-            if self.doc.model.objects.is_empty() {
-                let views = self.quick_view_bar(ui, rect);
-                self.model_guidance(ui, rect, views, None);
-            } else {
-                self.assembly_body(ui, &response);
-            }
+            self.assembly_body(ui, &response);
             return;
         }
         if self.design_exploded() {
@@ -459,6 +454,7 @@ impl BenchUpApp {
         }
         if !self.model_has_list_geometry() && self.paste_preview.is_none()
             && self.relationships.is_none() && self.pending_relation.is_none()
+            && !self.shaping_tool_active()
             && (self.main_section != MainSection::Design
                 || (self.tool == Tool::Select && !self.checks.options.active))
         {
@@ -466,7 +462,7 @@ impl BenchUpApp {
         }
     }
 
-    fn model_guidance(&mut self, ui: &mut egui::Ui, rect: Rect, top: Rect, bottom: Option<Rect>) {
+    pub(super) fn model_guidance(&mut self, ui: &mut egui::Ui, rect: Rect, top: Rect, bottom: Option<Rect>) {
         use crate::empty_state::{EmptyState, Illustration};
         let (art, heading, hint) = match self.main_section {
             MainSection::Design => (Illustration::Design, tr!("empty.design"), tr!("empty.design_hint")),

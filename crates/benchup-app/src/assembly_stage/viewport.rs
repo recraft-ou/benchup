@@ -539,15 +539,16 @@ impl BenchUpApp {
             }
             return;
         }
-        if self.assembly.picker.is_none()
-            && let Some(rail) = self.tool_rail(ui, r)
-            && self.doc.display.tool_tooltips
-        {
-            self.show_tool_hint(ui, r, rail);
-        }
-        if self.assembly.picker.is_none() {
-            self.viewport_options_bar(ui, r, views);
-        }
+        let (top, rail) = if self.assembly.picker.is_none() {
+            let rail = self.tool_rail(ui, r);
+            if let Some(rail) = rail && self.doc.display.tool_tooltips {
+                self.show_tool_hint(ui, r, rail);
+            }
+            let top = self.viewport_options_bar(ui, r, views).map_or(views, |bar| views.union(bar));
+            (top, rail)
+        } else {
+            (views, None)
+        };
         let a = &mut self.assembly;
         if a.playing {
             let end = a.end();
@@ -803,6 +804,9 @@ impl BenchUpApp {
             && ctx.memory(|memory| memory.top_modal_layer().is_none())
         {
             self.paint_tool_cursor(&ctx, res);
+        }
+        if self.doc.model.objects.is_empty() && self.assembly.navigation() == Some(Tool::Select) {
+            self.model_guidance(ui, r, top, rail);
         }
         self.paint_compass(ui, res);
         if self.general_settings.show_fps {
