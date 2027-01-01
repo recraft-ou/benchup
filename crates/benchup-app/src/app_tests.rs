@@ -1547,6 +1547,42 @@ fn drawings_blank_sheet_inserts_views_and_sections_from_submenus() {
 }
 
 #[test]
+fn drawings_joint_sheet_is_added_for_the_selected_part_and_lists_its_neighbours() {
+    let mut h = Harness::with_assembly_sheet();
+    let mut board = |name: &str, origin: [i32; 3], size: [i32; 3]| {
+        let call = benchup_tools::Call::new("", "create_board", serde_json::json!({
+            "name": name, "origin_mm": origin, "size_mm": size
+        }));
+        benchup_tools::execute(&mut h.app.doc.model, &call, &mut Default::default()).created[0]
+    };
+    let post = board("Post", [0, 0, 0], [200, 200, 1200]);
+    let plate = board("Plate", [0, -900, 1200], [200, 2000, 180]);
+    let sill = board("Sill", [0, -900, -180], [200, 2000, 180]);
+    h.app.selected = [post].into();
+    h.app.main_section = MainSection::Drawings;
+    h.frame(vec![], egui::Modifiers::NONE);
+    let add = accessible_control_position(&mut h, tr!("drawings.add"));
+    h.click(add);
+    let menu = h.frame(vec![], egui::Modifiers::NONE);
+    h.click(menu_text_position(&menu, tr!("drawings.joints_of_selected")));
+    assert_eq!(h.app.doc.drawings.sheets.len(), 2);
+    let sheet = &h.app.doc.drawings.sheets[1];
+    assert_eq!((sheet.object, sheet.joint.as_ref()), (Some(post), Some(&Default::default())));
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.frame(vec![], egui::Modifiers::NONE);
+    let sill_box = accessible_control_position(&mut h, "Sill");
+    h.click(sill_box);
+    let left_out = |h: &Harness| h.app.doc.drawings.sheets[1].joint.as_ref().unwrap().left_out.clone();
+    assert_eq!(left_out(&h), [sill].into());
+    // The last part at the joint stays.
+    h.frame(vec![], egui::Modifiers::NONE);
+    h.frame(vec![], egui::Modifiers::NONE);
+    let plate_box = accessible_control_position(&mut h, "Plate");
+    h.click(plate_box);
+    assert!(!left_out(&h).contains(&plate));
+}
+
+#[test]
 fn drawings_view_scale_menu_edits_only_the_target_view() {
     use benchup_core::document::DrawingContent;
     let mut h = Harness::with_assembly_sheet();

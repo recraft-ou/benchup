@@ -57,6 +57,7 @@ struct SourceKey {
     revision: u64,
     object: Option<u64>,
     exploded: bool,
+    joint: Option<benchup_core::joint_drawing::JointSheet>,
     timber: bool,
     machining: DrawingMachining,
     dimensions: bool,
@@ -71,7 +72,7 @@ pub(super) struct Source {
     key: SourceKey,
     pub(super) doc: Document,
     pub(super) details: SheetDetails,
-    parts: Vec<SheetPart>,
+    pub(super) parts: Vec<SheetPart>,
     pub(super) entities: renderer::EntityCache,
     points: Vec<DVec3>,
     bounds: Option<(DVec3, DVec3)>,
@@ -97,6 +98,7 @@ impl Source {
             revision,
             object: sheet.object,
             exploded: sheet.exploded,
+            joint: sheet.joint.clone(),
             timber: sheet.timber,
             machining: sheet.machining,
             dimensions: sheet.dimensions,
@@ -124,6 +126,7 @@ impl Source {
             &entities,
             !sheet.exploded,
             &details.marks,
+            details.joints.as_ref(),
         );
         if let ([part], Some(quantity)) = (parts.as_mut_slice(), details.quantity) {
             part.quantity = quantity;
@@ -541,6 +544,8 @@ pub(super) struct Page {
     pub appendix: Vec<String>,
     /// What "Dimension from zero" would place on a timber sheet.
     pub running: Vec<benchup_core::document::DrawingAnnotation>,
+    /// The parts a joint sheet can show, with their names.
+    pub joints: Option<Vec<(benchup_core::joint_drawing::Neighbour, String)>>,
 }
 
 impl Page {
@@ -571,7 +576,11 @@ impl Page {
             issue: None,
             appendix: Vec::new(),
             running: Vec::new(),
+            joints: source.details.joints.as_ref().map(|joints| joints.neighbours.clone()),
         };
+        if let Some(joints) = &source.details.joints {
+            page.review.extend(joints.locked.iter().map(|name| tr!("drawings.joint_locked", name = name)));
+        }
         let cut = sheet
             .section
             .zip(source.bounds)
@@ -662,7 +671,11 @@ impl Page {
                     let fit = (area.size().max(Vec2::splat(1.))
                         / projection.span.max(Vec2::splat(1e-7)))
                     .min_elem();
-                    let factor = physical.map_or(fit, |n| PT_MM * 1000. / f32::from(n));
+                    let (physical, factor) = if source.details.joints.is_some() {
+                        joints::view_scale(fixed.or(sheet.scale), units, &projection.camera, fit)
+                    } else {
+                        (physical, physical.map_or(fit, |n| PT_MM * 1000. / f32::from(n)))
+                    };
                     if physical.is_some() && factor > fit + 0.01 {
                         issues.push(tr!("drawings.scale_crops_view").to_owned());
                     }
@@ -747,6 +760,10 @@ impl Page {
                         .filter(|t| t.view == block.id && t.orientation == o)
                         .map(|t| (t.edge, t.tolerance))
                         .collect();
+                    if let Some(joints) = &source.details.joints {
+                        let project = |p| camera.project(p, dv(rect.size())).map(|v| rect.min + pv(v));
+                        joints::paint(source, joints, project, rect, units, &mut ink);
+                    }
                     let mut occupied = Vec::new();
                     for id in &placed.dimensions {
                         if let Some(&edge) = placed.projection.edges.get(id) {

@@ -16,6 +16,8 @@ use benchup_core::document::{DrawingBlock,DrawingContent,DrawingEdge,DrawingPlac
 mod projection;
 #[path = "drawing_page.rs"]
 mod page;
+#[path = "drawing_joints.rs"]
+mod joints;
 #[path = "drawing_running.rs"]
 mod running;
 #[path = "drawing_canvas.rs"]
@@ -356,6 +358,9 @@ fn title<'a>(sheet: &'a DrawingSheet, model: &'a Model) -> &'a str {
         return sheet.title.trim();
     }
     if sheet.blank {return tr!("drawings.blank");}
+    if sheet.joint.is_some() {
+        return tr!("drawings.joints");
+    }
     if sheet.exploded {
         return tr!("drawings.exploded");
     }
@@ -462,6 +467,7 @@ pub(super) struct SheetDetails {
     pub(super) mirrored: usize,
     pub(super) marks: BTreeMap<u64, String>,
     pub(super) omitted_design_dimensions: bool,
+    pub(super) joints: Option<joints::Joints>,
 }
 
 pub(super) struct PartInfo {
@@ -580,6 +586,8 @@ fn sheet_context_menu(
 struct Sections<'a> {
     visible: Vec<usize>,
     thumbnails: &'a SheetThumbnails,
+    /// The one part that is selected in the project.
+    selected: Option<u64>,
     doc: &'a mut Document,
     geometry: &'a SheetGeometry,
     prefs: &'a mut Preferences,
@@ -611,7 +619,7 @@ impl Sections<'_> {
                     .iter()
                     .any(|sheet| !sheet.blank && !sheet.exploded && sheet.object.is_none());
                 let can_add_exploded = model.objects.len() >= 2
-                    && !set.sheets.iter().any(|sheet| sheet.exploded);
+                    && !set.sheets.iter().any(|sheet| sheet.exploded && sheet.joint.is_none());
                 let groups = self.geometry.part_groups();
                 let existing = part_sheet_representatives(set, groups);
                 let marks = self.geometry.cut_list_marks(self.cut_layout);
@@ -678,6 +686,15 @@ impl Sections<'_> {
                     .clicked()
                 {
                     set.sheets.push(exploded_sheet());
+                    self.prefs.current = set.sheets.len() - 1;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(self.selected.is_some(), egui::Button::new(tr!("drawings.joints_of_selected")))
+                    .clicked()
+                    && let Some(object) = self.selected.and_then(|id| model.objects.get(&id))
+                {
+                    set.sheets.push(joints::sheet(object.id, &object.name));
                     self.prefs.current = set.sheets.len() - 1;
                     ui.close();
                 }
@@ -916,9 +933,12 @@ impl SectionContents<Section> for Sections<'_> {
                 }
             }
             Section::Views => {
+                let mut add_joints = None;
                 if let Some(sheet) = set.sheets.get_mut(self.prefs.current) {
                     let hint = if sheet.blank {
                         tr!("drawings.blank")
+                    } else if sheet.joint.is_some() {
+                        tr!("drawings.joints")
                     } else if sheet.exploded {
                         tr!("drawings.exploded")
                     } else {
@@ -952,6 +972,26 @@ impl SectionContents<Section> for Sections<'_> {
                             if ui.add_enabled(!page.running.is_empty(), egui::Button::new(label)).clicked() {
                                 running::apply(sheet, page);
                             }
+                        }
+                        if let Some(object) = sheet.object.and_then(|id| model.objects.get(&id))
+                            && ui.button(tr!("drawings.joints")).clicked()
+                        {
+                            add_joints = Some(joints::sheet(object.id, &object.name));
+                        }
+                    }
+                    if let Some(joint) = &mut sheet.joint
+                        && let Some(joints) = self.page.and_then(|page| page.joints.as_ref())
+                    {
+                        ui.label(RichText::new(tr!("drawings.joint_parts")).small().weak());
+                        let direct = joints.iter().filter(|(part, _)| part.direct && part.shown).count();
+                        for (part, name) in joints {
+                            let mut shown = part.shown;
+                            // A joint needs one part that touches the timber.
+                            ui.add_enabled_ui(!(part.direct && shown && direct == 1), |ui| {
+                                if ui.control_checkbox(&mut shown, name).changed() {
+                                    joint.show(part, shown);
+                                }
+                            });
                         }
                     }
                     self.canvas.controls(ui, sheet, self.page);
@@ -1009,6 +1049,10 @@ impl SectionContents<Section> for Sections<'_> {
                         )
                         .accessible_name(tr!("drawings.assembly_sequence"));
                     }
+                }
+                if let Some(sheet) = add_joints {
+                    set.sheets.push(sheet);
+                    self.prefs.current = set.sheets.len() - 1;
                 }
             }
             Section::Set => {
@@ -1346,7 +1390,8 @@ impl Scene {
     ) -> Result<(Document, SheetDetails), String> {
         let sheet = &set.sheets[index];
         let (model, errors) = self.geometry.model_for(sheet);
-        let mut document = source(self, model, sheet, units)?;
+        let (drawn, joints) = joints::Joints::new(model, sheet)?.unzip();
+        let mut document = source(self, model, sheet, units, drawn)?;
         let stock = &self.geometry.stock;
         let frame = sheet.object.filter(|_| !sheet.exploded)
             .and_then(|part| layout::PartFrame::new(stock, part));
@@ -1400,6 +1445,7 @@ impl Scene {
             mirrored: sheet.object.filter(|_| sheet.timber).map_or(0, |id| self.geometry.part_groups().mirrored(id)),
             marks,
             omitted_design_dimensions,
+            joints,
         };
         Ok((document, details))
     }
@@ -1410,8 +1456,11 @@ fn source(
     model: &Model,
     sheet: &DrawingSheet,
     units: benchup_core::UnitSettings,
+    joints: Option<Model>,
 ) -> Result<Document, String> {
-    let mut model = if sheet.exploded {
+    let mut model = if let Some(joints) = joints {
+        joints
+    } else if sheet.exploded {
         model
             .exploded_drawing()
             .ok_or(tr!("drawings.explode_needs_parts"))?
@@ -1463,7 +1512,7 @@ fn source(
 
 pub(super) struct SheetPart {
     name: String,
-    dimensions: String,
+    pub(super) dimensions: String,
     material: String,
     pub(super) quantity: usize,
     faces: Vec<u64>,
@@ -1487,12 +1536,12 @@ pub(super) fn sheet_parts(
     entities: &renderer::EntityCache,
     inline_units: bool,
 ) -> Vec<SheetPart> {
-    sheet_parts_with_marks(model, units, entities, inline_units, &BTreeMap::new())
+    sheet_parts_with_marks(model, units, entities, inline_units, &BTreeMap::new(), None)
 }
 
 pub(super) fn sheet_parts_with_marks(
     model: &Model, units: benchup_core::UnitSettings, entities: &renderer::EntityCache,
-    inline_units: bool, marks: &BTreeMap<u64, String>,
+    inline_units: bool, marks: &BTreeMap<u64, String>, joints: Option<&joints::Joints>,
 ) -> Vec<SheetPart> {
     let mut rows = BTreeMap::<_, (usize, Vec<u64>)>::new();
     // Exploded drawings state the units in their title block. Mixed
@@ -1512,14 +1561,17 @@ pub(super) fn sheet_parts_with_marks(
         if faces.peek().is_none() {
             continue;
         }
-        let dimensions = model
-            .joinery_frame(id)
-            .ok()
-            .and_then(|frame| frame.bounds(model, id))
-            .map(|(lo, hi)| {
-                let mut dims = (hi - lo).to_array();
+        // A shortened timber has no length to cut by, so only its section counts.
+        let section = joints.and_then(|joints| joints.sections.get(&id)).map(|section| section.to_vec());
+        let dimensions = section
+            .or_else(|| {
+                let (lo, hi) = model.joinery_frame(id).ok()?.bounds(model, id)?;
+                let mut dims = (hi - lo).to_array().to_vec();
                 dims.sort_by(|a, b| b.total_cmp(a));
-                dims.map(|v| {
+                Some(dims)
+            })
+            .map(|dims| {
+                dims.into_iter().map(|v| {
                     let value = units.format_length(v);
                     if show_symbols {
                         value
@@ -1527,6 +1579,7 @@ pub(super) fn sheet_parts_with_marks(
                         value.strip_suffix(suffix.as_str()).unwrap_or(&value).to_owned()
                     }
                 })
+                .collect::<Vec<_>>()
                 .join(" × ")
             })
             .unwrap_or_default();
@@ -2288,10 +2341,13 @@ impl BenchUpApp {
                 &mut self.drawings.preferences.current,
             );
         }
+        let mut chosen = self.selected.iter().copied();
+        let selected = chosen.next().filter(|id| chosen.next().is_none() && self.doc.model.is_board_object(*id));
         let mut widths = [self.left_inspector_width, self.inspector_width];
         let mut sections = Sections {
             visible: Vec::new(),
             thumbnails: &self.drawings.thumbnails,
+            selected,
             doc: &mut self.doc,
             geometry: &geometry,
             prefs: &mut self.drawings.preferences,
@@ -3290,7 +3346,8 @@ mod tests {
                     object: Some(u64::MAX),
                     ..sheet
                 },
-                doc.display.units
+                doc.display.units,
+                None,
             )
             .is_err()
         );

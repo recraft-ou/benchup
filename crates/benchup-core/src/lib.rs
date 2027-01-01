@@ -17,6 +17,7 @@ pub mod design_checks;
 pub mod document;
 pub mod cnc_plan;
 mod drawing_parts;
+pub mod joint_drawing;
 pub mod edit_context;
 pub mod faces;
 mod history;

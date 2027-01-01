@@ -906,6 +906,9 @@ pub struct DrawingSheet {
     /// The four sides of a long part below each other, as it is rolled over.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timber: bool,
+    /// Makes an exploded sheet show the joints of `object` instead of the whole project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint: Option<crate::joint_drawing::JointSheet>,
     pub object: Option<u64>,
     pub machining: DrawingMachining,
     pub included: bool,
@@ -943,6 +946,7 @@ impl Default for DrawingSheet {
             assembly_sequence: String::new(),
             exploded: false,
             timber: false,
+            joint: None,
             object: None,
             machining: DrawingMachining::default(),
             included: true,

@@ -719,7 +719,7 @@ impl Capture {
                 let mut entities = renderer::EntityCache::default();
                 entities.update(&doc.model);
                 if sheet_info.is_some() {
-                    parts = drawings::sheet_parts_with_marks(&doc.model, units, &entities, exploded.is_none(), &details.marks);
+                    parts = drawings::sheet_parts_with_marks(&doc.model, units, &entities, exploded.is_none(), &details.marks, details.joints.as_ref());
                     if let ([part], Some(quantity)) = (parts.as_mut_slice(), details.quantity) {
                         part.quantity = quantity;
                     }

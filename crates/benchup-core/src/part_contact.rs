@@ -63,6 +63,17 @@ impl PartSolid {
         Ok(Self { model, triangles, lo, hi })
     }
 
+    /// The same part somewhere else.
+    pub fn translated(&self, by: DVec3) -> Self {
+        let mut model = self.model.clone();
+        for vertex in model.vertices.values_mut() {
+            vertex.position += by;
+        }
+        let triangles = self.triangles.iter()
+            .map(|t| Triangle { points: t.points.map(|p| p + by), lo: t.lo + by, hi: t.hi + by }).collect();
+        Self { model, triangles, lo: self.lo + by, hi: self.hi + by }
+    }
+
     /// The volume both parts fill, or `None` when they share none.
     pub fn shared_with(&self, other: &Self) -> Result<Option<SharedRegion>, &'static str> {
         if (self.hi.min(other.hi) - self.lo.max(other.lo)).min_element() <= 0. {

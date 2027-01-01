@@ -94,7 +94,9 @@ struct Missing {
 }
 
 fn kind(sheet: &DrawingSheet) -> &'static str {
-    if sheet.exploded {
+    if sheet.joint.is_some() {
+        "joint"
+    } else if sheet.exploded {
         "exploded"
     } else if sheet.object.is_some() {
         "part"
@@ -135,7 +137,7 @@ impl AgentSet {
             .collect();
         Missing {
             assembly: !self.set.sheets.iter().any(|sheet| !sheet.exploded && sheet.object.is_none()),
-            exploded: model.objects.len() >= 2 && !self.set.sheets.iter().any(|sheet| sheet.exploded),
+            exploded: model.objects.len() >= 2 && !self.set.sheets.iter().any(|sheet| sheet.exploded && sheet.joint.is_none()),
             parts,
         }
     }
@@ -163,6 +165,17 @@ impl AgentSet {
             out["assembly_sequence"] = json!(sheet.assembly_sequence);
         } else {
             out["dimensions"] = json!(sheet.dimensions);
+        }
+        if let (Some(id), Some(joint)) = (sheet.object, &sheet.joint) {
+            out["id"] = json!(id);
+            match model.objects.get(&id) {
+                Some(object) => {
+                    out["name"] = json!(object.name);
+                    out["parts"] = sheets.geometry.model_for(sheet).0.joint_neighbours(id, joint).iter()
+                        .map(|part| json!({"id": part.id, "name": model.objects[&part.id].name, "shown": part.shown})).collect();
+                }
+                None => out["missing_part"] = json!(true),
+            }
         }
         if let Some(id) = sheet.object.filter(|_| !sheet.exploded) {
             out["id"] = json!(id);
@@ -311,8 +324,8 @@ impl AgentSet {
         if read_only {
             return Err(READ_ONLY.into());
         }
-        if args.id.is_some() && args.kind != AddKind::Part {
-            return Err("id applies to kind part only".into());
+        if args.id.is_some() && !matches!(args.kind, AddKind::Part | AddKind::Joint) {
+            return Err("id applies to kind part and joint only".into());
         }
         let model = sheets.model();
         let missing = self.missing(sheets);
@@ -326,7 +339,7 @@ impl AgentSet {
                 vec![DrawingSheet::default()]
             }
             AddKind::Exploded => {
-                if let Some(sheet) = position(&|sheet| sheet.exploded) {
+                if let Some(sheet) = position(&|sheet| sheet.exploded && sheet.joint.is_none()) {
                     return Err(format!("Sheet {sheet} is already the exploded view; a set has one"));
                 }
                 if !missing.exploded {
@@ -355,6 +368,14 @@ impl AgentSet {
                     return Err(format!("Sheet {sheet} already draws this part; identical parts share one sheet"));
                 }
                 vec![sheets.part_sheet(object, representative)]
+            }
+            AddKind::Joint => {
+                let id = args.id.ok_or("kind joint needs the id of the timber whose joints to draw")?;
+                let object = model.objects.get(&id).filter(|_| model.is_board_object(id) && !model.is_hidden(id))
+                    .ok_or_else(|| format!("{id} is not a visible part; pass one timber or board, not a group"))?;
+                let sheet = joints::sheet(id, &object.name);
+                sheets.geometry.model_for(&sheet).0.joint_drawing(id, &Default::default())?;
+                vec![sheet]
             }
             AddKind::AllMissing => {
                 let views = [
@@ -442,6 +463,27 @@ impl AgentSet {
             }
             sheet.assembly_sequence = steps_text(sequence)?;
         }
+        if let Some(shown) = &args.joint_parts {
+            let (Some(joint), Some(id)) = (&mut sheet.joint, sheet.object) else {
+                return Err("joint_parts applies to a joint sheet only".into());
+            };
+            // A part beyond one that is added now can be named in the same call.
+            let geometry = sheets.geometry.model_for(&joints::sheet(id, "")).0;
+            *joint = Default::default();
+            loop {
+                let before = joint.clone();
+                for part in geometry.joint_neighbours(id, joint) {
+                    joint.show(&part, shown.contains(&part.id));
+                }
+                if *joint == before {
+                    break;
+                }
+            }
+            let drawn = geometry.joint_neighbours(id, joint);
+            if let Some(id) = shown.iter().find(|id| !drawn.iter().any(|part| part.shown && part.id == **id)) {
+                return Err(format!("{id} touches neither the timber nor a shown part; get_drawings lists the parts that can be shown"));
+            }
+        }
         if args.dimension_from_zero == Some(true) {
             self.dimension_from_zero(sheets, index)?;
         }
@@ -526,6 +568,7 @@ enum AddKind {
     Assembly,
     Exploded,
     Part,
+    Joint,
     AllMissing,
 }
 
@@ -551,6 +594,7 @@ struct SheetArgs {
     assembly_sequence: Option<String>,
     timber: Option<bool>,
     dimension_from_zero: Option<bool>,
+    joint_parts: Option<BTreeSet<u64>>,
 }
 
 impl SheetArgs {
@@ -565,6 +609,7 @@ impl SheetArgs {
             && self.shaping.is_none()
             && self.assembly_sequence.is_none()
             && self.timber.is_none()
+            && self.joint_parts.is_none()
             && self.dimension_from_zero != Some(true)
     }
 }

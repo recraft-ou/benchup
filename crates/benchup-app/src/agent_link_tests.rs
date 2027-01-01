@@ -359,6 +359,41 @@ fn live_estimate_settings_drive_the_breakdown_and_persist() {
 }
 
 #[test]
+fn joint_sheets_show_the_parts_that_meet_a_timber() {
+    let mut setup = Setup::paired();
+    let made = setup.call("run_batch", json!({"calls": [
+        {"tool": "create_board", "arguments": {"name": "Post", "origin_mm": [0, 0, 0], "size_mm": [200, 200, 2400]}},
+        {"tool": "create_board", "arguments": {"name": "Plate", "origin_mm": [0, -2000, 2400], "size_mm": [200, 5000, 180]}},
+        {"tool": "create_board", "arguments": {"name": "Joist", "origin_mm": [0, 500, 2580], "size_mm": [1500, 100, 200]}},
+        {"tool": "create_board", "arguments": {"name": "Loose", "origin_mm": [9000, 0, 0], "size_mm": [200, 200, 2400]}}
+    ]}));
+    let ids: Vec<u64> = (0..4).map(|i| made["result"]["results"][i]["created"][0].as_u64().unwrap()).collect();
+    let [post, plate, joist, loose] = ids[..] else { unreachable!() };
+    let model = setup.app.doc.model.clone();
+
+    let added = setup.call("add_drawing_sheet", json!({"kind": "joint", "id": post}));
+    assert_eq!(added["ok"], true, "{added}");
+    let sheet = &added["result"]["added"][0];
+    let number = sheet["sheet"].clone();
+    assert_eq!((&sheet["kind"], &sheet["id"], &sheet["views"]), (&json!("joint"), &json!(post), &json!(["isometric"])));
+    assert_eq!(sheet["parts"], json!([
+        {"id": plate, "name": "Plate", "shown": true}, {"id": joist, "name": "Joist", "shown": false}
+    ]), "{sheet}");
+    assert_eq!(setup.call("get_drawings", json!({}))["result"]["missing"]["exploded"], true, "it is not the exploded view");
+
+    // The joist only touches the plate, so it needs the plate on the sheet.
+    let more = setup.call("set_drawing_sheet", json!({"sheet": number, "joint_parts": [plate, joist]}));
+    assert!(more["result"]["parts"].as_array().unwrap().iter().all(|part| part["shown"] == true), "{more}");
+    for parts in [json!([joist]), json!([plate, loose])] {
+        let refused = setup.call("set_drawing_sheet", json!({"sheet": number, "joint_parts": parts}));
+        assert!(refused["result"]["error"].as_str().unwrap().contains("touches neither"), "{refused}");
+    }
+    let refused = setup.call("add_drawing_sheet", json!({"kind": "joint", "id": loose}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(setup.app.doc.model, model);
+}
+
+#[test]
 fn live_drawings_tools_edit_the_sheet_set_and_its_options_persist() {
     let mut setup = Setup::paired();
     let empty = setup.call("get_drawings", json!({}));
@@ -477,8 +512,11 @@ fn live_drawings_tools_edit_the_sheet_set_and_its_options_persist() {
         ("add_drawing_sheet", json!({"kind": "part", "id": shelves[1]}), "Sheet 3 already draws this part"),
         ("add_drawing_sheet", json!({"kind": "assembly"}), "Sheet 1 is already the assembly sheet"),
         ("add_drawing_sheet", json!({"kind": "exploded"}), "Sheet 2 is already the exploded view"),
-        ("add_drawing_sheet", json!({"kind": "exploded", "id": shelves[0]}), "id applies to kind part only"),
+        ("add_drawing_sheet", json!({"kind": "exploded", "id": shelves[0]}), "id applies to kind part and joint only"),
         ("add_drawing_sheet", json!({"kind": "part"}), "needs the id"),
+        ("add_drawing_sheet", json!({"kind": "joint"}), "needs the id"),
+        ("add_drawing_sheet", json!({"kind": "joint", "id": 999_999}), "not a visible part"),
+        ("set_drawing_sheet", json!({"sheet": 2, "joint_parts": [shelves[0]]}), "joint sheet only"),
         ("add_drawing_sheet", json!({"kind": "part", "id": 999_999}), "does not exist"),
         ("add_drawing_sheet", json!({"kind": "detail"}), "unknown variant"),
         ("set_drawing_sheet", json!({"sheet": 1, "joinery": false}), "part sheets only"),
