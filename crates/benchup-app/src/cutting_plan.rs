@@ -353,12 +353,23 @@ impl CuttingPlan {
                     }
                     continue;
                 };
-                let Some(part) = measure(model, &component, grain) else {
+                let Some(mut part) = measure(model, &component, grain) else {
                     if included {
                         skipped += 1;
                     }
                     continue;
                 };
+                // Stock is stored in tenths of a millimetre. At a rounding tie
+                // (¾ in = 19.05 mm), a rotation can put identical parts on
+                // opposite sides of the midpoint. Prefer the assigned thickness
+                // only within its rounding interval, before grouping the cuts.
+                let stock_thickness = material.1.dimensions[0];
+                let thickness = part.bounds.1.x - part.bounds.0.x;
+                if stock_thickness > 0
+                    && (thickness - stock_thickness as f64 / 10_000.).abs() <= 0.00005 + benchup_core::document::EPS
+                {
+                    part.dimensions[0] = stock_thickness;
+                }
                 let mut path = Vec::new();
                 let mut parent = scope;
                 while let Some(id) = parent {

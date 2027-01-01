@@ -1083,6 +1083,55 @@ fn group_column_deduplicates_paths_wraps_long_names_and_handles_unnamed_parts() 
 }
 
 #[test]
+fn fractional_door_stock_places_both_rails_and_all_three_stiles_on_one_board() {
+    let mut model = Model::default();
+    let maple = benchup_core::StockMaterial {
+        name: "Hard maple".into(),
+        dimensions: [190, 1397, 24384],
+    };
+    // Equal ¾-inch thicknesses just below and above the 19.05 mm midpoint.
+    for i in 0..5 {
+        let (name, size, grain) = if i < 3 {
+            ("Stile", DVec3::new(0.7366, 0.0514, 0.01905 - 2e-12), DVec3::X)
+        } else {
+            ("Rail", DVec3::new(0.0514, 0.4175, 0.01905 + 2e-12), DVec3::Y)
+        };
+        let id = add_board(&mut model, size, DVec3::X * i as f64, name, false);
+        model.objects.get_mut(&id).unwrap().stock_material = Some(maple.clone());
+        model.set_grain_direction(id, Some(grain)).unwrap();
+    }
+    let settings = LayoutSettings::default();
+    let plan = CuttingPlan::collect(&model, &BTreeSet::new()).unwrap();
+    let view = plan.view(settings);
+    let section = &view.sections[0];
+    assert_eq!(section.rows.len(), 2);
+    assert_eq!(section.sheets(), 1);
+    assert_eq!(section.excluded(), 0);
+    let placements = &section.layout.stock[0].placements;
+    for row in &section.rows {
+        assert_eq!(placements.iter().filter(|p| p.mark == row.mark).count(), row.quantity);
+    }
+    assert_eq!(placements.len(), 5);
+    assert_eq!(plan.material_requirements(settings)[0].excluded, 0);
+    let pdf = String::from_utf8(plan.pdf("Door", false, true)).unwrap();
+    assert!(!pdf.contains("DOES NOT FIT SELECTED STOCK"));
+}
+
+#[test]
+fn thickness_beyond_the_stock_rounding_boundary_still_requires_thicker_stock() {
+    let mut model = Model::default();
+    for (i, thickness) in [0.019051, 0.0191].into_iter().enumerate() {
+        let size = DVec3::new(0.4175, 0.0514, thickness);
+        let id = add_board(&mut model, size, DVec3::X * i as f64, "Rail", false);
+        model.objects.get_mut(&id).unwrap().stock_material.as_mut().unwrap().dimensions = [190, 1397, 24384];
+    }
+    let plan = CuttingPlan::collect(&model, &BTreeSet::new()).unwrap();
+    let view = plan.view(LayoutSettings::default());
+    assert_eq!(view.sections[0].excluded(), 2);
+    assert_eq!(view.sections[0].sheets(), 0);
+}
+
+#[test]
 fn assigned_stock_rejects_cuts_that_exceed_thickness_or_width() {
     for (dimensions, rectangular) in [
         ([400, 890, 5000], true),
