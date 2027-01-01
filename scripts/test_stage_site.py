@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -48,9 +49,11 @@ class StageSiteTests(unittest.TestCase):
                 self.assertIn(f'"{path}"', hero)
                 self.assertEqual((target / path).read_bytes(), (source / path).read_bytes())
 
-    def test_readme_embeds_the_demo_as_a_standalone_github_attachment(self):
+    def test_readme_links_to_the_published_demo(self):
         readme = (Path(__file__).resolve().parents[1] / 'README.md').read_text()
-        self.assertRegex(readme, r'\n\nhttps://github\.com/user-attachments/assets/[0-9a-f-]{36}\n\n')
+        demo = f'{DEFAULT_URL}media/benchup-demo.mp4'
+        self.assertIn(f'](site/media/benchup-demo.jpg)]({demo})', readme)
+        self.assertRegex(readme, rf'(?m)^\[Watch [^\]]+\]\({re.escape(demo)}\)$')
         self.assertNotIn('![BenchUp editor screenshot]', readme)
 
 
