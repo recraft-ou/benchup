@@ -9864,6 +9864,46 @@ fn intersect_accepts_a_preselected_face_and_group_or_a_face_as_the_first_click()
         assert_eq!(h.app.doc.model, before);
     }
 }
+
+#[test]
+fn quick_flip_buttons_mirror_rotated_groups_on_model_axes_and_undo() {
+    for (index, label) in ["Flip X", "Flip Y", "Flip Z"].into_iter().enumerate() {
+        let mut h = Harness::new();
+        let model = &mut h.app.doc.model;
+        let part = ui_solid_box(model, DVec3::ZERO, DVec3::new(4., 2., 1.));
+        let group = model
+            .make_object(&BTreeSet::from([part]), false, "Assembly")
+            .unwrap();
+        let child = *model.objects[&group].entities.first().unwrap();
+        let selected = BTreeSet::from([group]);
+        model
+            .rotate_selection(&selected, DVec3::ONE, DVec3::new(1., 2., 3.), 37.)
+            .unwrap();
+        let before = model.clone();
+        let center = before.selection_center(&selected).unwrap();
+        h.app.selected = selected.clone();
+        h.frame(vec![], egui::Modifiers::NONE);
+        let output = h.frame(vec![], egui::Modifiers::NONE);
+        h.click(text_position(&output, label));
+
+        assert_eq!(h.app.tool, Tool::Select);
+        assert_eq!(h.app.selected, selected);
+        assert_eq!(h.app.doc.history.undo_label(), Some(label));
+        assert_eq!(h.app.doc.model.parent(child), Some(group));
+        for id in before.selection_vertices(&selected) {
+            let mut expected = before.vertices[&id].position;
+            expected[index] = 2. * center[index] - expected[index];
+            assert!(h.app.doc.model.vertices[&id].position.abs_diff_eq(expected, 1e-9));
+        }
+        h.app.doc.model.validate().unwrap();
+        let after = h.app.doc.model.clone();
+        h.app.undo(&h.ctx, false);
+        assert_eq!(h.app.doc.model, before);
+        h.app.undo(&h.ctx, true);
+        assert_eq!(h.app.doc.model, after);
+    }
+}
+
 #[test]
 fn flip_uses_keyboard_inspector_and_clickable_planes_without_detaching_objects() {
     let mut h = Harness::new();

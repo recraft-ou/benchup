@@ -18,6 +18,7 @@ pub(super) enum ContextAction {
     Copy,
     CopyDimensions,
     Duplicate,
+    Flip(Axis),
     CleanAligned,
     Paste,
     PasteInPlace,
@@ -117,6 +118,9 @@ impl BenchUpApp {
             CloseContext => self.close_edit_context(ctx),
             Copy => self.copy_selection(ctx),
             CopyDimensions => self.copy_part_dimensions(ctx),
+            Flip(axis) if self.quick_flip_visible() && self.quick_flip_enabled(ctx) => {
+                self.apply_flip(axis, ctx);
+            }
             Duplicate if !locked && !self.selected.is_empty() => {
                 let copy = self.doc.model.copy_entities(&self.selected);
                 let before = self.doc.model.clone();
@@ -396,7 +400,7 @@ impl BenchUpApp {
                 ContextAction::Lock => Some("lock"),
                 ContextAction::Unlock => Some("unlock"),
                 ContextAction::CleanAligned => Some("clean_aligned"),
-                ContextAction::Ungroup | ContextAction::Explode => None,
+                ContextAction::Ungroup | ContextAction::Explode | ContextAction::Flip(_) => None,
             };
             let mut button = Self::menu_item_button(ui, label, icon);
             if let Some((modifiers, key)) = shortcut {
@@ -450,6 +454,14 @@ impl BenchUpApp {
             item(ui, tr!("context_menu.create_component"), editable, ContextAction::Component);
             item(ui, tr!("context_menu.ungroup"), editable && groups, ContextAction::Ungroup);
             item(ui, tr!("context_menu.explode"), editable && objects, ContextAction::Explode);
+            if self.quick_flip_visible() {
+                let enabled = self.quick_flip_enabled(ui.ctx());
+                Self::menu_submenu(ui, Tool::Flip.label(), Some("flip"), |ui| {
+                    for axis in [Axis::X, Axis::Y, Axis::Z] {
+                        item(ui, solid_tools::flip_label(axis), enabled, ContextAction::Flip(axis));
+                    }
+                });
+            }
             ui.separator();
             if matches!(self.main_section, MainSection::Design | MainSection::Shaping)
                 && let Some(members) = self.selected_fastener_pair(ui.ctx())

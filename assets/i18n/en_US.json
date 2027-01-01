@@ -2838,6 +2838,7 @@
   "solid_tools.cutter_selected_click_the_target_solid_to_trim": "Cutter selected · Click the target solid to trim · Esc to cancel",
   "solid_tools.first_body_selected_click_the_second_body_esc": "First body selected · Click the second body · Esc to cancel",
   "solid_tools.first_body_selected_click_the_second_body_or": "First body selected · Click the second body or face · Esc to cancel",
+  "solid_tools.flip_model_axis_hint": "Mirror along this model axis through the selection center.",
   "solid_tools.flip_x": "Flip X",
   "solid_tools.flip_y": "Flip Y",
   "solid_tools.flip_z": "Flip Z",

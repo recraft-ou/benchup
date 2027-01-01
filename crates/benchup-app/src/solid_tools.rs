@@ -120,7 +120,60 @@ fn operation(tool: Tool) -> Option<SolidOperation> {
         _ => return None,
     })
 }
+
+pub(super) fn flip_label(axis: Axis) -> &'static str {
+    match axis {
+        Axis::X => tr!("solid_tools.flip_x"),
+        Axis::Y => tr!("solid_tools.flip_y"),
+        Axis::Z => tr!("solid_tools.flip_z"),
+    }
+}
+
 impl BenchUpApp {
+    pub(super) fn quick_flip_visible(&self) -> bool {
+        self.main_section == MainSection::Design
+            && !self.selected.is_empty()
+            && self
+                .selected
+                .iter()
+                .all(|id| self.doc.model.objects.contains_key(id))
+    }
+
+    pub(super) fn quick_flip_enabled(&mut self, ctx: &egui::Context) -> bool {
+        if self.design_exploded() || !self.selected_part_edit_allowed(ctx) {
+            return false;
+        }
+        let revision = self.document_revision(ctx);
+        self.entity_cache.update_for_revision(&self.doc.model, revision);
+        self.selected.iter().all(|&id| {
+            let state = self.entity_cache.get(id);
+            !state.hidden && state.context == Some(id)
+        })
+    }
+
+    pub(super) fn quick_flip_buttons(&mut self, ui: &mut egui::Ui) -> Option<Axis> {
+        use crate::inspector_table::{Column, InspectorTable};
+
+        if self.tool != Tool::Select || !self.quick_flip_visible() {
+            return None;
+        }
+        let enabled = self.quick_flip_enabled(ui.ctx());
+        let mut clicked = None;
+        let mut table = InspectorTable::new(ui.available_width(), [Column::flex(1.); 3]);
+        table.row(ui, "flip_model_axis", |column, ui| {
+            let axis = [Axis::X, Axis::Y, Axis::Z][column];
+            let label = RichText::new(flip_label(axis)).color(self.axis_color(axis));
+            if ui
+                .add_enabled(enabled, egui::Button::new(label).wrap())
+                .on_hover_text(tr!("solid_tools.flip_model_axis_hint"))
+                .clicked()
+            {
+                clicked = Some(axis);
+            }
+        });
+        clicked
+    }
+
     pub(super) fn start_solid_tool(&mut self, tool: Tool, ctx: &egui::Context) {
         self.set_tool(tool);
         self.notice = None;
@@ -173,15 +226,7 @@ impl BenchUpApp {
     pub(super) fn apply_flip(&mut self, axis: Axis, ctx: &egui::Context) {
         let before = self.doc.model.clone();
         match self.doc.model.flip_selection(&self.selected, axis) {
-            Ok(()) => self.finish_edit(
-                match axis {
-                    Axis::X => tr!("solid_tools.flip_x"),
-                    Axis::Y => tr!("solid_tools.flip_y"),
-                    Axis::Z => tr!("solid_tools.flip_z"),
-                },
-                before,
-                ctx,
-            ),
+            Ok(()) => self.finish_edit(flip_label(axis), before, ctx),
             Err(message) => self.say(ctx, message),
         }
     }
@@ -412,15 +457,10 @@ impl BenchUpApp {
                         color,
                     ),
                 ));
-                let label = match axis {
-                    Axis::X => tr!("solid_tools.flip_x"),
-                    Axis::Y => tr!("solid_tools.flip_y"),
-                    Axis::Z => tr!("solid_tools.flip_z"),
-                };
                 p.text(
                     points[2],
                     Align2::CENTER_CENTER,
-                    label,
+                    flip_label(axis),
                     FontId::proportional(text_size::SECONDARY),
                     color,
                 );

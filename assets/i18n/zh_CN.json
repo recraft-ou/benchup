@@ -2838,6 +2838,7 @@
   "solid_tools.cutter_selected_click_the_target_solid_to_trim": "已选择切割实体 · 单击要修剪的目标实体 · 按 Esc 取消",
   "solid_tools.first_body_selected_click_the_second_body_esc": "已选择第一个实体 · 单击第二个实体 · 按 Esc 取消",
   "solid_tools.first_body_selected_click_the_second_body_or": "已选择第一个实体 · 单击第二个实体或面 · 按 Esc 取消",
+  "solid_tools.flip_model_axis_hint": "以所选内容的中心为基准，沿模型的此轴镜像翻转。",
   "solid_tools.flip_x": "沿 X 翻转",
   "solid_tools.flip_y": "沿 Y 翻转",
   "solid_tools.flip_z": "沿 Z 翻转",
