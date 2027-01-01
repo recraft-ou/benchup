@@ -14,6 +14,7 @@ use benchup_core::document::SectionView;
 #[cfg(test)]
 use benchup_core::infer_move_with_snapping;
 use benchup_core::inference::AxisConstraint;
+use benchup_core::modeling::FlipDirection;
 use benchup_core::tr;
 use benchup_core::{
     Axis, AxisGuide, Camera, DVec2, DVec3, Document, Inference, Model, ObjectKind, Snap, Tool,
@@ -3409,7 +3410,9 @@ impl BenchUpApp {
             return;
         }
         // Let the menu or its child picker handle Escape before cancelling a drawing.
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && self.viewport_menu_open(ctx) {
+        if ctx.input(|i| i.key_pressed(Key::Escape))
+            && (self.viewport_menu_open(ctx) || self.selection_toolbar.menu_open(ctx))
+        {
             return;
         }
         if self.component_library_open

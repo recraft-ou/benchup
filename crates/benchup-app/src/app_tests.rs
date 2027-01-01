@@ -9864,6 +9864,266 @@ fn intersect_accepts_a_preselected_face_and_group_or_a_face_as_the_first_click()
         assert_eq!(h.app.doc.model, before);
     }
 }
+
+fn open_selection_toolbar_menu(h: &mut Harness, label: &str) -> egui::FullOutput {
+    h.frame(vec![], egui::Modifiers::NONE);
+    let output = h.frame(vec![], egui::Modifiers::NONE);
+    let toolbar = h.ctx.memory(|m| m.area_rect(selection_toolbar::layer_id().id)).unwrap();
+    h.click(text_position_in(&output, label, toolbar));
+    h.frame(vec![], egui::Modifiers::NONE)
+}
+
+#[test]
+fn selection_toolbar_assigns_and_clears_a_material_on_a_mixed_selection() {
+    let mut h = Harness::new();
+    let (first, second) = ui_solid_pair(&mut h);
+    let oak = benchup_core::MaterialId::new_v4();
+    h.app.doc.model.stock_materials.insert(
+        oak,
+        benchup_core::StockMaterial {
+            name: "White oak".into(),
+            dimensions: [190, 900, 12000],
+        },
+    );
+    h.app.doc.model.objects.get_mut(&first).unwrap().stock_material_id = Some(oak);
+    let before = h.app.doc.model.clone();
+    let selected = BTreeSet::from([first, second]);
+    h.app.selected = selected.clone();
+    let menu = open_selection_toolbar_menu(&mut h, tr!("app.mixed"));
+    h.click(menu_text_position(&menu, "White oak"));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.app.selected, selected);
+    assert_eq!(h.app.doc.model.objects[&second].stock_material_id, Some(oak));
+    let assigned = h.app.doc.model.clone();
+    let menu = open_selection_toolbar_menu(&mut h, "White oak");
+    h.click(menu_text_position(&menu, tr!("stock_settings.unassigned")));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    for id in selected {
+        assert!(h.app.doc.model.objects[&id].stock_material_id.is_none());
+    }
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, assigned);
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
+}
+
+fn flip_row(menu: &egui::FullOutput, heading: &str, axis: &str) -> Pos2 {
+    let title = menu_text_position(menu, heading);
+    let area = Rect::from_min_size(title - egui::vec2(55., 0.), egui::vec2(110., 140.));
+    text_position_in(menu, axis, area)
+}
+
+#[test]
+fn selection_toolbar_reuses_flip_preview_and_escape_preserves_selection() {
+    let mut h = Harness::new();
+    h.app.doc.model = crate::picking::tests::triangle_grid(2048);
+    let part = ui_solid_box(&mut h.app.doc.model, DVec3::Z, DVec3::new(0.3, 0.1, 1.04));
+    h.app.doc.camera.target = DVec3::new(0.15, 0.05, 1.04);
+    h.app.doc.camera.distance = 0.65;
+    h.app.selected.insert(part);
+    let menu = open_selection_toolbar_menu(&mut h, "Flip");
+    let builds = h.app.scene_cache.resident_builds();
+    assert!(builds > 0);
+    for (index, (heading, name, reference)) in [
+        ("Object axes", "X axis", "X axis"),
+        ("World axes", "X axis", "X = 0"),
+        ("World axes", "Y axis", "Y = 0"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pos = flip_row(&menu, heading, name);
+        h.frame(vec![egui::Event::PointerMoved(pos)], egui::Modifiers::NONE);
+        for _ in 0..3 {
+            let output = h.frame(vec![], egui::Modifiers::NONE);
+            text_position_in(&output, &format!("{heading} · {reference}"), h.app.viewport);
+        }
+        assert_eq!(h.app.selection_toolbar.flip_preview_builds(), index + 1);
+        assert_eq!(h.app.scene_cache.resident_builds(), builds);
+    }
+    h.key(Key::Escape);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.app.selected, BTreeSet::from([part]));
+    assert!(h.app.doc.history.is_empty());
+}
+
+#[test]
+fn quick_flip_toolbar_flips_selected_objects_in_place_with_one_undo() {
+    let mut h = Harness::new();
+    let (a, b) = ui_solid_pair(&mut h);
+    h.app
+        .doc
+        .model
+        .rotate_selection(&BTreeSet::from([b]), DVec3::ZERO, DVec3::Z, 90.)
+        .unwrap();
+    h.app.selected = BTreeSet::from([a, b]);
+    let before = h.app.doc.model.clone();
+    let menu = open_selection_toolbar_menu(&mut h, "Flip");
+    h.click(flip_row(&menu, "Object axes", "X axis"));
+    assert_eq!(h.app.selected, BTreeSet::from([a, b]));
+    for (part, axis) in [(a, 0), (b, 1)] {
+        let ids = BTreeSet::from([part]);
+        let center = before.selection_center(&ids).unwrap();
+        for id in before.selection_vertices(&ids) {
+            let mut expected = before.vertices[&id].position;
+            expected[axis] = 2. * center[axis] - expected[axis];
+            assert!(
+                h.app.doc.model.vertices[&id]
+                    .position
+                    .abs_diff_eq(expected, 1e-9)
+            );
+        }
+    }
+    h.app.undo(&h.ctx, false);
+    assert_eq!(h.app.doc.model, before);
+}
+
+#[test]
+fn quick_flip_workbench_top_crosses_world_planes_and_preserves_dimensions() {
+    let doc = crate::project_files::decode(include_bytes!("../../../assets/start/workbench.bup"))
+        .unwrap();
+    let top = doc
+        .model
+        .objects
+        .values()
+        .find(|o| o.name == "Top")
+        .unwrap()
+        .id;
+    let selection = BTreeSet::from([top]);
+    let vertices = doc.model.selection_vertices(&selection);
+    for (index, (axis, name)) in [
+        (Axis::X, "X axis"),
+        (Axis::Y, "Y axis"),
+        (Axis::Z, "Z axis"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut h = Harness::new();
+        h.app.doc = doc.clone();
+        h.app.selected = selection.clone();
+        let direction = FlipDirection::Model(axis);
+        let preview = doc.model.flip_targets(&selection, direction).unwrap();
+        for corner in preview[0].corners(0.) {
+            assert_eq!(corner[index], 0.);
+        }
+        let menu = open_selection_toolbar_menu(&mut h, "Flip");
+        h.click(flip_row(&menu, "World axes", name));
+        assert_eq!(h.app.selected, selection);
+        let model = &h.app.doc.model;
+        assert_eq!(model.constraints.len(), doc.model.constraints.len());
+        assert_eq!(model.length_variables, doc.model.length_variables);
+        for (&id, vertex) in &doc.model.vertices {
+            let mut expected = vertex.position;
+            if vertices.contains(&id) {
+                expected[index] *= -1.;
+                assert!(
+                    preview[0]
+                        .mirror(vertex.position)
+                        .abs_diff_eq(expected, 1e-9)
+                );
+            }
+            assert!(
+                model.vertices[&id].position.abs_diff_eq(expected, 1e-9),
+                "{name} · {id}"
+            );
+        }
+        let mut resized = model.clone();
+        let mut reference = doc.model.clone();
+        for (variable, length) in [("Width", 1.7), ("Height", 1.05), ("Depth", 0.7)] {
+            resized
+                .define_length(Some(variable), variable, length)
+                .unwrap();
+            reference
+                .define_length(Some(variable), variable, length)
+                .unwrap();
+        }
+        for (&id, vertex) in &reference.vertices {
+            let mut expected = vertex.position;
+            if vertices.contains(&id) {
+                expected[index] *= -1.;
+            }
+            assert!(resized.vertices[&id].position.abs_diff_eq(expected, 1e-9));
+        }
+        resized.validate().unwrap();
+        let mut restored = model.clone();
+        restored.flip_in_direction(&selection, direction).unwrap();
+        assert_eq!(restored.constraints, doc.model.constraints);
+        assert_eq!(restored.vertices, doc.model.vertices);
+        h.app.undo(&h.ctx, false);
+        assert_eq!(h.app.doc.model, doc.model);
+    }
+}
+
+#[test]
+fn quick_flip_toolbar_mirrors_rotated_groups_on_world_and_object_axes_and_undo() {
+    for heading in ["Object axes", "World axes"] {
+        for (index, (label, axis)) in [
+            ("Flip X", "X axis"),
+            ("Flip Y", "Y axis"),
+            ("Flip Z", "Z axis"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut h = Harness::new();
+            let model = &mut h.app.doc.model;
+            let part = ui_solid_box(model, DVec3::ZERO, DVec3::new(4., 2., 1.));
+            let group = model
+                .make_object(&BTreeSet::from([part]), false, "Assembly")
+                .unwrap();
+            let child = *model.objects[&group].entities.first().unwrap();
+            let selected = BTreeSet::from([group]);
+            model
+                .rotate_selection(&selected, DVec3::ONE, DVec3::new(1., 2., 3.), 37.)
+                .unwrap();
+            let before = model.clone();
+            let center = if heading == "Object axes" {
+                before.selection_center(&selected).unwrap()
+            } else {
+                DVec3::ZERO
+            };
+            h.app.selected = selected.clone();
+            let menu = open_selection_toolbar_menu(&mut h, "Flip");
+            let row = flip_row(&menu, heading, axis);
+            h.frame(vec![egui::Event::PointerMoved(row)], egui::Modifiers::NONE);
+            h.frame(vec![], egui::Modifiers::NONE);
+            assert_eq!(h.app.doc.model, before);
+            assert!(h.app.doc.history.is_empty());
+            h.click(row);
+            assert!(!egui::Popup::is_any_open(&h.ctx));
+
+            assert_eq!(h.app.tool, Tool::Select);
+            assert_eq!(h.app.selected, selected);
+            let (normal, undo_label) = if heading == "Object axes" {
+                (
+                    before.objects[&group].transform.unwrap().basis.col(index),
+                    format!("{label} · Object axes"),
+                )
+            } else {
+                ([DVec3::X, DVec3::Y, DVec3::Z][index], label.to_owned())
+            };
+            assert_eq!(h.app.doc.history.undo_label(), Some(undo_label.as_str()));
+            assert_eq!(h.app.doc.model.parent(child), Some(group));
+            for id in before.selection_vertices(&selected) {
+                let point = before.vertices[&id].position;
+                let expected = point - 2. * normal * (point - center).dot(normal);
+                assert!(
+                    h.app.doc.model.vertices[&id]
+                        .position
+                        .abs_diff_eq(expected, 1e-9)
+                );
+            }
+            h.app.doc.model.validate().unwrap();
+            let after = h.app.doc.model.clone();
+            h.app.undo(&h.ctx, false);
+            assert_eq!(h.app.doc.model, before);
+            h.app.undo(&h.ctx, true);
+            assert_eq!(h.app.doc.model, after);
+        }
+    }
+}
+
 #[test]
 fn flip_uses_keyboard_inspector_and_clickable_planes_without_detaching_objects() {
     let mut h = Harness::new();
