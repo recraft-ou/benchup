@@ -332,13 +332,18 @@ impl BenchUpApp {
             }
         }
         if self.history_preview.is_none()
-            && (matches!(self.tool, Tool::Chain | Tool::Lath | Tool::Square)
+            && (matches!(self.tool, Tool::Chain | Tool::Lath | Tool::Square | Tool::Compass)
                 || self.create_guides && matches!(self.tool, Tool::TapeMeasure | Tool::Protractor))
             && self
                 .measurement
                 .as_ref()
                 .is_some_and(|m| !m.complete || !self.length_input.is_empty())
             && let Some(guide) = self.measurement_guide()
+        {
+            self.paint_construction_guide(p, rect, &guide, GUIDE_COLOR, 1.5);
+        }
+        if self.history_preview.is_none()
+            && let Some(guide) = p.ctx().pointer_hover_pos().filter(|pos| rect.contains(*pos)).and_then(|pos| self.compass_at(pos))
         {
             self.paint_construction_guide(p, rect, &guide, GUIDE_COLOR, 1.5);
         }
@@ -360,7 +365,8 @@ impl BenchUpApp {
         let (arm, ends) = if guide.is_curve() { (3., vec![]) } else {
             (5., guide.start.filter(|_| guide.show_marks).map_or(vec![], |start| vec![start, guide.origin]))
         };
-        for mark in guide.marks().into_iter().chain(ends) {
+        let centre = guide.circle.as_ref().map(|_| guide.origin);
+        for mark in guide.marks().into_iter().chain(ends).chain(centre) {
             if let Some(at) = camera.project(mark, size) {
                 let at = rect.min + pv(at);
                 p.line_segment([at - egui::vec2(arm, 0.), at + egui::vec2(arm, 0.)], Stroke::new(1., color));
@@ -377,7 +383,7 @@ impl BenchUpApp {
         if guide.is_curve() {
             let dashed = |points: &[DVec3], width: f32| {
                 let mut path: Vec<Pos2> = vec![];
-                for (a, b) in benchup_core::guides::screen_curve(points, camera, size) {
+                for (a, b) in benchup_core::guides::screen_curve(points, guide.drawn_step(), camera, size) {
                     let (a, b) = (rect.min + pv(a), rect.min + pv(b));
                     if path.last().is_none_or(|last| last.distance(a) > 0.01) {
                         p.extend(egui::Shape::dashed_line(&path, Stroke::new(width, color), 6., 4.));

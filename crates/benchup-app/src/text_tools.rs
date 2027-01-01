@@ -53,7 +53,7 @@ impl BenchUpApp {
         } else {
             // Text must still attach to geometry when geometry snapping is off.
             let annotation_snap = self.snap.is_some_and(|snap| {
-                matches!(snap.kind, Inference::GuidePoint | Inference::OnGuide)
+                matches!(snap.kind, Inference::GuidePoint | Inference::Crossing | Inference::OnGuide)
             });
             if !self.doc.snap_to_geometry && !annotation_snap {
                 self.snap = benchup_core::inference::infer_with_targets(

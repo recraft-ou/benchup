@@ -313,6 +313,9 @@ impl BenchUpApp {
                 Tool::Lath => view_strip_width(ui, [tr!("lath.bow"), tr!("lath.pins")]),
                 Tool::Square => view_strip_width(ui, [tr!("square.square"), tr!("square.bevel")])
                     + if self.square_settings.bevel { square_tool::ANGLE_WIDTH + 8. + gap } else { 0. },
+                Tool::Compass => view_strip_width(ui, [tr!("tools.circle"), tr!("tools.arc")]) + gap
+                    + view_strip_width(ui, [tr!("compass.keep_radius")])
+                    + if self.compass_settings.keep { compass_tool::RADIUS_WIDTH + 8. + gap } else { 0. },
                 Tool::Sketch => stock_width,
                 _ => 0.,
             }

@@ -83,6 +83,10 @@ mod lath_editing;
 mod lath_inspector;
 #[path = "square_tool.rs"]
 mod square_tool;
+#[path = "compass_tool.rs"]
+mod compass_tool;
+#[path = "compass_inspector.rs"]
+mod compass_inspector;
 #[path = "knekt_dialog.rs"]
 mod knekt_dialog;
 #[path = "clipboard.rs"]
@@ -651,6 +655,9 @@ pub struct BenchUpApp {
     square_settings: square_tool::SquareSettings,
     /// The bevel being drawn leans towards its start.
     square_back: bool,
+    compass_settings: compass_tool::CompassSettings,
+    /// What the compass is set at; not remembered.
+    compass_radius: Option<f64>,
     knekt_settings: benchup_core::KnektSettings,
     knekt_draft: Option<benchup_core::KnektSettings>,
     knekt_offer: Option<knekt_dialog::KnektOffer>,
@@ -942,6 +949,8 @@ impl BenchUpApp {
             lath_cache: None,
             square_settings: Default::default(),
             square_back: false,
+            compass_settings: Default::default(),
+            compass_radius: None,
             knekt_settings: Default::default(),
             knekt_draft: None,
             knekt_offer: None,
@@ -3848,7 +3857,7 @@ impl BenchUpApp {
                                     | ' '
                                     | '°'
                             )
-                            || c == ':' && matches!(self.tool, Tool::Rotate | Tool::Protractor | Tool::Square)
+                            || c == ':' && matches!(self.tool, Tool::Rotate | Tool::Protractor | Tool::Square | Tool::Compass)
                     }) && self.length_input.len() + text.len() <= precision::MAX_INPUT_LEN
                     {
                         if self.rect_fields_active() {
@@ -5450,6 +5459,7 @@ impl BenchUpApp {
         self.guide_marks_inspector(ui);
         self.chain_inspector(ui);
         self.lath_inspector(ui);
+        self.compass_inspector(ui);
         self.text_entity_info(ui);
         self.selection_geometry_properties(ui, revision);
         if self
@@ -6222,6 +6232,7 @@ impl BenchUpApp {
                     | Inference::FaceCenter
                     | Inference::Origin
                     | Inference::OnEdge
+                    | Inference::Crossing
             )
         }) {
             base
@@ -7158,6 +7169,7 @@ impl BenchUpApp {
                                 | Tool::Protractor
                                 | Tool::Chain
                                 | Tool::Square
+                                | Tool::Compass
                                 | Tool::Dimensions
                                 | Tool::Text => GestureKind::Measure,
                                 Tool::GrainDirection => GestureKind::GrainDirection,
@@ -8190,7 +8202,7 @@ impl BenchUpApp {
             && self.grain_anchor.is_none()
             && self.paste_preview.is_none()
             && (self.measurement.is_none()
-                || matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath | Tool::Square))
+                || matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath | Tool::Square | Tool::Compass))
             && self.text_editor.is_none())
         .then(|| renderer::SceneKey {
             stage_joint,

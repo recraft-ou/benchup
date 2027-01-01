@@ -451,14 +451,14 @@ fn guide_snapping_is_independent_of_object_and_measurement_snapping() {
     let cursor = h.at(point) + egui::vec2(2., 2.);
     h.app.update_pointer(cursor);
     let snap = h.app.snap.unwrap();
-    assert_eq!(snap.kind, Inference::GuidePoint);
+    assert_eq!(snap.kind, Inference::Crossing);
     assert!(snap.point.distance(point) < 1e-6);
 
     h.app.snap_to_guide = false;
     h.app.snap_to_measurements = true;
     h.app.sync_geometry_snapping();
     h.app.update_pointer(cursor);
-    assert!(!h.app.snap.is_some_and(|snap| matches!(snap.kind, Inference::GuidePoint | Inference::OnGuide)));
+    assert!(!h.app.snap.is_some_and(|snap| matches!(snap.kind, Inference::GuidePoint | Inference::Crossing | Inference::OnGuide)));
     let cursor = h.at(measurement);
     h.app.update_pointer(cursor);
     assert!(h.app.snap.unwrap().point.distance(measurement) < 1e-6);

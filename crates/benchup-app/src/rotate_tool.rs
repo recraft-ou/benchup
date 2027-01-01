@@ -92,7 +92,7 @@ impl BenchUpApp {
                 targets,
             ).filter(|inference| matches!(inference.snap.kind,
                 Inference::Endpoint | Inference::Midpoint | Inference::FaceCenter
-                    | Inference::Origin | Inference::OnEdge | Inference::OnFace | Inference::GuidePoint | Inference::OnGuide))
+                    | Inference::Origin | Inference::OnEdge | Inference::OnFace | Inference::GuidePoint | Inference::Crossing | Inference::OnGuide))
             .and_then(|mut inference| {
                 let offset = (inference.snap.point - edit.anchor).dot(normal);
                 inference.snap.point -= normal * offset;

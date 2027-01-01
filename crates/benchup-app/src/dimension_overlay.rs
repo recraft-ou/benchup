@@ -49,13 +49,14 @@ impl BenchUpApp {
             Tool::Chain => tr!("chain.height"),
             Tool::Lath if !self.lath_settings.pins => tr!("lath.height"),
             Tool::PushPull | Tool::Square => tr!("app.distance"),
+            Tool::Compass if self.compass_angle() => tr!("app.angle"),
             Tool::Offset => tr!("app.offset"),
             Tool::Move if self.last_move_copy.is_some() => tr!("app.copies"),
             Tool::Move => tr!("app.distance"),
             Tool::Sketch if self.sketch_thickness().is_some() => tr!("stock_settings.thickness"),
             Tool::Sketch => tr!("sketch.rectangle_dimensions"),
             tool if tool.is_rectangle() => tr!("app.width_height"),
-            Tool::Circle | Tool::Polygon => tr!("app.radius"),
+            Tool::Circle | Tool::Polygon | Tool::Compass => tr!("app.radius"),
             Tool::Arc
                 if self
                     .drawing

@@ -124,6 +124,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("get_guide", false),
     ("measure_chain", false),
     ("measure_lath", false),
+    ("guide_crossings", false),
     ("get_estimate", false),
     ("get_cutting_plan", false),
     ("set_cutting_options", false),
@@ -198,7 +199,9 @@ const TOOLS: &[(&str, bool)] = &[
     ("add_knekts", true),
     ("add_lath", true),
     ("add_square", true),
+    ("add_compass", true),
     ("set_lath", true),
+    ("set_compass", true),
     ("select", false),
     ("enter_object", false),
     ("exit_to_root", false),
@@ -700,6 +703,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     list.extend(chains::definitions());
     list.extend(laths::definitions());
     list.extend(squares::definitions());
+    list.extend(compass::definitions());
     list
 }
 
@@ -2390,6 +2394,7 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         }
         "measure_chain" => chains::measure_chain(model, parse(arguments)?),
         "measure_lath" => laths::measure_lath(model, parse(arguments)?),
+        "guide_crossings" => compass::guide_crossings(model, parse(arguments)?),
         "check_parts" => parts::check_parts(model, &parse(arguments)?),
         "get_cut_list" => {
             parse::<Empty>(arguments)?;
@@ -2428,7 +2433,9 @@ fn run(model: &mut Model, env: &mut ToolEnv, name: &str, arguments: &str) -> Res
         "add_chain" => chains::add_chain(model, parse(arguments)?),
         "add_lath" => laths::add_lath(model, parse(arguments)?),
         "add_square" => squares::add_square(model, parse(arguments)?),
+        "add_compass" => compass::add_compass(model, parse(arguments)?),
         "set_lath" => laths::set_lath(model, parse(arguments)?),
+        "set_compass" => compass::set_compass(model, parse(arguments)?),
         "set_chain" => chains::set_chain(model, parse(arguments)?),
         "add_chain_brace" => chains::add_chain_brace(model, parse(arguments)?),
         "add_chain_timber" => chains::add_chain_timber(model, parse(arguments)?),
@@ -2532,6 +2539,7 @@ const CREATING: &[&str] = &[
     "add_knekts",
     "add_lath",
     "add_square",
+    "add_compass",
 ];
 /// Editing tools that open the group around their targets by themselves.
 const AUTO_SCOPE: &[&str] = &[
@@ -2573,6 +2581,7 @@ const AUTO_SCOPE: &[&str] = &[
     "split_by_plane",
     "set_chain",
     "set_lath",
+    "set_compass",
 ];
 
 /// The group to open so that all `ids` are editable, if they share one that is
@@ -2957,6 +2966,8 @@ mod chains;
 mod laths;
 #[path = "ops_square.rs"]
 mod squares;
+#[path = "ops_compass.rs"]
+pub(crate) mod compass;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]

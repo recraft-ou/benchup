@@ -221,7 +221,7 @@ pub fn upright(start: DVec3, end: DVec3, toward: DVec3) -> DVec3 {
 impl ConstructionGuide {
     fn with_lath(origin: DVec3, normal: DVec3, shape: LathShape) -> Result<Self, &'static str> {
         let lath = Some(Lath { normal, shape, show_bend: false });
-        let guide = Self { origin, direction: None, chain: None, lath, start: None, show_marks: false };
+        let guide = Self { origin, direction: None, chain: None, lath, circle: None, start: None, show_marks: false };
         if guide.valid() { Ok(guide) } else { Err(tr!("core.guides.invalid_guide_coordinates")) }
     }
     /// A lath bent by a string between its ends. It rises square to the line between them, in the
@@ -269,9 +269,9 @@ impl ConstructionGuide {
         }
         Self::with_lath(*start, normal, LathShape::Pins { pins: rest, ends: held })
     }
-    /// A chain or a lath: something with points along it.
+    /// A chain, a lath or a circle: something with points along it.
     pub fn is_curve(&self) -> bool {
-        self.chain.is_some() || self.lath.is_some()
+        self.chain.is_some() || self.lath.is_some() || self.circle.is_some()
     }
     pub(crate) fn lath_points(&self) -> Option<Vec<DVec3>> {
         self.lath.as_ref().map(|l| l.curve(self.origin).points)

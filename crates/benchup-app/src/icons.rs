@@ -289,7 +289,7 @@ fn paint_tool(p: &egui::Painter, rect: Rect, tool: Tool, colors: ToolPalette) {
     let xy = |x: f32, y: f32| c + egui::vec2(x * r, y * r);
     let color = match tool {
         Tool::Select => outline,
-        Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath | Tool::Square => gold,
+        Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath | Tool::Square | Tool::Compass => gold,
         Tool::Erase
         | Tool::Clean
         | Tool::PushPull
@@ -649,6 +649,15 @@ fn paint_tool(p: &egui::Painter, rect: Rect, tool: Tool, colors: ToolPalette) {
                 p.circle_filled(at, r * 0.16, metal);
                 p.circle_stroke(at, r * 0.16, Stroke::new(1.2, outline));
             }
+        }
+        Tool::Compass => {
+            for end in [xy(-0.65, 0.85), xy(0.65, 0.85)] {
+                p.line_segment([xy(0., -0.6), end], Stroke::new(3.4, outline));
+                p.line_segment([xy(0., -0.6), end], Stroke::new(1.6, metal));
+            }
+            p.line_segment([xy(0., -1.), xy(0., -0.6)], Stroke::new(2.2, outline));
+            p.circle_filled(xy(0., -0.6), r * 0.2, gold);
+            p.circle_stroke(xy(0., -0.6), r * 0.2, Stroke::new(1.2, outline));
         }
         Tool::Square => {
             // A steel blade up from a wooden stock.

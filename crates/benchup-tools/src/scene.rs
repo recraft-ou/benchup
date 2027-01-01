@@ -1007,6 +1007,9 @@ pub fn chain_load(chain: &benchup_core::Chain) -> &'static str {
 }
 pub fn guide_json(model: &Model, id: u64) -> Option<Value> {
     let guide = model.guides.get(&id)?;
+    if guide.circle.is_some() {
+        return crate::ops::compass::circle_json(id, guide);
+    }
     if let Some(lath) = &guide.lath {
         let pins: Vec<Value> = guide.lath_pins().into_iter().map(point_mm).collect();
         let n = lath.normal;

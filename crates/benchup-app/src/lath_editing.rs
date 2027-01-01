@@ -83,7 +83,7 @@ impl BenchUpApp {
     }
 
     /// Where the pointer is in a plane: what it catches, put square onto the plane, or else the plane itself.
-    fn snap_in_plane(&self, pos: Pos2, origin: DVec3, normal: DVec3, from: Option<DVec3>) -> Option<Snap> {
+    pub(super) fn snap_in_plane(&self, pos: Pos2, origin: DVec3, normal: DVec3, from: Option<DVec3>) -> Option<Snap> {
         let caught = self.infer_snap(pos, from, None, self.doc.snap_to_axes).filter(|snap| match snap.kind {
             Inference::Plane => false,
             Inference::OnFace | Inference::OnAxis(_) | Inference::Axis(_) | Inference::Aligned =>
@@ -111,7 +111,7 @@ impl BenchUpApp {
         let up = rise(start, end, normal);
         let caught = self.infer_snap(pos, None, None, false).filter(|s| matches!(s.kind,
             Inference::Endpoint | Inference::Midpoint | Inference::FaceCenter | Inference::Origin
-            | Inference::OnEdge | Inference::OnGuide | Inference::GuidePoint));
+            | Inference::OnEdge | Inference::OnGuide | Inference::GuidePoint | Inference::Crossing));
         let (height, kind) = if let Some(snap) = caught {
             ((snap.point - middle).dot(up), snap.kind)
         } else {
@@ -177,13 +177,7 @@ impl BenchUpApp {
             return self.say(ctx, tr!("measurement_tools.move_over_the_model_or_drawing_plane_to"));
         };
         if points.is_empty() {
-            let size = dv(self.viewport.size());
-            let ray = self.doc.camera.ray(dv(pos - self.viewport.min), size);
-            // None when nothing but the ground is clicked.
-            let normal = self.picking_cache.nearest(&self.face_cache, &self.entity_cache, ray, false)
-                .and_then(|(id, _, _)| benchup_core::faces::plane(&self.doc.model, &self.doc.model.faces[&id].vertices))
-                .filter(|plane| (snap.point - plane.origin).dot(plane.normal).abs() < 1e-6)
-                .map_or(DVec3::ZERO, |plane| plane.normal);
+            let normal = self.clicked_plane(pos, snap.point).unwrap_or(DVec3::ZERO);
             self.measurement = Some(measurement_tools::Measurement { points: vec![snap.point], normal, ..Default::default() });
             return;
         }

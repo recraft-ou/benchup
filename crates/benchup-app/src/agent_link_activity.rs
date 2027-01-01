@@ -48,10 +48,10 @@ impl Activity {
             "get_scene" | "get_object" | "get_selection" | "list_stock_materials" | "list_stock_catalog" | "list_wood_species" | "find_identical_objects" | "get_guide" | "measure_space"
             | "get_drawings" | "get_plan" => Self::Reading,
             "find_objects" | "find_surfaces" => Self::Finding,
-            "create_board" | "create_profile_board" | "create_copy" | "draw_polyline" | "add_dimension" | "add_chain" | "add_chain_brace" | "add_chain_timber" | "add_knekts" | "add_lath" | "add_square" | "add_text" | "add_image" => Self::Creating,
+            "create_board" | "create_profile_board" | "create_copy" | "draw_polyline" | "add_dimension" | "add_chain" | "add_chain_brace" | "add_chain_timber" | "add_knekts" | "add_lath" | "add_square" | "add_compass" | "add_text" | "add_image" => Self::Creating,
             "move" | "move_to" | "rotate" | "scale" | "resize_board" | "push_pull" | "rename" | "group" | "ungroup"
             | "tag" | "set_hidden" | "split_face" | "merge_faces" | "change_thickness" | "distribute" | "union" | "intersect" | "trim" | "split"
-            | "mirror" | "set_chain" | "set_lath"
+            | "mirror" | "set_chain" | "set_lath" | "set_compass"
             | "split_by_plane" => Self::Updating,
             "create_stock_material" | "set_material" | "set_grain" | "set_cut_allowance" | "paint" | "set_finish"
             | "set_stock_price" | "set_finish_product" => Self::Materials,
@@ -59,7 +59,7 @@ impl Activity {
             | "apply_glue" | "set_glue" | "remove_glue" => Self::Joints,
             "erase" => Self::Deleting,
             "select" | "enter_object" | "exit_to_root" => Self::Selecting,
-            "check_model" | "check_parts" | "measure_chain" | "measure_lath" => Self::Checking,
+            "check_model" | "check_parts" | "measure_chain" | "measure_lath" | "guide_crossings" => Self::Checking,
             "get_cut_list" | "get_estimate" | "get_cutting_plan" | "set_cutting_options"
             | "get_estimate_settings" | "set_estimate_settings" => Self::Estimating,
             "render_view" => Self::Rendering,

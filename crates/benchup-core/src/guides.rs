@@ -4,12 +4,15 @@ use crate::{Camera, DVec2, DVec3, Model};
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConstructionGuide {
     pub origin: DVec3,
-    /// A unit direction for an infinite line; None denotes a guide point, a chain or a lath.
+    /// A unit direction for an infinite line; None denotes a guide point, a chain, a lath or a circle.
     pub direction: Option<DVec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain: Option<crate::Chain>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lath: Option<crate::Lath>,
+    /// A circle or arc around `origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circle: Option<crate::CircleGuide>,
     /// Where a line drawn between two points began; it ended at `origin`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<DVec3>,
@@ -43,7 +46,11 @@ impl ConstructionGuide {
             Some(l) => Some(l.map(self.origin, &f)?),
             None => None,
         };
-        let guide = Self { origin, direction, chain, lath, start: self.start.map(&f), show_marks: self.show_marks };
+        let circle = match &self.circle {
+            Some(c) => Some(c.map(self.origin, &f)?),
+            None => None,
+        };
+        let guide = Self { origin, direction, chain, lath, circle, start: self.start.map(&f), show_marks: self.show_marks };
         guide.valid().then_some(guide)
     }
 
@@ -59,6 +66,9 @@ impl ConstructionGuide {
         if let Some(lath) = &mut self.lath {
             lath.shift(offset);
         }
+        if let Some(circle) = &mut self.circle {
+            circle.begin += offset;
+        }
     }
 
     /// The points that say how much room the guide takes; a line has no end.
@@ -71,7 +81,12 @@ impl ConstructionGuide {
         if !self.is_curve() {
             return self.screen_segment(camera, size).into_iter().collect();
         }
-        screen_curve(&self.points(), camera, size)
+        screen_curve(&self.points(), self.drawn_step(), camera, size)
+    }
+
+    /// Every fourth point of a chain or lath is enough for the eye; a large circle needs all.
+    pub fn drawn_step(&self) -> usize {
+        if self.circle.is_some() { 1 } else { 4 }
     }
 
     pub fn is_point(&self) -> bool {
@@ -87,12 +102,13 @@ impl ConstructionGuide {
             && self.start.is_none_or(|p| self.direction.is_some() && p.is_finite() && p.abs().max_element() <= 1e10)
             && self.chain.as_ref().is_none_or(|chain| self.direction.is_none() && chain.valid(self.origin))
             && self.lath.as_ref().is_none_or(|lath| self.direction.is_none() && self.chain.is_none() && lath.valid(self.origin))
+            && self.circle.as_ref().is_none_or(|circle| self.direction.is_none() && self.chain.is_none() && self.lath.is_none() && circle.valid(self.origin))
     }
 }
 
-/// Every fourth point of a curve is enough for the eye.
-pub fn screen_curve(points: &[DVec3], camera: &Camera, size: DVec2) -> Vec<(DVec2, DVec2)> {
-    let points: Vec<_> = points.iter().step_by(4).collect();
+/// The curve on the screen, through every `step`th point.
+pub fn screen_curve(points: &[DVec3], step: usize, camera: &Camera, size: DVec2) -> Vec<(DVec2, DVec2)> {
+    let points: Vec<_> = points.iter().step_by(step).collect();
     points.windows(2).filter_map(|p| camera.segment(*p[0], *p[1], size)).collect()
 }
 
@@ -116,7 +132,7 @@ impl Model {
         let direction = direction
             .map(|d| d.try_normalize().ok_or(tr!("core.guides.choose_a_direction_for_the_guide")))
             .transpose()?;
-        self.insert_guide(ConstructionGuide { origin, direction, chain: None, lath: None, start: None, show_marks: false })
+        self.insert_guide(ConstructionGuide { origin, direction, chain: None, lath: None, circle: None, start: None, show_marks: false })
     }
 
     /// Show or hide the marks on a line that was drawn between two points.
@@ -269,7 +285,7 @@ mod tests {
     }
 
     fn measured(start: DVec3, end: DVec3, show_marks: bool) -> ConstructionGuide {
-        ConstructionGuide { origin: end, direction: Some((end - start).normalize()), chain: None, lath: None, start: Some(start), show_marks }
+        ConstructionGuide { origin: end, direction: Some((end - start).normalize()), chain: None, lath: None, circle: None, start: Some(start), show_marks }
     }
 
     #[test]

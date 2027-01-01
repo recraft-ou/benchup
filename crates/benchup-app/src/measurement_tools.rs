@@ -12,6 +12,8 @@ pub(super) struct Measurement {
     pub(super) reference_direction: Option<DVec3>,
     /// Across the edge, into the face that a square is held on; zero when there is none.
     pub(super) side: DVec3,
+    /// How far a compass was swung, in radians about the normal.
+    pub(super) sweep: f64,
     pub(super) guide_id: Option<u64>,
     pub(super) dimension_id: Option<u64>,
 }
@@ -29,6 +31,7 @@ impl BenchUpApp {
                 reference.or_else(|| (*end - *start).try_normalize())?,
             ),
             (Tool::Square, points) => return self.square_line(points).ok(),
+            (Tool::Compass, points) => return self.compass_guide(points).ok(),
             (Tool::Protractor, [center, _, end]) => (*center, (*end - *center).try_normalize()?),
             (Tool::Chain, [start, end, top]) => {
                 let height = top.z - (start.z + end.z) * 0.5;
@@ -44,6 +47,7 @@ impl BenchUpApp {
             direction: Some(direction),
             chain: None,
             lath: None,
+            circle: None,
             // A line beside an edge does not run between the two points.
             start: (self.tool == Tool::TapeMeasure && reference.is_none()).then(|| points[0]),
             show_marks: self.tool == Tool::TapeMeasure && reference.is_none() && self.guide_marks,
@@ -56,12 +60,13 @@ impl BenchUpApp {
             // Any number of pins; the next one is at the pointer.
             Tool::Lath if self.lath_settings.pins => self.measurement.as_ref().map_or(1, |m| m.points.len() + 1),
             Tool::Protractor | Tool::Chain | Tool::Lath => 3,
+            Tool::Compass if self.compass_angle() => 3,
             _ => 2,
         }
     }
 
     pub(super) fn measurement_precision_available(&self) -> bool {
-        matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath | Tool::Square)
+        matches!(self.tool, Tool::TapeMeasure | Tool::Protractor | Tool::Chain | Tool::Lath | Tool::Square | Tool::Compass)
             && self.measurement.as_ref().is_some_and(|m| {
                 (!m.complete || (m.guide_id.is_some() && !(self.tool == Tool::Lath && self.lath_settings.pins)) || m.dimension_id.is_some())
                     && m.points.len() + 1 >= self.measurement_clicks()
@@ -100,9 +105,9 @@ impl BenchUpApp {
         let Some(mut m) = self.measurement.clone().filter(|m| m.complete) else { return; };
         let angular = self.tool == Tool::Protractor;
         // "Measure only" belongs to Measure and Protractor.
-        let create = self.create_guides || self.tool == Tool::Square;
+        let create = self.create_guides || matches!(self.tool, Tool::Square | Tool::Compass);
         if !angular && !create { return; }
-        if let Some(normal) = self.plane_lock() { m.normal = normal.vector(); }
+        if let Some(normal) = self.plane_lock().filter(|_| self.tool != Tool::Compass) { m.normal = normal.vector(); }
         let guide = create.then(|| self.measurement_guide()).flatten();
         let before = self.doc.model.clone();
         let mut next = before.clone();
@@ -155,6 +160,7 @@ impl BenchUpApp {
             }
         };
         if self.tool == Tool::Square { return self.place_square(point, ctx); }
+        if self.tool == Tool::Compass { return self.place_compass(point, ctx); }
         let count = self.measurement_clicks();
         let m = self.measurement.as_mut().unwrap();
         m.points.truncate(count - 1);
@@ -171,6 +177,7 @@ impl BenchUpApp {
             .as_ref()
             .ok_or(tr!("measurement_tools.choose_a_starting_point_first"))?;
         if self.tool == Tool::Lath { return self.precise_lath_point(); }
+        if self.tool == Tool::Compass { return self.precise_compass_point(); }
         let origin = m.points[0];
         if self.tool == Tool::Square {
             let distance = precision::length(&self.length_input, self.doc.display.units.length)?;
@@ -251,7 +258,7 @@ impl BenchUpApp {
                     .is_none_or(|axis| offset.cross(axis.vector()).length() < 1e-6)
         };
         if let Some(snap) = self.snap.filter(|snap| {
-            matches!(snap.kind, Inference::GuidePoint | Inference::OnGuide)
+            matches!(snap.kind, Inference::GuidePoint | Inference::Crossing | Inference::OnGuide)
                 && offset_allowed(snap.point)
         }) { return Some(snap); }
         if !self.snap_to_measurements || !self.doc.snap_to_geometry || !self.doc.display.dimensions {
@@ -303,7 +310,10 @@ impl BenchUpApp {
             &self.doc.camera,
             size,
         );
-        if self.tool == Tool::Lath && self.update_lath(pos) || self.tool == Tool::Square && self.update_square(pos) {
+        if self.tool == Tool::Lath && self.update_lath(pos)
+            || self.tool == Tool::Square && self.update_square(pos)
+            || self.tool == Tool::Compass && self.update_compass(pos)
+        {
             return;
         }
         let points = self
@@ -405,7 +415,7 @@ impl BenchUpApp {
         let middle = (start + end) * 0.5;
         let caught = self.infer_snap(pos, None, None, false).filter(|s| matches!(s.kind,
             Inference::Endpoint | Inference::Midpoint | Inference::FaceCenter | Inference::Origin
-            | Inference::OnEdge | Inference::OnGuide | Inference::GuidePoint));
+            | Inference::OnEdge | Inference::OnGuide | Inference::GuidePoint | Inference::Crossing));
         let (z, kind) = if let Some(snap) = caught {
             (snap.point.z, snap.kind)
         } else {
@@ -440,6 +450,7 @@ impl BenchUpApp {
         }
         if self.tool == Tool::Lath { return self.lath_click(pos, ctx); }
         if self.tool == Tool::Square { return self.square_click(pos, ctx); }
+        if self.tool == Tool::Compass { return self.compass_click(pos, ctx); }
         if self.measurement_precision_available() && !self.length_input.trim().is_empty() {
             self.commit_measurement_value(ctx);
             return;
@@ -610,6 +621,9 @@ impl BenchUpApp {
                 .then(|| angle_degrees(points[0], points[1], points[2]))
                 .flatten()
                 .map(|angle| self.doc.display.units.format_angle(angle))
+        } else if self.compass_angle() {
+            let sweep = self.measurement_guide()?.circle?.sweep;
+            Some(self.doc.display.units.format_angle(sweep.to_degrees()))
         } else if let (Tool::Chain, [start, end, top]) = (self.tool, points.as_slice()) {
             Some(self.doc.display.units.format_length(top.z - (start.z + end.z) * 0.5))
         } else if let (Tool::Lath, false, [start, end, top]) = (self.tool, self.lath_settings.pins, points.as_slice()) {
@@ -632,6 +646,7 @@ impl BenchUpApp {
         }
         if self.tool == Tool::Lath { return self.lath_status(); }
         if self.tool == Tool::Square { return self.square_status(); }
+        if self.tool == Tool::Compass { return self.compass_status(); }
         if matches!(self.tool, Tool::TapeMeasure | Tool::Protractor) {
             return match (
                 self.create_guides,
@@ -876,11 +891,16 @@ impl BenchUpApp {
                     }
                 }
             }
+        } else if self.compass_angle() {
+            for end in &points[1..] { segment(points[0], *end); }
+            if let Some((at, angle)) = screen(points[0]).zip(self.measurement_value()) {
+                measurement_label(p, at + egui::vec2(0., 16.), angle, colors.green);
+            }
         } else if let (Tool::Chain | Tool::Lath, [.., _, _, top]) = (self.tool, points.as_slice()) {
             if let Some((at, height)) = screen(*top).zip(self.measurement_value()) {
                 measurement_label(p, at + egui::vec2(0., -14.), height, colors.green);
             }
-        } else if self.doc.display.dimensions && matches!(self.tool, Tool::TapeMeasure | Tool::Chain | Tool::Lath | Tool::Square) && points.len() == 2 {
+        } else if self.doc.display.dimensions && matches!(self.tool, Tool::TapeMeasure | Tool::Chain | Tool::Lath | Tool::Square | Tool::Compass) && points.len() == 2 {
             segment(points[0], points[1]);
             if self.tool == Tool::Square { self.paint_square_foot(p, rect, colors.green); }
             if let Some(mid) = screen((points[0] + points[1]) * 0.5) {

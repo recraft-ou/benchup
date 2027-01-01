@@ -21,7 +21,7 @@ impl ConstructionGuide {
         let guide = Self {
             origin: start + along * distance,
             direction: Some(direction.normalize()),
-            chain: None, lath: None, start: None, show_marks: false,
+            chain: None, lath: None, circle: None, start: None, show_marks: false,
         };
         if guide.valid() { Ok(guide) } else { Err(tr!("core.guides.invalid_guide_coordinates")) }
     }

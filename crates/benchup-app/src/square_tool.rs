@@ -144,7 +144,7 @@ impl BenchUpApp {
         // What the pointer catches puts the line level with it; else the nearest place on the edge.
         let caught = self.infer_snap(pos, None, None, false).filter(|s| matches!(s.kind,
             Inference::Endpoint | Inference::Midpoint | Inference::FaceCenter | Inference::Origin
-            | Inference::OnEdge | Inference::OnGuide | Inference::GuidePoint));
+            | Inference::OnEdge | Inference::OnGuide | Inference::GuidePoint | Inference::Crossing));
         let free = || self.doc.camera.ray(cursor, dv(self.viewport.size())).axis(start, edge.along);
         let step = self.snap_to_grid.then(|| grid::configured_spacing(&self.doc.camera, &self.doc.display));
         let held = self.measurement.as_ref().unwrap().reference_direction;

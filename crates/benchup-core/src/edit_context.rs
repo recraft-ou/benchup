@@ -363,6 +363,7 @@ impl Model {
             if let Some(lath) = &guide.lath {
                 guide.lath = lath.map(guide.origin, |p| linear * p + translation);
             }
+            guide.circle = guide.circle.as_ref().map(|c| c.carried(guide.origin, linear, translation));
             guide.origin = linear * guide.origin + translation;
             guide.direction = guide.direction.map(|d| (linear * d).normalize());
             guide.start = guide.start.map(|p| linear * p + translation);

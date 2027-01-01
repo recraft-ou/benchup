@@ -773,6 +773,7 @@ impl BenchUpApp {
             }
             Tool::Lath => self.lath_shape_choice(ui),
             Tool::Square => self.square_shape_choice(ui),
+            Tool::Compass => self.compass_choice(ui),
             Tool::Orbit => {
                 if ui
                     .add(egui::Button::new(tr!("orbit.set_focus")).selected(self.setting_orbit_focus))

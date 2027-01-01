@@ -1,3 +1,4 @@
+use crate::crossings::{Path, crossings};
 use crate::{Camera, CameraView, Model};
 use glam::{DVec2, DVec3};
 
@@ -69,6 +70,8 @@ pub enum Inference {
     OnEdge,
     OnGuide,
     GuidePoint,
+    /// Where a guide crosses another one or an edge.
+    Crossing,
     OnFace,
     OnAxis(Axis),
     Axis(Axis),
@@ -85,6 +88,7 @@ impl Inference {
             Self::OnEdge => tr!("core.inference.on_edge"),
             Self::OnGuide => tr!("core.inference.on_guide"),
             Self::GuidePoint => tr!("core.inference.guide_point"),
+            Self::Crossing => tr!("core.inference.crossing"),
             Self::OnFace => tr!("core.inference.on_face"),
             Self::OnAxis(Axis::X) => tr!("core.inference.on_red_axis"),
             Self::OnAxis(Axis::Y) => tr!("core.inference.on_green_axis"),
@@ -606,7 +610,7 @@ fn combine_axis_guides(
     };
     if matches!(
         base.kind,
-        Inference::Endpoint | Inference::Midpoint | Inference::FaceCenter | Inference::Origin | Inference::GuidePoint | Inference::OnGuide
+        Inference::Endpoint | Inference::Midpoint | Inference::FaceCenter | Inference::Origin | Inference::GuidePoint | Inference::Crossing | Inference::OnGuide
     ) {
         return fallback;
     }
@@ -841,6 +845,22 @@ pub fn infer_with_face_query(
     )
 }
 
+/// The courses of the guides that run near the pointer.
+fn crossing_guides(
+    model: &Model, measurements: &MeasurementGeometry, camera: &Camera, view: &crate::camera::CameraView, size: DVec2, cursor: DVec2,
+    is_hidden: &impl Fn(u64) -> bool,
+) -> Vec<Path> {
+    let close = |a: DVec2, b: DVec2| crate::selection::distance_to_segment(cursor, a, b) < 11.;
+    let mut near = std::collections::BTreeSet::new();
+    for &(id, a, b) in &measurements.guide_segments {
+        if !near.contains(&id) && view.project(a).zip(view.project(b)).is_some_and(|(a, b)| close(a, b)) { near.insert(id); }
+    }
+    for &(id, _, _) in &measurements.lines {
+        if model.guides.get(&id).and_then(|g| g.screen_segment(camera, size)).is_some_and(|(a, b)| close(a, b)) { near.insert(id); }
+    }
+    near.into_iter().filter(|id| !is_hidden(*id)).filter_map(|id| Path::of(model.guides.get(&id)?)).collect()
+}
+
 /// Infer a target while independently enabling edges, faces, and face centers.
 pub fn infer_with_targets(
     model: &Model,
@@ -1057,6 +1077,22 @@ pub fn infer_with_constraint(
             &measurement_fallback
         })
     } else { None };
+    // Before the guides' own points: a line may begin right at a crossing.
+    if let Some(measurements) = measurements.filter(|_| guides_enabled) {
+        let near = crossing_guides(model, measurements, camera, &view, size, cursor, &is_hidden);
+        let edges: Vec<_> = if near.is_empty() || !snap_to_geometry || !targets.edges { vec![] } else {
+            let edge = |e: &crate::Edge| { let (a, b) = model.points(e); Path::Segment(a, b) };
+            match &indexed {
+                Some(indexed) => indexed.edges.iter().filter_map(|id| model.edges.get(id)).map(edge).collect(),
+                None => model.edges.values().filter(|e| !is_hidden(e.id)).map(edge).collect(),
+            }
+        };
+        for (i, path) in near.iter().enumerate() {
+            for other in near[i + 1..].iter().chain(&edges) {
+                candidates.extend(crossings(path, other).into_iter().map(|p| (p, Inference::Crossing)));
+            }
+        }
+    }
     if let Some(measurements) = measurements {
         candidates.extend(measurements.points.iter().filter(|_| measurements_enabled)
             .chain(measurements.guide_points.iter().filter(|_| guides_enabled))
@@ -1106,7 +1142,7 @@ pub fn infer_with_constraint(
             .chain(measurements.lines.iter().filter(|_| guides_enabled)
                 .map(|&(id, a, direction)| (id, a, direction, false)))
             .filter(|(id, _, _, _)| !is_hidden(*id))
-            .filter_map(|(_, a, direction, bounded)| {
+            .filter_map(|(id, a, direction, bounded)| {
                 let direction_unit = direction.try_normalize()?;
                 let point = match start.zip(lock) {
                     Some((origin, AxisConstraint::Axis(axis))) => crate::Ray { origin, direction: axis.vector() }.axis(a, direction_unit)?,
@@ -1119,9 +1155,20 @@ pub fn infer_with_constraint(
                     || start.zip(lock).is_some_and(|(origin, lock)| !lock.contains(point - origin))
                     || (away_from_start && start.is_some_and(|start| point.distance(start) < 1e-7)) { return None; }
                 let distance = view.project(point)?.distance(cursor);
-                (distance < 8. && visible(point)).then_some((distance, Snap { point, kind: Inference::OnGuide }))
+                (distance < 8. && visible(point)).then_some((distance, id, point))
             }).min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, snap)) = segment { return Some(snap); }
+        if let Some((_, id, point)) = segment {
+            // A circle is drawn with straight pieces; the point belongs on the circle itself.
+            let point = match (model.guides.get(&id).filter(|g| g.circle.is_some()), start.zip(lock)) {
+                (Some(guide), Some((origin, AxisConstraint::Axis(axis)))) => Path::of(guide)
+                    .map(|circle| crossings(&circle, &Path::Line { origin, direction: axis.vector() })).unwrap_or_default()
+                    .into_iter().min_by(|a, b| a.distance(point).total_cmp(&b.distance(point))).unwrap_or(point),
+                (Some(guide), lock) => guide.on_circle(point)
+                    .filter(|p| lock.is_none_or(|(origin, lock)| lock.contains(*p - origin))).unwrap_or(point),
+                (None, _) => point,
+            };
+            return Some(Snap { point, kind: Inference::OnGuide });
+        }
     }
     // Automatic alignment is a soft hint. Prefer a shared axis/geometry target,
     // then allow other nearby geometry unless the user explicitly locked an axis.

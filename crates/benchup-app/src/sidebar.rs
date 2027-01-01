@@ -257,6 +257,7 @@ struct ToolPreferences {
     chain_timbers: chain_placing::ChainTimberSettings,
     lath: lath_editing::LathSettings,
     bevel_angle: String,
+    compass: compass_tool::CompassSettings,
     knekts: benchup_core::KnektSettings,
     walk_sitting: bool,
     axis_lock: Option<Axis>,
@@ -1318,6 +1319,8 @@ mod guide_preference_tests {
             app.knekt_settings = benchup_core::KnektSettings { inside: 1.1, ..Default::default() };
             app.lath_settings = lath_editing::LathSettings { pins: mode, show_bend: mode };
             app.square_settings = square_tool::SquareSettings { bevel: true, angle: if mode { "3:4" } else { "no angle" }.into() };
+            app.compass_settings = compass_tool::CompassSettings { arc: mode, keep: mode };
+            app.compass_radius = Some(0.5);
             app.set_tool(Tool::TapeMeasure);
             storage.flushed = false;
             app.persist_inspector_changes(&ctx, Some(&mut storage), false);
@@ -1332,6 +1335,7 @@ mod guide_preference_tests {
             assert_eq!(restored.chain_settings, app.chain_settings);
             assert_eq!(restored.chain_timbers, app.chain_timbers);
             assert_eq!(restored.lath_settings, app.lath_settings);
+            assert_eq!((restored.compass_settings, restored.compass_radius), (app.compass_settings, None));
             // A new session starts square; the bevel keeps its angle when it is one.
             assert!(!restored.square_settings.bevel);
             assert_eq!(restored.square_settings.angle, if mode { "3:4" } else { "45" });
@@ -1360,6 +1364,7 @@ impl Default for ToolPreferences {
             chain_timbers: Default::default(),
             lath: Default::default(),
             bevel_angle: square_tool::SquareSettings::default().angle,
+            compass: Default::default(),
             knekts: Default::default(),
             walk_sitting: false,
             axis_lock: None,
@@ -1385,6 +1390,7 @@ impl ToolPreferences {
             chain_timbers: app.chain_timbers.clone(),
             lath: app.lath_settings,
             bevel_angle: app.square_settings.angle.clone(),
+            compass: app.compass_settings,
             knekts: app.knekt_settings,
             walk_sitting: app.walk.sitting,
             axis_lock: app.lock,
@@ -1429,6 +1435,7 @@ impl ToolPreferences {
         app.chain_timbers = self.chain_timbers.clone().checked();
         app.lath_settings = self.lath;
         app.square_settings = square_tool::SquareSettings::remembered(&self.bevel_angle);
+        app.compass_settings = self.compass;
         app.knekt_settings = if self.knekts.valid() { self.knekts } else { Default::default() };
         app.walk.sitting = self.walk_sitting;
         app.lock = self.axis_lock;

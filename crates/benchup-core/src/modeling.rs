@@ -129,7 +129,7 @@ impl Model {
         }
         for id in guides {
             let guide = self.guides[&id].map(&f)
-                .ok_or(tr!("core.modeling.this_change_would_collapse_a_guide"))?;
+                .ok_or_else(|| self.guides[&id].cannot_follow())?;
             self.guides.insert(id, guide);
         }
         for id in dimensions {
@@ -1712,7 +1712,7 @@ impl ScalePreview {
             text.offset = scale(points[1]) - text.anchor.point;
         }
         for (id, source) in &self.affected.guides {
-            preview.guides.insert(*id, source.map(&scale).ok_or(invalid)?);
+            preview.guides.insert(*id, source.map(&scale).ok_or_else(|| source.cannot_follow())?);
         }
         for &(id, frame) in &self.affected.objects {
             let scaled = if constraint.is_none() {

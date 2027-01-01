@@ -75,7 +75,7 @@ impl BenchUpApp {
         let Some(base) = self.snap else {
             return;
         };
-        if matches!(base.kind, Inference::OnGuide | Inference::GuidePoint) {
+        if matches!(base.kind, Inference::OnGuide | Inference::GuidePoint | Inference::Crossing) {
             return;
         }
         let alignment_start = self
