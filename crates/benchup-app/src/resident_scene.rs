@@ -473,6 +473,12 @@ pub(crate) fn edited_geometry(
     Some(edges)
 }
 
+// Holes and routed profiles can have thousands of visible edges on a
+// relatively small number of faces. Count the evaluated mesh in both cases.
+pub(crate) fn dense_scene(model: &Model) -> bool {
+    model.faces.len() >= 1024 || model.edges.len() >= 2048
+}
+
 pub(crate) fn supported(key: &SceneKey, model: &Model, faces: &FaceCache) -> bool {
     supported_capture(key, model, faces, false)
 }
@@ -493,7 +499,7 @@ pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache
     // A pull changes the model on every pointer move. Even medium-sized
     // assemblies benefit from retaining the stationary geometry in this case.
     let pulling = key.tool == benchup_core::Tool::PushPull && !paper;
-    (model.faces.len() >= 1024 || (pulling && model.faces.len() >= 128))
+    (dense_scene(model) || (pulling && model.faces.len() >= 128))
         && faces.max_edge_faces <= 4
         && (matches!(d.face_style, benchup_core::FaceStyle::Materials | benchup_core::FaceStyle::Shaded)
             || (paper && d.face_style == benchup_core::FaceStyle::HiddenLine && !d.shadows))
@@ -507,11 +513,12 @@ pub(crate) fn supported_capture(key: &SceneKey, model: &Model, faces: &FaceCache
             || d.endpoints
             || d.extensions
             || (d.grain_direction && !pulling)
-            || d.hidden_geometry
-            || d.hidden_objects
+            || ((d.hidden_geometry || d.hidden_objects) && !model.hidden.is_empty())
             || d.section_planes
             || d.section_cuts)
-        && model.dimensions.values().all(|d| d.vertex.is_some())
+        // Paper output and interactive dimension previews need precise label clipping.
+        && (!(paper || matches!(key.tool, benchup_core::Tool::Dimensions | benchup_core::Tool::Scale))
+            || model.dimensions.values().all(|d| d.vertex.is_some()))
         && model.texts.is_empty()
         && model.connections.is_empty()
         && !matches!(
@@ -547,7 +554,9 @@ impl SceneCache {
         // Match the scene's authoritative revision and baked appearance before
         // sharing anything; unsupported styles continue through the full renderer.
         key.model_revision = revision;
-        if geometry_key(&key) != *previous || self.scale_transform.is_some() {
+        if geometry_key(&key) != *previous || self.scale_transform.is_some()
+            || (display.dimensions && model.dimensions.values().any(|d| d.vertex.is_none()))
+        {
             return None;
         }
         let mut cache = SceneCache::default();
@@ -1092,20 +1101,26 @@ impl Geometry {
                 route_markers.push(MarkerInstance { position: point(p), edges: [hierarchy.slot(id), 0, 0, 0] });
             }
         }
-        // Angular strokes share the retained edge buffers, camera uniforms,
+        // Dimension strokes share the retained edge buffers, camera uniforms,
         // interaction texture and fragment depth clipping. Tessellate only
         // when their geometry changes, never during camera movement.
         for dimension in model.dimensions.values().filter(|d| {
-            key.display.dimensions && d.vertex.is_some()
+            key.display.dimensions
                 && dirty.is_none_or(|dirty| dirty.contains(&d.id))
                 && entities.get(d.id).displayed(&key.display)
         }) {
+            let stroke = |a, b, width| EdgeInstance {
+                a: point(a), b: point(b), color: palette.ink.to_array(), width,
+                interaction: hierarchy.pair(dimension.id),
+                ..bytemuck::Zeroable::zeroed()
+            };
             for (a, b) in dimension.segments(model) {
-                edges.push(EdgeInstance {
-                    a: point(a), b: point(b), color: palette.ink.to_array(), width: -1.,
-                    interaction: hierarchy.pair(dimension.id),
-                    ..bytemuck::Zeroable::zeroed()
-                });
+                edges.push(stroke(a, b, -1.));
+            }
+            if dimension.vertex.is_none() {
+                // Each tick starts at its anchor and points to the opposite end.
+                let [_, _, a, b] = dimension.layout(model);
+                edges.extend([stroke(a, b, -1.5), stroke(b, a, -1.5)]);
             }
         }
         let mut markers: Vec<_> = endpoints.into_iter().flat_map(|(id, edges)| {
@@ -1925,6 +1940,46 @@ mod tests {
     }
 
     #[test]
+    fn edge_dense_scene_keeps_linear_dimensions_resident_during_inspection() {
+        let mut model = model(700);
+        let id = model.add_dimension(DVec3::Z, DVec3::new(4., 0., 1.), DVec3::Y).unwrap();
+        let mut faces = FaceCache::default();
+        faces.update(&model);
+        let mut entities = EntityCache::default();
+        entities.update(&model);
+        let ctx = egui::Context::default();
+        let mut cache = SceneCache::default();
+        let mut key = key();
+        key.display.hidden_geometry = true;
+        key.display.hidden_objects = true;
+        assert!(!supported_capture(&key, &model, &faces, true));
+        let paint = |key: &SceneKey, cache: &mut SceneCache| {
+            assert!(supported(key, &model, &faces));
+            let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+                cache.prepare_resident(key, &model, &faces, &entities, ui);
+            });
+        };
+        paint(&key, &mut cache);
+        let geometry = cache.resident.geometry.as_ref().unwrap().clone();
+        assert_eq!(geometry.edges.iter().filter(|e| e.width == -1.).count(), 3);
+        let ticks: Vec<_> = geometry.edges.iter().filter(|e| e.width == -1.5).collect();
+        assert_eq!(ticks.len(), 2);
+        assert_eq!(ticks[0].a, ticks[1].b);
+        assert_eq!(ticks[1].a, ticks[0].b);
+        key.camera.yaw += 0.5;
+        key.tool = benchup_core::Tool::Select;
+        key.selected.insert(id);
+        key.display.edges = false;
+        paint(&key, &mut cache);
+        assert!(Arc::ptr_eq(&geometry, cache.resident.geometry.as_ref().unwrap()));
+        assert_eq!(cache.resident.builds, 1);
+        for tool in [benchup_core::Tool::Dimensions, benchup_core::Tool::Scale] {
+            key.tool = tool;
+            assert!(!supported(&key, &model, &faces));
+        }
+    }
+
+    #[test]
     fn angular_dimensions_keep_world_geometry_resident_and_update_only_their_strokes() {
         let ctx = egui::Context::default();
         let mut model = model(1024);
@@ -2540,7 +2595,8 @@ mod tests {
 
     #[test]
     fn unsupported_visibility_modes_keep_the_precision_renderer() {
-        let model = model(1024);
+        let mut model = model(1024);
+        model.hidden.insert(4);
         let mut faces = FaceCache::default();
         faces.update(&model);
         let key = key();
@@ -2549,6 +2605,7 @@ mod tests {
             (|k: &mut SceneKey| k.display.x_ray = true) as fn(&mut SceneKey),
             |k| k.display.section_cuts = true,
             |k| k.display.hidden_geometry = true,
+            |k| k.display.hidden_objects = true,
             |k| k.display.back_edges = true,
             |k| k.display.profiles = true,
             |k| k.display.grain_direction = true,

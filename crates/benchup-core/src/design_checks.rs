@@ -331,6 +331,15 @@ fn detect_overlap(
     )
 }
 pub fn scan(m: &Model, catalog: &BTreeMap<MaterialId, StockMaterial>) -> Report {
+    scan_with_evaluation(m, catalog, None)
+}
+
+/// Reuse a complete evaluation of this exact model, never a scoped edit or preview.
+pub fn scan_with_evaluation(
+    m: &Model,
+    catalog: &BTreeMap<MaterialId, StockMaterial>,
+    cached: Option<&crate::joinery::GeometryEvaluation>,
+) -> Report {
     let mut r = Report::default();
     let mut popular = BTreeMap::new();
     for (&id, object) in &m.objects {
@@ -374,7 +383,9 @@ pub fn scan(m: &Model, catalog: &BTreeMap<MaterialId, StockMaterial>) -> Report 
             }
         }
     }
-    let evaluated = (r.joints > 0 || !m.routes.is_empty()).then(|| m.evaluate_joinery());
+    let needs_geometry = r.joints > 0 || !m.routes.is_empty();
+    let fresh = (needs_geometry && cached.is_none()).then(|| m.evaluate_joinery());
+    let evaluated = cached.filter(|_| needs_geometry).or(fresh.as_ref());
     let mut common = BTreeSet::new();
     for (&receiver, entries) in &receivers {
         for (i, &(key, a, s)) in entries.iter().enumerate() {
@@ -392,7 +403,6 @@ pub fn scan(m: &Model, catalog: &BTreeMap<MaterialId, StockMaterial>) -> Report 
                     common.insert((a.min(b), a.max(b)));
                 }
                 let defect = match evaluated
-                    .as_ref()
                     .unwrap()
                     .model
                     .joint_interference(m, a, b, receiver)
@@ -492,7 +502,7 @@ pub fn scan(m: &Model, catalog: &BTreeMap<MaterialId, StockMaterial>) -> Report 
         }
     }
     if let Some(eval) = evaluated {
-        for (key, msg) in eval.errors {
+        for &(key, ref msg) in &eval.errors {
             if bad_routes.contains(&key) {
                 continue;
             }
@@ -514,7 +524,7 @@ pub fn scan(m: &Model, catalog: &BTreeMap<MaterialId, StockMaterial>) -> Report 
                 0.,
                 0.,
             );
-            f.detail = msg;
+            f.detail = msg.clone();
             r.findings.push(f);
         }
     }

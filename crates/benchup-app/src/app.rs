@@ -7970,7 +7970,7 @@ impl BenchUpApp {
             && !display.section_planes
             && !display.back_edges
             && !display.fog
-            && !display.hidden_geometry
+            && (!display.hidden_geometry || model.hidden.is_empty())
             && matches!(
                 display.face_style,
                 benchup_core::FaceStyle::Shaded | benchup_core::FaceStyle::Materials
@@ -8307,7 +8307,7 @@ impl BenchUpApp {
                 _ => BTreeSet::new(),
             },
         });
-        if model.faces.len() >= 1024 || self.tool == Tool::PushPull {
+        if renderer::dense_scene(model) || self.tool == Tool::PushPull {
             self.face_cache.update_for_revision(model, cache_revision);
         }
         self.scene_cache.agent_effects = if self.history_preview.is_none() {
@@ -8345,8 +8345,9 @@ impl BenchUpApp {
                 rect,
                 references,
             );
+            self.picking_cache.set_display(display);
             self.picking_cache.update(&self.face_cache);
-            self.paint_resident_angle_labels(&p, rect, model);
+            self.paint_resident_dimension_labels(&p, rect, model);
         } else if !(cache_static
             && key
                 .as_ref()
@@ -8953,8 +8954,10 @@ impl BenchUpApp {
             }
         }
         let screen = |point: DVec3| view.project(point).map(|v| rect.min + pv(v));
-        self.picking_cache.set_display(display);
-        self.picking_cache.update(&self.face_cache);
+        if !resident_active {
+            self.picking_cache.set_display(display);
+            self.picking_cache.update(&self.face_cache);
+        }
         if display.group_names {
             #[cfg(not(target_arch = "wasm32"))]
             let _profile = viewport_benchmark::scope("group_labels");

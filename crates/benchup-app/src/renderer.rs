@@ -25,7 +25,7 @@ mod reference_volume;
 pub(crate) mod ground_shadow;
 use scene_buffers::GpuBuffers;
 pub(crate) use scale_handles::{Cache as ScaleHandleCache, paint as paint_scale_handles};
-pub(crate) use resident::{CaptureScene, edited_geometry as geometry_changes, supported as resident_supported, supported_capture as resident_capture_supported};
+pub(crate) use resident::{CaptureScene, dense_scene, edited_geometry as geometry_changes, supported as resident_supported, supported_capture as resident_capture_supported};
 
 /// Stock and cut creases can receive ordinary strokes. Smooth seams are
 /// candidates for silhouettes, which the renderer resolves against the view.

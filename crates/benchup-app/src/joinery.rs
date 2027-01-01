@@ -337,7 +337,7 @@ pub(super) struct GeometryCache {
     pub prepared_shadows: Option<(benchup_core::DisplaySettings, crate::shadows::ShadowCache)>,
     evaluation: benchup_core::joinery::EvaluationCache,
     region_cache: std::collections::BTreeMap<u64, CachedRegion>,
-    #[cfg(test)]
+    // Also invalidate the picking mesh when a pull modifies the result in place.
     revision: u64,
     source_errors: Option<Vec<(u64, String)>>,
     #[cfg(test)]
@@ -404,6 +404,7 @@ impl GeometryCache {
         if previous != source {
             if !result.update_pull_preview(previous, source, group) { return None; }
             previous.clone_from(source);
+            self.revision = self.revision.wrapping_add(1);
             self.render_source_stamp = None;
             self.prepared_shadows = None;
         }
@@ -439,15 +440,14 @@ impl GeometryCache {
                         region_cache: std::mem::take(&mut self.region_cache),
                         faces: std::mem::take(&mut self.faces),
                         entities: std::mem::take(&mut self.entities),
-                        #[cfg(test)]
                         revision: self.revision,
                         ..Default::default()
                     };
                     self.pending = Some(benchup_core::i18n::spawn_localized(move || {
                         worker.update_in_scope(&source, scope);
                         let model = &worker.result.as_ref().unwrap().model;
-                        worker.faces.update(model);
-                        worker.entities.update(model);
+                        worker.faces.update_for_revision(model, worker.revision);
+                        worker.entities.update_for_revision(model, worker.revision);
                         shadows.update(&worker.faces, &worker.entities, &display);
                         worker.prepared_shadows = Some((display, shadows));
                         worker
@@ -477,7 +477,7 @@ impl GeometryCache {
                 self.faces = worker.faces;
                 self.entities = worker.entities;
                 self.prepared_shadows = worker.prepared_shadows;
-                #[cfg(test)] { self.revision = worker.revision; }
+                self.revision = worker.revision;
             }
         }
     }
@@ -514,8 +514,8 @@ impl GeometryCache {
     ) -> (&Model, &renderer::FaceCache, &renderer::EntityCache, &mut crate::picking::PickingCache) {
         self.update_in_scope(source, scope);
         let model = &self.result.as_ref().unwrap().model;
-        self.faces.update(model);
-        self.entities.update(model);
+        self.faces.update_for_revision(model, self.revision);
+        self.entities.update_for_revision(model, self.revision);
         self.picking.set_display(display);
         self.picking.update(&self.faces);
         (model, &self.faces, &self.entities, &mut self.picking)
@@ -576,7 +576,7 @@ impl GeometryCache {
             self.source_errors = (viewport_source.connections == source.connections
                 && viewport_source.routes == source.routes)
                 .then(|| evaluation.errors.clone());
-            #[cfg(test)] { self.revision = self.revision.wrapping_add(1); }
+            self.revision = self.revision.wrapping_add(1);
             let mut boards = highlight::BoardGeometryCache::default();
             #[cfg(not(target_arch = "wasm32"))]
             let _regions_profile = super::viewport_benchmark::scope("joinery_regions");
