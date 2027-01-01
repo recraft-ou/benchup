@@ -778,7 +778,8 @@ impl Relationships {
                     doc.display.units.format_length(m.edge_length(e))
                 ));
             }
-            (owner(m, entities, self.root), detail)
+            let subject = Rule::Local(self.root).subject(m, entities, self.root);
+            (owner(m, entities, subject), detail)
         };
         if c.heading(ui, &name, &detail, self.project) {
             return Some(Action::Close);
@@ -1489,7 +1490,7 @@ impl Relationships {
                 } else {
                     title(ui, &target_name(m, row.a));
                     if !m.objects.contains_key(&row.a) {
-                        sub(ui, owner(m, entities, row.a));
+                        sub(ui, owner(m, entities, row.rule.subject(m, entities, row.a)));
                     }
                     if draft.creating
                         && !m.edges.contains_key(&row.a)

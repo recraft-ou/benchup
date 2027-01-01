@@ -43,6 +43,15 @@ impl Rule {
             Self::Mate(id) | Self::Local(id) => id,
         }
     }
+    fn subject(self, m: &Model, entities: &renderer::EntityCache, id: u64) -> u64 {
+        if let Self::Local(edge) = self
+            && matches!(m.constraints.get(&edge), Some(Constraint::Overall { .. }))
+        {
+            dimension_owner(entities, id)
+        } else {
+            id
+        }
+    }
     fn kind(self, model: &Model) -> Type {
         match self {
             Self::Mate(id) => Type::Mate(model.relations[&id].kind),
@@ -78,6 +87,14 @@ struct Row {
     a: u64,
     b: Option<u64>,
     other: u64,
+}
+
+// Overall dimensions have one editable edge but can move many boards.
+// Show the nearest assembly around each board, even if the assembly is
+// renamed or nested. Leave direct edge bindings and mates independent.
+fn dimension_owner(entities: &renderer::EntityCache, edge: u64) -> u64 {
+    let board = entities.parent(edge).unwrap_or(edge);
+    entities.parent(board).unwrap_or(board)
 }
 
 fn rows(model: &Model, root: u64, entities: &renderer::EntityCache) -> Vec<Row> {
@@ -135,8 +152,9 @@ fn rows(model: &Model, root: u64, entities: &renderer::EntityCache) -> Vec<Row> 
             }
         }
         Constraint::Overall { moves, .. } => {
-            // One witness per affected part. Use an edge that actually moves,
-            // preferring one whose length changes over a translated edge.
+            // Keep a real edge per assembly for picking and preview, preferring
+            // one that changes length over one that only translates.
+            let driver = dimension_owner(entities, root);
             let moved: BTreeSet<_> = moves
                 .iter()
                 .flat_map(|(_, ids)| ids.iter().copied())
@@ -147,9 +165,10 @@ fn rows(model: &Model, root: u64, entities: &renderer::EntityCache) -> Vec<Row> 
                 if !a && !b {
                     continue;
                 }
-                let Some(id) = entities.parent(e.id).filter(|id| *id != part) else {
+                let id = dimension_owner(entities, e.id);
+                if id == driver || id == e.id {
                     continue;
-                };
+                }
                 let best = parts.entry(id).or_insert((false, 0., e.id));
                 let score = (a != b, model.edge_length(e), e.id);
                 if score > *best {
@@ -178,7 +197,7 @@ fn rows(model: &Model, root: u64, entities: &renderer::EntityCache) -> Vec<Row> 
             rule,
             a: root,
             b: None,
-            other: root,
+            other: rule.subject(model, entities, root),
         });
     }
     for (a, b) in targets {
@@ -186,7 +205,7 @@ fn rows(model: &Model, root: u64, entities: &renderer::EntityCache) -> Vec<Row> 
             rule,
             a,
             b: Some(b),
-            other: if a == root { b } else { a },
+            other: rule.subject(model, entities, if a == root { b } else { a }),
         });
     }
     local.extend(out);
@@ -478,8 +497,12 @@ impl Relationships {
         });
         self.parts = rows
             .iter()
-            .flat_map(|r| [Some(r.a), r.b].into_iter().flatten())
-            .map(|id| part_id(m, entities, id))
+            .flat_map(|r| {
+                [Some(r.a), r.b]
+                    .into_iter()
+                    .flatten()
+                    .map(|id| part_id(m, entities, r.rule.subject(m, entities, id)))
+            })
             .collect();
         if let Some(d) = &self.draft {
             self.parts.extend(d.scopes.iter().flatten());

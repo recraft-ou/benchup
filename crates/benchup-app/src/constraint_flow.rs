@@ -75,7 +75,7 @@ impl VariableEdit {
     }
 }
 
-fn project_rows(m: &Model) -> Vec<Row> {
+fn project_rows(m: &Model, entities: &renderer::EntityCache) -> Vec<Row> {
     m.relations
         .iter()
         .map(|(&a, r)| Row {
@@ -88,7 +88,7 @@ fn project_rows(m: &Model) -> Vec<Row> {
             rule: Rule::Local(a),
             a,
             b: None,
-            other: a,
+            other: Rule::Local(a).subject(m, entities, a),
         }))
         .collect()
 }
@@ -121,7 +121,7 @@ impl Relationships {
         self.variable = None;
         self.scope_choices.clear();
         self.rows = if self.project {
-            project_rows(m)
+            project_rows(m, entities)
         } else {
             rows(m, self.root, entities)
         };
@@ -133,16 +133,17 @@ impl Relationships {
                     continue;
                 };
                 let users = self.users.entry(name.to_owned()).or_default();
-                users.insert(entities.parent(row.a).unwrap_or(row.a));
                 if let Rule::Local(id) = row.rule
                     && matches!(m.constraints[&id], Constraint::Overall { .. })
                 {
-                    for witness in rows(m, id, entities)
-                        .into_iter()
-                        .filter(|r| r.rule == row.rule)
-                    {
-                        users.insert(entities.parent(witness.a).unwrap_or(witness.a));
+                    users.insert(row.other);
+                    for witness in rows(m, id, entities) {
+                        if witness.rule == row.rule {
+                            users.insert(witness.other);
+                        }
                     }
+                } else {
+                    users.insert(entities.parent(row.a).unwrap_or(row.a));
                 }
             }
         }
@@ -1070,6 +1071,64 @@ mod tests {
         assert_eq!(app.doc.model.relations[&a].gap(&app.doc.model), 2.25);
         app.undo(&ctx, false);
         assert_eq!(app.doc.model, original);
+    }
+
+    #[test]
+    fn armchair_dimensions_use_one_row_per_group_and_keep_slat_spacing() {
+        let ctx = egui::Context::default();
+        let mut doc =
+            crate::project_files::decode(include_bytes!("../../../assets/start/armchair.bup"))
+                .unwrap();
+        let seat = doc
+            .model
+            .objects
+            .values_mut()
+            .find(|o| o.name == "Seat slats")
+            .unwrap();
+        seat.name = "My seat".into();
+        let (seat, slats) = (seat.id, seat.entities.clone());
+        assert_eq!(slats.len(), 6);
+        let mut app = BenchUpApp::with_document(doc, None, true);
+        app.constraint_variables_tab = true;
+        app.toggle_constraints(&ctx);
+        let m = &app.doc.model;
+        let view = app.relationships.as_ref().unwrap();
+        let groups = m.root_entities();
+        assert_eq!(groups.len(), 5);
+        for row in &view.rows {
+            let name = row.rule.variable(m).unwrap();
+            assert_eq!(view.users[name], groups);
+            let witnesses = rows(m, row.a, &app.entity_cache);
+            assert_eq!(witnesses.len(), 4);
+            let mut seen = BTreeSet::from([row.other]);
+            for w in witnesses {
+                assert!(w.rule == row.rule && w.b == Some(row.a));
+                assert!(m.edges.contains_key(&w.a));
+                assert!(seen.insert(w.other));
+            }
+            assert_eq!(seen, groups);
+            if name == "Width" {
+                assert_eq!(row.other, seat);
+            }
+        }
+        app.sheet_action(Action::Variable(Some("Depth".into())), &ctx);
+        let v = app.relationships.as_mut().unwrap();
+        let edit = v.variable.as_mut().unwrap();
+        edit.text = length_text(0.635 / v.unit.factor());
+        edit.refresh(&app.doc.model, v.unit);
+        let preview = edit.preview.as_ref().unwrap();
+        let mut spans: Vec<_> = slats
+            .iter()
+            .map(|&id| {
+                let (lo, hi) = preview.selection_bounds(&[id].into()).unwrap();
+                assert!((hi.y - lo.y - 0.079).abs() < 1e-7);
+                (lo.y, hi.y)
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in spans.windows(2) {
+            assert!((pair[1].0 - pair[0].1 - 0.008).abs() < 1e-7);
+        }
     }
 
     #[test]

@@ -200,7 +200,7 @@ impl BenchUpApp {
                         .show_ui(ui, |ui| {
                             for (&id, part) in &model.objects {
                                 if Some(id) == ordered[1 - index]
-                                    || model.entity_in_context(id) != Some(id)
+                                    || !model.connection_member_in_context(id)
                                     || model.is_hidden(id)
                                     || part
                                         .entities

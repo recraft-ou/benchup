@@ -7,7 +7,6 @@ struct Template {
     size_mm: [u16; 3],
     parts: usize,
     level: &'static str,
-    #[cfg(target_arch = "wasm32")]
     file: &'static str,
     #[cfg(not(target_arch = "wasm32"))]
     project: &'static [u8],
@@ -24,7 +23,6 @@ fn project_cards() -> [Template; 12] {
                 size_mm: $size,
                 parts: $count,
                 level: tr!($level),
-                #[cfg(target_arch = "wasm32")]
                 file: $file,
                 #[cfg(not(target_arch = "wasm32"))]
                 project: include_bytes!(concat!("../../../assets/start/", $file, ".bup")),
@@ -131,6 +129,80 @@ fn project_cards() -> [Template; 12] {
             "start.intermediate"
         ),
     ]
+}
+
+fn decode_template(project: &[u8], file: &str) -> Result<Document, String> {
+    let mut doc = crate::project_files::decode(project)?;
+    let m = &mut doc.model;
+    // Only seed new projects. A saved group name is editable document data.
+    for group in m.objects.values_mut() {
+        if group.entities.iter().any(|id| m.faces.contains_key(id)) {
+            continue;
+        }
+        group.name = match group.name.as_str() {
+            "Walls" => tr!("start.group.walls"),
+            "Legs" => tr!("start.group.legs"),
+            "Aprons" => tr!("start.group.aprons"),
+            "Stretchers" => tr!("start.group.stretchers"),
+            "Sides" => tr!("start.group.sides"),
+            "Base" => tr!("start.group.base"),
+            "Shelves" => tr!("start.group.shelves"),
+            "Neck cradles" => tr!("start.group.neck_cradles"),
+            "Bottle cradles" => tr!("start.group.bottle_cradles"),
+            "Rails" => tr!("start.group.rails"),
+            "Treads" => tr!("start.group.treads"),
+            "Handle" => tr!("start.group.handle"),
+            "Dividers" => tr!("start.group.dividers"),
+            "Brackets" => tr!("start.group.brackets"),
+            "Hooks" => tr!("start.group.hooks"),
+            "Seat frame" => tr!("start.group.seat_frame"),
+            "Armrests" => tr!("start.group.armrests"),
+            "Seat slats" => tr!("start.group.seat_slats"),
+            "Backrest" => tr!("start.group.backrest"),
+            "Long panels" => tr!("start.group.long_panels"),
+            "End panels" => tr!("start.group.end_panels"),
+            "Bottom cleats" => tr!("start.group.bottom_cleats"),
+            "Floor slats" => tr!("start.group.floor_slats"),
+            "Trellis rails" => tr!("start.group.trellis_rails"),
+            "Trellis uprights" => tr!("start.group.trellis_uprights"),
+            "Headboard" => tr!("start.group.headboard"),
+            "Slat supports" => tr!("start.group.slat_supports"),
+            "Center support" => tr!("start.group.center_support"),
+            "Bed slats" => tr!("start.group.bed_slats"),
+            "Posts" => tr!("design.parts_posts"),
+            _ => continue,
+        }
+        .into();
+    }
+    if file == "box" {
+        // Use the lid on the raw box and locate its rear support by geometry.
+        // Leave drilling optional so resizing never strands holes in a panel.
+        let mut hinges = benchup_core::assembly::Fitting {
+            part: m
+                .objects
+                .values()
+                .find(|o| o.name == "Lid")
+                .ok_or(tr!("assembly.invalid"))?
+                .id,
+            lid: true,
+            limit: 90.,
+            drill: false,
+            ..Default::default()
+        };
+        hinges.offset = hinges.min_lid_offset();
+        hinges.lid_edge(m, 0);
+        let span = (2. * hinges.offset + hinges.lid_pitch() * f64::from(hinges.count - 1)) / 1000.;
+        for c in m.constraints.values_mut() {
+            if let benchup_core::Constraint::Overall {
+                axis: 0, minimum, ..
+            } = c
+            {
+                *minimum = minimum.max(span);
+            }
+        }
+        m.set_fitting(None, Some(hinges))?;
+    }
+    Ok(doc)
 }
 
 fn panel(colors: Palette) -> egui::Frame {
@@ -446,7 +518,7 @@ impl BenchUpApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn choose_template(&mut self, template: &Template, ctx: &egui::Context) {
-        match crate::project_files::decode(template.project) {
+        match decode_template(template.project, template.file) {
             Ok(doc) => self.open_template(doc, template.name, ctx),
             Err(error) => self.project.error = Some(error),
         }
@@ -463,12 +535,13 @@ impl BenchUpApp {
         ctx.request_repaint();
         let ctx = ctx.clone();
         let name = template.name;
-        let path = format!("assets/start/{}.bup", template.file);
+        let file = template.file;
+        let path = format!("assets/start/{file}.bup");
         wasm_bindgen_futures::spawn_local(async move {
             let result = crate::web_assets::fetch(&path)
                 .await
                 .map_err(|_| tr!("project_files.the_browser_could_not_read_this_project").to_owned())
-                .and_then(|bytes| crate::project_files::decode(&bytes.to_vec()))
+                .and_then(|bytes| decode_template(&bytes.to_vec(), file))
                 .map(|doc| crate::project_files::Outcome::Template(Box::new(doc), name));
             let _ = sender.send(result);
             ctx.request_repaint();
@@ -967,7 +1040,7 @@ mod tests {
                         doc.name
                     );
                     if name == "Headboard height" {
-                        for part in m.objects.values() {
+                        for part in m.objects.values().filter(|o| m.is_board_object(o.id)) {
                             let changed = m
                                 .selection_vertices(&[part.id].into())
                                 .iter()
@@ -1112,6 +1185,7 @@ mod tests {
             .find(|c| c.name == tr!("start.shelf"))
             .unwrap();
         app.choose_template(&shelf, &ctx);
+        let shelves = tr!("start.group.shelves");
         let names = [tr!("app.width"), tr!("router.depth"), tr!("app.height")];
         benchup_core::i18n::set_language("en_US");
         let m = &mut app.doc.model;
@@ -1124,7 +1198,41 @@ mod tests {
             crate::project_files::encode(&serde_json::to_string(&app.doc).unwrap()).unwrap();
         let loaded = crate::project_files::decode(&saved).unwrap();
         assert_eq!(loaded.model.length_variables[names[2]], 1.85);
+        assert!(loaded.model.objects.values().any(|o| o.name == shelves));
         assert!(loaded.history.is_empty());
+    }
+
+    #[test]
+    fn box_hinges_fit_at_minimum_dimensions_and_survive_reopening() {
+        let project = include_bytes!("../../../assets/start/box.bup");
+        let mut doc = decode_template(project, "box").unwrap();
+        let bare = crate::project_files::decode(project).unwrap().model;
+        assert!(bare.fittings.is_empty());
+        assert_eq!(doc.model.vertices, bare.vertices);
+        assert_eq!(doc.model.connections, bare.connections);
+        let check = |m: &Model| {
+            assert_eq!(m.fittings.len(), 1);
+            let f = m.fittings.values().next().unwrap();
+            assert!(f.lid && !f.drill && f.holes.is_empty());
+            assert_eq!((f.count, f.limit), (2, 90.));
+            assert_eq!(m.objects[&f.part].name, "Lid");
+            assert_eq!(m.objects[&f.support.unwrap()].name, "Side");
+            assert_eq!(f.layout(m).unwrap().bores.len(), 8);
+            m.validate().unwrap();
+            assert!(m.evaluate_joinery().errors.is_empty());
+        };
+        check(&doc.model);
+        assert!(
+            doc.model
+                .define_length(Some("Width"), "Width", 0.083)
+                .is_err()
+        );
+        for (name, length) in [("Width", 0.084), ("Depth", 0.04)] {
+            doc.model.define_length(Some(name), name, length).unwrap();
+        }
+        check(&doc.model);
+        let saved = crate::project_files::encode(&serde_json::to_string(&doc).unwrap()).unwrap();
+        check(&crate::project_files::decode(&saved).unwrap().model);
     }
 
     #[test]
@@ -1143,7 +1251,7 @@ mod tests {
             assert_eq!(app.doc.name, template.name);
             assert_eq!(app.doc.camera.projection, benchup_core::Projection::Perspective);
             assert_eq!(app.doc.display.units.length, LengthUnit::Inches);
-            assert_eq!(app.doc.model.objects.len(), template.parts);
+
             let model = &app.doc.model;
             let (min, max) = model.bounds().unwrap();
             assert_eq!(
@@ -1152,7 +1260,21 @@ mod tests {
                 "{}",
                 template.name
             );
-            for object in model.objects.values() {
+            let boards = model
+                .objects
+                .values()
+                .filter(|o| model.is_board_object(o.id));
+            assert_eq!(boards.clone().count(), template.parts);
+            assert!(model.root_entities().len() < template.parts);
+            let cuts = benchup_tools::review::cut_list(model);
+            let count: u64 = cuts["pieces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["quantity"].as_u64().unwrap())
+                .sum();
+            assert_eq!(count, template.parts as u64);
+            for object in boards {
                 assert!(model.object_stock_material(object).is_some());
                 assert!(model.entity_tags.contains_key(&object.id));
             }
@@ -1228,7 +1350,14 @@ fn project_start_opens_dropped_projects_and_imports_dropped_models() {
         .unwrap()
         .unwrap();
         match result {
-            Outcome::Opened(doc, Some(_), _) => assert_eq!(doc.model.objects.len(), example.parts),
+            Outcome::Opened(doc, Some(_), _) => {
+                let boards = doc
+                    .model
+                    .objects
+                    .keys()
+                    .filter(|&&id| doc.model.is_board_object(id));
+                assert_eq!(boards.count(), example.parts);
+            }
             Outcome::Imported { model, .. } => assert_eq!(model.faces.len(), 1),
             other => panic!("Unexpected drop outcome {other:?}"),
         }

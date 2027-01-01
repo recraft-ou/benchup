@@ -192,7 +192,7 @@ impl BenchUpApp {
         let size_mm = self.doc.model.bounds().map(|(lo, hi)| (hi - lo).to_array().map(|v| (v * 1000.).round() as u64));
         let entry = RecentProject {
             preview, last_used: Some(sharing::now_timestamp()), size_mm,
-            parts: Some(self.doc.model.objects.len()), name: self.doc.name.clone(), path, server, browser_file, browser_identity };
+            parts: Some(self.outliner_part_count()), name: self.doc.name.clone(), path, server, browser_file, browser_identity };
         self.project.recent.retain(|old| !entry.same_identity(old));
         self.project.recent.insert(0, entry);
         self.project.recent.truncate(10);

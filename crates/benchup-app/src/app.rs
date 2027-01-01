@@ -1325,7 +1325,7 @@ impl BenchUpApp {
             .get(self.main_section.selection_key())
             .map(|saved| &saved.hidden_in_inspector);
         self.selected
-            .retain(|id| Self::selection_can_restore(model, *id, kept));
+            .retain(|id| Self::selection_can_restore(model, *id, kept, Some(self.main_section)));
         if geometry_changed {
             self.changed(ctx);
         } else {
@@ -10064,7 +10064,7 @@ impl BenchUpApp {
             .and_then(|section| doc.section_selections.get(section.selection_key()))
             .map(|saved| &saved.hidden_in_inspector);
         doc.selection
-            .retain(|id| Self::selection_can_restore(&doc.model, *id, kept));
+            .retain(|id| Self::selection_can_restore(&doc.model, *id, kept, section));
         doc.selection.clone()
     }
 
@@ -10077,8 +10077,18 @@ impl BenchUpApp {
                 .is_none_or(|parent| !model.is_entity_hidden(parent))
     }
 
-    fn selection_can_restore(model: &Model, id: u64, kept: Option<&BTreeSet<u64>>) -> bool {
-        model.entity_in_context(id) == Some(id)
+    fn selection_can_restore(
+        model: &Model,
+        id: u64,
+        kept: Option<&BTreeSet<u64>>,
+        section: Option<MainSection>,
+    ) -> bool {
+        let in_context = if section == Some(MainSection::Joinery) {
+            model.connection_member_in_context(id)
+        } else {
+            model.entity_in_context(id) == Some(id)
+        };
+        in_context
             && (!model.is_hidden(id)
                 || kept.is_some_and(|ids| ids.contains(&id))
                     && Self::inspector_hidden_part(model, id))
@@ -10140,7 +10150,9 @@ impl BenchUpApp {
         let selection: BTreeSet<_> = desired
             .iter()
             .copied()
-            .filter(|id| Self::selection_can_restore(&self.doc.model, *id, kept))
+            .filter(|id| {
+                Self::selection_can_restore(&self.doc.model, *id, kept, Some(self.main_section))
+            })
             .collect();
         let changed = self.section_selection_dirty
             || self.doc.selection != selection

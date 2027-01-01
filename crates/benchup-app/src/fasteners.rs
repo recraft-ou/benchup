@@ -564,7 +564,7 @@ impl BenchUpApp {
         } else if self.doc.model.selection_protected(&pair) {
             tr!("fasteners.unlock_both_objects_before_editing_or_removing_their")
         } else if !members.iter().all(|id| self.doc.model.objects.contains_key(id)
-            && self.doc.model.entity_in_context(*id) == Some(*id)
+            && self.doc.model.connection_member_in_context(*id)
             && !self.doc.model.is_hidden(*id)) {
             tr!("fasteners.both_objects_must_be_visible_and_selectable_in")
         } else if self.project.blocked() || self.screenshot.open || self.history_preview.is_some() {
@@ -589,7 +589,7 @@ impl BenchUpApp {
             && self.history_preview.is_none()
             && members.iter().all(|id| {
                 self.doc.model.objects.contains_key(id)
-                    && self.doc.model.entity_in_context(*id) == Some(*id)
+                    && self.doc.model.connection_member_in_context(*id)
                     && !self.doc.model.is_hidden(*id)
             })
             && !self.doc.model.selection_protected(&pair)
