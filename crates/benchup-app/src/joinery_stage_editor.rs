@@ -236,11 +236,11 @@ impl BenchUpApp {
         let mut boards = ordered;
         boards[index] = Some(id);
         self.selected = boards.into_iter().flatten().collect();
-        if let [Some(first), Some(second)] = boards {
-            self.joinery.reverse = first > second;
-        }
         self.set_tool(Tool::Select);
         self.connection_sidebar_selection(ui.ctx());
+        if let [Some(first), Some(second)] = boards {
+            self.set_joinery_board_order([first, second]);
+        }
         ui.ctx().request_repaint();
         true
     }

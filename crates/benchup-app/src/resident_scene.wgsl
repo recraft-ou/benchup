@@ -354,6 +354,18 @@ fn edge_vertex(@location(0) world_a: vec3<f32>, @location(1) world_b: vec3<f32>,
     if width>=0.0 && camera.interaction.z==0u && camera.interaction.y==0u && !stroke_active && !profile {return output;}
     var a = camera.matrix * vec4<f32>(transformed_a,1.0);
     var b = camera.matrix * vec4<f32>(preview_point(world_b,state,interaction.x),1.0);
+    // Linear dimension ticks stay the same size in logical pixels at any
+    // zoom. Match linear_dimension_label and depth-test at the anchor.
+    if width == -1.5 {
+        if a.z < 0.0 || b.z < 0.0 { return output; }
+        let delta = (b.xy/b.w - a.xy/a.w) * camera.viewport.xy * vec2<f32>(0.5,-0.5);
+        if dot(delta,delta) < 0.000001 { return output; }
+        let dir = normalize(delta);
+        let tick = (dir * 3.0 + vec2<f32>(-dir.y,dir.x) * 4.0)
+            * vec2<f32>(2.0,-2.0) * a.w / camera.viewport.xy;
+        b = a + vec4<f32>(tick, 0.0, 0.0);
+        a = a - vec4<f32>(tick, 0.0, 0.0);
+    }
     if a.z < 0.0 && b.z < 0.0 { return output; }
     if a.z < 0.0 { a = mix(a,b,a.z/(a.z-b.z)); }
     if b.z < 0.0 { b = mix(b,a,b.z/(b.z-a.z)); }

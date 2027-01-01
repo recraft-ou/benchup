@@ -25,7 +25,7 @@ mod reference_volume;
 pub(crate) mod ground_shadow;
 use scene_buffers::GpuBuffers;
 pub(crate) use scale_handles::{Cache as ScaleHandleCache, paint as paint_scale_handles};
-pub(crate) use resident::{CaptureScene, edited_geometry as geometry_changes, supported as resident_supported, supported_capture as resident_capture_supported};
+pub(crate) use resident::{CaptureScene, dense_scene, edited_geometry as geometry_changes, supported_capture as resident_capture_supported};
 
 /// Stock and cut creases can receive ordinary strokes. Smooth seams are
 /// candidates for silhouettes, which the renderer resolves against the view.
@@ -396,15 +396,15 @@ pub(crate) struct ScaleTransform {
 }
 
 pub(crate) fn scale_preview_supported(camera: &Camera, display: &benchup_core::DisplaySettings,
-    model: &Model, faces: &FaceCache) -> bool {
-    resident_supported(&SceneKey {
+    model: &Model, faces: &FaceCache, software_adapter: bool) -> bool {
+    resident_capture_supported(&SceneKey {
         stage_joint: false, joinery_members: None, joint_preview: None, model_revision: 0,
         edit_context: model.edit_context, camera: camera.clone(), size: DVec2::ONE,
         pixels_per_point: 1., display: display.clone(), surface_catalog: None, appearance: Appearance::original(false),
         tool: benchup_core::Tool::Scale, selected: Default::default(), hover: None,
         hidden_wireframes: Default::default(),
         outliner_hover: Default::default(), constraint_focus: None, solid_sidebar_hover: false, design_checks: false, review_hover: Default::default(), erasing: Default::default(), reference_bounds: None,
-    }, model, faces)
+    }, model, faces, false, software_adapter)
 }
 
 impl SceneCache {

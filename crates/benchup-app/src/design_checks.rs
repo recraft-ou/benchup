@@ -589,11 +589,24 @@ impl BenchUpApp {
             return;
         }
         let catalog = self.available_stock_materials();
+        // The viewport will need the same cuts on the first frame. Editing
+        // stock may suspend joints, so only share a complete assembly here.
+        let model = &self.doc.model;
+        let evaluation = if model.edit_context.is_none()
+            && self.modeling.is_none()
+            && self.history_preview.is_none()
+            && (!model.routes.is_empty() || !model.connections.is_empty())
+        {
+            self.joinery_geometry.update(model);
+            self.joinery_geometry.result.as_ref()
+        } else {
+            None
+        };
         let c = &mut self.checks;
         let last = c.current().map(|f| f.key.clone());
         c.catalog = catalog;
         c.decisions = self.doc.model.design_reviews.clone();
-        c.update_report(validation::scan(&self.doc.model, &c.catalog));
+        c.update_report(validation::scan_with_evaluation(model, &c.catalog, evaluation));
         c.cancel();
         let next = if c.advance || c.revision.is_none() {
             c.progress()
@@ -1322,6 +1335,25 @@ impl BenchUpApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn design_checks_share_full_assembly_cuts_but_skip_scoped_edit_geometry() {
+        let ctx = egui::Context::default();
+        let model = validation::hall_bench().unwrap();
+        let board = model.connections.values().next().unwrap().members[0];
+        for context in [None, Some(board)] {
+            let mut app = BenchUpApp::with_document(Document::default(), None, true);
+            app.doc.model = model.clone();
+            app.doc.model.edit_context = context;
+            app.scan_design(&ctx);
+            assert_eq!(app.joinery_geometry.result.is_some(), context.is_none());
+            let expected = validation::scan(&app.doc.model, &app.checks.catalog);
+            let findings = |report: &Report| report.findings.iter()
+                .map(|f| (f.key.clone(), f.detail.clone(), f.measure))
+                .collect::<Vec<_>>();
+            assert_eq!(findings(&app.checks.report), findings(&expected));
+        }
+    }
 
     #[test]
     fn design_checks_orbit_uses_parts_pivot_and_mouse_settings_after_pan() {

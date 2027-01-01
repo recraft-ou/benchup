@@ -743,6 +743,7 @@ pub struct BenchUpApp {
     save_error: Option<String>,
     storage_recovery: bool,
     gpu_ready: bool,
+    software_adapter: bool,
     entity_cache: renderer::EntityCache,
     face_cache: renderer::FaceCache,
     scene_cache: renderer::SceneCache,
@@ -788,6 +789,8 @@ impl BenchUpApp {
             Err(e) => (Document::default(), Some(e), false),
         };
         let mut app = Self::with_document(doc, error, renderer::install(cc));
+        app.software_adapter = cc.wgpu_render_state.as_ref().is_some_and(|state|
+            state.adapter.get_info().device_type == eframe::wgpu::DeviceType::Cpu);
         app.screenshot_gpu = cc
             .wgpu_render_state
             .as_ref()
@@ -1026,6 +1029,7 @@ impl BenchUpApp {
             save_error: None,
             storage_recovery: recovery,
             gpu_ready,
+            software_adapter: false,
             entity_cache: renderer::EntityCache::default(),
             face_cache: renderer::FaceCache::default(),
             scene_cache: renderer::SceneCache::default(),
@@ -2898,6 +2902,7 @@ impl BenchUpApp {
                             &display,
                             &edit.base,
                             &self.face_cache,
+                            self.software_adapter,
                         )
                 })
                 .and_then(|plan| plan.gpu_factors(edit.center, value, edit.scale_constraint));
@@ -7973,7 +7978,7 @@ impl BenchUpApp {
             && !display.section_planes
             && !display.back_edges
             && !display.fog
-            && !display.hidden_geometry
+            && (!display.hidden_geometry || model.hidden.is_empty())
             && matches!(
                 display.face_style,
                 benchup_core::FaceStyle::Shaded | benchup_core::FaceStyle::Materials
@@ -8303,7 +8308,7 @@ impl BenchUpApp {
                 _ => BTreeSet::new(),
             },
         });
-        if model.faces.len() >= 1024 || self.tool == Tool::PushPull {
+        if renderer::dense_scene(model, self.software_adapter) || self.tool == Tool::PushPull {
             self.face_cache.update_for_revision(model, cache_revision);
         }
         self.scene_cache.agent_effects = if self.history_preview.is_none() {
@@ -8314,7 +8319,9 @@ impl BenchUpApp {
         };
         let resident = key.as_ref().filter(|key| {
             solid_detail || self.scene_cache.explosion.is_some()
-                || renderer::resident_capture_supported(key, model, &self.face_cache, !background)
+                || renderer::resident_capture_supported(
+                    key, model, &self.face_cache, !background, self.software_adapter,
+                )
         });
         let resident_active = resident.is_some();
         if let Some(key) = resident {
@@ -8341,8 +8348,9 @@ impl BenchUpApp {
                 rect,
                 references,
             );
+            self.picking_cache.set_display(display);
             self.picking_cache.update(&self.face_cache);
-            self.paint_resident_angle_labels(&p, rect, model);
+            self.paint_resident_dimension_labels(&p, rect, model);
         } else if !(cache_static
             && key
                 .as_ref()
@@ -8949,8 +8957,10 @@ impl BenchUpApp {
             }
         }
         let screen = |point: DVec3| view.project(point).map(|v| rect.min + pv(v));
-        self.picking_cache.set_display(display);
-        self.picking_cache.update(&self.face_cache);
+        if !resident_active {
+            self.picking_cache.set_display(display);
+            self.picking_cache.update(&self.face_cache);
+        }
         if display.group_names {
             #[cfg(not(target_arch = "wasm32"))]
             let _profile = viewport_benchmark::scope("group_labels");

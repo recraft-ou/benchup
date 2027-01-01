@@ -96,7 +96,7 @@ pub(super) fn flush_seam(
     let [a, b] = bounds;
     let (lo, hi) = (a.0.max(b.0), a.1.min(b.1));
     let span = hi - lo;
-    let d = (0..3).find(|&d| span[d] >= -EPS && span[d] <= DRIFT
+    let d = (0..3).find(|&d| span[d] >= -2. * crate::faces::TOL && span[d] <= DRIFT
         && (0..3).all(|i| i == d || span[i] > 2. * DRIFT))?;
     let forward = a.0[d] < b.0[d];
     let surface = |i: usize, high: bool| {
@@ -107,12 +107,11 @@ pub(super) fn flush_seam(
         let plane = crate::faces::plane(model, &face.vertices)?;
         let normal = frame.local(plane.normal);
         let origin = frame.local(plane.origin);
-        Some(move |p: DVec3| p[d] + normal.dot(origin - p) / normal[d])
+        Some((face, move |p: DVec3| p[d] + normal.dot(origin - p) / normal[d]))
     };
-    let first = surface(0, forward)?;
-    let second = surface(1, !forward)?;
-    // Plane separation is affine. Check its extrema, requiring actual
-    // contact somewhere and at most one micron of variation across the patch.
+    let (a, first) = surface(0, forward)?;
+    let (b, second) = surface(1, !forward)?;
+    // Plane separation is affine. Check its extrema over the shared patch.
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
     for p in box_points(lo, hi) {
@@ -120,11 +119,30 @@ pub(super) fn flush_seam(
         min = min.min(delta);
         max = max.max(delta);
     }
-    if min > EPS || max < -EPS || max - min > crate::faces::TOL {
+    let center = (lo + hi) * 0.5;
+    let seam = (first(center) + second(center)) * 0.5;
+    if max - min > crate::faces::TOL {
         return None;
     }
-    let center = (lo + hi) * 0.5;
-    Some((d, (first(center) + second(center)) * 0.5))
+    if min > EPS || max < -EPS {
+        // A project-axis copy along a slightly tilted side can leave parallel
+        // faces just off the seam. Require both to stay within model precision
+        // and their actual depth ranges to meet along the project axis.
+        if max - min > EPS || box_points(lo, hi).into_iter().any(|p| {
+            (first(p) - seam).abs().max((second(p) - seam).abs()) > crate::faces::TOL
+        }) {
+            return None;
+        }
+        let axis = frame.world(DVec3::AXES[d]).abs().max_position();
+        let [(a0, a1), (b0, b1)] = [a, b].map(|face| {
+            face.vertices.iter().map(|id| model.vertices[id].position[axis])
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)))
+        });
+        if a0.max(b0) > a1.min(b1) + EPS || (a1 - a0).max(b1 - b0) > DRIFT {
+            return None;
+        }
+    }
+    Some((d, seam))
 }
 
 fn longest_axis(size: DVec3) -> usize {

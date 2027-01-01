@@ -471,6 +471,40 @@ fn tape_preview_and_saved_guides_keep_the_resident_scene() {
 }
 
 #[test]
+fn linear_dimension_labels_follow_the_camera_without_rebuilding_edge_dense_scenes() {
+    fn label(shapes: &[egui::Shape], text: &str) -> Option<Pos2> {
+        shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Text(t) if t.galley.job.text == text => Some(t.pos),
+            egui::Shape::Vec(v) => label(v, text),
+            _ => None,
+        })
+    }
+    let mut doc = Document::default();
+    doc.model = crate::picking::tests::triangle_grid(700);
+    doc.display.hidden_geometry = true;
+    doc.display.hidden_objects = true;
+    let id = doc.model.add_dimension(DVec3::Z, DVec3::new(20., 0., 1.), -DVec3::Y).unwrap();
+    let text = doc.display.units.format_length(20.);
+    doc.camera.fit(doc.model.bounds(), DVec2::new(800., 600.));
+    let mut app = BenchUpApp::with_document(doc, None, true);
+    let ctx = egui::Context::default();
+    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.));
+    let paint = |app: &mut BenchUpApp| {
+        let output = ctx.run_test_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() },
+            |ui| app.paint_scene(ui, rect));
+        output.shapes.iter().find_map(|s| label(std::slice::from_ref(&s.shape), &text))
+    };
+    let initial = paint(&mut app).unwrap();
+    app.doc.camera.yaw += 0.2;
+    app.selected.insert(id);
+    assert_ne!(paint(&mut app).unwrap(), initial);
+    assert_eq!(app.scene_cache.resident_builds(), 1);
+    assert_eq!(app.scene_cache.mesh_builds, 0);
+    app.doc.display.dimensions = false;
+    assert_eq!(paint(&mut app), None);
+}
+
+#[test]
 fn unused_grain_overlay_keeps_gpu_geometry_without_changing_the_preference() {
     let mut doc = Document::default();
     doc.model = crate::picking::tests::triangle_grid(1024);

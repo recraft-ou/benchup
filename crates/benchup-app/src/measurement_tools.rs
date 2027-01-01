@@ -669,17 +669,25 @@ impl BenchUpApp {
         shapes
     }
     /// Egui glyphs require screen layout. Keep this fallback bounded to one
-    /// label and one cached BVH query per dimension; arcs stay on the GPU.
-    pub(super) fn paint_resident_angle_labels(&self, p: &egui::Painter, rect: Rect, model: &Model) {
+    /// label and one cached BVH query per dimension. Strokes stay on the GPU.
+    pub(super) fn paint_resident_dimension_labels(&self, p: &egui::Painter, rect: Rect, model: &Model) {
         if !self.doc.display.dimensions { return; }
         let colors = Palette::for_painter(p);
+        let size = dv(rect.size());
+        let view = self.doc.camera.view(size);
         for dimension in model.dimensions.values().filter(|d| {
-            d.vertex.is_some() && self.entity_cache.get(d.id).displayed(&self.doc.display)
+            self.entity_cache.get(d.id).displayed(&self.doc.display)
         }) {
-            let anchor = dimension.label_position(model);
+            let (at, anchor) = if dimension.vertex.is_some() {
+                let anchor = dimension.label_position(model);
+                let Some(at) = view.project(anchor) else { continue; };
+                (at, anchor)
+            } else {
+                let Some((at, anchor, _)) = linear_dimension_label(&view, dimension.layout(model)) else { continue; };
+                (at, anchor)
+            };
             if !self.picking_cache.visible(&self.face_cache, &self.entity_cache,
-                &self.doc.camera, dv(rect.size()), anchor) { continue; }
-            let Some(at) = self.doc.camera.project(anchor, dv(rect.size())) else { continue; };
+                &self.doc.camera, size, anchor) { continue; }
             let color = if self.entity_cache.selected(model, dimension.id, &self.selected) {
                 colors.accent
             } else if self.outliner_hover.contains(&dimension.id)
@@ -688,9 +696,14 @@ impl BenchUpApp {
             } else if model.entity_in_context(dimension.id).is_none() {
                 colors.muted
             } else { colors.ink };
-            measurement_label(p, rect.min + pv(at), dimension.angle(model)
-                .map(|angle| self.doc.display.units.format_angle(angle))
-                .unwrap_or_else(|| tr!("measurement_tools.undefined_angle").into()), color);
+            let units = self.doc.display.units;
+            let text = if dimension.vertex.is_some() {
+                dimension.angle(model).map(|angle| units.format_angle(angle))
+                    .unwrap_or_else(|| tr!("measurement_tools.undefined_angle").into())
+            } else {
+                units.format_length(dimension.length(model))
+            };
+            measurement_label(p, rect.min + pv(at), text, color);
         }
     }
 
