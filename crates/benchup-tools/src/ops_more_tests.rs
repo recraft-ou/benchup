@@ -631,6 +631,15 @@ fn round_five_fixes() {
     let ids: Vec<u64> = model.objects.values().filter(|o| o.name != "Pair").map(|o| o.id).collect();
     ok(&mut model, &mut env, "set_grain", json!({"ids": ids, "axis": "x"}));
     ok(&mut model, &mut env, "set_grain", json!({"id": ids[0], "axis": "y"}));
+    // Any direction works too; null clears; both, neither or no length is refused.
+    ok(&mut model, &mut env, "set_grain", json!({"id": ids[0], "direction": [-3, 0, 4]}));
+    let grain = model.objects[&ids[0]].world_grain_axis().unwrap();
+    assert!((grain.dot(benchup_core::DVec3::new(-0.6, 0., 0.8)).abs() - 1.).abs() < 1e-9);
+    for bad in [json!({"id": ids[0]}), json!({"id": ids[0], "axis": "x", "direction": [1, 0, 0]}), json!({"id": ids[0], "direction": [0, 0, 0]})] {
+        err(&mut model, &mut env, "set_grain", bad);
+    }
+    ok(&mut model, &mut env, "set_grain", json!({"id": ids[0], "axis": null}));
+    assert!(model.objects[&ids[0]].grain_axis().is_none());
 
     // change_thickness follows the geometry when joints are reversed, and
     // boards that only butt against a thickened board follow its face.

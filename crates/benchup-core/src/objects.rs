@@ -180,7 +180,7 @@ impl Model {
     }
 
     /// Give every part under `id` (and `id` itself) that has no grain direction
-    /// the world axis it is clearly longest along. Called when stock is
+    /// the direction it is clearly longest along, slanted or not. Called when stock is
     /// assigned, so grain follows each part's length without a separate
     /// set_grain. Faces take the grain of the part that owns them, so an
     /// assembly's timbers and key each get their own direction rather than one
@@ -198,10 +198,16 @@ impl Model {
             if self.objects[&part].grain_axis.is_some() {
                 continue;
             }
-            let Some((lo, hi)) = self.selection_bounds(&BTreeSet::from([part])) else {
+            let world = [DVec3::X, DVec3::Y, DVec3::Z];
+            let (mut axes, size) = if let Some(own) =
+                crate::part_box::PartBox::smallest(self, &self.objects[&part].entities)
+            {
+                (own.axes, own.bounds.1 - own.bounds.0)
+            } else if let Some((lo, hi)) = self.selection_bounds(&BTreeSet::from([part])) {
+                (world, hi - lo)
+            } else {
                 continue;
             };
-            let size = hi - lo;
             let longest = size.abs().max_position();
             let others = (0..3)
                 .filter(|&axis| axis != longest)
@@ -210,8 +216,11 @@ impl Model {
             if size[longest] < others * 1.2 {
                 continue;
             }
-            let mut axis = DVec3::ZERO;
-            axis[longest] = 1.;
+            // The smallest box of a tapered part may follow one tapered side.
+            if let Some(near) = world.into_iter().find(|w| w.dot(axes[longest]).abs() > 0.999) {
+                axes[longest] = near;
+            }
+            let axis = axes[longest];
             // Best effort: a part that cannot be edited here just keeps no grain.
             let _ = self.set_grain_at_depth(part, Some(axis), any_depth);
         }
@@ -1117,6 +1126,41 @@ mod tests {
         let log = part(&mut model, DVec3::new(0.2, 5., 0.1));
         model.default_grain_to_longest_axis(log);
         assert_eq!(model.objects[&log].grain_axis(), Some(DVec3::Y));
+    }
+
+    /// A 3 m long, 0.1 x 0.05 m timber along x.
+    fn timber(model: &mut Model) -> u64 {
+        let at = |x: f64, y: f64| DVec3::new(x, y, 0.);
+        model.draw_polyline(&[at(0., 0.), at(3., 0.), at(3., 0.1), at(0., 0.1), at(0., 0.)], false).unwrap();
+        let face = *model.faces.keys().next().unwrap();
+        model.push_pull_along(face, DVec3::Z * 0.05).unwrap();
+        let all = model.faces.keys().chain(model.edges.keys()).copied().collect();
+        model.make_object(&all, false, "Timber").unwrap()
+    }
+
+    #[test]
+    fn a_slanted_timber_gets_grain_along_its_length_and_keeps_it_when_turned_or_mirrored() {
+        let mut model = Model::default();
+        let brace = timber(&mut model);
+        let set = BTreeSet::from([brace]);
+        model.rotate_selection(&set, DVec3::ZERO, DVec3::Y, -50.).unwrap();
+        model.rotate_selection(&set, DVec3::ZERO, DVec3::Z, 20.).unwrap();
+        // Geometry made in place has no frame of its own that says how it was turned.
+        model.objects.get_mut(&brace).unwrap().transform = None;
+        model.default_grain_to_longest_axis(brace);
+        let along = |model: &Model| {
+            let length = (model.edges.values())
+                .map(|e| model.vertices[&e.b].position - model.vertices[&e.a].position)
+                .max_by(|a, b| a.length().total_cmp(&b.length())).unwrap().normalize();
+            model.objects[&brace].world_grain_axis().unwrap().dot(length).abs()
+        };
+        assert!(along(&model) > 1. - 1e-9);
+        model.rotate_selection(&set, DVec3::ZERO, DVec3::new(1., 2., 3.), 33.).unwrap();
+        assert!(along(&model) > 1. - 1e-9, "turned");
+        for axis in [crate::Axis::X, crate::Axis::Y, crate::Axis::Z] {
+            model.flip_selection(&set, axis).unwrap();
+            assert!(along(&model) > 1. - 1e-9, "mirrored");
+        }
     }
 
     #[test]

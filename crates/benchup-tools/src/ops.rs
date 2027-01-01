@@ -589,9 +589,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "set_grain",
-            "Set the grain direction of objects along a world axis, or null to clear (\"id\" for one object is accepted too).",
-            json!({"ids": ids(), "axis": {"type": ["string", "null"], "enum": ["x", "y", "z", null]}}),
-            &["ids", "axis"],
+            "Set the grain direction of objects along a world axis, along any direction [x, y, z] in world coordinates (its length and sign do not matter; for slanted parts), or axis null to clear. Give axis or direction, not both (\"id\" for one object is accepted too). The grain belongs to the part and follows it when it is moved, turned or mirrored.",
+            json!({"ids": ids(), "axis": {"type": ["string", "null"], "enum": ["x", "y", "z", null]}, "direction": vec3()}),
+            &["ids"],
         ),
         def(
             "set_cut_allowance",
@@ -905,7 +905,13 @@ struct GrainArgs {
     /// `"id": 5` is accepted too, like the other tools that take several objects.
     #[serde(alias = "id", deserialize_with = "one_or_many")]
     ids: Vec<u64>,
-    axis: Option<AxisArg>,
+    /// Outer `None`: not given; inner `None`: null, which clears the grain.
+    #[serde(default, deserialize_with = "given")]
+    axis: Option<Option<AxisArg>>,
+    direction: Option<[f64; 3]>,
+}
+fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(d).map(Some)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1601,7 +1607,11 @@ fn set_species_material(model: &mut Model, env: &ToolEnv, set: BTreeSet<u64>, sp
 }
 fn set_grain(model: &mut Model, a: GrainArgs) -> Res {
     let set = objects(model, &a.ids, true)?;
-    let direction = a.axis.map(|axis| axis.axis().vector());
+    let direction = match (a.axis, a.direction) {
+        (Some(axis), None) => axis.map(|axis| axis.axis().vector()),
+        (None, Some(d)) => Some(DVec3::from_array(d)),
+        _ => return Err(fail("give either axis or direction", "axis is x, y, z or null (clears the grain); direction is [x, y, z] in world coordinates.")),
+    };
     for id in &set {
         model.set_grain_direction(*id, direction)?;
     }
