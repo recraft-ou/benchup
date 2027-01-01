@@ -16,6 +16,14 @@ pub(super) const TOOL_PANEL_INSET: f32 = 8.;
 pub(super) const TOOL_PANEL_GAP: f32 = 6.;
 const AXIS_LOCK_BUTTON_HEIGHT: f32 = 36.;
 
+/// Keep viewport controls above the canvas but below foreground dialogs and
+/// popups, even when egui raises a newly visible or clicked area.
+pub(super) fn overlay(key: &'static str) -> egui::Area {
+    egui::Area::new(egui::Id::unique(key))
+        .order(egui::Order::Middle)
+        .movable(false)
+}
+
 pub(super) fn tool_panel_width(viewport: Rect) -> Option<f32> {
     let width = 440_f32.min(viewport.width() - 24.);
     (width >= 144.).then_some(width)
@@ -60,10 +68,7 @@ pub(super) fn sliding_tool_panel(
 }
 
 pub(super) fn axis_lock_layer_id() -> egui::LayerId {
-    egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("viewport_axis_locks"),
-    )
+    overlay("viewport_axis_locks").layer()
 }
 
 pub(super) fn axis_name(axis: Axis) -> &'static str {

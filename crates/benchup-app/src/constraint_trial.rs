@@ -304,10 +304,8 @@ impl Trial {
         );
         let width = (side.width() - 8.).min(408.);
         let start = egui::pos2(center.x - width / 2., side.bottom() - 194.);
-        egui::Area::new(egui::Id::unique("relationship_trial"))
-            .order(egui::Order::Foreground)
+        viewports::overlay("relationship_trial")
             .fixed_pos(start)
-            .movable(false)
             .fade_in(false)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style())

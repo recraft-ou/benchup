@@ -14,10 +14,7 @@ const DIMENSION_DRAFT: &str = "selection-toolbar-dimension-draft";
 const MIN_EXTENT: f64 = 1e-7;
 
 pub(super) fn layer_id() -> egui::LayerId {
-    egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("viewport-selection-toolbar"),
-    )
+    viewports::overlay("viewport-selection-toolbar").layer()
 }
 
 #[derive(Default)]

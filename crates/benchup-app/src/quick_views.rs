@@ -201,11 +201,9 @@ impl BenchUpApp {
         let assembly = self.main_section == MainSection::Assembly && self.assembly.can_switch_view();
         let drilling = assembly && self.assembly.show_pattern();
         let mut requested_drilling = None;
-        let bar = egui::Area::new(egui::Id::unique("viewport-quick-views"))
-            .order(egui::Order::Foreground)
+        let bar = viewports::overlay("viewport-quick-views")
             .fixed_pos(start)
             .default_width(inset.right() - start.x)
-            .movable(false)
             .constrain(false)
             .enabled(ui.is_enabled())
             .show(ctx, |ui| {
@@ -328,13 +326,11 @@ impl BenchUpApp {
         } else {
             views.bottom() + 6.
         };
-        let response = egui::Area::new(egui::Id::unique("viewport-design-appearance"))
-            .order(egui::Order::Foreground)
+        let response = viewports::overlay("viewport-design-appearance")
             .pivot(Align2::RIGHT_TOP)
             .fixed_pos(egui::pos2(inset.right(), top))
             .default_width(needed.min(inset.width()))
             .constrain(false)
-            .movable(false)
             .enabled(ui.is_enabled())
             .show(ui.ctx(), |ui| {
                 let painted_left = ui.max_rect().left();

@@ -579,10 +579,7 @@ impl BenchUpApp {
 }
 
 pub(super) fn stock_layer_id() -> egui::LayerId {
-    egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("viewport_sketch_stock"),
-    )
+    viewports::overlay("viewport_sketch_stock").layer()
 }
 
 const VISIBLE_STOCK: usize = 5;
