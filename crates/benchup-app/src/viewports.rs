@@ -489,21 +489,17 @@ impl BenchUpApp {
         let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(card));
         panel.set_clip_rect(ui.clip_rect().intersect(card));
         panel.painter().rect_filled(card, 14., Palette::for_ui(ui).surface);
-        let example = card.height() >= 225.;
-        EmptyState::new(heading, hint).illustrated(art)
-            .show_with_actions(&mut panel, if example { 2 } else { 1 }, |ui| {
-                if crate::modal::primary_button(ui, label, true).clicked() {
-                    if draw {
-                        self.set_tool(Tool::Rectangle);
-                    } else {
-                        self.start_in_parts(ui.ctx());
-                    }
-                    ui.ctx().request_repaint();
-                }
-                if example && ui.button(tr!("empty.example")).clicked() {
-                    self.request_project(projects::Action::Example, ui.ctx());
-                }
-            });
+        if EmptyState::new(heading, hint)
+            .illustrated(art)
+            .show_action(&mut panel, label)
+        {
+            if draw {
+                self.set_tool(Tool::Rectangle);
+            } else {
+                self.start_in_parts(ui.ctx());
+            }
+            ui.ctx().request_repaint();
+        }
     }
 
     pub(super) fn can_lock_axes(&self) -> bool {

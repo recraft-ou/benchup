@@ -370,7 +370,7 @@ mod tests {
         };
         let build = |doc: &Document, blocks: Vec<DrawingBlock>| {
             let scene = Scene::new(doc.name.clone(), doc.display.clone(), doc.model.clone());
-            let mut set = DrawingSet::default();
+            let mut set = assembly_set();
             set.sheets[0].blocks = Some(blocks);
             let mut cache = None;
             page::Source::update(&mut cache, &scene, &set, 0, Default::default(), 1, true).unwrap();

@@ -2635,6 +2635,14 @@ impl BenchUpApp {
     }
 }
 
+#[cfg(test)]
+pub(super) fn assembly_set() -> DrawingSet {
+    DrawingSet {
+        sheets: vec![DrawingSheet::default()],
+        ..Default::default()
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
@@ -2674,7 +2682,7 @@ mod tests {
                 "missing {expected}, found {:?}", bores.values().map(|b| b.settings.diameter).collect::<Vec<_>>());
         }
         let scene = Scene::new("Pocket screws".into(), Default::default(), model);
-        let mut set = DrawingSet::default();
+        let mut set = assembly_set();
         set.sheets[0].blocks = Some(vec![DrawingBlock {
             id: 1, frame: [0., 0., 1., 1.],
             content: DrawingContent::View { orientation: 1, scale: None, back_edges: None,
@@ -3116,7 +3124,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         let mut doc = Document::default();
-        doc.drawings.sheets.push(Default::default());
+        doc.drawings.sheets = vec![DrawingSheet::default(); 2];
         let mut prefs = Preferences { zoom: 125., ..Default::default() };
         let mut heights = Vec::new();
         for _ in 0..3 {
@@ -3219,7 +3227,7 @@ mod tests {
         let checkpoint = serde_json::to_value(doc.checkpoint(&doc.model, &doc.history)).unwrap();
         assert_eq!(checkpoint["metadata"]["drawings"]["designer"], "Léa");
         assert_eq!(
-            checkpoint["metadata"]["drawings"]["sheets"][1],
+            checkpoint["metadata"]["drawings"]["sheets"][0],
             serde_json::to_value(&sheet).unwrap()
         );
         let legacy = {
@@ -3232,7 +3240,7 @@ mod tests {
             DrawingSet::default()
         );
         let scene = Scene::new(doc.name.clone(), doc.display.clone(), doc.model.clone());
-        let (isolated, _) = scene.capture_sheet(&doc.drawings, 1, doc.display.units).unwrap();
+        let (isolated, _) = scene.capture_sheet(&doc.drawings, 0, doc.display.units).unwrap();
         assert_eq!(isolated.model.edges.len(), 1);
         assert!(isolated.model.dimensions.is_empty());
         assert!(doc.model.dimensions.is_empty());

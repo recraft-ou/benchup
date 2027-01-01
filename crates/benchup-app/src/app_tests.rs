@@ -595,6 +595,12 @@ impl Harness {
         Self::with_textures(None)
     }
 
+    fn with_assembly_sheet() -> Self {
+        let mut h = Self::new();
+        h.app.doc.drawings = drawings::assembly_set();
+        h
+    }
+
     fn with_textures(textures: Option<egui::TexturesDelta>) -> Self {
         let ctx = egui::Context::default();
         // egui reports the host platform by default, which makes Ctrl/Option
@@ -1044,6 +1050,9 @@ fn illustrated_empty_workspace_actions_preserve_the_project() {
         (MainSection::Cnc, tr!("cnc.empty")),
     ] {
         let mut h = Harness::new();
+        if section == MainSection::Drawings {
+            h.app.doc.drawings.sheets.push(Default::default());
+        }
         h.app.switch_main_section(section, &h.ctx);
         h.frame(vec![], egui::Modifiers::NONE);
         let frame = h.frame(vec![], egui::Modifiers::NONE);
@@ -1066,21 +1075,21 @@ fn illustrated_empty_workspace_actions_preserve_the_project() {
 }
 
 #[test]
-fn illustrated_empty_example_respects_unsaved_work() {
+fn illustrated_empty_drawings_wait_for_the_first_sheet() {
     let mut h = Harness::new();
-    h.app.project.modified = true;
+    h.app.switch_main_section(MainSection::Drawings, &h.ctx);
+    h.frame(vec![], egui::Modifiers::NONE);
     let frame = h.frame(vec![], egui::Modifiers::NONE);
-    h.click(text_position(&frame, tr!("empty.example")));
-    assert!(h.app.project.blocked());
-    assert!(h.app.doc.model.objects.is_empty());
-    assert!(h.app.project.modified);
+    text_position(&frame, tr!("empty.drawings"));
+    text_position(&frame, tr!("drawings.add"));
+    assert!(h.app.doc.drawings.sheets.is_empty());
+    assert!(!h.app.project.modified);
 }
 
 #[test]
 fn illustrated_empty_sheet_and_first_view_use_drawing_history() {
     let mut h = Harness::new();
     ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::ONE);
-    h.app.doc.drawings.sheets.clear();
     h.app.switch_main_section(MainSection::Drawings, &h.ctx);
     for label in [tr!("drawings.add"), tr!("drawings.blank"), tr!("empty.add_view"), crate::screenshots::view_labels()[1]] {
         h.frame(vec![], egui::Modifiers::NONE);
@@ -1309,7 +1318,7 @@ fn app_bar_separates_numbered_workspaces_from_report_buttons() {
 
 #[test]
 fn drawings_preview_bar_navigates_and_zooms_without_editing_sheets() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     h.app.doc.name = "Desk".into();
@@ -1373,7 +1382,7 @@ fn drawing_submenu(h: &mut Harness, menu: &egui::FullOutput, title: &str) -> egu
 
 #[test]
 fn drawings_general_tolerance_sidebar_edits_the_drawing_set_and_supports_undo() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     h.size = egui::vec2(1540., 1350.);
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
@@ -1399,7 +1408,7 @@ fn drawings_general_tolerance_sidebar_edits_the_drawing_set_and_supports_undo() 
 
 #[test]
 fn drawings_annotation_tools_are_directly_available_without_sheet_edits() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     let original = h.app.doc.drawings.clone();
@@ -1418,7 +1427,7 @@ fn drawings_annotation_tools_are_directly_available_without_sheet_edits() {
     assert_eq!(original, h.app.doc.drawings);
     assert!(!h.app.project.modified);
 
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     ui_solid_box(&mut h.app.doc.model, DVec3::ZERO, DVec3::new(0.3, 0.2, 0.02));
     h.app.main_section = MainSection::Drawings;
     let original = h.app.doc.drawings.clone();
@@ -1444,7 +1453,7 @@ fn drawings_annotation_tools_are_directly_available_without_sheet_edits() {
 
 #[test]
 fn drawings_wheel_pans_and_ctrl_zooms_only_the_sheet() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     let original = h.app.doc.drawings.clone();
@@ -1483,7 +1492,7 @@ fn drawings_wheel_pans_and_ctrl_zooms_only_the_sheet() {
 #[test]
 fn drawings_blank_sheet_inserts_views_and_sections_from_submenus() {
     use benchup_core::document::DrawingContent;
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     h.app.doc.drawings.sheets[0].blank = true;
@@ -1534,7 +1543,7 @@ fn drawings_blank_sheet_inserts_views_and_sections_from_submenus() {
 #[test]
 fn drawings_view_scale_menu_edits_only_the_target_view() {
     use benchup_core::document::DrawingContent;
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     h.app.doc.drawings.sheets[0].scale = Some(20);
@@ -1601,7 +1610,7 @@ fn open_add_sheet_menu(h: &mut Harness) -> egui::FullOutput {
 
 #[test]
 fn drawings_add_configure_and_remove_a_part_sheet() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     let edge = h.app.doc.model.add_edge(DVec3::ZERO,DVec3::X).unwrap();
     h.app.doc.model.make_object(&BTreeSet::from([edge]), false, "Walnut stile").unwrap();
     h.app.main_section = MainSection::Drawings;
@@ -1636,7 +1645,7 @@ fn drawings_add_configure_and_remove_a_part_sheet() {
 
 #[test]
 fn drawings_add_menu_preserves_the_selected_cut_list_mark_in_the_sheet_title() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     let model = &mut h.app.doc.model;
     let rail = ui_solid_box(model, DVec3::ZERO, DVec3::new(0.5, 0.1, 0.04));
     let leg = ui_solid_box(model, DVec3::Y, DVec3::new(0.7, 1.1, 0.04));
@@ -1678,7 +1687,7 @@ fn drawings_add_menu_preserves_the_selected_cut_list_mark_in_the_sheet_title() {
 
 #[test]
 fn drawings_add_menu_disables_existing_sheet_sources() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     h.size.y = 1100.;
     let part = crate::test_ui::add_part(&mut h.app.doc.model);
     let edge = h.app.doc.model.add_edge(DVec3::ZERO, DVec3::X).unwrap();
@@ -2649,7 +2658,7 @@ fn shaping_route_hover_highlights_only_its_profile_without_replacing_the_active_
 
 #[test]
 fn drawings_sheet_title_inclusion_and_trash_are_independent() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     for title in ["Rear assembly", "Side assembly"] {
@@ -2679,7 +2688,7 @@ fn drawings_sheet_title_inclusion_and_trash_are_independent() {
 
 #[test]
 fn drawings_sheet_context_menu_edits_the_clicked_card_and_supports_undo() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     h.size.y = 1050.;
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
@@ -2731,7 +2740,7 @@ fn drawings_sheet_context_menu_edits_the_clicked_card_and_supports_undo() {
 
 #[test]
 fn drawings_export_menu_waits_for_a_choice_and_can_be_dismissed() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.main_section = MainSection::Drawings;
     h.app.doc.drawings.sheets[0].included = false;
@@ -2753,7 +2762,7 @@ fn drawings_export_menu_waits_for_a_choice_and_can_be_dismissed() {
 
 #[test]
 fn drawings_remove_assembly_save_empty_set_and_add_again() {
-    let mut h = Harness::new();
+    let mut h = Harness::with_assembly_sheet();
     crate::test_ui::add_part(&mut h.app.doc.model);
     h.app.doc.drawings.sheets.push(benchup_core::DrawingSheet {
         title: "Rear assembly".into(),

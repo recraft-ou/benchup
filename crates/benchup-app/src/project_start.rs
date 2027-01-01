@@ -475,11 +475,6 @@ impl BenchUpApp {
         });
     }
 
-    pub(super) fn open_example(&mut self, ctx: &egui::Context) {
-        // Use the first beginner project, including the web loader.
-        self.choose_template(&project_cards()[0], ctx);
-    }
-
     // Only a fresh project overrides the saved Design subview. Opening a
     // saved document can still resume Checks with its existing preferences.
     pub(super) fn start_in_parts(&mut self, ctx: &egui::Context) {
