@@ -12,6 +12,8 @@ pub(super) const LOCKED: u32 = 16;
 pub(super) const ERASING: u32 = 32;
 pub(super) const REMOVED: u32 = 64;
 const ASSEMBLING: u32 = 128;
+// Assembly playback and Design's agent timestamps use separate scene caches.
+pub(super) const MOVING: u32 = 256;
 #[derive(Default)]
 pub(super) struct Cache {
     key: Option<Key>,
@@ -19,6 +21,7 @@ pub(super) struct Cache {
 }
 #[derive(Clone, PartialEq)]
 struct Key {
+    moving: Option<u64>,
     selected: BTreeSet<u64>,
     hover: Option<u64>,
     review_hover: BTreeSet<u64>,
@@ -186,7 +189,7 @@ impl Hierarchy {
     }
     #[cfg(test)]
     pub fn update(&self, cache: &mut Cache, key: &SceneKey, removed: &BTreeSet<u64>) -> Arc<Vec<u32>> {
-        self.update_with_effects(cache, key, removed, &Default::default())
+        self.update_with_effects(cache, key, removed, &Default::default(), None)
     }
     pub fn update_with_effects(
         &self,
@@ -194,12 +197,13 @@ impl Hierarchy {
         key: &SceneKey,
         removed: &BTreeSet<u64>,
         assembling: &Arc<BTreeMap<u64, f64>>,
+        moving: Option<u64>,
     ) -> Arc<Vec<u32>> {
         // Primitive hover is already a uniform lookup in the vertex shader.
         // Only assembly hover needs inherited state in the interaction texture.
         let hover = key.hover.filter(|id| self.objects.iter().any(|(object, _)| object == id));
         if cache.key.as_ref().is_some_and(|previous|
-            previous.hover == hover && previous.context == key.edit_context
+            previous.moving == moving && previous.hover == hover && previous.context == key.edit_context
                 && previous.review_hover == key.review_hover
                 && previous.selected == key.selected && previous.outliner == key.outliner_hover
                 && previous.erasing == key.erasing && previous.removed == *removed
@@ -208,6 +212,7 @@ impl Hierarchy {
             return Arc::clone(&cache.values);
         }
         let next = Key {
+            moving,
             selected: key.selected.clone(), hover, review_hover: key.review_hover.clone(),
             outliner: key.outliner_hover.clone(), context: key.edit_context,
             erasing: key.erasing.clone(), removed: removed.clone(), assembling: assembling.clone(),
@@ -245,6 +250,9 @@ impl Hierarchy {
             let mut state = self.base[self.slot(*id) as usize];
             if active {
                 state |= ACTIVE;
+            }
+            if moving.is_some_and(|part| path.contains(&part)) {
+                state |= MOVING;
             }
             if path.iter().any(|id| next.selected.contains(id)) {
                 state |= SELECTED;

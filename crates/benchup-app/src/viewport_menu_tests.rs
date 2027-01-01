@@ -1305,6 +1305,27 @@ fn constraint_scope_button_picks_only_the_reference_part_or_its_parents() {
 }
 
 #[test]
+fn assembly_stage_empty_guidance_survives_orbit_and_position() {
+    let mut h = Harness::new();
+    h.app.new_model(&h.ctx);
+    let camera = h.app.doc.camera.clone();
+    h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+    h.frame(vec![], Modifiers::NONE);
+    let mut frame = h.frame(vec![], Modifiers::NONE);
+    assert_eq!(h.app.doc.camera, camera);
+    let rail = h.app.tool_rail_rect(h.app.viewport).unwrap();
+    for tool in [Tool::Orbit, Tool::Move, Tool::Select] {
+        let button = text_position_in(&frame, h.app.viewport_tool_label(tool), rail);
+        h.click(button);
+        frame = h.frame(vec![], Modifiers::NONE);
+        assert_eq!(h.app.assembly.navigation(), Some(tool));
+        text_position(&frame, tr!("empty.hardware"));
+        text_position(&frame, tr!("empty.design_action"));
+        assert!(h.app.doc.display.grid && h.app.doc.display.grid_fade_beyond_model);
+    }
+}
+
+#[test]
 fn assembly_shares_design_viewport_controls_and_keeps_its_camera() {
     let mut h = Harness::new();
     let design_camera = h.app.doc.camera.clone();
@@ -1743,7 +1764,7 @@ fn assembly_stage_lid_select_moves_the_lid_without_orbiting() {
 }
 
 #[test]
-fn assembly_stage_zoom_keeps_design_projection_and_lid_pickable() {
+fn assembly_stage_inherits_design_framing_and_keeps_lid_pickable_after_zoom() {
     use benchup_core::Projection;
     for projection in [Projection::Perspective, Projection::Parallel] {
         let mut h = Harness::new();
@@ -1753,9 +1774,16 @@ fn assembly_stage_zoom_keeps_design_projection_and_lid_pickable() {
         h.app.doc.camera.yaw = -0.83;
         h.app.doc.camera.pitch = 0.5;
         h.app.doc.camera.fov = 0.72;
+        h.app.doc.camera.distance = 1.25;
+        h.app.doc.camera.target = DVec3::new(0.16, 0.08, 0.07);
+        let design = h.app.doc.camera.clone();
+        h.app.switch_main_section(MainSection::Shaping, &h.ctx);
+        h.frame(vec![], Modifiers::NONE);
+        assert_eq!(h.app.doc.camera, design);
         h.app.switch_main_section(MainSection::Assembly, &h.ctx);
         h.frame(vec![], Modifiers::NONE);
         h.frame(vec![], Modifiers::NONE);
+        assert_eq!(h.app.doc.camera, design);
         h.app.assembly.set_endpoint(false);
         let top = DVec3::new(0.15, 0.10, 0.14);
         let anchor = h.at(top);
@@ -1772,6 +1800,12 @@ fn assembly_stage_zoom_keeps_design_projection_and_lid_pickable() {
             let (_, point) = h.app.assembly.hit(ray).unwrap();
             assert!(point.distance(top) < 0.0001);
         }
+        let assembly = h.app.doc.camera.clone();
+        h.app.switch_main_section(MainSection::Design, &h.ctx);
+        assert_eq!(h.app.doc.camera, design);
+        h.app.switch_main_section(MainSection::Assembly, &h.ctx);
+        h.frame(vec![], Modifiers::NONE);
+        assert_eq!(h.app.doc.camera, assembly);
     }
 }
 
