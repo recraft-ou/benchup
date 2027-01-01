@@ -1094,7 +1094,7 @@ fn exploded_design_inspection_is_read_only_and_restores_camera_and_selection() {
     let mut h = UiHarness::new();
     h.app.doc = crate::project_files::decode(include_bytes!("../../../assets/start/birdhouse.bup"))
         .unwrap();
-    let model = h.app.doc.model.clone();
+    let mut model = h.app.doc.model.clone();
     let camera = h.app.doc.camera.clone();
     let button = h.label_in(tr!("design.exploded_view"), h.app.viewport);
     h.click(button);
@@ -1109,13 +1109,17 @@ fn exploded_design_inspection_is_read_only_and_restores_camera_and_selection() {
     assert!(restored.design_exploded());
     let viewport = h.app.viewport;
     let pose = h.app.exploded_model().unwrap();
-    let part = *pose.objects.keys().next().unwrap();
+    let part = pose.objects.values().find(|o| o.name == "Back").unwrap().id;
     let (lo, hi) = pose.selection_bounds(&BTreeSet::from([part])).unwrap();
     let view = &h.app.inspection_camera.as_ref().unwrap().1;
     let pixel = view.project((lo + hi) * 0.5, dv(viewport.size())).unwrap();
+    assert_eq!(h.app.doc.model, model);
     h.click(viewport.min + pv(pixel));
-    assert!(!h.app.selected.is_empty());
-    let selection = h.app.selected.clone();
+    let selection = BTreeSet::from([part]);
+    assert_eq!(h.app.selected, selection);
+    // Selecting a nested board sets the selection scope to its assembly.
+    model.edit_context = Some(model.parent(part).unwrap());
+    assert_eq!(h.app.doc.model, model);
     for key in [Key::Delete, Key::R, Key::Escape] {
         let _ = h.ctx.run_test_ui(
             egui::RawInput {

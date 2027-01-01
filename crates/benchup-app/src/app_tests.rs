@@ -13723,7 +13723,7 @@ fn project_start_cards_and_units_work_at_two_window_widths() {
         h.click(card);
         assert!(!h.app.project.start_open);
         assert_eq!(h.app.doc.name, name);
-        assert_eq!(h.app.doc.model.objects.len(), 6);
+        assert_eq!(h.app.outliner_part_count(), 6);
         assert_eq!(h.app.doc.display.units.length, LengthUnit::Inches);
     }
 }

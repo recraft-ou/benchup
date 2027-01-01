@@ -2373,16 +2373,19 @@ mod tests {
         for label in &iso.labels {
             assert!(!label.bounds.intersects(silhouette));
         }
-        let concealed: Vec<_> = targets
-            .iter()
-            .flatten()
-            .filter(|a| a.behind)
-            .map(|a| a.owner)
-            .collect();
-        assert_eq!(
-            concealed,
-            [targets[0].unwrap().owner, targets[1].unwrap().owner]
-        );
+        // Assembly grouping can change the order of the parts list.
+        let anchor = |name: &str| {
+            targets
+                .iter()
+                .flatten()
+                .find(|a| doc.model.objects[&a.owner].name == name)
+                .unwrap()
+        };
+        let concealed = [anchor("Back").owner, anchor("Floor").owner];
+        for target in targets {
+            let target = target.unwrap();
+            assert_eq!(target.behind, concealed.contains(&target.owner));
+        }
         for owner in &concealed {
             let marked = BTreeSet::from([*owner]);
             assert!(
@@ -2404,7 +2407,7 @@ mod tests {
             .write_pdf(&mut sheet_pdf, 0., 800., 1.);
         assert!(sheet_pdf.contains("q 0.827 0.192 0.165 RG [3 2] 0 d"));
         assert!(!sheet_pdf.contains("q 0.57 0.6 0.58 RG [3 2] 0 d"));
-        let roof = targets[3].unwrap();
+        let roof = anchor("Roof");
         assert!(
             (roof.point.x - 0.08).abs() < 1e-5 && (roof.point.y - 0.075).abs() < 0.01,
             "{targets:?}"
@@ -2416,14 +2419,15 @@ mod tests {
             .skip(1)
             .collect::<Vec<_>>();
         assert_eq!(leaders.len(), 5);
-        for (i, leader) in leaders.iter().enumerate() {
+        for (target, leader) in targets.iter().zip(leaders) {
+            let behind = target.unwrap().behind;
             let strokes = leader
                 .lines()
                 .take_while(|line| line.contains("0.7500 w "))
                 .collect::<Vec<_>>();
-            assert_eq!(strokes[0].contains("] 0 d "), i < 2, "{strokes:?}");
+            assert_eq!(strokes[0].contains("] 0 d "), behind, "{strokes:?}");
             assert!(!strokes.last().unwrap().contains("] 0 d "), "{strokes:?}");
-            if i < 2 {
+            if behind {
                 assert!(strokes.len() >= 2);
             }
         }
