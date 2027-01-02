@@ -248,8 +248,8 @@ pub(crate) fn appearance_changed(
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Surface {
     color: [u8; 3],
-    // Grain contrast, sanding traces, grit frequency (high nibble) with the wood species
-    // (low nibble), and specular sheen.
+    // Grain contrast, sanding traces (the lowest bit is the fifth of the wood species), grit
+    // frequency (high nibble) with the species' other four bits (low nibble), and specular sheen.
     params: [u8; 4],
 }
 
@@ -374,8 +374,8 @@ impl Surface {
             color: color.to_array().map(linear_to_srgb),
             params: [
                 byte(grain),
-                byte(scratch),
-                (byte(frequency) / 17) << 4 | wood.species.min(14),
+                byte(scratch) & !1 | wood.species >> 4,
+                (byte(frequency) / 17) << 4 | wood.species & 15,
                 byte(sheen),
             ],
         }
@@ -811,19 +811,20 @@ mod tests {
             ..Default::default()
         };
         let mut settings = stock_settings::Settings::default();
-        settings.wood = vec![stock(WoodType::Unspecified), stock(WoodType::Sugi), stock(WoodType::Hinoki)];
+        settings.wood = vec![stock(WoodType::Unspecified), stock(WoodType::Sugi), stock(WoodType::Hinoki), stock(WoodType::Sakura)];
         let catalog = Catalog::new(&settings, &Settings::default());
         let params = |index: usize| {
             let wood = catalog.wood[&settings.wood[index].id];
             Surface::from_recipe(wood, &recipe, &products).params
         };
-        // The species id is the low nibble of the third byte and the sanding frequency the
-        // high one, which is the same for every wood sanded the same way; the other
-        // bytes do not depend on the species.
-        let (generic, sugi, hinoki) = (params(0), params(1), params(2));
+        // The species id is the low nibble of the third byte with its fifth bit at the bottom of
+        // the second. The rest is the same for every wood sanded the same way.
+        let (generic, sugi, hinoki, sakura) = (params(0), params(1), params(2), params(3));
         assert_eq!([generic[2] & 15, sugi[2] & 15, hinoki[2] & 15], [0, 1, 2]);
         assert_eq!(generic[2] >> 4, sugi[2] >> 4);
         assert_eq!(generic[2] >> 4, hinoki[2] >> 4);
+        assert_eq!((sakura[1], sakura[2]), (generic[1] | 1, generic[2] | 4));
+        assert_eq!(generic[1] & 1, 0);
         assert_eq!([generic[0], generic[1], generic[3]], [sugi[0], sugi[1], sugi[3]]);
         // Species colours differ from each other and from the generic wood.
         let color = |index: usize| catalog.wood[&settings.wood[index].id].color;

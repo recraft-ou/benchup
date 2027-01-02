@@ -37,10 +37,21 @@ pub(super) enum WoodType {
     Oak,
     RedOak,
     Beech,
+    /// Measured on the Mokume dataset's kuri (Castanea crenata).
+    Chestnut,
+    Ginkgo,
+    Keyaki,
+    Kurumi,
+    Mizume,
+    /// Measured on the Mokume dataset's nire (Ulmus davidiana).
+    Elm,
+    Sycamore,
+    Sakura,
+    Tochinoki,
 }
 
 impl WoodType {
-    pub(super) const ALL: [Self; 19] = [
+    pub(super) const ALL: [Self; 28] = [
         Self::Unspecified,
         Self::SolidWood,
         Self::Plywood,
@@ -60,6 +71,15 @@ impl WoodType {
         Self::Oak,
         Self::RedOak,
         Self::Beech,
+        Self::Chestnut,
+        Self::Ginkgo,
+        Self::Keyaki,
+        Self::Kurumi,
+        Self::Mizume,
+        Self::Elm,
+        Self::Sycamore,
+        Self::Sakura,
+        Self::Tochinoki,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -83,12 +103,21 @@ impl WoodType {
             Self::Oak => "Oak",
             Self::RedOak => "Red oak",
             Self::Beech => "Beech",
+            Self::Chestnut => "Chestnut",
+            Self::Ginkgo => "Ginkgo",
+            Self::Keyaki => "Keyaki (Japanese zelkova)",
+            Self::Kurumi => "Kurumi (Japanese walnut)",
+            Self::Mizume => "Mizume (Japanese cherry birch)",
+            Self::Elm => "Elm",
+            Self::Sycamore => "Platanus (American sycamore)",
+            Self::Sakura => "Sakura (Japanese cherry)",
+            Self::Tochinoki => "Tochinoki (Japanese horse chestnut)",
         }
     }
 
     /// Which species ring model the wood shader uses: 0 is the generic procedural wood, the
-    /// others are measured on Mokume dataset samples (the ids are fixed: they ride in the
-    /// low nibble of the per-vertex finish byte `surface_appearance` packs, 15 is reserved).
+    /// others are measured on Mokume dataset samples (the ids are fixed: they ride in
+    /// five bits of the per-vertex finish `surface_appearance` packs; 14, 15, 30 and 31 are reserved).
     pub(super) fn species(self) -> u8 {
         match self {
             Self::Sugi => 1,
@@ -101,6 +130,15 @@ impl WoodType {
             Self::Oak => 8,
             Self::RedOak => 9,
             Self::Beech => 10,
+            Self::Chestnut => 11,
+            Self::Ginkgo => 12,
+            Self::Keyaki => 13,
+            Self::Kurumi => 16,
+            Self::Mizume => 17,
+            Self::Elm => 18,
+            Self::Sycamore => 19,
+            Self::Sakura => 20,
+            Self::Tochinoki => 21,
             _ => 0,
         }
     }
@@ -124,7 +162,9 @@ impl WoodType {
     fn stock_unit(self) -> Option<StockUnit> {
         match self {
             Self::SolidWood | Self::Sugi | Self::Hinoki | Self::Pine | Self::Spruce | Self::BlackWalnut
-            | Self::Cherry | Self::Maple | Self::Oak | Self::RedOak | Self::Beech => Some(StockUnit::Board),
+            | Self::Cherry | Self::Maple | Self::Oak | Self::RedOak | Self::Beech
+            | Self::Chestnut | Self::Ginkgo | Self::Keyaki | Self::Kurumi | Self::Mizume | Self::Elm
+            | Self::Sycamore | Self::Sakura | Self::Tochinoki => Some(StockUnit::Board),
             Self::Plywood | Self::Mdf | Self::Particleboard | Self::Osb | Self::Hardboard | Self::Veneer => {
                 Some(StockUnit::Sheet)
             }
@@ -150,6 +190,15 @@ impl WoodType {
             Self::Oak => ([177, 145, 117], 0.84),
             Self::RedOak => ([203, 163, 136], 0.84),
             Self::Beech => ([216, 182, 159], 0.84),
+            Self::Chestnut => ([193, 161, 134], 0.84),
+            Self::Ginkgo => ([221, 182, 145], 0.84),
+            Self::Keyaki => ([187, 145, 110], 0.84),
+            Self::Kurumi => ([180, 148, 126], 0.84),
+            Self::Mizume => ([198, 162, 142], 0.84),
+            Self::Elm => ([190, 157, 129], 0.84),
+            Self::Sycamore => ([194, 158, 135], 0.84),
+            Self::Sakura => ([201, 158, 129], 0.84),
+            Self::Tochinoki => ([222, 192, 170], 0.84),
             // Pine: the log scan shows end grain, so its mean colour is lightened by the
             // measured softwoods' ratio of end to long faces. Spruce: a guess (pale, creamy).
             Self::Pine => ([225, 193, 147], 0.84),
@@ -1344,8 +1393,8 @@ mod tests {
 
     #[test]
     fn species_ids_are_unique_stable_and_below_the_sentinel_value() {
-        // The id rides in the low nibble of a shader byte whose full values mean "glue" and
-        // "guide": 15 is reserved, and saved projects only keep the wood type, not the id.
+        // The low four bits of the id ride in a shader byte whose full values mean "glue" and
+        // "guide": they may not be 14 or 15. Saved projects only keep the wood type, not the id.
         assert_eq!(
             [
                 WoodType::Sugi,
@@ -1357,14 +1406,23 @@ mod tests {
                 WoodType::Maple,
                 WoodType::Oak,
                 WoodType::RedOak,
-                WoodType::Beech
+                WoodType::Beech,
+                WoodType::Chestnut,
+                WoodType::Ginkgo,
+                WoodType::Keyaki,
+                WoodType::Kurumi,
+                WoodType::Mizume,
+                WoodType::Elm,
+                WoodType::Sycamore,
+                WoodType::Sakura,
+                WoodType::Tochinoki
             ]
             .map(WoodType::species),
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21]
         );
         let ids: Vec<u8> = WoodType::ALL.iter().map(|kind| kind.species()).filter(|id| *id != 0).collect();
-        assert_eq!(ids.len(), 10);
-        assert!(WoodType::ALL.iter().all(|kind| kind.species() < 15));
+        assert_eq!(ids.len(), 19);
+        assert!(WoodType::ALL.iter().all(|kind| kind.species() < 32 && kind.species() & 15 < 14));
         assert_eq!(WoodType::Unspecified.species(), 0);
         assert_eq!(WoodType::Plywood.species(), 0);
     }
